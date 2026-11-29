@@ -241,6 +241,7 @@ integration-heads tests/test_po_cards.py
 unit tests/test_po_delegation.py
 unit tests/test_po_codex_home.py
 unit tests/test_owner_events.py
+component tests/test_owner_inbox_relay.py
 runtime-component tests/test_doctor_record.py
 integration-heads tests/test_po_handover.py
 unit tests/test_wait_cards.py
