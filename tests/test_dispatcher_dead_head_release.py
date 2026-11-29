@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import subprocess
 import unittest
 from dataclasses import replace
 from unittest import mock
@@ -9,7 +11,7 @@ from unittest import mock
 from tests.dispatcher_fixtures import CARD_REF, DispatcherRuntimeFixture
 from ummanu.dispatch.types import HostError
 from ummanu.runtime.head import HeadRun, HeadSpec, StopInitiator, TaskRef
-from ummanu.runtime.head.identity import head_process_status
+from ummanu.runtime.head.identity import HEARTBEAT_VERSION, head_process_status
 from ummanu.runtime.head.local_pty import protocol
 from ummanu.runtime.head.local_pty.journal import RUN_EXITED, RUN_STARTED, JournalWriter
 from ummanu.runtime.head_runtimes import LOCAL_PTY_RUNTIME
@@ -46,13 +48,17 @@ class DeadReviewerReleaseTests(DispatcherRuntimeFixture, unittest.TestCase):
         record.review_head_run = receipt.run.to_json()
 
     def leave_ownerless_reviewer(self, *journal: str) -> str:
-        """Claim the card, then leave its record in `review_starting` with a reviewer that lost its owner."""
+        """Claim the card, then leave its record in `review_starting` with a reviewer that lost its owner.
+
+        With no `journal` records the reviewer never started: its run directory was never created.
+        """
         self.runtime.production_tick()
-        directory = protocol.run_dir_for(self.heads, REVIEWER_RUN)
-        directory.mkdir(parents=True)
-        with JournalWriter(directory / protocol.JOURNAL_NAME, REVIEWER_RUN) as writer:
-            for kind in journal:
-                writer.append(kind, head_pid=4242)
+        if journal:
+            directory = protocol.run_dir_for(self.heads, REVIEWER_RUN)
+            directory.mkdir(parents=True)
+            with JournalWriter(directory / protocol.JOURNAL_NAME, REVIEWER_RUN) as writer:
+                for kind in journal:
+                    writer.append(kind, head_pid=4242)
         payload = self.runtime.production_state.load()
         record = payload["records"][CARD_REF]
         run = HeadRun(run_id=REVIEWER_RUN, spec=HeadSpec(profile_id="test", adapter="unknown", runtime=LOCAL_PTY_RUNTIME),
@@ -77,6 +83,31 @@ class DeadReviewerReleaseTests(DispatcherRuntimeFixture, unittest.TestCase):
         self.assertNotEqual(record["attempt_id"], old_attempt)
         self.assertNotEqual(record["state"], "review_starting")
         self.assertEqual(record["review_infra_failures"], 0)
+        self.assertNotEqual(record["review_head_run"].get("run_id"), REVIEWER_RUN)
+        self.assertEqual(self.reader.show(CARD_REF)["state"], "in_progress")
+
+    def test_ready_card_whose_reviewer_never_started_is_claimed_with_a_fresh_attempt(self) -> None:
+        old_attempt = self.leave_ownerless_reviewer()
+        self.heads.mkdir(parents=True, exist_ok=True)
+        pid_file = self.data_dir / "review-pid" / f"{CARD_REF}.pid"
+        earlier = subprocess.Popen(["true"])
+        earlier.wait()
+        # The per-card pid file still names the card's earlier reviewer, which has exited.
+        pid_file.parent.mkdir(parents=True, exist_ok=True)
+        pid_file.write_text(json.dumps({
+            "version": HEARTBEAT_VERSION, "pid": earlier.pid, "boot_id": "fixture-boot",
+            "proc_starttime_ticks": "1", "run_id": "earlier-reviewer", "role": "reviewer",
+            "task": f"card:{CARD_REF}",
+        }))
+
+        result = self.runtime.production_tick()
+
+        claims = [action for action in result["actions"] if action.get("step") == "claim"]
+        self.assertEqual([(action["status"], action["pilot_ref"]) for action in claims], [("ok", CARD_REF)], result)
+        self.assertNotIn(CARD_REF, self.runtime.production_state.load().get("ready_skips") or {})
+        record = self.runtime.production_state.load()["records"][CARD_REF]
+        self.assertNotEqual(record["attempt_id"], old_attempt)
+        self.assertNotEqual(record["state"], "review_starting")
         self.assertNotEqual(record["review_head_run"].get("run_id"), REVIEWER_RUN)
         self.assertEqual(self.reader.show(CARD_REF)["state"], "in_progress")
 

@@ -47,6 +47,7 @@ from ummanu.dispatch.launch import (
     write_launch_intent,
 )
 from ummanu.dispatch.state import DispatcherRecord, attempt_request_id as _attempt_request_id
+from ummanu.dispatch.targeted_review import close_unreviewable_round
 from ummanu.dispatch.tui import (
     DELIVERY_RECEIPT_REFUSED,
     READINESS_BLOCKED,
@@ -1108,6 +1109,7 @@ def start_review(
     payload: dict[str, Any],
 ) -> dict[str, Any]:
     ref = task["ref"]
+    close_unreviewable_round(record)
     if record.review_provider_hold:
         held = _walk_review_provider_hold(runtime, task, records, record, attempt_id, payload=payload)
         if held is not None:

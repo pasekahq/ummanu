@@ -3134,7 +3134,14 @@ guard contract: [Protocols](PROTOCOLS.md#publishing-the-pipeline-the-guarded-fro
 **The address** is `https://HOST/` for each rendered `--site`; the account is `owner`. Plain `http://`
 redirects.
 
-**First visit.** The certificate comes from Caddy's internal CA, so browsers show a full-page warning
+**Certificates.** A site that is a DNS name gets a publicly trusted certificate from a public CA
+through Caddy's automatic ACME: the name needs public DNS pointing at this host and inbound 80 and 443
+open for the HTTP-01 or TLS-ALPN-01 challenge. Caddy keeps the account and certificate under
+`DATA_DIR/webfront/caddy` and renews it. An IP literal or a local name (`localhost`, `*.localhost`, a
+single-label name, `*.local`, `*.internal`) has no public certificate, so it gets one from Caddy's
+internal CA, and the rest of this section applies to it.
+
+**First visit.** On an internal-CA site, browsers show a full-page warning
 (Firefox *Warning: Potential Security Risk Ahead*; Chrome *Your connection is not private*,
 `NET::ERR_CERT_AUTHORITY_INVALID`). The connection is TLS either way; accept the warning (*Advanced* →
 *Accept the risk* / *Proceed*) and the password prompt follows.
