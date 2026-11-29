@@ -24,7 +24,7 @@ from ummanu.dispatch.gate_receipt import mint_gate_receipt
 from ummanu.dispatch.runtime import DispatcherRuntime
 from ummanu.dispatch.state import new_attempt_id, now_rfc3339
 
-REPO = "vladmesh/ummanu"
+REPO = "example-org/ummanu"
 SHA = ("c0ffee12" * 5)[:40]
 SECOND_SHA = ("feedbeef" * 5)[:40]
 FIRST_RUN = 9001

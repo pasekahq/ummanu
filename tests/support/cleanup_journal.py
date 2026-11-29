@@ -34,7 +34,7 @@ def big_policy(run: HeadRun, *, baseline: int, events: int) -> dict:
         "provider_source": {
             "version": 1, "kind": "codex_session_event_jsonl", "state": "unbound", "root": "/codex/sessions",
             "run_id": run.run_id, "role": run.role, "workspace": run.workspace,
-            "baseline": [f"/home/dev/.codex/sessions/2026/10/{day:02d}/rollout-2026-10-07T00-00-00-{n:032x}.jsonl"
+            "baseline": [f"/home/user/.codex/sessions/2026/10/{day:02d}/rollout-2026-10-07T00-00-00-{n:032x}.jsonl"
                          for day in range(1, 2) for n in range(baseline)],
         },
         "provider_progress_source": {"kind": "codex_session_event_jsonl", "path": "/codex/x.jsonl", "line": 9},
@@ -91,7 +91,7 @@ def intent(ref: str, status: str, *, baseline: int = 180, events: int = 40, head
         "task": {"id": hash(ref) % 10**6, "ref": ref, "project": "ummanu", "sprint": "sprint:1484",
                  "state": "done", "claim": {"worker": f"{ref}-worker"}, "description": "d" * 3000},
         "record": raw,
-        "identity": {"repo": "/home/dev/ummanu", "common": "/home/dev/ummanu/.git", "branch": "refs/heads/pipeline/" + ref,
+        "identity": {"repo": "/home/user/ummanu", "common": "/home/user/ummanu/.git", "branch": "refs/heads/pipeline/" + ref,
                      "tip": "f" * 40, "workspace": raw["workspace"], "device": 2049, "inode": 1234},
         "heads": [head(ref, n, baseline=baseline, events=events, exited=status != "owned") for n in range(heads)],
         "progress": progress,

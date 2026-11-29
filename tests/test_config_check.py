@@ -182,7 +182,7 @@ class ConfigCheckTests(LiveRootCase):
         self.write(
             "state/memory/facts/ummanu/old.md",
             f"---\nsource: {OLD}:memory-refresh\nsupersedes: {OLD}-merge-deployment-boundary\n---\n"
-            f"The checkout was `/home/dev/{OLD}`; do not revive `{OLD}`.\n",
+            f"The checkout was `/home/user/{OLD}`; do not revive `{OLD}`.\n",
         )
 
         self.assertEqual(self.check()[:2], (0, []))
@@ -271,18 +271,18 @@ class PortedAllowlistTests(unittest.TestCase):
             # H
             "persona/AGENTS.md": f"The Hermes agent under `~/.hermes/skills/{OLD}`, target hermes-{OLD}-roles.\n",
             # I
-            "README.md": f"# {OLD}-instance\n\nRemote `vladmesh/{OLD}-instance`, card {OLD}-instance-12.\n",
+            "README.md": f"# {OLD}-instance\n\nRemote `example-org/{OLD}-instance`, card {OLD}-instance-12.\n",
             f"projects/{OLD}-instance.yaml": f"id: {OLD}-instance\n",
             # R: card refs, history paths, memory facts
             "heads/heads.toml": f'provider = "no-such-provider-{OLD}-1566"\n',
-            "state/memory/facts/ummanu/x.md": f"---\nsource: curator\n---\nSee `/home/dev/{OLD}/.venv`.\n",
+            "state/memory/facts/ummanu/x.md": f"---\nsource: curator\n---\nSee `/home/user/{OLD}/.venv`.\n",
             f"state/memory/facts/{OLD}-instance/z.md": f"Product code belongs to `{OLD}`.\n",
             f"state/board/cards/{OLD}-1.json": f'{{"title": "{OLD} doctor"}}\n',
             "state/knowledge/decisions/x.md": f"Run `{OLD} upgrade`.\n",
             "state/knowledge/runbooks/2026-07-25-x.md": f"Run `{OLD} upgrade`.\n",
             "state/knowledge/plans/2026-08-21-x.md": f"Run `{OLD} upgrade`.\n",
             "state/knowledge/plans/current-x.md": f"See `projects/{OLD}/reports/x.md`.\n",
-            "state/runs/runs.ndjson": f'{{"cwd": "/home/dev/{OLD}"}}\n',
+            "state/runs/runs.ndjson": f'{{"cwd": "/home/user/{OLD}"}}\n',
         }
         for path, text in allowed.items():
             with self.subTest(path=path):

@@ -590,7 +590,7 @@ class FakeCatalog:
     def binding(self, project: str) -> dict:
         # `orca_binding` is required of every enabled binding, so the double carries one too. Here
         # it spells the project the same way; the projects where it does not have their own tests.
-        binding = {"repo": f"/home/dev/{project}", "orca_binding": project}
+        binding = {"repo": f"/home/user/{project}", "orca_binding": project}
         if self._default_branch:
             binding["default_branch"] = self._default_branch
         return binding
