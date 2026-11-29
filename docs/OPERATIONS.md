@@ -985,6 +985,7 @@ What each kind means:
 | `steward_needs_human` | needs the owner | the steward's report card went Blocked with a "Needs a human" section | read the report card; mark the event read once handled |
 | `sprint_closed` | notice | a sprint was closed | read its closeout on the sprint page |
 | `sprint_stopped` | notice | a sprint's budget reached the hard limit and it was stopped | decide whether to reopen it |
+| `sprint_stalled` | stalled | an open sprint's cards and decisions have not moved for 30 minutes; the text names its open cards and their states, Blocked cards, ready-skip reasons and the observer's record | look at the sprint and its observer; it is marked read when the sprint moves again or leaves open |
 | `po_session_moved_account` | needs the owner | a PO session's provider refused its account (auth, plan or quota) and the session moved to the other CLI; the text names the picked and running heads and the turn | fix the login or the subscription; the session stays on the other CLI |
 | `po_session_moved` | notice | a PO session moved to the other CLI after any other provider refusal | read the session on `/po` |
 | `provider_red` | notice | doctor found a provider's key expired or its login missing | renew the login or the plan |
@@ -993,7 +994,7 @@ Rows of kinds earlier releases wrote (`card_waits_for_person`, `e2e_budget_spent
 `budget_signal`, `observer_dead`, `head_dead`, `po_turn_failed`, `delegated_card_settled`) stay listed
 by `owner-events list` and under `?all=1`; nothing writes them.
 
-A notice is marked read by its button or by "Mark all notices read"; an event that needs the owner is
+A notice or a stall is marked read by its button or by "Mark all notices read"; an event that needs the owner is
 read by a click only when its card does not wait for the owner, and otherwise stays unread until the
 card leaves `waiting_owner`. Advisory notice producers log a failed event write and go on.
 Authoritative card waits require the event store: creation, replacement or settlement failure

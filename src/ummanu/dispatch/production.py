@@ -49,6 +49,7 @@ from ummanu.dispatch.post_merge import WATCHES_KEY, reconcile_post_merge_watches
 from ummanu.dispatch.provider_failure import is_provider_unavailable_return
 from ummanu.dispatch.ready_skips import notice_long_ready_skips, skip_until
 from ummanu.dispatch.runtime_preflight import record_incident
+from ummanu.dispatch.sprint_stall import notice_stalled_sprints
 from ummanu.dispatch.state import (
     DispatcherRecord,
     attempt_request_id as _attempt_request_id,
@@ -633,6 +634,11 @@ def _production_tick_with_snapshot(
                     outcomes += notice_long_ready_skips(runtime, payload, ready_outcome)
                 except Exception as exc:  # noqa: BLE001 - a notice that cannot be written must not stop the tick
                     errors.append(_unexpected_error("", exc))
+    # After the observers are reconciled, so the stall names the liveness this tick left them in.
+    try:
+        outcomes += notice_stalled_sprints(runtime, payload, pause_mode=str(pause.get("mode") or ""))
+    except Exception as exc:  # noqa: BLE001 - one step's failure is recorded, never ends the tick
+        errors.append(_unexpected_error("", exc))
     # Last, after every move this tick made (a claim can Block a decision/operation card): every
     # return the origin-return outbox holds undelivered goes to the PO session that cut its card.
     try:

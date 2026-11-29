@@ -41,6 +41,7 @@ from ummanu.board.owner_events import (
     KINDS,
     NEEDS_OWNER,
     NOTICE,
+    STALL,
     OwnerEventsUnavailable,
     ReadRefused,
     class_of,
@@ -69,7 +70,8 @@ def fake_for(card: dict[str, Any] | None = None) -> FakeOwnerEvents:
 
 class EntityTests(unittest.TestCase):
     def test_the_class_is_derived_from_the_kind(self) -> None:
-        self.assertEqual(set(CLASSES), {NEEDS_OWNER, NOTICE})
+        self.assertEqual(set(CLASSES), {NEEDS_OWNER, NOTICE, STALL})
+        self.assertEqual({kind for kind in KINDS if class_of(kind) == STALL}, {"sprint_stalled"})
         self.assertEqual(
             {kind for kind in KINDS if class_of(kind) == NEEDS_OWNER},
             # `e2e_budget_spent` since 0023 (secretary-1796): a card whose e2e cap only the owner can raise;
@@ -104,9 +106,11 @@ class EntityTests(unittest.TestCase):
         # it and the class rule with `e2e_budget_spent`, a `needs_owner` kind (secretary-1796); 0024 restates
         # both again with `e2e_after_merge`, a `needs_owner` kind (secretary-1807). The class vocabulary is
         # still the one 0018 created.
-        restated = importlib.import_module("ummanu.board.migrations.versions.0033_po_session_moved")
+        restated = importlib.import_module("ummanu.board.migrations.versions.0040_sprint_stalled")
         restated_source = Path(restated.__file__).read_text(encoding="utf-8")
-        restated_names = {"owner_event_kind_in_vocabulary", "owner_event_class_follows_kind"}
+        restated_names = {
+            "owner_event_kind_in_vocabulary", "owner_event_class_follows_kind", "owner_event_class_in_vocabulary"
+        }
         for name, text in checks.items():
             spelled_in = restated_source if name in restated_names else source
             self.assertIn(
@@ -115,7 +119,7 @@ class EntityTests(unittest.TestCase):
                 name,
             )
         self.assertEqual(revision.down_revision, "0017_po_card_kinds")
-        self.assertEqual(restated.down_revision, "0032_accept_decision")
+        self.assertEqual(restated.down_revision, "0039_sprint_current_task_set")
 
     def test_the_fake_store_refuses_what_the_checks_refuse(self) -> None:
         store = FakeOwnerEvents()
@@ -124,6 +128,8 @@ class EntityTests(unittest.TestCase):
             ("sprint_closed", "urgent"),
             ("sprint_closed", NEEDS_OWNER),
             ("card_handed_to_owner", NOTICE),
+            ("sprint_stalled", NOTICE),
+            ("sprint_closed", STALL),
         ):
             with self.subTest(kind=kind, event_class=event_class), self.assertRaises(CheckViolation):
                 store.insert_row(kind, event_class, None, "x", f"{kind}:{event_class}")
@@ -229,6 +235,15 @@ class StayUnreadStoreTests(unittest.TestCase):
     def test_mark_all_read_takes_notices_only(self) -> None:
         self.assertEqual(self.store.mark_all_read(), 2)
         self.assertEqual(self.store.unread_count(), 1)
+        self.assertIsNone(self.store.rows[self.needs.id].read_at)
+
+    def test_a_stall_reads_back_as_its_class_and_marks_read_like_a_notice(self) -> None:
+        self.assertTrue(record("sprint_stalled", SPRINT, "sprint:1 has not moved", "stall-1", to=self.store))
+        [stall] = self.store.of_kind("sprint_stalled")
+        self.assertEqual((stall.event_class, stall.subject_ref, stall.unread, stall.pinned), (STALL, SPRINT, True, False))
+        self.assertEqual(self.store.snapshot()["notice_count"], 3)
+        self.assertEqual(self.store.mark_all_read(), 3)
+        self.assertIsNotNone(self.store.rows[stall.id].read_at)
         self.assertIsNone(self.store.rows[self.needs.id].read_at)
 
     def test_the_mark_clearing_reads_the_cards_needs_owner_events(self) -> None:
@@ -606,6 +621,18 @@ class WebTests(unittest.TestCase):
         self.assertEqual(self.post("/owner-events/read-all", b"other=1").status, 400)
         # The old filter field is no longer part of the form.
         self.assertEqual(self.post("/owner-events/read-all", b"unread=1").status, 400)
+
+    def test_a_stall_is_listed_with_its_own_badge_and_taken_by_mark_all_notices_read(self) -> None:
+        record("sprint_stalled", SPRINT, "sprint:1 has not moved for 31 minutes", "stall-1", to=self.store)
+        [stall] = self.store.of_kind("sprint_stalled")
+        page = self.get("/owner-events")
+        item = page[page.index(f'id="owner-event-{stall.id}"'):]
+        item = item[: item.index("</li>")]
+        self.assertIn('<span class="chip chip-warn">stalled</span>', item)
+        self.assertIn(f'action="/owner-events/{stall.id}/read"', item)
+        self.assertEqual(self.layer.owner_event_list()["notice_count"], 4)
+        self.assertEqual(self.post("/owner-events/read-all").status, 303)
+        self.assertIsNotNone(self.store.rows[stall.id].read_at)
 
     def test_bulk_feedback_accounts_for_unheld_steward_with_no_notices(self) -> None:
         self.store.rows.clear()

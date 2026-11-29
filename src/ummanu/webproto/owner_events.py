@@ -10,7 +10,8 @@ page fails over it. The two writes refuse instead, since writing to a table that
 something a page can pretend to have done.
 
 The rules are the store's (`board.owner_events`): a click marks one event read, and refuses a
-`needs_owner` event whose card still carries `waiting_owner`; "mark all read" takes notices only.
+`needs_owner` event whose card still carries `waiting_owner`; "mark all read" takes notices and stalls,
+never a `needs_owner` event.
 """
 
 from __future__ import annotations
@@ -98,7 +99,7 @@ class OwnerEventLayer:
             unread_only=unread_only,
             held_count=snapshot.get("held_count", sum(e.get("held", False) and e.get("class") == "needs_owner" for e in snapshot["unread_events"])),
             needs_owner_count=snapshot.get("needs_owner_count", sum(e.get("class") == "needs_owner" for e in snapshot["unread_events"])),
-            notice_count=snapshot.get("notice_count", sum(e.get("class") == "notice" for e in snapshot["unread_events"])),
+            notice_count=snapshot.get("notice_count", sum(e.get("class") != "needs_owner" for e in snapshot["unread_events"])),
         )
 
     def unread_count(self) -> dict[str, Any]:

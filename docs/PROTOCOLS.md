@@ -841,8 +841,9 @@ through `ummanu.board.owner_events`. A row is
 `id`, `kind`, `class`, `subject_ref` (a card, sprint or issue ref, `po-session:<id>`, or null), `text`,
 `created_at`, `read_at` (null while unread) and `dedup_key` (unique).
 
-**Kinds and classes.** The bell carries three things only: the end of a sprint, a PO session that
-fell over to the other CLI family, and a fact only the owner can move on. The class is derived from the
+**Kinds and classes.** The bell carries four things only: the end of a sprint, an open sprint that
+stalled, a PO session that fell over to the other CLI family, and a fact only the owner can move on.
+The class is derived from the
 kind (`owner_events.KIND_CLASS`); the database holds the kind vocabulary, the class vocabulary and that
 rule as CHECKs.
 
@@ -855,6 +856,7 @@ rule as CHECKs.
 | `po_session_moved` | `notice` | the same, for any other provider refusal (429, 5xx, reconnect exhaustion) | `po-session:<id>` | `po_session_moved:<session>:<seq>` |
 | `sprint_closed` | `notice` | `SprintWriter.close`, after the close commits | the sprint | `sprint_closed:<sprint>:<close event id>` |
 | `sprint_stopped` | `notice` | `SprintWriter` in the budget charge that reached the hard limit (the dispatcher's budget pass), in its transaction | the sprint | `sprint_stopped:<sprint>:<charge request id>` |
+| `sprint_stalled` | `stall` | the dispatcher tick's stall step (`dispatch/sprint_stall.py`), below | the sprint | `sprint_stalled:<sprint>:<last movement time>` |
 | `provider_red` | `notice` | `ummanu doctor` (not `--dry-run`): a resource probe `unauthenticated` (expired key or missing login); the other non-ready verdicts are transient or covered by the cross-family fallback and write nothing | none | `provider_red:<resource>:<state>:<UTC day>` |
 
 A Blocked card, a card handed to the PO, a failed PO turn, a dead head, a sprint budget signal, an
@@ -867,11 +869,35 @@ for those facts (`owner_events.READ_ONLY_KINDS`: `card_waits_for_person`, `e2e_b
 **The writer never fails its caller.** Every advisory producer calls `owner_events.record(kind,
 subject_ref, text, dedup_key, to=...)` once, at the place its fact is decided; the handover and the
 escalation write through `record_required_wait` inside their card transaction instead, and its failure
-rolls that transaction back. It is idempotent on the dedup key (`ON
+rolls that transaction back. The stall step writes through `record_checked`, which raises where
+`record` swallows, so its failure is a degraded tick outcome (below). `record` is idempotent on the dedup key (`ON
 CONFLICT DO NOTHING`) and swallows and logs every failure: a store that does not answer, a board that
 owes migrations (merged code runs before the upgrade applies them; refused as `schema_owed`, see
 [Board schema gate](#board-schema-gate)), no board store at all. A producer's
 own write never depends on it.
+
+**Stalled sprints.** Each working tick, after the observers are reconciled, the dispatcher judges every
+`open` sprint. Its last movement (`sprint_stall.is_movement`) is the latest committed event over the
+sprint and its cards that is a recorded card transition of any source, target or actor (claims
+included), a successful event of the worker, reviewer, observer, PO or steward role (reports, verdicts,
+decisions, created cards, comments, the observer's resume, current-task and DoD writes), or an
+observer wake (`is_significant_observer_event`: post-merge CI results, stale rounds, hotfix cards,
+budget events). Other dispatcher comments (vitality, claim announcements, gate telemetry) are not
+movement. With no movement, the sprint's creation counts. When that is older than `STALL_THRESHOLD_SECONDS` (30 minutes;
+a routine gate wait reaches 14), the step records `sprint_stalled` under the dedup key
+`sprint_stalled:<sprint>:<last movement time, RFC 3339 UTC>`, so repeated ticks over one stall record
+one event. A live observer is no reason to stay silent. A paused dispatcher (any pause mode) and a
+sprint whose observer record is paused record nothing. The text names the sprint, every card not in
+Done with its state, each Blocked card, each card's current ready-skip reason, the last movement time
+and the minutes since, and the observer record's launch state, `idle_since`, `wake_attempts` and
+`wake_failures`. The production state keeps each sprint's open stall key (`sprint_stalls`); a later
+movement changes the key, and the step then marks that sprint's unread `sprint_stalled` events read
+(`settle_kind`), so the next stall is a new event under its own key. A sprint that leaves `open`
+(closed or stopped) with a held key has its unread `sprint_stalled` events marked read the same way
+before the key is dropped. The step writes through
+`record_checked`, which raises where `record` would swallow: a sprint that cannot be read or an
+owner-event store that does not answer becomes a `degraded` tick outcome with step `sprint-stall`
+and the sprint ref, and the tick and the other sprints go on.
 
 **Owner-turn precedence.** A current unanswered explicit handover comes first; otherwise an
 unresolved timed/failed PO episode; otherwise a routine notice or no live wait. `po_card_escalated`
@@ -884,14 +910,14 @@ episode settles its escalation in the card transaction.
 
 **Stay-unread.** A current unanswered handover or unresolved PO escalation holds its matching event.
 The refusal names the unanswered handover or the escalation reason. A recorded answer ends the
-handover before card completion. Per-event read is allowed for notices and unheld events; bulk read
-marks notices and reports the count. A zero-notice bulk button is disabled with its reason.
+handover before card completion. Per-event read is allowed for notices, stalls and unheld events; bulk
+read marks notices and stalls (every class but `needs_owner`) and reports the count. A zero-notice bulk button is disabled with its reason.
 Historical routine events are reclassified without changing IDs, quotations or read history.
 
 **The web.** The header of every page shows the bell, the unread count read from the board for that
 render (`?` with the reason when the board cannot count, for instance while it owes migrations); it links to the
 unread view. `GET /owner-events` lists the unread events, open `needs_owner` events pinned first, then
-newest first, each with its class badge and a link to its subject; `?all=1` lists every event, unread
+newest first, each with its class badge (`needs the owner`, `notice`, `stalled`) and a link to its subject; `?all=1` lists every event, unread
 rows highlighted. `?unread=1` from an older link, or any other value, is the unread default. A
 notice's "Mark read" posts `/owner-events/{id}/read`; "Mark all notices read" posts
 `/owner-events/read-all`; both return to the view they were pressed from, and bulk read displays the marked notice count, all remaining needs_owner events, the held count and the

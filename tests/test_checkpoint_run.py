@@ -100,6 +100,7 @@ class CheckpointRunTests(unittest.TestCase):
             "reconcile_post_merge_watches": [],
             "reconcile_after_merge": [],
             "_reconcile_sprint_budget": [],
+            "notice_stalled_sprints": [],
             "reconcile_observers": [],
             "reconcile_origin_returns": [],
             "retry_pending_observer_stops": [],

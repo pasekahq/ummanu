@@ -3466,6 +3466,10 @@ class ObserverLifecycleTests(TwoOpenSprintAdmission, unittest.TestCase):
                 "ummanu.dispatch.production._reconcile_sprint_budget",
                 return_value=[],
             ),
+            mock.patch(
+                "ummanu.dispatch.production.notice_stalled_sprints",
+                return_value=[],
+            ),
         ):
             result = self.runtime.production_tick()
 

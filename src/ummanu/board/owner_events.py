@@ -9,7 +9,8 @@ touches it. Producers write through :func:`record`; the web reads and marks thro
 a current unanswered PO handover, an unresolved timed/failed PO episode, a steward's report with
 an explicit non-empty human escalation reason, or a PO session moved off a refused account. `notice` is
 a fact the owner should know: a sprint closed or stopped, a PO session moved to the other CLI family, a
-provider login only the owner can renew. :data:`READ_ONLY_KINDS` are kinds older builds wrote: their
+provider login only the owner can renew. `stall` is an open sprint that has not moved for longer than the
+dispatcher's threshold; it reads and marks read like a notice. :data:`READ_ONLY_KINDS` are kinds older builds wrote: their
 rows stay readable, and :func:`record` refuses them. The database holds both vocabularies and the
 kind-to-class rule as CHECK constraints (`board/schema.py`), from the same lists.
 
@@ -22,7 +23,7 @@ failures escape the owner-event savepoint and roll back the enclosing card mutat
 
 **Stay-unread.** A `needs_owner` event whose subject card carries the `waiting_owner` mark
 (`board.owner_handover`) is never marked read by a click or by "mark all read": :meth:`mark_read`
-refuses it and :meth:`mark_all_read` takes notices only. Its `read_at` is set by :func:`settle_required_wait` when
+refuses it and :meth:`mark_all_read` never takes a `needs_owner` event. Its `read_at` is set by :func:`settle_required_wait` when
 the owner answer is recorded or the unresolved episode is replaced/ended, inside the card's
 transaction. A current unresolved escalation is held by the same rule.
 """
@@ -46,8 +47,9 @@ TABLE = "owner_events"
 
 NEEDS_OWNER = "needs_owner"
 NOTICE = "notice"
+STALL = "stall"
 #: The CHECK `owner_event_class_in_vocabulary`, in this order.
-CLASSES = (NEEDS_OWNER, NOTICE)
+CLASSES = (NEEDS_OWNER, NOTICE, STALL)
 
 CARD_HANDED_TO_OWNER = "card_handed_to_owner"
 STEWARD_NEEDS_HUMAN = "steward_needs_human"
@@ -57,6 +59,7 @@ PROVIDER_RED = "provider_red"
 PO_CARD_ESCALATED = "po_card_escalated"
 PO_SESSION_MOVED = "po_session_moved"
 PO_SESSION_MOVED_ACCOUNT = "po_session_moved_account"
+SPRINT_STALLED = "sprint_stalled"
 
 #: Every kind and the class it belongs to: the CHECKs `owner_event_kind_in_vocabulary` and
 #: `owner_event_class_follows_kind` (board/schema.py) are these two lists. A new kind joins it here
@@ -73,6 +76,7 @@ KIND_CLASS: dict[str, str] = {
     # Only for an `unauthenticated` probe: a login or plan only the owner can renew.
     PROVIDER_RED: NOTICE,
     PO_SESSION_MOVED: NOTICE,
+    SPRINT_STALLED: STALL,
     "card_waits_for_person": NOTICE,
     "e2e_budget_spent": NOTICE,
     "e2e_after_merge": NOTICE,
@@ -386,7 +390,7 @@ class OwnerEventStore:
             document = connection.execute(
                 "SELECT jsonb_build_object('unread', (SELECT count(*) FROM owner_events WHERE read_at IS NULL), "
                 "'needs_owner_count', (SELECT count(*) FROM owner_events WHERE read_at IS NULL AND class = 'needs_owner'), "
-                "'notice_count', (SELECT count(*) FROM owner_events WHERE read_at IS NULL AND class = 'notice'), "
+                "'notice_count', (SELECT count(*) FROM owner_events WHERE read_at IS NULL AND class <> 'needs_owner'), "
                 f"'held_count', (SELECT count(*) FROM owner_events e WHERE e.read_at IS NULL AND e.class = 'needs_owner' AND {_HELD}), "
                 "'events', COALESCE((SELECT jsonb_agg(row_to_json(listed)) FROM ("
                 f"SELECT e.*, {_HELD} AS held FROM owner_events e "
@@ -441,10 +445,10 @@ class OwnerEventStore:
         return OwnerEvent(*row, held=event.held)
 
     def mark_all_read(self) -> int:
-        """Mark every unread notice read; a `needs_owner` event is never touched here. How many were."""
+        """Mark every unread notice and stall read; a `needs_owner` event is never touched here. How many were."""
         with self._connection() as connection:
             cursor = connection.execute(
-                "UPDATE owner_events SET read_at = now() WHERE read_at IS NULL AND \"class\" = 'notice'"
+                "UPDATE owner_events SET read_at = now() WHERE read_at IS NULL AND \"class\" <> 'needs_owner'"
             )
             return cursor.rowcount
 
@@ -502,6 +506,19 @@ def _sink(to: Any) -> Any:
     return None
 
 
+def record_checked(kind: str, subject_ref: str | None, text: str, dedup_key: str, *, to: Any) -> bool:
+    """:func:`record` for a producer that reports its own failure: an unknown kind or a store that
+    refuses or does not answer raises. None, or an installation with no board store, writes nowhere."""
+    writable_class_of(kind)
+    if not str(dedup_key or "").strip():
+        raise ValueError("an owner event needs a dedup key")
+    sink = _sink(to)
+    if sink is None:
+        logger.info("owner event %s (%s) not recorded: no board store to record it in", kind, dedup_key)
+        return False
+    return bool(sink.insert(kind, subject_ref or None, _bounded(text), dedup_key))
+
+
 def record(kind: str, subject_ref: str | None, text: str, dedup_key: str, *, to: Any) -> bool:
     """Write one owner event, at most once per `dedup_key`; True when this call wrote it.
 
@@ -510,14 +527,7 @@ def record(kind: str, subject_ref: str | None, text: str, dedup_key: str, *, to:
     (see :func:`_sink`); None, or an installation with no board store, writes nowhere.
     """
     try:
-        writable_class_of(kind)
-        if not str(dedup_key or "").strip():
-            raise ValueError("an owner event needs a dedup key")
-        sink = _sink(to)
-        if sink is None:
-            logger.info("owner event %s (%s) not recorded: no board store to record it in", kind, dedup_key)
-            return False
-        return bool(sink.insert(kind, subject_ref or None, _bounded(text), dedup_key))
+        return record_checked(kind, subject_ref, text, dedup_key, to=to)
     except Exception as exc:  # noqa: BLE001 - the bell never fails the fact it reports
         logger.warning("owner event %s (%s) not recorded: %s: %s", kind, dedup_key, type(exc).__name__, exc)
         return False
@@ -533,6 +543,14 @@ def settle(subject_ref: str, *, to: Any) -> int:
     except Exception as exc:  # noqa: BLE001 - the card's transition never fails on the bell
         logger.warning("owner events of %s not settled: %s: %s", subject_ref, type(exc).__name__, exc)
         return 0
+
+
+def settle_kind(subject_ref: str, kind: str, *, to: Any) -> int:
+    """Mark read every unread event of one kind on a subject; a store that refuses raises."""
+    sink = _sink(to)
+    if sink is None:
+        return 0
+    return int(sink.settle_kind(subject_ref, kind) or 0)
 
 
 @contextlib.contextmanager
@@ -583,7 +601,9 @@ __all__ = [
     "PROVIDER_RED",
     "READ_ONLY_KINDS",
     "SPRINT_CLOSED",
+    "SPRINT_STALLED",
     "SPRINT_STOPPED",
+    "STALL",
     "STEWARD_NEEDS_HUMAN",
     "WRITABLE_KINDS",
     "OwnerEvent",
@@ -600,8 +620,10 @@ __all__ = [
     "person_wait",
     "po_session_subject",
     "record",
+    "record_checked",
     "record_required_wait",
     "settle",
+    "settle_kind",
     "settle_required_wait",
     "writable_class_of",
 ]
