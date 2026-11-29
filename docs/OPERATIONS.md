@@ -3206,6 +3206,10 @@ render `DATA_DIR/webfront/Caddyfile` from this list in their `web-front-config` 
 installation key (as root it crosses to that account, the way instance Git does), so the file is
 written by the account whose Caddy reads it. A file already holding the same text is left alone
 (`unchanged web-front-config: … current`); a rewrite makes the `web` step restart the pair.
+The front proxies to the port the installed `ummanu-web.service` serves as systemd starts it: the
+last `ExecStart=` across the unit file and its `ummanu-web.service.d/*.conf` drop-ins in lexical
+order, an empty `ExecStart=` resetting it. A drop-in that moves the transport to another loopback
+port therefore survives upgrades, and the `web` step probes that same address.
 
 **Changing them.** Edit the list in `instance.yaml`, as any other instance config, then:
 

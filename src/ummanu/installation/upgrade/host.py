@@ -46,6 +46,8 @@ from ummanu.installation.upgrade.workspaces import (
     _set_runtime_owner,
 )
 from ummanu.runtime_env import RuntimeEnvError, RuntimeEnvMissing, read_runtime_env
+from ummanu.web.health import target_from_unit
+from ummanu.web.server import LoopbackOnly
 from ummanu.webfront.commands import (
     CONFIG_NAME as WEB_FRONT_CONFIG_NAME,
     FRONT_DIRNAME as WEB_FRONT_DIRNAME,
@@ -124,6 +126,9 @@ def step_web_front_config(context: UpgradeContext) -> StepResult:
     byte for byte: nothing is rendered, removed or rewritten. Install and recover refuse that state
     up front (`installation.check_prerequisites`); an upgrade over a host with no file and no sites
     only says so, and leaves the front to `step_host` as before.
+
+    The upstream port is the one the installed web unit serves, drop-ins included, so the front
+    proxies to the port the transport listens on; without an installed web unit the default stays.
     """
     name = "web-front-config"
     report = context.report
@@ -147,6 +152,17 @@ def step_web_front_config(context: UpgradeContext) -> StepResult:
                 f"{path} kept as it is: {WEB_FRONT_SITES_SETTING} is not set, so nothing renders it",
             )
         return StepResult(name, "skipped", missing_sites_message(context.instance_path))
+    web_unit = f"{_component_unit_prefix(report, WEB_COMPONENT)}.service"
+    web_fragment = context.units.installed(web_unit)
+    upstream: list[str] = []
+    if web_fragment is not None:
+        try:
+            web = target_from_unit(web_fragment, drop_ins=context.units.drop_ins(web_unit))
+        except LoopbackOnly as refused:
+            return StepResult(name, "failed", f"{web_unit} does not serve a loopback address: {refused}")
+        except HostCommandError as exc:
+            return StepResult(name, "failed", str(exc))
+        upstream = ["--upstream-port", str(web.port)]
     if context.dry_run:
         return StepResult(name, "changed", f"would render {path} for {len(sites)} site(s)")
     argv = [
@@ -160,6 +176,7 @@ def step_web_front_config(context: UpgradeContext) -> StepResult:
         str(context.instance_path),
         "--data-dir",
         str(data_dir),
+        *upstream,
     ]
     for site in sites:
         argv += ["--site", site]

@@ -30,6 +30,7 @@ from typing import ClassVar
 from unittest import mock
 
 from tests import source_trees
+from tests.fakes.upgrade import FakeUnitInstaller
 from ummanu import bootstrap, restore, upgrade
 from ummanu.config import validate_instance
 from ummanu.dispatch import commands, production
@@ -151,6 +152,8 @@ SITES = "  web_front:\n    sites: [https://front.example, https://198.51.100.7]\
 #: A bcrypt-shaped hash and a session secret long enough for the renderer; neither is a credential.
 SAMPLE_HASH = "$2a$14$" + "x" * 53
 SAMPLE_SESSION_SECRET = "fixture-session-secret-" + "x" * 32
+WEB_UNIT_8787 = b"[Service]\nExecStart=/x web-serve --host 127.0.0.1 --port 8787\n"
+WEB_DROP_IN_8797 = b"[Service]\nExecStart=\nExecStart=/x web-serve --host 127.0.0.1 --port 8797\n"
 
 
 def _write_instance(directory: Path, host: str) -> Path:
@@ -568,7 +571,7 @@ class WebFrontSitesTests(unittest.TestCase):
             )
         return instance
 
-    def context(self, instance: Path) -> upgrade_types.UpgradeContext:
+    def context(self, instance: Path, units: FakeUnitInstaller | None = None) -> upgrade_types.UpgradeContext:
         report = validate_instance(instance)
         self.assertTrue(report.ok, report.errors)
         return upgrade_types.UpgradeContext(
@@ -576,7 +579,7 @@ class WebFrontSitesTests(unittest.TestCase):
             product_root=self.root / "product",
             base_branch="main",
             dry_run=False,
-            units=mock.Mock(),
+            units=units or FakeUnitInstaller(),
             report=report,
         )
 
@@ -636,6 +639,21 @@ class WebFrontSitesTests(unittest.TestCase):
         self.assertEqual(result.status, "unchanged", result.detail)
         self.assertFalse(again.web_front_config_changed)
         self.assertEqual((self.caddyfile.read_bytes(), self.caddyfile.stat().st_mtime_ns), before)
+
+    def test_the_front_proxies_to_the_port_a_web_unit_drop_in_serves_and_nothing_else_moves(self) -> None:
+        instance = self.instance()
+        self.assertEqual(upgrade_host.step_web_front_config(self.context(instance)).status, "changed")
+        default = self.caddyfile.read_text(encoding="utf-8")
+        units = FakeUnitInstaller(present={"ummanu-web.service": WEB_UNIT_8787})
+        units.drop_in_files["ummanu-web.service"] = {"10-port-8797.conf": WEB_DROP_IN_8797}
+
+        result = upgrade_host.step_web_front_config(self.context(instance, units))
+
+        self.assertEqual(result.status, "changed", result.detail)
+        text = self.caddyfile.read_text(encoding="utf-8")
+        self.assertEqual(set(upstreams(text)), {"127.0.0.1:8797"})
+        self.assertIn("reverse_proxy 127.0.0.1:8797", text)
+        self.assertEqual(text, default.replace("127.0.0.1:8787", "127.0.0.1:8797"))
 
     def test_an_upgrade_without_sites_leaves_the_existing_caddyfile_byte_unchanged(self) -> None:
         """Production before its sites are in instance config: its rendered file keeps working."""

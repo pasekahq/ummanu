@@ -105,6 +105,10 @@ class UnitInstaller(ABC):
     def installed(self, name: str) -> bytes | None: ...
 
     @abstractmethod
+    def drop_ins(self, name: str) -> tuple[bytes, ...]:
+        """The `<name>.d/*.conf` drop-ins of an installed unit, in the lexical order systemd applies."""
+
+    @abstractmethod
     def install(self, unit: PackagedUnit) -> None: ...
 
     @abstractmethod
@@ -182,6 +186,19 @@ class SystemdUnitInstaller(UnitInstaller):
             return (self.unit_dir / name).read_bytes()
         except OSError:
             return None
+
+    def drop_ins(self, name: str) -> tuple[bytes, ...]:
+        directory = self.unit_dir / f"{name}.d"
+        try:
+            paths = sorted(path for path in directory.iterdir() if path.name.endswith(".conf"))
+        except FileNotFoundError:
+            return ()
+        except OSError:
+            raise HostCommandError(f"read drop-ins of {name}: {directory} is unreadable") from None
+        try:
+            return tuple(path.read_bytes() for path in paths if path.is_file())
+        except OSError:
+            raise HostCommandError(f"read drop-ins of {name}: {directory} is unreadable") from None
 
     def install(self, unit: PackagedUnit) -> None:
         argv = self.argv(
