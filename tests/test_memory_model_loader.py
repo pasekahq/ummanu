@@ -17,6 +17,85 @@ from unittest import mock
 from ummanu.memory import DEFAULT_MODEL, model
 
 FIXTURES = Path(__file__).parent / "fixtures"
+ESCAPE = "External data path escapes model directory"
+ABSOLUTE = "Absolute path not allowed for external data location"
+
+
+def ort_session(path: Path):
+    import onnxruntime
+
+    options = onnxruntime.SessionOptions()
+    options.intra_op_num_threads = 1
+    return onnxruntime.InferenceSession(str(path), options, providers=["CPUExecutionProvider"])
+
+
+def _varint(value: int) -> bytes:
+    encoded = bytearray()
+    while value > 0x7F:
+        encoded.append(value & 0x7F | 0x80)
+        value >>= 7
+    return bytes(encoded) + bytes([value])
+
+
+def _read_varint(message: bytes, position: int) -> tuple[int, int]:
+    value = shift = 0
+    while True:
+        byte = message[position]
+        position += 1
+        value |= (byte & 0x7F) << shift
+        shift += 7
+        if byte < 0x80:
+            return value, position
+
+
+def _fields(message: bytes):
+    """Yield `(field, raw, payload)`; `payload` is set only for length-delimited fields."""
+    position = 0
+    while position < len(message):
+        start = position
+        key, position = _read_varint(message, position)
+        payload = None
+        if key & 7 == 0:
+            _, position = _read_varint(message, position)
+        elif key & 7 == 1:
+            position += 8
+        elif key & 7 == 5:
+            position += 4
+        elif key & 7 == 2:
+            length, position = _read_varint(message, position)
+            payload = message[position:position + length]
+            position += length
+        else:
+            raise ValueError(f"unsupported protobuf wire type in key {key}")
+        yield key >> 3, message[start:position], payload
+
+
+def _replace(message: bytes, path: tuple[int, ...], edit) -> bytes:
+    rebuilt = bytearray()
+    for field, raw, payload in _fields(message):
+        if payload is None or field != path[0]:
+            rebuilt += raw
+            continue
+        payload = _replace(payload, path[1:], edit) if len(path) > 1 else edit(payload)
+        rebuilt += _varint(field << 3 | 2) + _varint(len(payload)) + payload
+    return bytes(rebuilt)
+
+
+def with_external_location(model_bytes: bytes, location: str) -> bytes:
+    """Point every initializer's external data (ModelProto.graph.initializer.external_data) at `location`."""
+    replaced = []
+
+    def edit(entry: bytes) -> bytes:
+        if [payload for field, _, payload in _fields(entry) if field == 1] != [b"location"]:
+            return entry
+        replaced.append(entry)
+        value = location.encode()
+        return b"\x0a\x08location\x12" + _varint(len(value)) + value
+
+    edited = _replace(model_bytes, (7, 5, 13), edit)
+    if not replaced:
+        raise AssertionError("model has no external data location to replace")
+    return edited
 
 
 def exercise_external_model(root: Path, layout: str, early_hub: bool) -> None:
@@ -55,8 +134,15 @@ def exercise_external_model(root: Path, layout: str, early_hub: bool) -> None:
         else:
             (snapshot / name).write_bytes(data)
     if layout == "shared":
-        with case.assertRaisesRegex(Exception, "External data path escapes model directory"):
-            TextEmbedding(DEFAULT_MODEL, specific_model_path=str(snapshot), threads=1)
+        # The shared blobs sit outside the hub's blob stores, so ONNX Runtime itself refuses them.
+        with case.assertRaisesRegex(Exception, ESCAPE):
+            ort_session(snapshot / "model.onnx")
+        # fastembed hardlinks a hub snapshot's graph and weights into `onnx_snapshots/<revision>`
+        # and loads that copy, so it accepts the same layout; ummanu never loads from the snapshot.
+        relinked = TextEmbedding(DEFAULT_MODEL, specific_model_path=str(snapshot), threads=1)
+        linked = snapshot.parent.parent / "onnx_snapshots" / snapshot.name / "model.onnx_data"
+        case.assertTrue(linked.samefile(snapshot / "model.onnx_data"))
+        del relinked
 
     instance = root / "instance"
     canon = instance / "state" / "memory" / "facts"
@@ -143,6 +229,55 @@ class ExternalWeightsLoaderTests(unittest.TestCase):
                         text=True, capture_output=True, timeout=120, check=False,
                     )
                     self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+
+
+class ExternalDataGuardTests(unittest.TestCase):
+    """ONNX Runtime refuses external weights that escape the graph; each refusal has a loading control."""
+
+    def test_runtime_refuses_absolute_parent_and_symlinked_escapes(self):
+        fixture = json.loads((FIXTURES / "external_embedding.json").read_text())
+        graph = bytes.fromhex(fixture["model_hex"])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            weights = root / "models" / "weights.bin"
+            weights.parent.mkdir()
+            weights.write_bytes(bytes.fromhex(fixture["weights_hex"]))
+            control = weights.parent / "control.onnx"
+            control.write_bytes(with_external_location(graph, "weights.bin"))
+            ort_session(control)
+            absolute = weights.parent / "absolute.onnx"
+            absolute.write_bytes(with_external_location(graph, str(weights)))
+            with self.assertRaisesRegex(Exception, ABSOLUTE):
+                ort_session(absolute)
+            parent = weights.parent / "nested" / "parent.onnx"
+            parent.parent.mkdir()
+            parent.write_bytes(with_external_location(graph, "../weights.bin"))
+            with self.assertRaisesRegex(Exception, ESCAPE):
+                ort_session(parent)
+
+            repo = root / "hub" / "models--fixture--external"
+            blobs = repo / "blobs"
+            blobs.mkdir(parents=True)
+            (blobs / "graph").write_bytes(graph)
+            (blobs / "weights").write_bytes(weights.read_bytes())
+            snapshots = {}
+            for revision, model_target, data_target in (
+                ("blob-store", blobs / "graph", blobs / "weights"),
+                ("linked-graph", blobs / "graph", weights),
+                ("regular-graph", None, weights),
+            ):
+                snapshot = repo / "snapshots" / revision
+                snapshot.mkdir(parents=True)
+                if model_target is None:
+                    (snapshot / "model.onnx").write_bytes(graph)
+                else:
+                    (snapshot / "model.onnx").symlink_to(model_target)
+                (snapshot / "model.onnx_data").symlink_to(data_target)
+                snapshots[revision] = snapshot / "model.onnx"
+            ort_session(snapshots["blob-store"])
+            for revision in ("linked-graph", "regular-graph"):
+                with self.subTest(snapshot=revision), self.assertRaisesRegex(Exception, ESCAPE):
+                    ort_session(snapshots[revision])
 
 
 class ReleasedModelLoaderTests(unittest.TestCase):
