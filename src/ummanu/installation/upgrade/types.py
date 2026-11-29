@@ -162,6 +162,8 @@ class EntrypointRefused(GitError):
 # live under `DATA_DIR/upgrade/`, which no backup carries: like the web receipt, each one describes
 # this host's venv or process generation and is recreated by the next upgrade.
 UPGRADE_RECEIPT_ROOT = Path("upgrade")
+MEMORY_PROCESS_RECEIPT_RELATIVE = UPGRADE_RECEIPT_ROOT / "memory-process-receipt.json"
+WEB_PROCESS_RECEIPT_RELATIVE = Path("web") / "process-receipt.json"
 
 
 def _upgrade_receipt_path(context: UpgradeContext, relative: Path) -> Path:

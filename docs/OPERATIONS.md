@@ -951,6 +951,24 @@ With the production dispatcher enabled, the observer-root repository under the d
 to the installation. It is created on the first observer launch, so its absence on a fresh
 installation is no finding. `reconcile` neither creates nor deletes it.
 
+`host.processes` has one row for each of the web, memory and PO units the installation expects:
+the unit's `active` state, the `product_revision` its process receipt records (`receipt_revision`, or
+the reader's missing or malformed reason in `receipt_error`), the production checkout HEAD
+(`checkout_revision`, or why it is unknown in `checkout_error`), `stale`, a `state` and the `line`
+doctor and the dashboard show. The checkout is the one `ummanu upgrade` pulls (`UMMANU_REPO`, else
+`~/ummanu`); a fixture host gives it in `product-revision.txt`. `stale` is null unless the unit is
+active and both revisions are known, so an unreadable checkout is unknown, never current. `--offline`
+and a dry run without `--host` inspect no unit and read no checkout; every row is then `unknown`.
+
+Doctor raises one finding per active web, memory or PO unit that is stale or has no readable
+receipt; a current, stopped or uninspected unit raises nothing, and an unknown checkout shows only in
+`host.processes` and the dashboard:
+
+| code | message | what to do |
+| --- | --- | --- |
+| `process_stale` | `` web runs a0ce250d1111, checkout is 25dbe3972222; run `ummanu upgrade` `` | the process still runs the code it started on; `ummanu upgrade` restarts it onto the checkout |
+| `process_receipt_unreadable` | `` po: the PO process receipt is missing; run `ummanu upgrade` `` (or `is malformed`) | nothing binds the process to a revision; `ummanu upgrade` restarts it and writes a receipt |
+
 Timer-started oneshot units are neither required enabled nor active; their state is still
 reported. No unit outside the installation's own is expected or probed; before A20 step 9 the
 host-owned Orca unit was ([Head runtime](HEAD_RUNTIME.md)).
@@ -3163,8 +3181,13 @@ Restart reasons, from repository-relative changed paths:
 | `failed    web: …` | see below |
 
 An empty pull does not prove the process is current: a checkout the dispatcher advanced, or a missing
-receipt, makes `--no-pull` restart once. `DATA_DIR/web/process-receipt.json` (mode 0600) is runtime
-evidence of the process generation, revision and input hashes, excluded from backups. A missing or
+receipt, makes `--no-pull` restart once. Between upgrades, `ummanu doctor` reports such a process as
+`process_stale` (`` web runs <old>, checkout is <new>; run `ummanu upgrade` ``) or
+`process_receipt_unreadable`, and the dashboard's Installation panel shows the same line per web,
+memory and PO process, as a warning when stale or unreadable and as `<service> runs <revision>,
+current` otherwise ([Status and doctor](#status-and-doctor)). Neither restarts anything.
+`DATA_DIR/web/process-receipt.json` (mode 0600) is runtime evidence of the process generation,
+revision and input hashes, excluded from backups. A missing or
 mismatched receipt is stale, never `unchanged`; do not copy or edit it.
 
 `--dry-run` compares `HEAD` with `origin/<branch>`, names the actions the target revision would cause

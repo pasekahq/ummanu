@@ -670,6 +670,7 @@ def run_doctor(args: argparse.Namespace) -> int:
             MACHINE_ID_INVALID,
             HOOKS_PATH_FINDING,
             HEAD_CREDENTIAL_FINDING,
+            *PROCESS_REVISION_FINDINGS.values(),
         }:
             print(f"{finding['code']}: {finding['message']}")
         if accepted(finding):
@@ -1033,6 +1034,7 @@ def collect_doctor_inspection(report, args: argparse.Namespace) -> DoctorInspect
             for finding in _unit_runtime_findings(expected, collected)
         )
         findings.extend(checkpoint_unit_findings(expected, collected))
+        findings.extend(process_revision_findings(report, expected, collected, args.host_fixture))
     provenance = production_runtime_provenance_finding(report, inspect_runtime=not args.offline)
     dispatcher = dispatcher_findings(
         report, collected, inspect_live=not args.offline, provenance=provenance
@@ -1170,6 +1172,22 @@ def automation_run_findings(data_dir: Path | None) -> list[dict[str, object]]:
         if (refused := lock_refused(agent, records)) is not None:
             findings.append(refused)
     return findings
+
+
+#: The doctor finding for each process state `ummanu upgrade` repairs by restarting the service.
+PROCESS_REVISION_FINDINGS = {"stale": "process_stale", "no_receipt": "process_receipt_unreadable"}
+
+
+def process_revision_findings(report, expected, collected, host_fixture: str | None) -> list[dict[str, object]]:
+    """One finding per running web, memory or PO process that is stale or has no readable receipt."""
+    from ummanu.status import process_revisions
+
+    return [
+        {"code": PROCESS_REVISION_FINDINGS[row["state"]], "service": row["service"],
+         "message": f"{row['line']}; run `ummanu upgrade`"}
+        for row in process_revisions(report, expected.units, collected, host_fixture=host_fixture)
+        if row["state"] in PROCESS_REVISION_FINDINGS
+    ]
 
 
 def root_disk_finding(data_dir: Path) -> dict[str, object] | None:

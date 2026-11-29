@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 from datetime import UTC, datetime
 from pathlib import Path
@@ -27,17 +28,30 @@ from ummanu.dispatch.tick_telemetry import (
 )
 from ummanu.dispatch.types import HostError
 from ummanu.host import (
+    FIXTURE_PRODUCT_REVISION,
     CollectResult,
     FixtureHostSource,
     LiveHostSource,
     build_doctor_expectations,
 )
 from ummanu.host_apply import resolve_installed_packaged, resolve_runtime_owner
+from ummanu.infra import process_receipts
 from ummanu.infra.checkpoint_run import load_checkpoint_state
 from ummanu.infra.recovery_inventory import collect_recovery_inventory
+from ummanu.installation.upgrade.checkout import _product_revision
+from ummanu.installation.upgrade.types import (
+    MEMORY_COMPONENT,
+    MEMORY_PROCESS_RECEIPT_RELATIVE,
+    PO_COMPONENT,
+    WEB_COMPONENT,
+    WEB_PROCESS_RECEIPT_RELATIVE,
+    _component_unit_prefix,
+)
 from ummanu.kernel.capacity_policy import code_concurrency, head_capacity
 from ummanu.kernel.errors import TaskError
+from ummanu.po import client as po_client
 from ummanu.runtime import interactive_workspace
+from ummanu.runtime.paths import configured_product_root
 from ummanu.secret_store import store_health
 from ummanu.sprints import SprintReader, budget_thresholds
 
@@ -136,6 +150,9 @@ def collect_status(
             "runtime_scopes": list(collected.inventory.runtime_scopes.scopes.values())
             if collected.inventory.runtime_scopes is not None else [],
             "resources": _host_resources(data_dir),
+            "processes": process_revisions(
+                report, expected.units, None if offline else collected, host_fixture=host_fixture
+            ),
         },
         "dispatcher": {
             "phase": _text(production.get("phase")) or "new",
@@ -532,6 +549,97 @@ def _host_resources(data_dir: Path) -> dict[str, Any]:
         "disk_free_bytes": disk_free_bytes(data_dir),
         "memory_available_bytes": _memory_available(),
         "load_average": _load_average(),
+    }
+
+
+def process_revisions(
+    report, expected_units, collected: CollectResult | None, *, host_fixture: str | None = None,
+) -> list[dict[str, Any]]:
+    """Web, memory and PO: the revision each process receipt records against the checkout HEAD.
+
+    `collected` None means the host was not inspected. The checkout is read only while a unit runs.
+    `state` is the one judgment both readers render; `line` is the sentence they show.
+    """
+    data_dir = report.data_dir
+    services = (
+        (WEB_COMPONENT, process_receipts.WEB, data_dir / WEB_PROCESS_RECEIPT_RELATIVE),
+        (MEMORY_COMPONENT, process_receipts.MEMORY, data_dir / MEMORY_PROCESS_RECEIPT_RELATIVE),
+        (PO_COMPONENT, process_receipts.PO, po_client.process_receipt_path(data_dir)),
+    )
+    states: dict[str, str] = {}
+    inspected = collected is not None and "units" not in collected.errors
+    if collected is not None and inspected:
+        states = {name: active for name, (_, active) in collected.inventory.unit_states.items()}
+    present = [
+        (service, unit, spec, path)
+        for service, spec, path in services
+        if (unit := f"{_component_unit_prefix(report, service)}.service") in expected_units
+    ]
+    unknown = "no process is running" if inspected else "the host was not inspected"
+    checkout: tuple[str | None, str | None] = (None, unknown)
+    if any(states.get(unit) == "active" for _, unit, _, _ in present):
+        checkout = _checkout_revision(host_fixture)
+    return [_process_row(service, unit, spec, path, states.get(unit), checkout)
+            for service, unit, spec, path in present]
+
+
+def _checkout_revision(host_fixture: str | None) -> tuple[str | None, str | None]:
+    """The production checkout's HEAD and None, or None and why it is unknown."""
+    if host_fixture is None:
+        try:
+            return _product_revision(configured_product_root(), process_receipts.ReceiptError), None
+        except process_receipts.ReceiptError as exc:
+            return None, str(exc)
+    path = Path(host_fixture) / FIXTURE_PRODUCT_REVISION
+    try:
+        revision = path.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return None, "the fixture host records no product revision"
+    except (OSError, UnicodeError) as exc:
+        return None, f"cannot read the fixture product revision: {exc}"
+    if not re.fullmatch(process_receipts.REVISION, revision):
+        return None, "the fixture product revision is not an exact revision"
+    return revision, None
+
+
+def _process_row(
+    service: str,
+    unit: str,
+    spec: process_receipts.ProcessReceiptSpec,
+    path: Path,
+    active: str | None,
+    checkout: tuple[str | None, str | None],
+) -> dict[str, Any]:
+    receipt, receipt_error = process_receipts.read_process_receipt(
+        path, spec, unit if spec.has_unit else None
+    )
+    recorded = receipt.inputs["product_revision"] if receipt is not None else None
+    head, checkout_error = checkout
+    old, new = process_receipts.short(recorded), process_receipts.short(head)
+    stale = None
+    if active is None:
+        state, line = "unknown", f"{service}: running state unknown"
+    elif active != "active":
+        state, line = "not_running", f"{service} is not running ({active})"
+    elif recorded is None:
+        state, line = "no_receipt", f"{service}: {receipt_error}"
+    elif head is None:
+        state, line = "checkout_unknown", f"{service} runs {old}, checkout is unknown: {checkout_error}"
+    else:
+        stale = recorded != head
+        state = "stale" if stale else "current"
+        line = f"{service} runs {old}, checkout is {new}" if stale else f"{service} runs {old}, current"
+    return {
+        "service": service,
+        "unit": unit,
+        "active": active,
+        "receipt_revision": recorded,
+        "receipt_error": receipt_error or None,
+        "checkout_revision": head,
+        "checkout_error": checkout_error,
+        "stale": stale,
+        "state": state,
+        "line": line,
     }
 
 

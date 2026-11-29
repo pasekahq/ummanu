@@ -63,7 +63,34 @@
         }
       }
     },
-    "host": {"type": "object", "required": ["units", "schedules", "inventory_errors", "resources"], "properties": {"resources": {"type": "object", "required": ["disk_free_bytes", "memory_available_bytes", "load_average"]}}},
+    "host": {
+      "type": "object",
+      "required": ["units", "schedules", "inventory_errors", "resources", "processes"],
+      "properties": {
+        "resources": {"type": "object", "required": ["disk_free_bytes", "memory_available_bytes", "load_average"]},
+        "processes": {
+          "type": "array",
+          "description": "One row per web, memory and PO unit this installation expects: the revision its process receipt records against the production checkout HEAD.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["service", "unit", "active", "receipt_revision", "receipt_error", "checkout_revision", "checkout_error", "stale", "state", "line"],
+            "properties": {
+              "service": {"enum": ["web", "memory", "po"]},
+              "unit": {"type": "string"},
+              "active": {"type": ["string", "null"], "description": "null when the host was not inspected"},
+              "receipt_revision": {"type": ["string", "null"], "description": "the receipt's inputs.product_revision"},
+              "receipt_error": {"type": ["string", "null"], "description": "the receipt reader's missing or malformed reason"},
+              "checkout_revision": {"type": ["string", "null"], "description": "the production checkout HEAD"},
+              "checkout_error": {"type": ["string", "null"], "description": "why the checkout HEAD is unknown"},
+              "stale": {"type": ["boolean", "null"], "description": "null unless the unit is active and both revisions are known"},
+              "state": {"enum": ["current", "stale", "no_receipt", "checkout_unknown", "not_running", "unknown"]},
+              "line": {"type": "string"}
+            }
+          }
+        }
+      }
+    },
     "dispatcher": {"type": "object", "required": ["phase", "active_attempts", "observers", "pause", "divergences", "reconciliation", "last_tick", "tick_statistics"], "properties": {"last_tick": {"type": ["object", "null"], "required": ["seq", "at", "status", "step", "healthy", "reason", "actions", "error_count", "degraded_count", "duration_ms", "phases"], "properties": {"duration_ms": {"type": ["number", "null"]}, "phases": {"type": ["object", "null"], "additionalProperties": {"type": "number", "minimum": 0}}}}, "pause": {"type": "object", "required": ["paused", "mode", "since", "actor", "auto_resume", "cards", "warnings"]}, "active_attempts": {"type": "array", "items": {"type": "object", "required": ["reference", "attempt_id", "head", "workspace", "watchdogs", "paused", "headless", "degraded"], "properties": {"watchdogs": {"type": "object", "required": ["worker", "reviewer"]}}}}, "observers": {"type": "array", "items": {"type": "object", "required": ["sprint", "head", "state", "alive", "launches", "last_action", "last_action_at", "deferred_reason"]}}, "divergences": {"type": "object", "required": ["open_count", "total_count", "open"]}, "reconciliation": {"type": "object", "required": ["last_tick_finished_at", "last_reconciled_at", "records_tracked"]}, "tick_statistics": {"type": "object", "required": ["sample_count", "p50_duration_ms", "p95_duration_ms"], "properties": {"sample_count": {"type": "integer", "minimum": 0, "maximum": 100}, "p50_duration_ms": {"type": ["number", "null"], "minimum": 0}, "p95_duration_ms": {"type": ["number", "null"], "minimum": 0}}}}},
     "checkpoint": {"type": "object", "required": ["last_commit", "lag_minutes", "remote_diverged", "blocked_reason", "checkpoint_duration_ms"], "properties": {"checkpoint_duration_ms": {"type": "number"}}},
     "memory": {"type": "object", "required": ["fact_count", "last_reindex_at", "index_present"]},

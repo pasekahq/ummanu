@@ -376,6 +376,7 @@ integration-dispatcher tests/test_local_gate_limit.py
 unit tests/test_installation_retirement.py
 unit tests/test_cli_cold_composition.py
 unit tests/test_process_receipts.py
+unit tests/test_process_revisions.py
 unit tests/test_automation_run_findings.py
 unit tests/test_dispatcher_tick_exit.py
 unit tests/test_ready_skips.py

@@ -961,6 +961,7 @@ def health_summary(status: dict[str, Any]) -> dict[str, Any]:
             "next_due_at": _text(checkpoint.get("checkpoint_next_due_at")) or None,
         },
         "resources": _object(host.get("resources")),
+        "processes": [row for row in host.get("processes") or [] if isinstance(row, dict)],
         # Each subscription resource's state and when a red one comes back (ummanu-108).
         "providers": providers,
         "cards": _object(installation.get("cards")),

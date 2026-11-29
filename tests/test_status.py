@@ -711,19 +711,21 @@ class StatusCliTests(unittest.TestCase):
                     ]
                 )
             text_output = io.StringIO()
+            doctor_json = io.StringIO()
+            doctor_args = ["doctor", "--host-fixture", str(fixture), "--instance", str(root / "examples" / "instance")]
             with contextlib.redirect_stdout(text_output):
-                text_code = main(
-                    [
-                        "doctor",
-                        "--host-fixture",
-                        str(fixture),
-                        "--instance",
-                        str(root / "examples" / "instance"),
-                    ]
-                )
+                text_code = main(doctor_args)
+            with contextlib.redirect_stdout(doctor_json):
+                main([*doctor_args, "--json", "--findings-only"])
         payload = json.loads(json_output.getvalue())
         self.assertEqual(json_code, 0, payload)
-        self.assertEqual(text_code, 0, text_output.getvalue())
+        # The example data root holds no process receipts, so each running web, memory and PO
+        # service is the only finding of an otherwise complete fixture.
+        self.assertEqual(text_code, 1, text_output.getvalue())
+        self.assertEqual(
+            sorted((finding["code"], finding["service"]) for finding in json.loads(doctor_json.getvalue())["findings"]),
+            [("process_receipt_unreadable", service) for service in ("memory", "po", "web")],
+        )
         self.assertNotIn("external_runtime", payload["host"])
         self.assertFalse([row for row in payload["host"]["units"] if row.get("active") != "active"])
         # The example project is disabled, so its absent checkout is not a doctor finding.

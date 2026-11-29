@@ -136,7 +136,7 @@ class StateReceiptFixture(unittest.TestCase):
         return self.data / upgrade_dependencies.DEPENDENCY_RECEIPT_RELATIVE
 
     def memory_receipt(self) -> Path:
-        return self.data / upgrade_services.MEMORY_PROCESS_RECEIPT_RELATIVE
+        return self.data / upgrade_types.MEMORY_PROCESS_RECEIPT_RELATIVE
 
     def extras_installed(self) -> str:
         """The extras list of the last `pip install -e <root>[...]`."""
@@ -418,7 +418,7 @@ class MemoryReceiptTests(StateReceiptFixture):
 
 class ReceiptBackupTests(unittest.TestCase):
     def test_both_receipts_are_excluded_from_backup(self) -> None:
-        for relative in (upgrade_dependencies.DEPENDENCY_RECEIPT_RELATIVE, upgrade_services.MEMORY_PROCESS_RECEIPT_RELATIVE):
+        for relative in (upgrade_dependencies.DEPENDENCY_RECEIPT_RELATIVE, upgrade_types.MEMORY_PROCESS_RECEIPT_RELATIVE):
             with self.subTest(str(relative)):
                 self.assertTrue(should_skip_data_entry(relative, policy=FULL_POLICY))
 
