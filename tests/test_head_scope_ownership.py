@@ -450,6 +450,7 @@ class OwnershipTests(unittest.TestCase):
         run = HeadRun(run_id=run_id, spec=HeadSpec.from_profile("fixture", {"adapter": "codex"}),
                       workspace=str(self.root), task_ref=TaskRef.card("card:fixture"), role="reviewer",
                       pid_file=str(pid_file), scope_generation=run_id)
+        (self.root / "heads").mkdir(exist_ok=True)
         runtime = LocalPtyHeadRuntime(self.root / "heads", stop_timeout=0,
                                       head_process_status=lambda *a, **k: dict(identity or {}))
         return run, runtime

@@ -1199,12 +1199,15 @@ class LocalPtyHeadRuntime(PromptDeliveryMixin):
 
         Its scope has no members, and either its journal holds `run.exited` after its last
         `run.started` with its launch identity absent or dead, or it has no run directory (so no
-        journal) and its launch identity is absent, dead or another run's.
+        journal) under a present runtime root and its launch identity is absent, dead or another run's.
         """
         if address.run_dir.exists():
             identity_ended = _has_exited(address) and (
                 not address.pid_file.exists() or self._identity_says_dead(address)
             )
+        elif not self.root.is_dir():
+            # A missing root shows nothing about any run.
+            return False
         else:
             identity_ended = not address.pid_file.exists() or self._identity_not_this_live_run(address, run)
         return identity_ended and not ScopedHeadLifecycle.scope_populated(run.run_id)

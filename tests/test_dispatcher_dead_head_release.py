@@ -88,6 +88,7 @@ class DeadReviewerReleaseTests(DispatcherRuntimeFixture, unittest.TestCase):
 
     def test_ready_card_whose_reviewer_never_started_is_claimed_with_a_fresh_attempt(self) -> None:
         old_attempt = self.leave_ownerless_reviewer()
+        self.heads.mkdir(parents=True, exist_ok=True)
         pid_file = self.data_dir / "review-pid" / f"{CARD_REF}.pid"
         earlier = subprocess.Popen(["true"])
         earlier.wait()
