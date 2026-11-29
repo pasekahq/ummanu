@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import ast
+import contextlib
 import hashlib
 import importlib.util
+import io
 import json
 import os
+import socket
 import sys
 import tempfile
 import unittest
@@ -17,7 +20,7 @@ from unittest import mock
 from tests import source_trees
 from tests.fakes.upgrade import FakeUnitInstaller
 from tests.support.upgrade_characterization import capture
-from ummanu import upgrade
+from ummanu import cli, upgrade
 from ummanu.infra import process_receipts
 from ummanu.installation import materialize, support
 from ummanu.installation.upgrade import (
@@ -28,6 +31,7 @@ from ummanu.installation.upgrade import (
     types as upgrade_types,
     workspaces as upgrade_workspaces,
 )
+from ummanu.memory_journal import _memory_journal_lock
 
 OWNERS = (
     upgrade,
@@ -131,3 +135,76 @@ class UpgradeOwnersTests(unittest.TestCase):
                     Path(destination).with_suffix(".base.json").write_text(
                         json.dumps(old, sort_keys=True, indent=2) + "\n"
                     )
+
+
+class UpgradeMemoryLockTests(unittest.TestCase):
+    """A live holder of the memory journal lock fails `memory-pack` through the CLI entry."""
+
+    def run_upgrade(self, *flags: str) -> tuple[int, str, str, list[str]]:
+        calls: list[str] = []
+
+        def before(_context):
+            calls.append("before")
+            return upgrade_types.StepResult("dependencies", "changed", "installed")
+
+        def after(_context):
+            calls.append("after")
+            return upgrade_types.StepResult("web", "changed", "restarted")
+
+        original_run_steps = upgrade.run_steps
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp:
+            instance = Path(tmp) / "instance"
+            instance.mkdir()
+            data = Path(tmp) / "data"
+            report = SimpleNamespace(
+                ok=True,
+                instance_path=instance / "instance.yaml",
+                data_dir=data,
+                host={"unit_prefix": "ummanu-"},
+            )
+            with (
+                _memory_journal_lock(data / "memory"),
+                mock.patch("ummanu.upgrade.validate_instance", return_value=report),
+                mock.patch("ummanu.upgrade.resolve_runtime_owner", return_value=("operator", instance)),
+                mock.patch(
+                    "ummanu.upgrade.run_steps",
+                    side_effect=lambda context: original_run_steps(
+                        context, steps=(before, upgrade_workspaces.step_memory_pack, after)
+                    ),
+                ),
+                contextlib.redirect_stdout(stdout),
+                contextlib.redirect_stderr(stderr),
+            ):
+                code = cli.main(
+                    ["upgrade", "--instance", str(instance), "--product-root", str(ROOT), "--no-pull", *flags]
+                )
+        return code, stdout.getvalue(), stderr.getvalue(), calls
+
+    def holder(self) -> str:
+        return f"memory facts journal is locked by pid {os.getpid()} on host {socket.gethostname()}"
+
+    def test_json_report_names_the_lock_holder_in_a_failed_memory_pack_step(self) -> None:
+        code, stdout, stderr, calls = self.run_upgrade("--json")
+
+        payload = json.loads(stdout)
+        self.assertEqual(code, 1)
+        self.assertEqual(payload["status"], "failed")
+        self.assertEqual(
+            [(step["name"], step["status"]) for step in payload["steps"]],
+            [("dependencies", "changed"), ("memory-pack", "failed")],
+        )
+        self.assertIn(self.holder(), payload["steps"][1]["detail"])
+        self.assertNotIn("Traceback", stderr)
+        self.assertEqual(calls, ["before"])
+
+    def test_text_report_shows_the_failed_memory_pack_step_and_runs_nothing_after_it(self) -> None:
+        code, stdout, stderr, calls = self.run_upgrade()
+
+        lines = stdout.splitlines()
+        self.assertEqual(code, 1)
+        self.assertEqual(lines[1], "  changed   dependencies: installed")
+        self.assertTrue(lines[2].startswith(f"  failed    memory-pack: {self.holder()}: "), lines[2])
+        self.assertEqual(lines[3:], ["status: failed"])
+        self.assertNotIn("Traceback", stderr)
+        self.assertEqual(calls, ["before"])
