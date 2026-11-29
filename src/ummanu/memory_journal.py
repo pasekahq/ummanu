@@ -430,8 +430,9 @@ def _create_memory_lock(lock_path: Path, payload: dict[str, Any]) -> None:
             os.link(temp_path, lock_path)
             return
         except FileExistsError:
-            if not _remove_stale_lock(lock_path):
-                raise MemoryLockError(f"memory facts journal is locked: {lock_path}") from None
+            holder = _live_lock_holder(lock_path)
+            if holder is not None:
+                raise MemoryLockError(f"memory facts journal is locked by {holder}: {lock_path}") from None
         except OSError as exc:
             raise RuntimeError(f"cannot lock memory facts journal: {exc}") from None
         finally:
@@ -443,31 +444,29 @@ def _create_memory_lock(lock_path: Path, payload: dict[str, Any]) -> None:
                 pass
 
 
-def _remove_stale_lock(lock_path: Path) -> bool:
+def _live_lock_holder(lock_path: Path) -> str | None:
+    """Name the holder of `lock_path`, or remove the lock of an exited same-host pid and return None."""
     try:
         payload = json.loads(lock_path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, json.JSONDecodeError):
-        return False
+        return "an unreadable lock file"
     if not isinstance(payload, dict):
-        return False
-    if payload.get("host") != socket.gethostname():
-        return False
+        return "an unreadable lock file"
     pid = payload.get("pid")
-    if not isinstance(pid, int) or pid <= 0:
-        return False
+    holder = f"pid {pid} on host {payload.get('host')}"
+    if payload.get("host") != socket.gethostname() or not isinstance(pid, int) or pid <= 0:
+        return holder
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
         try:
-            lock_path.unlink()
-            return True
-        except FileNotFoundError:
-            return True
+            lock_path.unlink(missing_ok=True)
         except OSError:
-            return False
+            return holder
+        return None
     except PermissionError:
-        return False
-    return False
+        return holder
+    return holder
 
 
 def _publish_memory_export(
