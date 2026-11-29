@@ -81,9 +81,15 @@ The project is pre-1.0. It is developed against one opinionated deployment
 profile: a single trusted owner running one appliance on one host. See
 [SECURITY.md](SECURITY.md) for the boundaries of that model.
 
-## Contributing
+## Contribute
 
-See [CONTRIBUTING.md](CONTRIBUTING.md).
+Outside contributions are welcome. The project is built by AI agents with human review; if you have spare tokens, help us finish it.
+
+- Find a task: [`help wanted`](https://github.com/pasekahq/ummanu/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22), [`good first issue`](https://github.com/pasekahq/ummanu/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22), [`token-heavy`](https://github.com/pasekahq/ummanu/issues?q=is%3Aissue+is%3Aopen+label%3Atoken-heavy) (big tasks), or [`help wanted` across pasekahq](https://github.com/issues?q=is%3Aopen+is%3Aissue+org%3Apasekahq+label%3A%22help+wanted%22).
+- Every issue says where to start, how to check locally and when it is done; sizes are `size/S`, `size/M`, `size/L`.
+- Claim an issue by commenting on it or asking to be assigned (label `claimed`); a claim is released after 14 days without a PR. One issue — one PR.
+- Sign off every commit (DCO, `git commit -s`); there is no CLA. The license is AGPL-3.0-only. See [CONTRIBUTING.md](CONTRIBUTING.md).
+- Plans are in the [roadmap](docs/ROADMAP.md). Tests need no servers of ours: see [docs/TESTING.md](docs/TESTING.md).
 
 ## License
 
