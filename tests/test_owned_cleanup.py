@@ -3157,6 +3157,59 @@ class OwnedCleanupTests(unittest.TestCase):
         self.assertEqual(outside.read_bytes(), b"interpreter bytes\n")
         self.assertEqual(git(self.repo, "rev-parse", "refs/heads/pipeline/sample-1"), self.base)
 
+    def release_workspace(self):
+        """A preserved workspace: untracked work, an ignored Cargo `target/` and an ignored `__pycache__`."""
+        self.tolerant_stop()
+        self.head()
+        self.task["claim"]["worker"] = self.record.worker
+        with (self.repo / ".git" / "info" / "exclude").open("a") as exclude:
+            exclude.write("target/\n__pycache__/\n")
+        target = self.workspace / "target"
+        (target / "debug").mkdir(parents=True)
+        (target / "debug" / "artifact").write_bytes(b"rebuildable")
+        (target / "CACHEDIR.TAG").write_text("Signature: 8a477f597d28d172789f06886806bc55\n")
+        pycache = self.workspace / "__pycache__"
+        pycache.mkdir()
+        (pycache / "mod.cpython-312.pyc").write_bytes(b"cache")
+        work = self.workspace / "notes.txt"
+        work.write_text("author work\n")
+        return work, [target, pycache]
+
+    def test_release_cleanup_of_a_merged_card_drops_its_build_caches(self):
+        for state in ("post_merge_ci", "assessment"):
+            with self.subTest(state=state):
+                self.setUp()
+                work, caches = self.release_workspace()
+                self.task["state"] = state
+                result = self.owner.cleanup(self.task, self.record, "done")
+                self.assertEqual(result["status"], "preserved", result["reason"])
+                self.assertIn("?? notes.txt", result["reason"])
+                self.assertFalse(any(path.exists() for path in caches))
+                self.assertEqual(work.read_text(), "author work\n")
+                # A replay after the removal plans and removes nothing more.
+                key = self.owner.remember(self.task, self.record)
+                entry = self.entry(self.owner.inventory(project="sample"), key)
+                self.assertNotIn("drop-build-caches", [effect["effect"] for effect in entry["effects"]])
+                listing = sorted(self.workspace.rglob("*"))
+                result = self.owner.replay_one(key)
+                self.assertEqual(result["status"], "preserved", result["reason"])
+                self.assertEqual(sorted(self.workspace.rglob("*")), listing)
+                self.assertEqual(work.read_text(), "author work\n")
+                self.assertEqual(git(self.repo, "rev-parse", "refs/heads/pipeline/sample-1"), self.base)
+
+    def test_cleanup_of_an_unmerged_card_keeps_its_build_caches(self):
+        for state, closed, status in (("blocked", False, "preserved"), ("blocked", True, "preserved"),
+                                      ("in_progress", False, "pending"), ("review", False, "pending"),
+                                      ("assessment", False, "pending")):
+            with self.subTest(state=state, closed=closed):
+                self.setUp()
+                work, caches = self.release_workspace()
+                self.task.update(state=state, closed=closed)
+                result = self.owner.cleanup(self.task, self.record, "inactive")
+                self.assertEqual(result["status"], status, result["reason"])
+                self.assertTrue(all(path.exists() for path in caches))
+                self.assertEqual(work.read_text(), "author work\n")
+
     def test_archived_research_report_is_not_work(self):
         from ummanu.dispatch.release_lifecycle import _stage_research_report
         self.tolerant_stop()
