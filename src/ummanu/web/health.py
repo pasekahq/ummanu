@@ -18,7 +18,7 @@ from __future__ import annotations
 import http.client
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
@@ -56,19 +56,61 @@ class WebTarget:
         return f"http://{self.authority}:{self.port}{self.path}"
 
 
-def target_from_unit(content: bytes | str | None, *, path: str = DEFAULT_PROBE_PATH) -> WebTarget:
+def target_from_unit(
+    content: bytes | str | None,
+    *,
+    drop_ins: Iterable[bytes | str] = (),
+    path: str = DEFAULT_PROBE_PATH,
+) -> WebTarget:
     """The address the installed unit serves, or the shipped default when it names none.
 
-    A unit whose `ExecStart` names a non-loopback address is refused here, by `check_bind`, rather
-    than probed: this module would otherwise be the one place in the product that sends a request
-    to whatever address a unit file happened to contain.
+    The address is read from the effective `ExecStart` (see `effective_exec_start`), the one systemd
+    runs. A non-loopback address is refused by `check_bind` rather than probed.
     """
-    text = content.decode("utf-8", errors="replace") if isinstance(content, bytes) else (content or "")
-    host_match = _HOST_RE.search(text)
-    port_match = _PORT_RE.search(text)
-    host = host_match.group(1) if host_match else DEFAULT_HOST
-    port = int(port_match.group(1)) if port_match else DEFAULT_PORT
+    command = effective_exec_start(content, drop_ins) or ""
+    hosts = _HOST_RE.findall(command)
+    ports = _PORT_RE.findall(command)
+    host = hosts[-1] if hosts else DEFAULT_HOST
+    port = int(ports[-1]) if ports else DEFAULT_PORT
     return WebTarget(check_bind(host), port, path)
+
+
+def effective_exec_start(content: bytes | str | None, drop_ins: Iterable[bytes | str] = ()) -> str | None:
+    """The `ExecStart=` of `[Service]` across the fragment then its drop-ins in order.
+
+    As systemd reads them: an empty `ExecStart=` resets the command and the last one set wins.
+    """
+    command = None
+    for text in (content, *drop_ins):
+        for line in _service_lines(_text(text)):
+            key, separator, value = line.partition("=")
+            if separator and key.strip() == "ExecStart":
+                command = value.strip() or None
+    return command
+
+
+def _text(content: bytes | str | None) -> str:
+    return content.decode("utf-8", errors="replace") if isinstance(content, bytes) else (content or "")
+
+
+def _service_lines(text: str) -> Iterator[str]:
+    """The logical lines of `[Service]`, continuation lines joined and comments dropped."""
+    section = ""
+    pending = ""
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line[0] in "#;":
+            continue
+        if line.endswith("\\"):
+            pending += line[:-1] + " "
+            continue
+        line, pending = pending + line, ""
+        if line.startswith("[") and line.endswith("]"):
+            section = line[1:-1].strip()
+        elif section == "Service":
+            yield line
+    if pending and section == "Service":
+        yield pending
 
 
 def _connection(host: str, port: int, timeout: float) -> http.client.HTTPConnection:

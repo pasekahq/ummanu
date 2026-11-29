@@ -597,9 +597,9 @@ def step_web(context: UpgradeContext) -> StepResult:
 
     **A restart without a read is not evidence.** systemd accepting `restart` says nothing about
     whether the new process bound its socket or whether it can answer. So a restart is followed by
-    one bounded loopback GET against the address the *installed unit* names, and a probe that does
-    not come back 200 fails the step: an upgrade that cannot read the transport it just restarted
-    does not get to say the transport is current.
+    one bounded loopback GET against the address the installed unit and its drop-ins name, and a
+    probe that does not come back 200 fails the step: an upgrade that cannot read the transport it
+    just restarted does not get to say the transport is current.
 
     **The unit is optional and this step never starts it.** The web is not on every installation,
     and a stopped transport is a state an operator chose — an upgrade that quietly published a
@@ -662,9 +662,11 @@ def step_web(context: UpgradeContext) -> StepResult:
             return StepResult("web", "unchanged", receipt_reason)
     reasons.append(receipt_reason)
     try:
-        target = target_from_unit(installed)
+        target = target_from_unit(installed, drop_ins=context.units.drop_ins(unit))
     except LoopbackOnly as refused:
         return StepResult("web", "failed", f"{unit} does not serve a loopback address: {refused}")
+    except HostCommandError as exc:
+        return StepResult("web", "failed", str(exc))
     reason = "; ".join(reasons)
     if context.dry_run:
         return StepResult("web", "changed", f"would restart {unit} and probe {target.url}: {reason}")

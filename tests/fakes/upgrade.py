@@ -10,6 +10,8 @@ class FakeUnitInstaller:
 
     def __init__(self, present: dict[str, bytes] | None = None, active: set[str] | None = None) -> None:
         self.files = dict(present or {})
+        # unit name -> {drop-in file name -> bytes}, as `<unit_dir>/<unit>.d/*.conf` would hold them.
+        self.drop_in_files: dict[str, dict[str, bytes]] = {}
         self.active = set(active or set())
         self.enabled = set(active or set())
         self.calls: list[tuple[str, str]] = []
@@ -23,6 +25,10 @@ class FakeUnitInstaller:
 
     def installed(self, name: str) -> bytes | None:
         return self.files.get(name)
+
+    def drop_ins(self, name: str) -> tuple[bytes, ...]:
+        files = self.drop_in_files.get(name, {})
+        return tuple(files[file_name] for file_name in sorted(files) if file_name.endswith(".conf"))
 
     def install(self, unit) -> None:
         if unit.name in self.fail_on:
