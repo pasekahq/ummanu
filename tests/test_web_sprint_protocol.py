@@ -1333,6 +1333,66 @@ class SprintListTests(SprintWorkFixture):
         )
 
 
+class CurrentCardsInWorkTests(SprintWorkFixture):
+    """`work.current_cards` lists only the current cards in work: a Done or closed card of the
+    stored set drops out, in the listing and on the watched page alike (sprint:1561 drew six done
+    cards). The sprint-level `current_task` is not this suite's business."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        from ummanu.sprints import SprintWriter
+
+        self.reference = self.reference_of(self.create())
+        self.first, self.second = self._card(self.reference), self._card(self.reference)
+        self._current_task(self.reference, self.first)
+        SprintWriter(self.board, data_dir=self.data_dir, instance=self.instance).set_current_task(
+            role="observer", actor="observer", reference=self.reference, task_reference=self.second,
+            change="add",
+        )
+
+    def _lanes(self) -> list[list[str | None]]:
+        listed = self._entry(self.reads().sprint_list(), self.reference)["current_cards"]
+        watched = self.reads().sprint_state(self.reference)["work"]["current_cards"]
+        return [[lane["current_task"]["ref"] for lane in lanes] for lanes in (listed, watched)]
+
+    def test_both_cards_in_work_are_listed_in_set_order(self) -> None:
+        self._move(self.second, "In progress")
+
+        self.assertEqual(self._lanes(), [[self.first, self.second]] * 2)
+
+    def test_a_done_card_drops_out_beside_the_card_in_work(self) -> None:
+        self._move(self.first, "Done")
+        self._move(self.second, "In progress")
+
+        self.assertEqual(self._lanes(), [[self.second]] * 2)
+
+    def test_every_card_done_lists_none(self) -> None:
+        self._move(self.first, "Done")
+        self._move(self.second, "Done")
+
+        self.assertEqual(self._lanes(), [[], []])
+
+    def test_a_closed_card_drops_out_although_the_cards_source_leaves_it_out(self) -> None:
+        self._move(self.first, "Done")
+        self._move(self.second, "Ready")
+        original = sprint_reads_module.linked_cards
+
+        def archived(reader: Any) -> dict[str, list[dict[str, Any]]]:
+            return {
+                ref: [{**card, "closed": True} if card["ref"] == self.second else card for card in items]
+                for ref, items in original(reader).items()
+            }
+
+        with mock.patch.object(sprint_reads_module, "linked_cards", archived):
+            self.assertEqual(self._lanes(), [[], []])
+
+    def test_without_the_cards_every_ref_of_the_set_stays(self) -> None:
+        self._move(self.first, "Done")
+
+        with _board_missing(self.board, "Pipeline"):
+            self.assertEqual(self._lanes(), [[self.first, self.second]] * 2)
+
+
 class WaitingSourceIsolationTests(SprintWorkFixture):
     """One source that refused must not take away an answer another source already gave.
 

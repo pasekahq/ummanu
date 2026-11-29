@@ -104,6 +104,9 @@ SOURCE_LIVENESS = "liveness"
 #: The reserved-project index, `sprints/active-repositories.json`: its own source because it fails
 #: on its own, and it alone says whether the installation still holds a sprint's projects.
 SOURCE_RESERVATIONS = "reservations"
+#: The closed (archived) linked cards of each sprint, which `SOURCE_CARDS` leaves out: read with the
+#: cards, and consulted only to keep a closed card out of a sprint's cards in work.
+SOURCE_CLOSED_CARDS = "closed_cards"
 
 #: The catalogue's sources.
 SOURCE_CATALOGUE = "catalogue"
@@ -1318,12 +1321,23 @@ class SprintReadLayer(ProtocolBoundary):
 
     def _current_cards(self, sprint: SourceSet, *, now: float) -> list[dict[str, Any]] | None:
         """Every current card in set order, each with its own `current_task`, `current_card_state` and
-        `checks` decided as the sprint's would be for it alone; null when the board did not answer."""
+        `checks` decided as the sprint's would be for it alone; null when the board did not answer.
+
+        Only cards in work are listed: with the cards answered, a ref whose linked card is Done or
+        closed drops out (a ref with no linked card stays, its standing unknown). The list is empty
+        when every current card is done; without the cards every ref of the set stays."""
         if not sprint.answered(SOURCE_SPRINTS):
             return None
         row, view = sprint.value(SOURCE_SPRINTS)
+        refs = _currents((row, view))
+        if sprint.answered(SOURCE_CARDS):
+            reference = str((view or row or {}).get("ref") or "")
+            linked = list(sprint.value(SOURCE_CARDS).get(reference) or [])
+            if SOURCE_CLOSED_CARDS in sprint and sprint.answered(SOURCE_CLOSED_CARDS):
+                linked += sprint.value(SOURCE_CLOSED_CARDS).get(reference) or []
+            refs = _in_work(refs, linked)
         cards = []
-        for card in _currents((row, view)):
+        for card in refs:
             narrowed = sprint.replacing(SOURCE_SPRINTS, (_naming(row, card), _naming(view, card)))
             current = SECTIONS.current_task(narrowed)
             cards.append(
@@ -1384,6 +1398,12 @@ class SprintReadLayer(ProtocolBoundary):
         reader = SprintReader(client, data_dir=data_dir, thresholds=_thresholds(report))
         cards = self._linked_cards(reader, data_dir, now=now)
         linked = cards.value if cards.answered else {}
+        closed = Reading(
+            SOURCE_CLOSED_CARDS,
+            cards.source,
+            {ref: [card for card in items if card.get("closed")] for ref, items in linked.items()}
+            if cards.answered else None,
+        )
         production: _Production | None = liveness.value if liveness.answered else None
         rows: list[dict[str, Any]] | None = None
         refused: Exception | None = None
@@ -1446,6 +1466,7 @@ class SprintReadLayer(ProtocolBoundary):
                 journal,
                 liveness,
                 self._reservations(data_dir, now=now),
+                closed,
                 # Last: only `head_profiles` uses it, so its refusal is never attributed elsewhere.
                 self._head_profiles(now=now),
             ]
@@ -1716,6 +1737,16 @@ def _currents(sprint: _Sprint) -> list[str]:
     if held is None:
         return []
     return public_current_tasks(str(held.get("status") or ""), held["current_tasks"])
+
+
+def _in_work(refs: list[str], linked: list[dict[str, Any]] | None) -> list[str]:
+    """`refs` in set order, less those whose linked card is Done or closed; an unlinked ref stays."""
+    ended = {
+        str(card.get("ref") or "")
+        for card in linked or []
+        if isinstance(card, dict) and (card.get("closed") or str(card.get("state") or "") == "done")
+    }
+    return [ref for ref in refs if ref not in ended]
 
 
 def _naming(held: dict[str, Any] | None, card: str) -> dict[str, Any] | None:

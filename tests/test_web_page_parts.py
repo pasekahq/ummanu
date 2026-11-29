@@ -249,6 +249,43 @@ class CurrentCardsTests(unittest.TestCase):
 
         self.assertEqual(page_parts._compact_sprint_card(single), page_parts._compact_sprint_card(bare))
 
+    def test_a_done_head_ref_the_read_dropped_is_not_drawn_beside_the_card_in_work(self) -> None:
+        # The set is [ummanu-1 done, ummanu-2 in_progress]; the read narrowed it to the card in work,
+        # while the sprint-level sections still name the head ref.
+        item = {**self.item(self.lane("ummanu-1", "done")), "current_cards": [self.lane("ummanu-2", "in_progress")]}
+
+        dashboard = page_parts._compact_sprint_card(item)
+        listing = page_overview.sprints_page({"sprints": {"items": [item]}})
+
+        self.assertEqual(dashboard.count('class="card-box"'), 1)
+        for page in (dashboard, listing):
+            self.assertIn('href="/tasks/ummanu-2"', page)
+            self.assertNotIn('href="/tasks/ummanu-1"', page)
+
+    def test_a_set_with_every_card_done_draws_one_neutral_line_and_no_done_card(self) -> None:
+        item = {**self.item(self.lane("ummanu-1", "done")), "current_cards": []}
+
+        dashboard = page_parts._compact_sprint_card(item)
+        listing = page_overview.sprints_page({"sprints": {"items": [item]}})
+        cell = page_parts._current_card_cell(item)
+
+        self.assertEqual(dashboard.count('class="card-box"'), 1)
+        self.assertEqual(cell.count(page_parts.NO_CURRENT_CARD_IN_WORK), 1)
+        for page in (dashboard, listing, cell):
+            self.assertIn("no card of this sprint is in work", page)
+            self.assertNotIn("/tasks/", page)
+            self.assertNotIn("in this state", page)
+
+    def test_a_sprint_naming_no_card_keeps_its_own_reason(self) -> None:
+        item = {
+            "ref": "sprint:7", "status": "closed", "goal": "ended",
+            "current_task": {"ref": None, "live": False, "reason": "the sprint is closed"},
+            "current_cards": [],
+        }
+
+        self.assertIn("the sprint is closed", page_parts._compact_sprint_card(item))
+        self.assertNotIn("no card of this sprint is in work", page_parts._compact_sprint_card(item))
+
 
 class BudgetLineTests(unittest.TestCase):
     def test_the_budget_is_a_thin_line_with_its_signal_mark_and_its_words(self) -> None:

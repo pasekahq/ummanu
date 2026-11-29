@@ -338,10 +338,27 @@ def _pipeline(summary: dict[str, Any], *, details: bool = False) -> str:
     )
 
 
+#: What the current-card boxes and column say when the sprint has current cards but none in work.
+NO_CURRENT_CARD_IN_WORK = "no card of this sprint is in work"
+
+
 def _current_cards(item: dict[str, Any]) -> list[dict[str, Any]]:
-    """The work item of each current card when the sprint has more than one, else the item itself."""
-    cards = [card for card in item.get("current_cards") or [] if isinstance(card, dict)]
-    return cards if len(cards) > 1 else [item]
+    """The work item of each current card in work, as the read narrowed them (`current_cards`).
+
+    With no `current_cards` the item itself; with an empty list while the sprint still names a
+    current card (every one of them done), one neutral entry instead of the done cards. A sprint
+    naming no card keeps its own item and reason."""
+    listed = item.get("current_cards")
+    if not isinstance(listed, list):
+        return [item]
+    cards = [card for card in listed if isinstance(card, dict)]
+    if cards:
+        return cards
+    current = item.get("current_task")
+    named = current.get("ref") if isinstance(current, dict) else current
+    if not named:
+        return [item]
+    return [{"current_task": {"ref": None, "live": False, "reason": NO_CURRENT_CARD_IN_WORK}}]
 
 
 def _current_card_boxes(item: dict[str, Any]) -> str:
@@ -644,7 +661,10 @@ def _one_current_card_cell(item: dict[str, Any]) -> str:
     current = _mapping(item.get("current_task"))
     standing = _card_standing(item)
     if not current.get("ref"):
-        return f'<div class="reason">{standing}</div>' if standing else "—"
+        if standing:
+            return f'<div class="reason">{standing}</div>'
+        said = str(current.get("reason") or "")
+        return f'<div class="reason">{escape(said)}</div>' if said else "—"
     said = _link(str(current["ref"]))
     return said + (f'<div class="reason">{standing}</div>' if standing else "")
 
