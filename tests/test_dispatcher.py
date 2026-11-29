@@ -13923,9 +13923,11 @@ class ReviewBaseReconciliationTests(unittest.TestCase):
             self.assertEqual(record.targeted_review, {"reviewed_sha": reviewed, "label": "targeted review"})
             card = reader.show(task["ref"])
             self.assertEqual(card["state"], "review")
-            self.assertTrue(any(comment["body"].startswith("[dispatcher]\ntargeted review. ")
-                                for comment in card["comments"]))
-            self.assertEqual(record.review_baseline, len(card["comments"]))
+            # The baseline sits right after the round's comment; the move's own comment follows it.
+            self.assertTrue(card["comments"][record.review_baseline - 1]["body"].startswith(
+                "[dispatcher]\ntargeted review. "))
+            self.assertFalse({comment.get("marker") for comment in card["comments"][record.review_baseline:]}
+                             & {"review:green", "review:red"})
 
     def test_base_change_to_reviewed_path_gives_a_targeted_review(self) -> None:
         from types import SimpleNamespace

@@ -21,8 +21,7 @@ candidates listed, and none within the identification window Blocks it too. A di
 Blocks the card with GitHub's answer.
 
 Carrying a green run. A green run authorizes its own SHA, and a SHA that `reconcile_reviewed_base_move`
-(the rule that carries a review) reconciles it to: base history and clean merges only, the card's own
-paths unchanged. The reconciliation is recorded on the run and in the attestation. A `git_error` refusal
+reconciles it to: base history and clean merges only, the card's own paths unchanged. The reconciliation is recorded on the run and in the attestation. A `git_error` refusal
 dispatches nothing and spends no run: the stage asks again on the next tick. Any other refusal runs the
 stage again.
 
@@ -210,7 +209,6 @@ def run_stage(
         return _act(runtime, task, record, records, payload, attempt_id, state, latest, step=step)
     carried = state.last_green()
     if carried is not None:
-        # The rule that carries a review across a base-only move carries the e2e result too.
         reconciliation = runtime.host.reconcile_reviewed_base_move(task, record, carried.sha, sha)
         if isinstance(reconciliation, ReconcileRefusal) and reconciliation.unanswered:
             # Git's silence says nothing about the move: no run is dispatched or charged on it.
