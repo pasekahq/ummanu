@@ -1102,20 +1102,29 @@ pre-merge check or independent review.
 #### Targeted review round
 
 The round (`dispatch/targeted_review.py`) has a reviewer and no worker round: the retained worker
-stays held, the green verdict's reviewer is stopped, and the card comment names the outcome and
-the refusal code, if any (`targeted review: paths_changed:2`, or `targeted review` for an accepted
-move). The record keeps the reviewed SHA and that label until a
-verdict of the round is read; the review baseline moves past the comment, so the earlier green is
-not read again, and the next tick gates HEAD and launches the reviewer. A green verdict parks the
-card as any green does, a red one takes the red path as any red does, and a further base move after
-that green is judged from the SHA the round reviewed.
+stays held, the green verdict's reviewer is stopped, and one card comment per round names the
+outcome and the refusal code, if any (`targeted review: paths_changed:2`, or `targeted review` for
+an accepted move). The record keeps the reviewed SHA of the earlier green and that label until a
+verdict of the round is read, and its reviewed commit stays empty until the round's reviewer
+launches, which pins the HEAD it judges, whether its launch completes in the tick or is adopted
+later. The review baseline moves past the comment, so the earlier green is not read again, and the
+next tick gates HEAD and launches the reviewer. A green verdict of the round is bound to the HEAD
+that reviewer judged: it parks the card as any green does, with post-review outcome `unchanged` while
+HEAD stays there, so the next accept merges it and no further round opens. A red one takes the red
+path as any red does, and a further base move after that green is judged from the SHA the round
+reviewed.
+
+A record whose open round names an empty or non-exact reviewed SHA has no targeted packet to give.
+The reviewer bring-up closes that round and launches an ordinary full review of the current HEAD,
+whose green verdict parks the card as any green does: the fail-safe gives more review, never less.
 
 - At Validate (the park after a green verdict) the round opens in place.
 - At the release (an accept decision, or the automatic code release, after the park) the card is
   not Blocked: the dispatcher leaves the park, keeps the held worker, and moves the card
-  `assessment -> review` with no decision. A green verdict parks it again for a new decision; the
-  earlier accept belongs to the earlier Assessment visit. A restart between leaving the park and
-  that move finishes the move on the next tick.
+  `assessment -> review` with no decision; the move's reason points at the round's comment and does
+  not repeat it. A green verdict parks it again for a new decision; the earlier accept belongs to the
+  earlier Assessment visit. A restart between leaving the park and that move finishes the move on the
+  next tick, and a replayed opening writes neither the comment nor the move again.
 
 The round's reviewer document replaces the re-review packet with a targeted packet:
 

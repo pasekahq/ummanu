@@ -26,6 +26,7 @@ from ummanu.dispatch import (
     assessment_decision,
     assessment_park,
     gate_lifecycle,
+    launch,
     release_lifecycle,
     review_verdict,
     runtime as runtime_module,
@@ -38,9 +39,10 @@ from ummanu.dispatch.gate_receipt import (
     mint_gate_receipt,
 )
 from ummanu.dispatch.production import _budget_event_type
+from ummanu.dispatch.review import end_review_pane
 from ummanu.dispatch.stage_migration import reconcile_validation
 from ummanu.dispatch.state import DispatcherRecord
-from ummanu.dispatch.types import STOPPED_BY_REVIEW_VERDICT, GateTransportError, HostError
+from ummanu.dispatch.types import STOPPED_BY_REVIEW_VERDICT, GateTransportError, HostError, ReviewLaunch
 from ummanu.tasks import TaskError, TaskWriter
 
 
@@ -551,7 +553,7 @@ class PostReviewOutcomeTests(unittest.TestCase):
         runtime.writer.comment.side_effect = self.comment
         self.comment_requests: set[str] = set()
         runtime.writer.move.side_effect = lambda **kwargs: self.task.update(state=kwargs["target"])
-        runtime._end_review_pane_confirmed.return_value = None
+        runtime._end_review_pane_confirmed.side_effect = self.end_reviewer
         runtime.save_records.side_effect = lambda *_: setattr(self, "saved", self.record.to_json())
         self.terminal = self.enterContext(mock.patch.object(release_lifecycle.attempt_accounting, "terminal_effect"))
         self.rework = self.enterContext(mock.patch.object(
@@ -570,6 +572,34 @@ class PostReviewOutcomeTests(unittest.TestCase):
         self.comment_requests.add(request_id)
         self.comments.append(body)
         self.task["comments"].append({"marker": "dispatcher", "body": body})
+
+    def end_reviewer(self, record, *_, initiator, **__):
+        """The confirmed stop: it forgets the reviewer's pane and the commit that reviewer judged."""
+        end_review_pane(self.runtime.host, record, initiator)
+
+    def board_move(self, *, target, reason, request_id, **_):
+        """The board's move: once per request id, with its reason posted as a comment of its own."""
+        if request_id in self.comment_requests:
+            return
+        self.comment(body=reason, request_id=request_id)
+        self.task["state"] = target
+
+    def adopt_reviewer(self):
+        """The round's reviewer comes up through a deferred handoff and a later tick adopts its launch."""
+        self.record.state = "review_starting"
+        self.record.launch_intent = {"role": "review", "action": "review-started", "head": "reviewer",
+                                     "handle": "reviewer-pane", "at": 1.0}
+        with mock.patch.object(launch, "launch_intent_liveness", return_value={"alive": True, "pid_known": True}):
+            outcome = launch.resolve_launch_intent(self.runtime, self.task, self.records, {})
+        self.assertEqual(outcome["action"], "review-launch-adopted")
+
+    def post_verdict(self, kind):
+        """The adopted reviewer posts its verdict and Validate reads it."""
+        self.task["comments"].append({"marker": f"review:{kind}", "body": f"{kind} verdict"})
+        return review_verdict.advance_review_verdict(self.runtime, self.task, self.record, self.records, {}, "tick")
+
+    def targeted_comments(self):
+        return [body for body in self.comments if body.startswith("targeted review")]
 
     def gate(self, task, record):
         """The gate's base refresh moves HEAD first; an executed gate attests the HEAD it ran on."""
@@ -754,6 +784,96 @@ class PostReviewOutcomeTests(unittest.TestCase):
         self.assertEqual(self.record.targeted_review, {"reviewed_sha": self.MERGED, "label": "targeted review"})
         self.assertEqual({call.args[2] for call in self.runtime.host.reconcile_reviewed_base_move.call_args_list},
                          {self.REVIEWED, self.MERGED})
+
+    def test_a_green_targeted_verdict_at_the_release_parks_on_its_head_and_the_next_accept_merges(self):
+        self.gate_moves = [self.MERGED]
+        self.base_only = {(self.REVIEWED, self.MERGED)}
+        self.assert_targeted(self.release(), "targeted review")
+        self.adopt_reviewer()
+
+        self.assertEqual(self.post_verdict("green")["to"], "assessment")
+        self.assertTrue(self.record.worker_continuation.parked)
+        self.assertEqual(self.record.targeted_review, {})
+        self.assertEqual(len(self.targeted_comments()), 1)
+
+        with mock.patch.object(gate_lifecycle, "accept_green_gate", wraps=gate_lifecycle.accept_green_gate) as accept:
+            self.assertEqual(self.release()["to"], "done")
+        outcome = accept.call_args.kwargs["review_outcome"]
+        self.assertEqual((outcome.kind, outcome.reviewed_sha, outcome.head_sha), ("unchanged", self.MERGED, self.MERGED))
+        self.runtime.host.complete_green.assert_called_once()
+        self.assertEqual(len(self.targeted_comments()), 1)
+
+    def test_a_green_targeted_verdict_at_validate_parks_on_its_head(self):
+        self.gate_moves = [self.MERGED]
+        self.base_only = {(self.REVIEWED, self.MERGED)}
+        self.task["comments"].append({"marker": "review:green", "body": "green verdict"})
+        self.assert_targeted(
+            review_verdict.advance_review_verdict(self.runtime, self.task, self.record, self.records, {}, "tick"),
+            "targeted review",
+        )
+        self.adopt_reviewer()
+
+        self.assertEqual(self.post_verdict("green")["to"], "assessment")
+        self.assertEqual(self.task["state"], "assessment")
+        self.assertEqual(self.record.targeted_review, {})
+        self.assertEqual(self.record.review_commit, self.MERGED)
+        self.assertEqual(len(self.targeted_comments()), 1)
+        self.runtime.host.complete_green.assert_not_called()
+
+    def test_replayed_openings_post_one_round_comment_and_move_once(self):
+        self.gate_moves = [self.MERGED]
+        self.base_only = {(self.REVIEWED, self.MERGED)}
+        self.runtime.writer.move.side_effect = _Crash
+        with self.assertRaises(_Crash):
+            self.release()
+        self.record = DispatcherRecord.from_json(copy.deepcopy(self.saved))
+        self.records = {self.task["ref"]: self.record}
+        self.runtime.writer.move.side_effect = self.board_move
+        for _ in range(2):
+            outcome = assessment_decision.advance_assessment(self.runtime, self.task, self.records, {}, "tick")
+            self.assertEqual(outcome["action"], "targeted-review-opened")
+        self.assertEqual(self.task["state"], "review")
+        self.assertEqual(self.targeted_comments(), [self.comments[0]])
+        self.assertTrue(self.comments[0].startswith(f"targeted review. Base history was merged into the branch "
+                                                    f"after the green review of `{self.REVIEWED[:12]}`"))
+        moves = {call.kwargs["request_id"] for call in self.runtime.writer.move.call_args_list}
+        self.assertEqual(len(moves), 1)
+        self.assertEqual(len(self.comments), 2)
+
+    def test_an_open_round_without_an_exact_reviewed_sha_launches_a_full_review_of_head(self):
+        self.head = self.MERGED
+        receipt = mint_gate_receipt(
+            validated_sha=self.MERGED, base_sha=self.BASE, gate_mode=self.mode,
+            required_checks=[{"name": "test", "conclusion": "SUCCESS", "url": ""}], check_set_identity="fixture",
+        )
+        self.task["comments"] = [{"marker": "dispatcher", "body": f"comment {n}"} for n in range(24)]
+        self.record = DispatcherRecord.from_json({
+            **self.record.to_json(), "state": "review_starting", "review_commit": "", "review_handle": "",
+            "review_baseline": 24, "gate_state": "green", "gate_attestation": receipt,
+            "targeted_review": {"label": "targeted review", "reviewed_sha": ""},
+        })
+        self.records = {self.task["ref"]: self.record}
+        launched_rounds = []
+
+        def start_review(task, record):
+            launched_rounds.append(dict(record.targeted_review))
+            return ReviewLaunch(handle="reviewer-pane", commit=self.head)
+
+        host = self.runtime.host
+        host.review_status.return_value = {"live": False}
+        host.start_review.side_effect = start_review
+        host.preflight_codex_run = host.local_run_snapshot_for_round = host._prompt_document_path = None
+        self.runtime.head_readiness.return_value.launch_allowed = True
+        with mock.patch.object(runtime_module, "rejected_candidate", return_value=None):
+            runtime_module.DispatcherRuntime._advance_review(self.runtime, self.task, self.records, {}, "tick")
+        self.assertEqual(launched_rounds, [{}])
+        self.assertEqual(self.record.state, "reviewing")
+        self.assertEqual(self.record.review_commit, self.MERGED)
+
+        self.assertEqual(self.post_verdict("green")["to"], "assessment")
+        self.assertTrue(self.record.worker_continuation.parked)
+        self.assertEqual(self.targeted_comments(), [])
+        self.assertEqual(self.release()["to"], "done")
 
     def test_ci_none_and_noop_with_a_moved_head_are_invalid_attestation_and_rework(self):
         for mode, noop in (("none", False), ("local", True)):
