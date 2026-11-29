@@ -36,15 +36,16 @@ from ummanu.installation.upgrade.host import (
 from ummanu.installation.upgrade.types import (
     DEPENDENCY_PATHS,
     MEMORY_COMPONENT,
+    MEMORY_PROCESS_RECEIPT_RELATIVE,
     PACKAGED_UNIT_ROOT,
     PO_COMPONENT,
     PO_RESTART_POLL_SECONDS,
     PO_RESTART_WAIT_SECONDS,
     PRODUCT_SOURCE_PATHS,
     SCHEMA_PATHS,
-    UPGRADE_RECEIPT_ROOT,
     WEB_COMPONENT,
     WEB_PROBE_TIMEOUT_SECONDS,
+    WEB_PROCESS_RECEIPT_RELATIVE,
     GitError,
     StepResult,
     UpgradeContext,
@@ -65,8 +66,6 @@ from ummanu.memory.health import MemoryProbeError, probe_memory
 from ummanu.po import client as po_client
 from ummanu.web.health import WebProbeError, probe_web, target_from_unit
 from ummanu.web.server import LoopbackOnly
-
-MEMORY_PROCESS_RECEIPT_RELATIVE = UPGRADE_RECEIPT_ROOT / "memory-process-receipt.json"
 
 
 def _source_digest(context: UpgradeContext, paths: tuple[str, ...], revision: str) -> str:
@@ -259,9 +258,6 @@ def step_memory(context: UpgradeContext) -> StepResult:
         f"restarted and authenticated {unit} ({_memory_inputs_summary(final_inputs)}) and wrote the "
         f"memory process receipt: {reason}",
     )
-
-
-WEB_PROCESS_RECEIPT_RELATIVE = Path("web") / "process-receipt.json"
 
 
 def web_process_receipt_path(context: UpgradeContext) -> Path:

@@ -189,6 +189,8 @@ def _health_panel(installation: dict[str, Any]) -> str:
         ["disk free", _gib(resources.get("disk_free_bytes"))],
         ["memory free", _gib(resources.get("memory_available_bytes"))],
         ["load", _load(resources.get("load_average"))],
+        *([f"{escape(str(row.get('service')))} process", _process_line(row)]
+          for row in status.get("processes") or []),
         ["cards on the board", _or_dash(cards.get("total"))],
         ["active attempts", _or_dash(dispatcher.get("active_attempts"))],
         ["last tick", _or_dash(dispatcher.get("last_tick_finished_at"))],
@@ -222,6 +224,15 @@ def _health_panel(installation: dict[str, Any]) -> str:
             + "</p>"
         )
     return "\n".join(part for part in parts if part)
+
+
+#: Process states the overview draws as a warning; the rest are plain text.
+PROCESS_WARNING_STATES = frozenset({"stale", "no_receipt", "checkout_unknown"})
+
+
+def _process_line(row: dict[str, Any]) -> str:
+    line = str(row.get("line") or "")
+    return _chip(line, "warn") if row.get("state") in PROCESS_WARNING_STATES else escape(line)
 
 
 def _gib(value: Any) -> str:

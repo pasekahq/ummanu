@@ -770,7 +770,7 @@ class PackagedRuntimeParityTests(PortableFixture):
         self.assertEqual(baseline_code, 1, baseline)
         self.assertEqual(
             {finding["code"] for finding in baseline["findings"]},
-            {"production_runtime_provenance", "dispatcher", self.WORK_TREE},
+            {"production_runtime_provenance", "dispatcher", "process_receipt_unreadable", self.WORK_TREE},
         )
         foreign = {"ummanu-bus-forwarder.service", "ummanu-connect-forwarder.service"}
         config = self.instance / "instance.yaml"
@@ -848,7 +848,7 @@ class PackagedRuntimeParityTests(PortableFixture):
         self.assertEqual(baseline_code, 1, baseline)
         self.assertEqual(
             {finding["code"] for finding in baseline["findings"]},
-            {"production_runtime_provenance", "dispatcher", self.WORK_TREE},
+            {"production_runtime_provenance", "dispatcher", "process_receipt_unreadable", self.WORK_TREE},
         )
         self.assertFalse(any("managed unit mismatch" in str(finding) for finding in baseline["findings"]))
         config = self.instance / "instance.yaml"

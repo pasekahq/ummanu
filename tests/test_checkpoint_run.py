@@ -278,6 +278,7 @@ class CheckpointReaderTests(unittest.TestCase):
             ("_head_registry", {"error": "missing"}),
             ("_card_count", 0),
             ("_host_resources", {}),
+            ("process_revisions", []),
             ("_memory_status", {}),
             ("store_health", {}),
         ):

@@ -768,6 +768,8 @@ def _names_from_dir(directory: Path) -> set[str]:
 
 #: A fixture host's directory of installed unit files (`FixtureHostSource`).
 FIXTURE_UNIT_FILES_DIR = "unit-files"
+#: A fixture host's file holding the production checkout's HEAD.
+FIXTURE_PRODUCT_REVISION = "product-revision.txt"
 
 
 class FixtureHostSource(HostSource):
@@ -778,6 +780,7 @@ class FixtureHostSource(HostSource):
             projects/<name>/     one directory per project repo on the fixture host
             units.txt            one systemd unit name per line
             unit-files/          installed unit files, read by doctor's live-root findings
+            product-revision.txt the production checkout's HEAD, read by status and doctor
 
     Reads only. A missing root is an inspection failure, so every kind is marked unavailable; within
     an existing root a missing per-kind file means an empty set.

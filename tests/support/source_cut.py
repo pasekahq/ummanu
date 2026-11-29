@@ -197,7 +197,7 @@ class SourceFixture:
 
     def receipts(self):
         return {name: path.read_bytes().decode() for name, path in {
-            "memory": self.data / self.owner.MEMORY_PROCESS_RECEIPT_RELATIVE,
+            "memory": self.data / types.MEMORY_PROCESS_RECEIPT_RELATIVE,
             "web": self.owner.web_process_receipt_path(self.context),
             "po": self.owner.po_client.process_receipt_path(self.data),
         }.items() if path.exists()}
