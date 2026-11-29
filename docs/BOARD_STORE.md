@@ -701,11 +701,12 @@ include later revisions. Current types, nullability, keys and constraints are in
   `created_at`, `read_at`, `dedup_key` (unique).
   [`0018`](../src/ummanu/board/migrations/versions/0018_owner_events.py) creates it;
   revisions `0021`, `0023`, `0024`, `0025`,
-  [`0028`](../src/ummanu/board/migrations/versions/0028_owner_turns.py) and
-  [`0033`](../src/ummanu/board/migrations/versions/0033_po_session_moved.py) extend or reclassify kinds
+  [`0028`](../src/ummanu/board/migrations/versions/0028_owner_turns.py),
+  [`0033`](../src/ummanu/board/migrations/versions/0033_po_session_moved.py) and
+  [`0040`](../src/ummanu/board/migrations/versions/0040_sprint_stalled.py) extend or reclassify kinds
   (§3.12, §3.13). `owner_events_by_subject` indexes `subject_ref`. Only
   `card_handed_to_owner`, `steward_needs_human`, `po_card_escalated` and `po_session_moved_account`
-  have class `needs_owner`; all other kinds are `notice`.
+  have class `needs_owner`, and only `sprint_stalled` has class `stall`; all other kinds are `notice`.
 - `origin_returns`: `id` (bigint identity primary key), `task_ref`, `event_id` (unique), `request_id`,
   `target_state`, `created_at`, `delivered_at`, `status`, `notice`, `session`, `po_request_id`.
   [`0022`](../src/ummanu/board/migrations/versions/0022_origin_returns.py) creates it.
@@ -772,8 +773,8 @@ an Alembic revision shipped with the code that emits the new value.
 | `board_events.kind` | the 24 `EventKind` values (§3.9) | `board/models.py:EventKind` |
 | `board_events.entity_kind`, `requests.entity_kind` | `product`, `issue`, `sprint`, `card` | `EntityKind` |
 | `repositories.role` | `primary`, `curator_root` | this schema (§3.1) |
-| `owner_events.kind` | the 16 owner event kinds | `board.owner_events.KINDS` |
-| `owner_events.class` | `needs_owner`, `notice`, derived from the kind (`owner_event_class_follows_kind`) | `board.owner_events.KIND_CLASS` |
+| `owner_events.kind` | the 17 owner event kinds | `board.owner_events.KINDS` |
+| `owner_events.class` | `needs_owner`, `notice`, `stall`, derived from the kind (`owner_event_class_follows_kind`) | `board.owner_events.KIND_CLASS` |
 
 A retired `codex_launch_mode` reads as NULL (`board/task_protocol/rows.py`); an audit record whose kind is not an
 `EventKind` stays a generic `requests` row (§3.9).
@@ -836,6 +837,7 @@ Revisions (`src/ummanu/board/migrations/versions/`):
 | `0037_stage_budget_candidates` | additive: rebuilds the budget candidate index with CI/Review restart sources; changes no card rows or lifecycle vocabulary |
 | `0038_card_post_merge_ci` | additive: widens `task_state_in_vocabulary` with `post_merge_ci`; changes no existing row, claim, round or event; downgrade refuses while a card is in that state |
 | `0039_sprint_current_task_set` | additive: table `sprint_current_tasks`, one row per current card scoped by `sprint_current_task_set_is_in_this_sprint`; every stored `current_task_ref` becomes its sprint's one row and the column stays; downgrade refuses while a sprint holds more than one |
+| `0040_sprint_stalled` | additive: `sprint_stalled` (class `stall`) in `owner_event_kind_in_vocabulary`, `stall` in `owner_event_class_in_vocabulary`, and `owner_event_class_follows_kind` binding the two; all three restated; no column; the downgrade restores `0033`'s constraints and fails while a `sprint_stalled` row exists |
 
 `0007` upgrades an occupied `0006` store in place: it assigns keys in stable reference order,
 advances the sequence past the backfill, runs `SET CONSTRAINTS ALL IMMEDIATE`, then makes the column
@@ -1229,7 +1231,7 @@ and restore reads stay outside latency-sensitive paths.
   runs in its own transaction (`transaction_per_migration`); `0001` has no downgrade.
 - **Version table:** Alembic's `alembic_version`; no other bookkeeping.
   `migrate.EXPECTED_SCHEMA_REVISION` and `migrate.head_revision()` name the head
-  (`0034_po_restore_sequence`); a test holds them equal. PostgreSQL restore compares against `head_revision()`.
+  (`0040_sprint_stalled`); a test holds them equal. PostgreSQL restore compares against `head_revision()`.
 - **Connection:** no `alembic.ini`. `ummanu.board.migrate` builds the Alembic `Config` in code
   and passes `env.py` an owner connection from `board-store.env`; `env.py` refuses to open its own.
 - **Role passwords:** read from `board-store.env`, passed in `config.attributes`, never stored in a

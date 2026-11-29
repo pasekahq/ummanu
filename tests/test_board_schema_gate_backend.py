@@ -57,6 +57,7 @@ OWED = (
     "0037_stage_budget_candidates",
     "0038_card_post_merge_ci",
     "0039_sprint_current_task_set",
+    "0040_sprint_stalled",
 )
 
 

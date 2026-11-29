@@ -22,7 +22,6 @@ from ummanu.board.owner_events import (
     KIND_CLASS,
     KINDS,
     NEEDS_OWNER,
-    NOTICE,
     PO_CARD_ESCALATED,
     OwnerEvent,
     OwnerEventNotFound,
@@ -73,7 +72,7 @@ class FakeOwnerEvents:
             raise CheckViolation(f"owner_event_kind_in_vocabulary: {kind!r}")
         if event_class not in CLASSES:
             raise CheckViolation(f"owner_event_class_in_vocabulary: {event_class!r}")
-        if (event_class == NEEDS_OWNER) != (KIND_CLASS[kind] == NEEDS_OWNER):
+        if event_class != KIND_CLASS[kind]:
             raise CheckViolation(f"owner_event_class_follows_kind: {kind!r} is not {event_class!r}")
 
     # --- the store's operations ------------------------------------------------------------
@@ -121,7 +120,7 @@ class FakeOwnerEvents:
                     "unread_events": [event.to_json() for event in self.events(unread_only=True)],
                     "unread": self.unread_count(), "human_waits": waits,
                     "needs_owner_count": sum(e.unread and e.event_class == NEEDS_OWNER for e in events),
-                    "notice_count": sum(e.unread and e.event_class == NOTICE for e in events),
+                    "notice_count": sum(e.unread and e.event_class != NEEDS_OWNER for e in events),
                     "held_count": sum(e.held for e in events)}
 
     def settle_kind(self, subject_ref: str, kind: str) -> int:
@@ -153,7 +152,7 @@ class FakeOwnerEvents:
             self._answer()
             marked = 0
             for identifier, row in list(self.rows.items()):
-                if row.read_at is None and row.event_class == NOTICE:
+                if row.read_at is None and row.event_class != NEEDS_OWNER:
                     self.rows[identifier] = replace(row, read_at=self._now())
                     marked += 1
             return marked

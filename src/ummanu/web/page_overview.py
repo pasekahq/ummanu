@@ -366,10 +366,11 @@ def commands(document: dict[str, Any]) -> str:
     return _page("History", body, nav="history")
 
 
-#: How the two owner event classes read on the list: the badge's words and tone.
+#: How each owner event class reads on the list: the badge's words and tone.
 OWNER_EVENT_CLASSES: dict[str, tuple[str, str]] = {
     "needs_owner": ("needs the owner", "bad"),
     "notice": ("notice", "accent"),
+    "stall": ("stalled", "warn"),
 }
 
 
@@ -390,7 +391,7 @@ def owner_event_subject(subject: str) -> str:
 def owner_events(document: dict[str, Any]) -> str:
     """The bell's list: unread by default or all, newest first, open `needs_owner` pinned.
 
-    "Mark all read" takes notices only; a `needs_owner` event whose card still waits for the owner
+    "Mark all read" takes notices and stalls; a `needs_owner` event whose card still waits for the owner
     has no button (its card clears it).
     """
     unread_only = bool(document.get("unread_only"))

@@ -779,6 +779,7 @@ class MigrationScriptTests(unittest.TestCase):
         self.assertEqual(
             revisions,
             [
+                "0040_sprint_stalled",
                 "0039_sprint_current_task_set",
                 "0038_card_post_merge_ci",
                 "0037_stage_budget_candidates",
