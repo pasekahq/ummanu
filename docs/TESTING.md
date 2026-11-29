@@ -837,6 +837,14 @@ base=$(git merge-base main HEAD)
 
 `xargs -r` makes an empty set a no-op instead of letting Ruff default to the whole repository.
 
+## Workflow lint
+
+A pull request or push to `main` that changes `.github/**` runs the `workflow-lint` workflow, which
+calls the organization's reusable one in `pasekahq/.github`: zizmor reports to code scanning and never
+fails the check, and actionlint (with shellcheck) fails it on an error. A verified actionlint false
+positive is ignored for its file only in `.github/actionlint.yaml`, with its reason. It is not a
+required check, because it is path-filtered.
+
 ## Style of added lines
 
 The CI `lint` job runs `scripts/check_style.py` after Ruff. It judges only the lines the candidate adds

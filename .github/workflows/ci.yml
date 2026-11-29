@@ -34,6 +34,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
       - name: Select exact-event test modules
@@ -43,7 +44,7 @@ jobs:
           --selection-plan "$RUNNER_TEMP/ci-selection/plan.json"
           --candidate-sha "${{ github.event.pull_request.head.sha || github.sha }}"
           --base-sha "${{ github.event.pull_request.base.sha }}"
-          --event "${{ github.event_name }}" --event-ref "${{ github.ref }}"
+          --event "$GITHUB_EVENT_NAME" --event-ref "$GITHUB_REF"
           >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -65,6 +66,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           # The migration compatibility proof runs the actual pre-migration source tree.
           fetch-depth: 0
@@ -112,7 +114,7 @@ jobs:
           --candidate-sha "${{ github.event.pull_request.head.sha || github.sha }}"
           --selection-plan "$RUNNER_TEMP/ci-selection/plan.json"
           --base-sha "${{ github.event.pull_request.base.sha }}"
-          --event "${{ github.event_name }}" --event-ref "${{ github.ref }}"
+          --event "$GITHUB_EVENT_NAME" --event-ref "$GITHUB_REF"
       - name: Write suite evidence summary
         if: ${{ always() }}
         continue-on-error: true
@@ -154,6 +156,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: ./.github/actions/python-setup
         with:
@@ -172,6 +175,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
       - uses: ./.github/actions/python-setup
@@ -194,6 +198,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
       - name: Download exact-SHA selection plan
@@ -234,7 +239,7 @@ jobs:
           --candidate-sha "$CANDIDATE_SHA"
           --base-sha "$BASE_SHA"
           --selection-plan "$RUNNER_TEMP/ci-selection/plan.json"
-          --event "${{ github.event_name }}" --event-ref "${{ github.ref }}"
+          --event "$GITHUB_EVENT_NAME" --event-ref "$GITHUB_REF"
           >> "$GITHUB_STEP_SUMMARY"
       - name: Upload combined coverage evidence
         if: ${{ always() }}
@@ -258,7 +263,7 @@ jobs:
           --selection-plan "$RUNNER_TEMP/ci-selection/plan.json"
           --candidate-sha "${{ github.event.pull_request.head.sha || github.sha }}"
           --base-sha "${{ github.event.pull_request.base.sha }}"
-          --event "${{ github.event_name }}" --event-ref "${{ github.ref }}"
+          --event "$GITHUB_EVENT_NAME" --event-ref "$GITHUB_REF"
           >> "$GITHUB_STEP_SUMMARY"
       - name: Publish main coverage baseline
         if: >-
@@ -295,5 +300,5 @@ jobs:
           --selection-plan "$RUNNER_TEMP/ci-selection/plan.json"
           --candidate-sha "${{ github.event.pull_request.head.sha || github.sha }}"
           --base-sha "${{ github.event.pull_request.base.sha }}"
-          --event "${{ github.event_name }}" --event-ref "${{ github.ref }}"
+          --event "$GITHUB_EVENT_NAME" --event-ref "$GITHUB_REF"
           --job-results "$JOB_RESULTS"

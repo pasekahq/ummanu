@@ -1005,7 +1005,7 @@ class CiTestSuiteManifestTests(unittest.TestCase):
           --selection-plan "$RUNNER_TEMP/ci-selection/plan.json"
           --candidate-sha "${{ github.event.pull_request.head.sha || github.sha }}"
           --base-sha "${{ github.event.pull_request.base.sha }}"
-          --event "${{ github.event_name }}" --event-ref "${{ github.ref }}"
+          --event "$GITHUB_EVENT_NAME" --event-ref "$GITHUB_REF"
           >> "$GITHUB_STEP_SUMMARY""",
             workflow,
         )
