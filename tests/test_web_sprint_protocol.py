@@ -1335,8 +1335,7 @@ class SprintListTests(SprintWorkFixture):
 
 class CurrentCardsInWorkTests(SprintWorkFixture):
     """`work.current_cards` lists only the current cards in work: a Done or closed card of the
-    stored set drops out, in the listing and on the watched page alike (sprint:1561 drew six done
-    cards). The sprint-level `current_task` is not this suite's business."""
+    stored set drops out, in the listing and on the watched page alike."""
 
     def setUp(self) -> None:
         super().setUp()

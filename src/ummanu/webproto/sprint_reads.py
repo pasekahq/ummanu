@@ -104,8 +104,7 @@ SOURCE_LIVENESS = "liveness"
 #: The reserved-project index, `sprints/active-repositories.json`: its own source because it fails
 #: on its own, and it alone says whether the installation still holds a sprint's projects.
 SOURCE_RESERVATIONS = "reservations"
-#: The closed (archived) linked cards of each sprint, which `SOURCE_CARDS` leaves out: read with the
-#: cards, and consulted only to keep a closed card out of a sprint's cards in work.
+#: The closed linked cards of each sprint, which `SOURCE_CARDS` leaves out.
 SOURCE_CLOSED_CARDS = "closed_cards"
 
 #: The catalogue's sources.
@@ -1322,10 +1321,7 @@ class SprintReadLayer(ProtocolBoundary):
     def _current_cards(self, sprint: SourceSet, *, now: float) -> list[dict[str, Any]] | None:
         """Every current card in set order, each with its own `current_task`, `current_card_state` and
         `checks` decided as the sprint's would be for it alone; null when the board did not answer.
-
-        Only cards in work are listed: with the cards answered, a ref whose linked card is Done or
-        closed drops out (a ref with no linked card stays, its standing unknown). The list is empty
-        when every current card is done; without the cards every ref of the set stays."""
+        With the cards answered, a Done or closed card drops out (`_in_work`)."""
         if not sprint.answered(SOURCE_SPRINTS):
             return None
         row, view = sprint.value(SOURCE_SPRINTS)

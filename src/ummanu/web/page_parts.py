@@ -338,16 +338,13 @@ def _pipeline(summary: dict[str, Any], *, details: bool = False) -> str:
     )
 
 
-#: What the current-card boxes and column say when the sprint has current cards but none in work.
+#: Said when the sprint has current cards but none in work.
 NO_CURRENT_CARD_IN_WORK = "no card of this sprint is in work"
 
 
 def _current_cards(item: dict[str, Any]) -> list[dict[str, Any]]:
-    """The work item of each current card in work, as the read narrowed them (`current_cards`).
-
-    With no `current_cards` the item itself; with an empty list while the sprint still names a
-    current card (every one of them done), one neutral entry instead of the done cards. A sprint
-    naming no card keeps its own item and reason."""
+    """The work item of each current card in work (`current_cards`), else the item itself; one
+    neutral entry when the sprint names a current card but none is in work."""
     listed = item.get("current_cards")
     if not isinstance(listed, list):
         return [item]
