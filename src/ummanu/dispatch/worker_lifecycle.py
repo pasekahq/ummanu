@@ -845,6 +845,16 @@ class WorkerContinuation:
             raise ValueError(f"cannot confirm a park from {self.stage}")
         self.stage = WorkerContinuationStage.ASSESSMENT_PARKED
 
+    def unpark(self) -> None:
+        """Leave a park with no decision for a review round: the held session stays held."""
+        if not self.parked:
+            raise ValueError(f"cannot leave a park from {self.stage}")
+        self.stage = WorkerContinuationStage.RETAINED if self.session_held else WorkerContinuationStage.NONE
+        self.phase = ""
+        self.report_baseline = 0
+        self.move_reason = ""
+        self.verdict_outcome = ""
+
     def begin_red_transition(
         self,
         phase: str,

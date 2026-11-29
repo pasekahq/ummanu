@@ -13884,12 +13884,10 @@ class ReviewBaseReconciliationTests(unittest.TestCase):
         task = {"ref": "ummanu-633", "project": "ummanu", "type": "code", "workspace": {"base_branch": "main"}}
         return workspace, base_writer, root / "origin.git", host, record, task
 
-    def test_unrelated_base_commit_refresh_merges_and_release_audits_reconciliation(self) -> None:
+    def test_an_unrelated_base_commit_at_the_release_returns_the_card_to_a_targeted_review(self) -> None:
         from types import SimpleNamespace
 
-        from ummanu.board.audit_contract import require_claim
-        from ummanu.dispatch import gate_attestation, release_lifecycle
-        from ummanu.dispatch.gate_receipt import ReviewOutcome
+        from ummanu.dispatch import release_lifecycle
 
         with tempfile.TemporaryDirectory() as tmp:
             workspace, base_writer, _, host, record, task = self._setup(Path(tmp))
@@ -13901,7 +13899,6 @@ class ReviewBaseReconciliationTests(unittest.TestCase):
             board = card_store(self, seed, instance_dir=Path(tmp) / "instance")
             writer = TaskWriter(board, data_dir=Path(tmp) / "data")
             reader = TaskReader(board)
-            self.assertEqual(writer.audit.events(task["ref"]), [])
             board.add_sprint("sprint:1", sprint_reservations='["ummanu"]',
                              sprint_observer='{"kind":"head","profile":"test-observer"}')
             board.save_metadata(12, sprint_ref="sprint:1")
@@ -13910,87 +13907,29 @@ class ReviewBaseReconciliationTests(unittest.TestCase):
             bind_observer(self, "sprint:1")
             writer.decide(role="observer", actor="observer", reference=task["ref"],
                           kind="accept", body="release the reviewed candidate", request_id="accept")
-            setup_events = writer.audit.events(task["ref"])
-            setup_comments = reader.show(task["ref"])["comments"]
+            reviewed = record.review_commit
             runtime = SimpleNamespace(
                 host=host, writer=writer, reader=reader, audit=writer.audit,
                 owner="dispatcher", save_records=mock.Mock(),
             )
-            with (
-                mock.patch.object(host, "complete_green", return_value=None) as merge,
-                mock.patch.object(host, "teardown"),
-                mock.patch.object(attempt_accounting, "terminal_effect"),
-                mock.patch.object(writer, "comment", wraps=writer.comment) as comment,
-                mock.patch.object(writer.audit, "committed_event", wraps=writer.audit.committed_event) as committed,
-                mock.patch.object(writer.audit, "pending_event", wraps=writer.audit.pending_event) as pending,
-            ):
+            with mock.patch.object(host, "complete_green", return_value=None) as merge:
                 outcome = release_lifecycle.release_parked(
                     runtime, task, record, {task["ref"]: record}, {}, "attempt-1",
                 )
 
-            head = git(workspace, "rev-parse", "HEAD")
-            base = git(workspace, "rev-parse", "origin/main")
-            self.assertEqual(outcome.get("to"), "done", outcome)
-            merge.assert_called_once()
-            self.assertNotEqual(head, record.review_commit)
-            reconciliation = {
-                "reviewed_sha": record.review_commit,
-                "head_sha": head,
-                "base_sha": base,
-                "reviewed_paths": 1,
-            }
-            comment.assert_called_once()
-            audit = comment.call_args.kwargs["body"]
-            self.assertIn("release audit", audit)
-            for evidence in (record.review_commit, head, base, "1 reviewed paths", "reviewed paths unchanged"):
-                self.assertIn(evidence, audit)
-            receipt = record.gate_attestation.receipt
-            assert receipt is not None
-            outcome = ReviewOutcome("reconciled", record.review_commit, head, base, 1, "")
-            context = gate_attestation.delivery_context(
-                record, ref=task["ref"], owner=runtime.owner, attempt_id="attempt-1",
-                stage="release", review_outcome=outcome, e2e_reconciliation=None,
-            )
-            legacy_request = gate_attestation.legacy_request(receipt, context)
-            committed.assert_any_call(legacy_request)
-            pending.assert_any_call(legacy_request)
-            self.assertIsNone(writer.audit.committed_event(legacy_request))
-            self.assertIsNone(writer.audit.pending_event(legacy_request))
-            identity = gate_attestation.semantic_identity(receipt, context)
-            request_id = gate_attestation.effect_request(context, identity)
-            self.assertEqual(comment.call_args.kwargs["request_id"], request_id)
-            effect = record.gate_attestation_effects[identity]
-            self.assertEqual(effect["context"]["review_reconciliation"], reconciliation)
-            self.assertEqual(effect["body"], audit)
-            events = writer.audit.events(task["ref"])
-            self.assertEqual(events[:len(setup_events)], setup_events)
-            release_events = events[len(setup_events):]
-            self.assertEqual(len(release_events), 1)
-            event = release_events[0]
-            self.assertEqual(writer.audit.committed_event(request_id), event)
-            self.assertIsNone(writer.audit.pending_event(request_id))
-            self.assertEqual(event["request_id"], request_id)
-            self.assertTrue(event["event_id"])
-            self.assertEqual(event["outcome"], "success")
-            self.assertEqual(event["actor"], {"role": "dispatcher", "id": runtime.owner})
-            require_claim(event, kind="commented", reference=task["ref"], identity={
-                "marker": "dispatcher", "body_sha256": gate_attestation.digest(audit),
-            })
-            comments = reader.show(task["ref"])["comments"]
-            self.assertEqual(comments[:len(setup_comments)], setup_comments)
-            release_comments = comments[len(setup_comments):]
-            self.assertEqual(len(release_comments), 1)
-            self.assertEqual(release_comments[0]["marker"], "dispatcher")
-            self.assertEqual(release_comments[0]["body"], "[dispatcher]\n" + audit)
-            with self.assertRaisesRegex(TaskError, "request id belongs to another operation or payload"):
-                writer.comment(
-                    role="dispatcher", actor=runtime.owner, reference=task["ref"],
-                    body=audit + "\nchanged", request_id=request_id,
-                )
-            self.assertEqual(writer.audit.events(task["ref"]), events)
-            self.assertEqual(reader.show(task["ref"])["comments"], comments)
+            self.assertEqual(outcome.get("action"), "targeted-review-opened", outcome)
+            merge.assert_not_called()
+            self.assertNotEqual(git(workspace, "rev-parse", "HEAD"), reviewed)
+            self.assertEqual(record.targeted_review, {"reviewed_sha": reviewed, "label": "targeted review"})
+            card = reader.show(task["ref"])
+            self.assertEqual(card["state"], "review")
+            # The baseline sits right after the round's comment; the move's own comment follows it.
+            self.assertTrue(card["comments"][record.review_baseline - 1]["body"].startswith(
+                "[dispatcher]\ntargeted review. "))
+            self.assertFalse({comment.get("marker") for comment in card["comments"][record.review_baseline:]}
+                             & {"review:green", "review:red"})
 
-    def test_base_change_to_reviewed_path_keeps_drift(self) -> None:
+    def test_base_change_to_reviewed_path_gives_a_targeted_review(self) -> None:
         from types import SimpleNamespace
 
         from ummanu.dispatch.release_lifecycle import merge_readiness
@@ -14013,9 +13952,7 @@ class ReviewBaseReconciliationTests(unittest.TestCase):
             git(base_writer, "push", "--quiet", "origin", "main")
             runtime = SimpleNamespace(host=host)
             kind, _, detail = merge_readiness(runtime, task, record)
-            self.assertEqual(kind, "drift", detail)
-            self.assertIn("review was given", detail)
-            self.assertIn("reconciliation refused `paths_changed:1`", detail)
+            self.assertEqual((kind, detail), ("targeted", "targeted review: paths_changed:1"))
 
     def test_new_nonmerge_candidate_commit_keeps_drift(self) -> None:
         from types import SimpleNamespace

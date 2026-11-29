@@ -40,7 +40,7 @@ from ummanu.dispatch.gate_receipt import (
 from ummanu.dispatch.production import _budget_event_type
 from ummanu.dispatch.stage_migration import reconcile_validation
 from ummanu.dispatch.state import DispatcherRecord
-from ummanu.dispatch.types import GateTransportError, HostError
+from ummanu.dispatch.types import STOPPED_BY_REVIEW_VERDICT, GateTransportError, HostError
 from ummanu.tasks import TaskError, TaskWriter
 
 
@@ -514,7 +514,7 @@ class _Crash(BaseException):
 
 
 class PostReviewOutcomeTests(unittest.TestCase):
-    """The review → gate → merge lifecycle ends unchanged, reconciled or rework at both seams."""
+    """The review → gate → merge lifecycle ends unchanged, targeted_review, rework or unanswered at both seams."""
 
     REVIEWED, MERGED, REMERGED, BASE = "a" * 40, "c" * 40, "d" * 40, "b" * 40
 
@@ -524,7 +524,7 @@ class PostReviewOutcomeTests(unittest.TestCase):
         self.record = DispatcherRecord(
             worker="worker", workspace="/candidate", handle="worker", head="worker", review_head="reviewer",
             attempt_id="held", state="reviewing", claimed_at=1, comment_baseline=0, review_baseline=0,
-            report_generation=1, review_commit=self.REVIEWED,
+            report_generation=1, review_commit=self.REVIEWED, review_handle="reviewer-pane",
         )
         self.records = {self.task["ref"]: self.record}
         self.saved = self.record.to_json()
@@ -548,18 +548,28 @@ class PostReviewOutcomeTests(unittest.TestCase):
         runtime.audit.committed_event.return_value = None
         runtime.audit.pending_event.return_value = None
         runtime.reader.show.side_effect = lambda _: copy.deepcopy(self.task)
-        runtime.writer.comment.side_effect = lambda **kwargs: self.comments.append(kwargs["body"])
+        runtime.writer.comment.side_effect = self.comment
+        self.comment_requests: set[str] = set()
+        runtime.writer.move.side_effect = lambda **kwargs: self.task.update(state=kwargs["target"])
         runtime._end_review_pane_confirmed.return_value = None
         runtime.save_records.side_effect = lambda *_: setattr(self, "saved", self.record.to_json())
         self.terminal = self.enterContext(mock.patch.object(release_lifecycle.attempt_accounting, "terminal_effect"))
         self.rework = self.enterContext(mock.patch.object(
             gate_lifecycle, "_begin_red_transition", return_value={"action": "review-freeze-red-rework"}))
-        self.enterContext(mock.patch.object(review_verdict.attempt_accounting, "record_attempt_usage"))
+        for name in ("record_attempt_usage", "capture_outcome_source", "persist_outcome_round_context"):
+            self.enterContext(mock.patch.object(review_verdict.attempt_accounting, name))
         self.enterContext(mock.patch.object(review_verdict.e2e_stage, "run_stage", return_value=None))
         self.enterContext(mock.patch.object(review_verdict, "parks_for_decision", return_value=True))
         for module in (gate_lifecycle, release_lifecycle):
             name = "_validation_ci" if module is gate_lifecycle else "validation_ci"
             self.enterContext(mock.patch.object(module, name, side_effect=lambda *_: self.mode))
+
+    def comment(self, *, body, request_id, **_):
+        if request_id in self.comment_requests:
+            return
+        self.comment_requests.add(request_id)
+        self.comments.append(body)
+        self.task["comments"].append({"marker": "dispatcher", "body": body})
 
     def gate(self, task, record):
         """The gate's base refresh moves HEAD first; an executed gate attests the HEAD it ran on."""
@@ -590,11 +600,33 @@ class PostReviewOutcomeTests(unittest.TestCase):
     def release(self):
         self.runtime.host.mode = "noop" if self.noop else "real"
         if not self.record.worker_continuation.parked:
+            self.record.worker_continuation.begin_retention(1.0)
             self.record.worker_continuation.begin_park("review", 0, "review:green", "green")
             self.record.worker_continuation.confirm_park()
+        self.record.review_handle = ""
         self.task["state"] = "assessment"
         return release_lifecycle.release_parked(
             self.runtime, self.task, self.record, self.records, {}, "tick")
+
+    def verdict(self, kind):
+        """The open round's reviewer, launched on HEAD, posts its verdict; Validate reads it."""
+        self.record.review_commit = self.head
+        self.record.state = "reviewing"
+        self.task["comments"].append({"marker": f"review:{kind}", "body": f"{kind} verdict"})
+        return review_verdict.advance_review_verdict(self.runtime, self.task, self.record, self.records, {}, "tick")
+
+    def assert_targeted(self, outcome, label, reviewed=REVIEWED):
+        self.assertEqual(outcome["action"], "targeted-review-opened")
+        self.assertEqual(outcome["outcome"], label)
+        self.assertEqual(self.record.targeted_review, {"reviewed_sha": reviewed, "label": label})
+        self.assertEqual(self.record.state, "ci")
+        self.assertTrue(self.comments[-1].startswith(f"{label}. "), self.comments[-1])
+        self.assertEqual(self.record.review_baseline, len(self.task["comments"]))
+        self.assertEqual(self.task["state"], "review")
+        self.assertEqual(self.saved, self.record.to_json())
+        self.rework.assert_not_called()
+        self.terminal.assert_not_called()
+        self.runtime.host.complete_green.assert_not_called()
 
     def assert_rework_at_validate(self, outcome, head, cause):
         self.assertEqual(outcome["action"], "review-freeze-red-rework")
@@ -615,36 +647,113 @@ class PostReviewOutcomeTests(unittest.TestCase):
             self.assertIn(fact, terminal["reason"])
         self.runtime.host.complete_green.assert_not_called()
 
-    def assert_reconciled_release_audit(self, head):
-        audit = self.comments[-1]
-        self.assertIn("release audit", audit)
-        for fact in ("post-review outcome `reconciled`", f"reviewed SHA `{self.REVIEWED}`",
-                     f"HEAD `{head}`", f"base SHA `{self.BASE}`", "reviewed paths unchanged"):
-            self.assertIn(fact, audit)
+    def test_each_reconciliation_answer_maps_to_one_post_review_outcome_at_both_seams(self):
+        cases = (
+            (None, "targeted review"),
+            (ReconcileRefusal("paths_changed:2", "2 of the 2 reviewed paths differ"), "targeted review: paths_changed:2"),
+            (ReconcileRefusal(f"merge_not_clean:{self.MERGED}", "not the automatic merge"),
+             f"targeted review: merge_not_clean:{self.MERGED}"),
+            (ReconcileRefusal("foreign_commits:1", "1 non-merge commit"), ""),
+            (ReconcileRefusal("not_ancestor", "HEAD does not descend"), ""),
+        )
+        for refusal, label in cases:
+            for seam in ("validate", "release"):
+                with self.subTest(refusal=refusal, seam=seam):
+                    self.setUp()
+                    self.gate_moves = [self.MERGED]
+                    self.refusal = refusal
+                    self.base_only = {(self.REVIEWED, self.MERGED)}
+                    outcome = self.park() if seam == "validate" else self.release()
+                    if label:
+                        self.assert_targeted(outcome, label)
+                    elif seam == "validate":
+                        self.assert_rework_at_validate(outcome, self.MERGED, f"reconciliation refused `{refusal.code}`")
+                    else:
+                        self.assert_rework_at_release(outcome, self.MERGED, f"reconciliation refused `{refusal.code}`")
 
-    def test_base_move_outside_candidate_paths_with_a_receipt_releases_without_a_new_review(self):
-        for mode in ("local", "github"):
-            with self.subTest(mode=mode):
-                self.setUp()
-                self.mode = mode
-                self.gate_moves = [self.MERGED]
-                self.base_only = {(self.REVIEWED, self.MERGED)}
-                self.assertEqual(self.park()["to"], "assessment")
-                self.rework.assert_not_called()
-                self.assertEqual(self.record.review_commit, self.REVIEWED)
-                self.assertEqual(self.record.gate_attestation["validated_sha"], self.MERGED)
-                self.assertEqual(self.release()["to"], "done")
-                self.runtime.host.complete_green.assert_called_once()
-                self.assert_reconciled_release_audit(self.MERGED)
-                self.rework.assert_not_called()
+    def test_a_targeted_round_at_validate_launches_a_reviewer_and_no_worker_and_its_green_parks(self):
+        self.record.worker_continuation.begin_retention(1.0)
+        self.record.worker_continuation.confirm_validation_move()
+        self.gate_moves = [self.MERGED]
+        self.refusal = ReconcileRefusal("paths_changed:2", "2 of the 2 reviewed paths differ")
+        self.task["comments"].append({"marker": "review:green", "body": "green verdict"})
+        with mock.patch.object(runtime_module, "_start_review", return_value={"action": "review-started"}) as launch:
+            opened = runtime_module.DispatcherRuntime._advance_review(
+                self.runtime, self.task, self.records, {}, "tick")
+            self.assert_targeted(opened, "targeted review: paths_changed:2")
+            self.assertEqual(self.runtime._end_review_pane_confirmed.call_args.kwargs["initiator"],
+                             STOPPED_BY_REVIEW_VERDICT)
+            launch.assert_not_called()
+            self.assertEqual(runtime_module.DispatcherRuntime._advance_review(
+                self.runtime, self.task, self.records, {}, "tick")["action"], "review-started")
+        launch.assert_called_once()
+        self.assertEqual(self.record.targeted_review["label"], "targeted review: paths_changed:2")
+        self.assertTrue(self.record.worker_continuation.retained)
+        self.runtime.host.start_worker.assert_not_called()
+        self.rework.assert_not_called()
 
-    def test_paths_overlapping_the_base_give_rework_with_a_fresh_review(self):
-        overlap = "reconciliation refused `paths_changed:2`"
+        self.assertEqual(self.verdict("green")["to"], "assessment")
+        self.assertEqual(self.record.review_commit, self.MERGED)
+        self.assertEqual(self.record.targeted_review, {})
+        self.rework.assert_not_called()
+
+    def test_a_red_targeted_verdict_goes_to_rework_as_any_red(self):
         self.gate_moves = [self.MERGED]
-        self.assert_rework_at_validate(self.park(), self.MERGED, overlap)
-        self.setUp()
+        self.base_only = {(self.REVIEWED, self.MERGED)}
+        self.assert_targeted(self.park(), "targeted review")
+        with (
+            mock.patch.object(review_verdict, "parks_for_decision", return_value=False),
+            mock.patch.object(review_verdict, "_begin_red_transition", return_value={"action": "rework"}) as red,
+        ):
+            self.assertEqual(self.verdict("red")["action"], "rework")
+        self.assertEqual(red.call_args.kwargs["move_reason"], "review:red")
+        self.assertEqual(self.record.rejected_sha, self.MERGED)
+        self.assertEqual(self.record.targeted_review, {})
+
+    def test_a_targeted_outcome_at_the_release_returns_the_park_to_review_and_a_green_parks_again(self):
         self.gate_moves = [self.MERGED]
-        self.assert_rework_at_release(self.release(), self.MERGED, overlap)
+        self.refusal = ReconcileRefusal(f"merge_not_clean:{self.MERGED}", "not the automatic merge")
+        label = f"targeted review: merge_not_clean:{self.MERGED}"
+        self.assert_targeted(self.release(), label)
+        self.runtime.writer.move.assert_called_once()
+        self.assertEqual(self.runtime.writer.move.call_args.kwargs["target"], "review")
+        self.assertFalse(self.record.worker_continuation.parked)
+        self.assertTrue(self.record.worker_continuation.retained)
+        self.runtime.writer.admit_release.assert_not_called()
+
+        self.refusal = None
+        self.assertEqual(self.verdict("green")["to"], "assessment")
+        self.assertEqual(self.task["state"], "assessment")
+        self.assertTrue(self.record.worker_continuation.parked)
+        self.assertEqual(self.record.review_commit, self.MERGED)
+        self.runtime.host.complete_green.assert_not_called()
+
+    def test_a_restart_inside_the_release_opening_finishes_the_move_to_review(self):
+        self.gate_moves = [self.MERGED]
+        self.base_only = {(self.REVIEWED, self.MERGED)}
+        self.runtime.writer.move.side_effect = _Crash
+        with self.assertRaises(_Crash):
+            self.release()
+        self.assertEqual(self.task["state"], "assessment")
+        self.record = DispatcherRecord.from_json(copy.deepcopy(self.saved))
+        self.records = {self.task["ref"]: self.record}
+        self.runtime.writer.move.side_effect = lambda **kwargs: self.task.update(state=kwargs["target"])
+        self.runtime.host.gate_check.reset_mock()
+        outcome = assessment_decision.advance_assessment(self.runtime, self.task, self.records, {}, "tick")
+        self.assert_targeted(outcome, "targeted review")
+        self.runtime.host.gate_check.assert_not_called()
+        self.assertEqual(len([body for body in self.comments if body.startswith("targeted review. ")]), 1)
+
+    def test_a_base_move_after_a_targeted_green_is_judged_from_that_green(self):
+        self.gate_moves = [self.MERGED]
+        self.base_only = {(self.REVIEWED, self.MERGED), (self.MERGED, self.REMERGED)}
+        self.assert_targeted(self.park(), "targeted review")
+        self.gate_moves = [self.REMERGED]
+        outcome = self.verdict("green")
+        self.assertEqual(outcome["action"], "targeted-review-opened")
+        self.assertEqual(self.record.targeted_review, {"reviewed_sha": self.MERGED, "label": "targeted review"})
+        self.assertEqual({call.args[2] for call in self.runtime.host.reconcile_reviewed_base_move.call_args_list},
+                         {self.REVIEWED, self.MERGED})
 
     def test_ci_none_and_noop_with_a_moved_head_are_invalid_attestation_and_rework(self):
         for mode, noop in (("none", False), ("local", True)):
@@ -668,41 +777,6 @@ class PostReviewOutcomeTests(unittest.TestCase):
         self.assertEqual(self.release()["to"], "done")
         self.runtime.host.complete_green.assert_called_once()
 
-    def test_a_second_base_move_is_recomputed_from_the_reviewed_sha_and_needs_its_own_receipt(self):
-        self.gate_moves = [self.MERGED, self.REMERGED]
-        self.base_only = {(self.REVIEWED, self.MERGED), (self.REVIEWED, self.REMERGED)}
-        self.assertEqual(self.park()["to"], "assessment")
-        self.assertEqual(self.release()["to"], "done")
-        reconciled = self.runtime.host.reconcile_reviewed_base_move.call_args_list
-        self.assertIn(self.REMERGED, {call.args[3] for call in reconciled})
-        self.assertEqual({call.args[2] for call in reconciled}, {self.REVIEWED})
-        self.assert_reconciled_release_audit(self.REMERGED)
-
-        self.setUp()
-        self.gate_moves = [self.MERGED, self.REMERGED]
-        self.base_only = {(self.REVIEWED, self.MERGED), (self.REVIEWED, self.REMERGED)}
-        self.assertEqual(self.park()["to"], "assessment")
-        self.receipt_on = self.MERGED
-        self.assert_rework_at_release(
-            self.release(), self.REMERGED, "InvalidAttestation: no valid github exact-SHA receipt for HEAD")
-
-    def test_a_restart_between_recovery_and_the_merge_recomputes_the_outcome(self):
-        self.gate_moves = [self.MERGED]
-        self.base_only = {(self.REVIEWED, self.MERGED)}
-        self.runtime.writer.admit_release.side_effect = _Crash
-        with self.assertRaises(_Crash):
-            self.release()
-        self.assertEqual(self.saved["gate_state"], "green")
-        self.assertEqual(self.saved["gate_attestation"]["validated_sha"], self.MERGED)
-        # The base moved again before the restart and its merge overlaps the candidate paths.
-        self.record = DispatcherRecord.from_json(copy.deepcopy(self.saved))
-        self.records = {self.task["ref"]: self.record}
-        self.runtime.writer.admit_release.side_effect = None
-        self.gate_moves = [self.REMERGED]
-        self.assert_rework_at_release(
-            self.release(), self.REMERGED,
-            "reconciliation refused `paths_changed:2`")
-
     def test_a_git_step_without_an_answer_keeps_the_card_and_its_verdict_at_both_seams(self):
         unanswered = ReconcileRefusal("git_error:review reconciliation path contents", "exit 128: fatal: bad object")
         for seam in ("validate", "release"):
@@ -718,6 +792,8 @@ class PostReviewOutcomeTests(unittest.TestCase):
                 self.assertEqual(outcome["status"], "degraded")
                 self.assertEqual(outcome["action"], "review-reconciliation-retry")
                 self.assertIn("`git_error:review reconciliation path contents`", outcome["reason"])
+                if seam == "release":
+                    before["review_handle"] = ""
                 self.assertEqual(self.record.to_json(), before)
                 self.rework.assert_not_called()
                 self.terminal.assert_not_called()
@@ -725,12 +801,9 @@ class PostReviewOutcomeTests(unittest.TestCase):
                 self.runtime.host.complete_green.assert_not_called()
                 self.refusal = None
                 self.base_only = {(self.REVIEWED, self.MERGED)}
-                expected = "assessment" if seam == "validate" else "done"
-                self.assertEqual((self.park() if seam == "validate" else self.release())["to"], expected)
+                self.assert_targeted(self.park() if seam == "validate" else self.release(), "targeted review")
 
     def test_a_head_move_after_release_admission_blocks_the_merge(self):
-        self.gate_moves = [self.MERGED]
-        self.base_only = {(self.REVIEWED, self.MERGED)}
         self.runtime.writer.admit_release.side_effect = lambda **_: setattr(self, "head", self.REMERGED)
         self.assert_rework_at_release(
             self.release(), self.REMERGED, "InvalidAttestation: no valid github exact-SHA receipt for HEAD")

@@ -1542,7 +1542,7 @@ selection and sprint gate reads consume that receipt. Comment effects in
 `gate_attestation_effects` preserve their original receipt, delivery context, request and body.
 Their SHA-256 identity covers candidate, base, mode, every check name/result/URL, the complete
 check-set digest, attempt/ref/actor/stage, report and review baselines, reviewed commit and
-review/e2e reconciliation facts. Observation time alone does not select another effect.
+e2e reconciliation facts. Observation time alone does not select another effect.
 
 The dispatcher saves the frozen effect before `TaskWriter.comment`, whose global audit claim
 remains strict. After the Assessment attestation commits, the normal exact-generation reviewer

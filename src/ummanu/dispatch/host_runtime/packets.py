@@ -195,6 +195,38 @@ def _body_file_instructions(body_file: str) -> list[str]:
     ]
 
 
+def _targeted_section(
+    record: DispatcherRecord,
+    current_sha: str,
+    diffs: list[tuple[str, str, str, str]],
+    *,
+    full_text: str,
+) -> list[str]:
+    """The targeted round's packet: each diff inline, or only its stat when `full_text` holds them."""
+    resolutions = len(diffs) > 2
+    lines = [
+        "## Targeted review packet",
+        "",
+        f"Round: {_safe_one_line(record.targeted_review['label'])}",
+        f"reviewed_sha: {_safe_one_line(record.targeted_review['reviewed_sha'])} (green review)",
+        f"current_sha: {_safe_one_line(current_sha)}",
+        "Since the green review only base history was merged into this branch. The card's own change",
+        "is already reviewed green and the base's change is the base's own: review neither on its own.",
+        "Judge only how main's diff (a) interacts with the card's diff on the new base (b)"
+        + (", and the resolution diff (c) of each merge that is not a plain automerge:" if resolutions else ":"),
+        "APIs, contracts, configs and invariants one side relies on and the other changes.",
+        "A red verdict names an interaction defect; anything else is a non-blocking observation.",
+        "",
+    ]
+    if full_text:
+        lines += [f"The full diffs are in {full_text}; read them there. Each diff's stat:", ""]
+    for title, command, stat, diff in diffs:
+        lines += [f"{title}: `{command}`", *data_block(stat)]
+        if not full_text:
+            lines += data_block(diff)
+    return lines
+
+
 class PromptPacketMixin:
 
     def _write_prompt(self, path: Path, body: str) -> None:
@@ -1120,6 +1152,14 @@ class PromptPacketMixin:
         body_file, verdict_commands = self._review_verdict_protocol(task["ref"], attempt_id, review_round)
         current_sha = self.head_commit(record) if record else ""
         attestation = _gate_attestation_for_prompt(record, current_sha)
+        if record is not None and record.targeted_review and has_candidate(task):
+            return self._targeted_review_prompt(
+                task, record, review_round, current_sha, partial(
+                    self._review_prompt_text, task, record, [],
+                    verdict_commands=verdict_commands, body_file=body_file, current_sha=current_sha,
+                    delta="", attestation=attestation, local_run_policy=local_run_policy,
+                ),
+            )
         evidence: ReviewEvidence | None = None
         delta = ""
         if record is not None and (
@@ -1173,8 +1213,12 @@ class PromptPacketMixin:
         delta: str,
         attestation: dict[str, object],
         local_run_policy: tuple[dict[str, Any] | None, bool] | None,
+        targeted: list[str] | None = None,
     ) -> str:
-        """One review document: the submission protocol first, the card and the evidence after it."""
+        """One review document: the submission protocol first, the card and the evidence after it.
+
+        `targeted` is a targeted review round's packet, which takes the place of the re-review packet.
+        """
         protocol = [
             f"# Review {task['ref']}",
             "",
@@ -1325,6 +1369,8 @@ class PromptPacketMixin:
                 "entitled to have, not an invitation to grade the head.",
                 "",
             ]
+        if targeted is not None:
+            sections[4:4] = targeted
         if record and prior:
             sections[4:4] = [
                 "## Re-review packet",
@@ -1341,6 +1387,84 @@ class PromptPacketMixin:
             ]
         sections[4:4] = self._worker_check_packet(task, record, current_sha)
         return "\n".join([*header, *sections])
+
+    def _targeted_review_prompt(
+        self,
+        task: dict[str, Any],
+        record: DispatcherRecord,
+        review_round: int,
+        current_sha: str,
+        assemble: Any,
+    ) -> str:
+        """A targeted round's document; diffs that do not fit the line budget go to the evidence file."""
+        diffs = self._targeted_review_diffs(task, record, current_sha)
+        prompt = assemble(targeted=_targeted_section(record, current_sha, diffs, full_text=""))
+        if len(prompt.splitlines()) <= REVIEW_PROMPT_LINE_BUDGET:
+            return prompt
+        full_text = self._prompt_document_path(REVIEW_ROLE, task["ref"], review_round).with_suffix(".evidence.md")
+        body = [f"# Targeted review diffs {task['ref']}", ""]
+        for title, command, stat, diff in diffs:
+            body += [f"## {title}", "", f"`{command}`", "", *data_block(stat), *data_block(diff)]
+        try:
+            _write_prompt_document(
+                full_text, "\n".join(body),
+                outside=Path(record.workspace) if record.workspace else None,
+            )
+        except PromptDocumentError as exc:
+            raise HostError(f"the targeted review diffs could not be written: {exc}") from None
+        return assemble(targeted=_targeted_section(record, current_sha, diffs, full_text=str(full_text)))
+
+    def _targeted_review_diffs(
+        self, task: dict[str, Any], record: DispatcherRecord, current_sha: str
+    ) -> list[tuple[str, str, str, str]]:
+        """(title, command, stat, diff) for main's diff, the card's diff on the new base, and the
+        resolution diff of each merge since the reviewed SHA that is not a plain automerge."""
+        reviewed = record.targeted_review["reviewed_sha"]
+        if self.mode == "noop" or not record.workspace:
+            raise HostError("a targeted review packet needs a real host and a workspace checkout")
+        if not _is_exact_sha(reviewed) or not _is_exact_sha(current_sha):
+            raise HostError(f"a targeted review packet needs exact SHAs, not {reviewed!r} and {current_sha!r}")
+        workspace = record.workspace
+
+        def git(label: str, *args: str, answers: tuple[int, ...] = (0,)) -> subprocess.CompletedProcess[str]:
+            completed = self.run_capture(["git", "-C", workspace, *args], label)
+            if completed.returncode not in answers:
+                text = _safe_one_line((completed.stderr or completed.stdout or "").strip())
+                raise HostError(f"{label}: git exit {completed.returncode}: {text}")
+            return completed
+
+        def diff(title: str, old: str, new: str, command: str) -> tuple[str, str, str, str]:
+            stat = git(f"targeted review {title} stat", "diff", "--stat", old, new).stdout.rstrip()
+            text = git(f"targeted review {title}", "diff", old, new).stdout.rstrip("\n")
+            return title, command, stat or "(no changes)", text or "(empty diff)"
+
+        base = self.catalog.integration_base(task["project"], task.get("workspace", {}).get("base_branch"))
+        base_sha = git(
+            "targeted review base", "rev-parse", "--verify", f"origin/{base}^{{commit}}"
+        ).stdout.strip()
+        fork = git("targeted review fork", "merge-base", current_sha, base_sha).stdout.strip()
+        diffs = [
+            diff("(a) main's diff since the reviewed SHA", reviewed, current_sha,
+                 f"git diff {reviewed} {current_sha}"),
+            diff("(b) the card's diff on the new base", fork, current_sha,
+                 f"git diff $(git merge-base HEAD origin/{base}) HEAD"),
+        ]
+        merges = git(
+            "targeted review merges", "rev-list", "--merges", f"{reviewed}..{current_sha}", "--not", base_sha
+        ).stdout.split()
+        for merge in reversed(merges):
+            replay = git(
+                "targeted review merge replay",
+                "merge-tree", "--write-tree", "--allow-unrelated-histories", f"{merge}^1", f"{merge}^2",
+                answers=(0, 1),
+            )
+            replayed = replay.stdout.split("\n", 1)[0].strip()
+            recorded = git("targeted review merge tree", "rev-parse", f"{merge}^{{tree}}").stdout.strip()
+            if replay.returncode == 0 and replayed == recorded:
+                continue
+            diffs.append(diff(f"(c) resolution diff of merge {merge}", replayed, merge,
+                              f"git diff $(git merge-tree --write-tree {merge}^1 {merge}^2) {merge}"))
+        return diffs
 
     def _prior_review_evidence(self, task: dict[str, Any], record: DispatcherRecord) -> ReviewEvidence:
         return self._select_revision_bound_worker_feedback(

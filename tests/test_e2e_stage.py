@@ -160,13 +160,26 @@ class E2eStageTests(E2eStageFixture, unittest.TestCase):
 
     # --- one SHA, from the gate ------------------------------------------------------------------------
 
+    def targeted_green(self) -> None:
+        """The base move opened a targeted review round: its reviewer launches on HEAD and passes."""
+        self.assertEqual(self.tick()["action"], "review-started")
+        self.assertEqual(self._pilot_record()["review_commit"], SECOND_SHA)
+        self.writer.verdict(
+            role="reviewer", actor="reviewer", reference=CARD_REF, kind="green", body="green",
+            request_id=self._review_verdict_request_id("green"),
+        )
+
     def test_the_gate_moving_head_at_the_stage_read_dispatches_on_the_new_sha(self) -> None:
-        """`_recover_base` merges a newer base at the stage's own gate read: that SHA is the candidate."""
+        """`_recover_base` merges a newer base at the stage's own gate read: after the targeted review
+        round of that base move, that SHA is the candidate."""
         self.arrange()
         self.to_green_review()
         self.host.move_on_gate = [SECOND_SHA]
         self.host.base_only = {(SHA, SECOND_SHA)}
 
+        self.assertEqual(self.tick()["action"], "targeted-review-opened")
+        self.assertEqual(self.host.dispatches, [])
+        self.targeted_green()
         waiting = self.tick()
 
         self.assertEqual((waiting["action"], waiting["sha"]), ("e2e-waiting", SECOND_SHA), waiting)
@@ -181,6 +194,8 @@ class E2eStageTests(E2eStageFixture, unittest.TestCase):
         self.host.move_on_gate = [SECOND_SHA]
         self.host.base_only = {(SHA, SECOND_SHA)}
 
+        self.assertEqual(self.tick()["action"], "targeted-review-opened")
+        self.targeted_green()
         parked = self.tick()
 
         self.assertEqual(parked["to"], "assessment", parked)
@@ -239,6 +254,11 @@ class E2eStageTests(E2eStageFixture, unittest.TestCase):
         self.host.move_on_gate = [SECOND_SHA]
         self.host.base_only = {(SHA, SECOND_SHA)}
 
+        self.assertEqual(self.tick()["action"], "targeted-review-opened")
+        self.assertEqual(self.card()["state"], "review")
+        self.targeted_green()
+        self.assertEqual(self.tick()["to"], "assessment")
+        self._decide("accept", request_id="decision-accept-after-targeted-review")
         released = self.tick()
 
         self.assertEqual(released["to"], "done", released)
