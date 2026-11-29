@@ -13102,7 +13102,7 @@ class DispatcherLauncherTests(unittest.TestCase):
         cmds = [" ".join(run) for run in host.runs]
         self.assertTrue(any("push origin pipeline/ummanu-510:main" in c for c in cmds), cmds)
         self.assertTrue(
-            any(c.endswith("git -C /home/dev/ummanu merge --ff-only origin/main") for c in cmds), cmds
+            any(c.endswith("git -C /home/user/ummanu merge --ff-only origin/main") for c in cmds), cmds
         )
 
     def test_complete_green_respects_automerge_off_kill_switch(self) -> None:
@@ -13160,7 +13160,7 @@ class DispatcherLauncherTests(unittest.TestCase):
 
         cmds = [" ".join(run) for run in host.runs]
         self.assertTrue(any("gh pr merge pipeline/ummanu-510 --merge" in c for c in cmds))
-        self.assertTrue(any(c.endswith("git -C /home/dev/ummanu fetch origin main") for c in cmds))
+        self.assertTrue(any(c.endswith("git -C /home/user/ummanu fetch origin main") for c in cmds))
 
     def test_complete_green_reports_the_push_landing_when_a_diverged_checkout_cannot_fast_forward(self) -> None:
         from types import SimpleNamespace
