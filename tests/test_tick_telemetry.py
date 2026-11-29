@@ -507,6 +507,7 @@ class TickReaderTests(unittest.TestCase):
                 ("_head_registry", {"error": "missing"}),
                 ("_card_count", 0),
                 ("_host_resources", {}),
+                ("process_revisions", []),
                 ("_memory_status", {"fact_count": None}),
             ):
                 stack.enter_context(mock.patch.object(status, name, return_value=value))
