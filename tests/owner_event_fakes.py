@@ -101,6 +101,21 @@ class FakeOwnerEvents:
             rows = [row for row in rows if row.read_at is None]
         return sorted(rows, key=list_order_key)[:limit]
 
+    def after(self, event_id: int, limit: int) -> list[OwnerEvent]:
+        with self.lock:
+            self._answer()
+            return [self.rows[key] for key in sorted(self.rows) if key > event_id][:limit]
+
+    def count_after(self, event_id: int, kinds: tuple[str, ...]) -> int:
+        with self.lock:
+            self._answer()
+            return sum(1 for key, row in self.rows.items() if key > event_id and row.kind in kinds)
+
+    def newest_id(self) -> int:
+        with self.lock:
+            self._answer()
+            return max(self.rows, default=0)
+
     def unread_count(self) -> int:
         with self.lock:
             self._answer()

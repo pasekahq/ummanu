@@ -43,6 +43,7 @@ from ummanu.dispatch.observer import (
 )
 from ummanu.dispatch.observer_fence import fenced_task, observer_fence
 from ummanu.dispatch.origin_returns import reconcile_origin_returns
+from ummanu.dispatch.owner_inbox import publish_owner_events
 from ummanu.dispatch.pause_ops import auto_resume_expired_freeze
 from ummanu.dispatch.po_cards import completion_state
 from ummanu.dispatch.post_merge import WATCHES_KEY, reconcile_post_merge_watches
@@ -645,6 +646,8 @@ def _production_tick_with_snapshot(
         outcomes += reconcile_origin_returns(runtime)
     except Exception as exc:  # noqa: BLE001 - a return that cannot be read must not stop the tick
         errors.append(_unexpected_error("", exc))
+    # After every step that records owner events, so an event this tick wrote leaves this tick.
+    outcomes += publish_owner_events(runtime, payload)
 
     runtime.production_state.put_records(payload, records)
     payload["last_tick_finished_at"] = now_rfc3339()

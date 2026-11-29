@@ -102,6 +102,26 @@
         }
       }
     },
+    "owner_inbox": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["transport"],
+      "description": "Push owner events to the secretary's owner inbox through the inbox relay (docs/OPERATIONS.md, 'The owner inbox relay on the secretary's host'). Absent means the dispatcher sends nothing.",
+      "properties": {
+        "transport": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"type": "string", "minLength": 1},
+          "description": "The argv the dispatcher runs with one event on stdin, e.g. [\"ssh\", \"-i\", \"/home/dev/.ssh/ummanu-owner-inbox\", \"-o\", \"BatchMode=yes\", \"dev@inbox.example\"]; the relay is that key's forced command."
+        },
+        "kinds": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {"enum": ["card_handed_to_owner", "po_card_escalated", "po_session_moved_account", "steward_needs_human", "sprint_closed", "sprint_stopped", "provider_red", "po_session_moved", "sprint_stalled"]},
+          "description": "The owner event kinds sent. Absent means sprint_closed, sprint_stopped, sprint_stalled, card_handed_to_owner, po_card_escalated, po_session_moved_account, steward_needs_human and provider_red."
+        }
+      }
+    },
     "doctor": {
       "type": "object",
       "additionalProperties": false,

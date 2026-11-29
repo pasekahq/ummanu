@@ -346,7 +346,8 @@ class StatusLineTests(Fixture):
                 "capacity": {"head_capacity": 3, "code_concurrency": {}},
                 "sprints": {"error": None, "items": []},
             },
-            "dispatcher": {"active_attempts": [], "observers": [], "last_tick": None},
+            "dispatcher": {"active_attempts": [], "observers": [], "last_tick": None,
+                           "owner_inbox": {"line": "owner inbox: not configured"}},
             "memory": {"fact_count": 0},
             "checkpoint": {"lag_minutes": 0},
         }

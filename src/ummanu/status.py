@@ -15,6 +15,7 @@ from ummanu.board.backend import CARD, SPRINT, board_client
 from ummanu.checkpoint import checkpoint_snapshot
 from ummanu.dispatch.headless import headless_cards, headless_worker
 from ummanu.dispatch.observer import observer_snapshot
+from ummanu.dispatch.owner_inbox import inbox_status
 from ummanu.dispatch.pause import ProductionPause
 from ummanu.dispatch.review import command_terminal_status
 from ummanu.dispatch.state import DispatcherRecord
@@ -163,6 +164,7 @@ def collect_status(
             "reconciliation": _reconciliation(production),
             "last_tick": _last_tick(production),
             "tick_statistics": tick_statistics(production),
+            "owner_inbox": inbox_status(report.instance, production),
         },
         "checkpoint": checkpoint,
         "memory": _memory_status(data_dir),

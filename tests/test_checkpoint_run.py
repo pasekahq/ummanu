@@ -91,6 +91,7 @@ class CheckpointRunTests(unittest.TestCase):
         self.runtime.reader = mock.Mock(**{"list.return_value": []})
         self.runtime.cleanup = mock.Mock(**{"replay.return_value": []})
         self.runtime.pause = mock.Mock()
+        self.runtime.owner_inbox = None
         seams = {
             "attempt_accounting.publish_pending_attempt_usage": [],
             "attempt_accounting.publish_pending_attempt_outcomes": [],
