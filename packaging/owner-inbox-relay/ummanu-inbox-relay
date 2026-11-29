@@ -1,0 +1,253 @@
+#!/usr/bin/env python3
+"""Publish one event from stdin into the owner inbox (C1) on this host, signed with the producer key.
+
+Input is one JSON object {"kind", "id", "payload", "source_ts"}. Output is one JSON line with
+`status`, and the exit code names the outcome; only `unavailable` is worth a retry. Stdlib only.
+"""
+
+import argparse
+import hashlib
+import hmac
+import http.client
+import json
+import math
+import os
+import re
+import socket
+import sys
+import time
+
+KINDS = frozenset(
+    {
+        "weekly",
+        "task_result",
+        "task_blocked",
+        "provider_outage",
+        "provider_recovery",
+        "series_news",
+        "gate_preview",
+        "gate_released",
+        "quota_dead",
+        "garden_miss",
+        "reminder_due",
+        "reminder_fallback",
+        "watchdog_alert",
+        "job_result",
+    }
+)
+ERROR_CODES = frozenset(
+    {
+        "bad_request",
+        "invalid_packet",
+        "unauthenticated",
+        "conflict",
+        "not_found",
+        "forbidden",
+        "too_large",
+        "internal",
+    }
+)
+EVENT_FIELDS = frozenset({"kind", "id", "payload", "source_ts"})
+ID_PATTERN = re.compile(r"[a-zA-Z0-9:_-]{1,96}")
+PAYLOAD_MAX_BYTES = 65536
+FUTURE_SLACK_S = 300
+# Bounds what a forced command buffers; a valid event is far smaller even with every character escaped.
+INPUT_MAX_BYTES = 1 << 20
+KEY_LEN = 32
+TIMEOUT_S = 5.0
+
+EXIT = {
+    "published": 0,
+    "conflict": 3,
+    "refused": 4,
+    "invalid": 65,
+    "unavailable": 75,
+    "config": 78,
+}
+
+
+class Outcome(Exception):
+    """A final answer: the JSON line to print and the exit code of its status; raised when it ends the run early."""
+
+    def __init__(self, status, **fields):
+        super().__init__(status)
+        self.line = {"status": status, **fields}
+        self.code = EXIT[status]
+
+
+def invalid(reason):
+    return Outcome("invalid", reason=reason)
+
+
+def unavailable(reason):
+    return Outcome("unavailable", reason=reason)
+
+
+def canonical(value):
+    """C1 canonical JSON: sorted keys, no spaces, UTF-8."""
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+
+
+def _unique_object(pairs):
+    keys = [key for key, _ in pairs]
+    if len(keys) != len(set(keys)):
+        raise invalid("input repeats a field")
+    return dict(pairs)
+
+
+def _no_constant(name):
+    raise invalid(f"input holds {name}, which is not JSON")
+
+
+def read_event(raw):
+    """The event of the stdin bytes, every field checked against C1; raises Outcome `invalid` naming the field."""
+    if len(raw) > INPUT_MAX_BYTES:
+        raise invalid(f"input exceeds {INPUT_MAX_BYTES} bytes")
+    try:
+        event = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_object, parse_constant=_no_constant)
+    except UnicodeDecodeError:
+        raise invalid("input is not UTF-8") from None
+    except ValueError:
+        raise invalid("input is not one JSON value") from None
+    if not isinstance(event, dict):
+        raise invalid("input is not a JSON object")
+    if set(event) != EVENT_FIELDS:
+        missing = sorted(EVENT_FIELDS - set(event))
+        extra = sorted(set(event) - EVENT_FIELDS)
+        raise invalid(f"input fields: missing {missing}, unexpected {extra}")
+    kind, event_id, payload, source_ts = (event[name] for name in ("kind", "id", "payload", "source_ts"))
+    if not isinstance(kind, str) or kind not in KINDS:
+        raise invalid("kind is not a C1 kind")
+    if not isinstance(event_id, str) or not ID_PATTERN.fullmatch(event_id):
+        raise invalid("id does not match ^[a-zA-Z0-9:_-]{1,96}$")
+    if not isinstance(payload, str) or not payload.strip():
+        raise invalid("payload is not a non-blank string")
+    try:
+        size = len(payload.encode("utf-8"))
+    except UnicodeEncodeError:
+        raise invalid("payload is not valid Unicode text") from None
+    if size > PAYLOAD_MAX_BYTES:
+        raise invalid(f"payload exceeds {PAYLOAD_MAX_BYTES} UTF-8 bytes")
+    if isinstance(source_ts, bool) or not isinstance(source_ts, (int, float)) or not math.isfinite(source_ts):
+        raise invalid("source_ts is not a number")
+    if source_ts < 0:
+        raise invalid("source_ts is negative")
+    if source_ts > time.time() + FUTURE_SLACK_S:
+        raise invalid(f"source_ts is more than {FUTURE_SLACK_S} s in the future")
+    return event
+
+
+def producer_key(path):
+    """The key in `path`: exactly 32 bytes, open to no group or other user; raises Outcome `config`."""
+    try:
+        with open(path, "rb") as f:
+            mode = os.fstat(f.fileno()).st_mode & 0o777
+            if mode & 0o077:
+                raise Outcome("config", reason=f"key file {path}: open to group or others (mode {mode:o})")
+            key = f.read(KEY_LEN + 1)
+    except OSError as e:
+        raise Outcome("config", reason=f"key file {path}: {e.strerror}") from None
+    if len(key) != KEY_LEN:
+        raise Outcome("config", reason=f"key file {path}: must hold {KEY_LEN} bytes, got {len(key)}")
+    return key
+
+
+def packet(event, key):
+    """The signed C1 packet: byte for byte the packet ulei's producers make of the same event and key."""
+    body = {
+        "version": 1,
+        "kind": event["kind"],
+        "id": event["id"],
+        "payload": event["payload"],
+        "source_ts": event["source_ts"],
+        "trust": "untrusted-source-data",
+    }
+    body["mac"] = hmac.new(key, canonical(body), hashlib.sha256).hexdigest()
+    return body
+
+
+class UnixConnection(http.client.HTTPConnection):
+    def __init__(self, path, timeout):
+        super().__init__("localhost", timeout=timeout)
+        self.socket_path = path
+
+    def connect(self):
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(self.timeout)
+        try:
+            sock.connect(self.socket_path)
+        except OSError:
+            sock.close()
+            raise
+        self.sock = sock
+
+
+def publish(socket_path, signed, timeout):
+    """C1 `publish` of `signed`: the Outcome of the inbox's answer; raises Outcome `unavailable`."""
+    conn = UnixConnection(socket_path, timeout)
+    try:
+        conn.request(
+            "POST", "/v1/publish", canonical({"packet": signed}), {"Content-Type": "application/json"}
+        )
+        resp = conn.getresponse()
+        status, raw = resp.status, resp.read()
+    except socket.timeout:
+        raise unavailable(f"inbox socket {socket_path}: no answer within {timeout} s") from None
+    except OSError as e:
+        raise unavailable(f"inbox socket {socket_path}: {e.strerror or e}") from None
+    except http.client.HTTPException as e:
+        raise unavailable(f"inbox socket {socket_path}: broken HTTP answer ({type(e).__name__})") from None
+    finally:
+        conn.close()
+    try:
+        answer = json.loads(raw)
+    except ValueError:
+        answer = None
+    if not isinstance(answer, dict):
+        raise unavailable(f"answer {status} is not a JSON object")
+    if 200 <= status < 300:
+        if answer != {"id": signed["id"]}:
+            raise unavailable(f"answer {status} is not the PublishResponse of the event")
+        return Outcome("published", id=signed["id"])
+    code, message = answer.get("code"), answer.get("message")
+    if set(answer) != {"code", "message"} or code not in ERROR_CODES or not isinstance(message, str):
+        raise unavailable(f"answer {status} is not a C1 Error")
+    if code == "conflict":
+        return Outcome("conflict", id=signed["id"], message=message)
+    return Outcome("refused", code=code, message=message)
+
+
+def timeout_arg(text):
+    value = float(text)
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError(text)
+    return value
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise Outcome("config", reason=f"arguments: {message}")
+
+
+def run(argv, stdin):
+    args = Parser(prog="ummanu-inbox-relay", description=__doc__.splitlines()[0])
+    args.add_argument("--socket", required=True, help="the owner inbox socket")
+    args.add_argument("--key-file", required=True, help="the producer key: 32 bytes, mode 0600")
+    args.add_argument("--timeout", type=timeout_arg, default=TIMEOUT_S, help="seconds per socket operation")
+    opts = args.parse_args(argv)
+    event = read_event(stdin.read(INPUT_MAX_BYTES + 1))
+    signed = packet(event, producer_key(opts.key_file))
+    return publish(opts.socket, signed, opts.timeout)
+
+
+def main():
+    try:
+        outcome = run(sys.argv[1:], sys.stdin.buffer)
+    except Outcome as refusal:
+        outcome = refusal
+    print(json.dumps(outcome.line, sort_keys=True, separators=(",", ":")), flush=True)
+    return outcome.code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

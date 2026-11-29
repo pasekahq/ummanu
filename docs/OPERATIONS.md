@@ -1032,6 +1032,59 @@ completion clears the handover mark and settles its events in the transition tra
 open needs_owner events retain their existing click/settlement behavior. Bell count includes genuine
 unread notices, but notices cannot cause a sprint chip.
 
+### The owner inbox relay on the secretary's host
+
+`packaging/owner-inbox-relay/ummanu-inbox-relay` publishes one event into the secretary's owner inbox
+(C1 `publish` on its unix socket), signing it with the producer key on the inbox host itself. The ummanu
+host reaches it over ssh through a forced command, so the producer key never leaves the inbox host. It
+is one stdlib-only `python3` file and needs no ummanu install.
+
+It reads one JSON object `{"kind", "id", "payload", "source_ts"}` on stdin and prints one JSON line:
+
+| `status` | exit | means | caller |
+| --- | --- | --- | --- |
+| `published` | 0 | the inbox holds the event; also on a repeat of the same event | done |
+| `conflict` | 3 | the inbox holds other content under this `id` | do not retry; the event needs a new id |
+| `refused` | 4 | any other C1 Error, with its `code` and `message` | do not retry; fix the event, the key or the inbox |
+| `invalid` | 65 | the input breaks a C1 rule; `reason` names it. Key and socket were not touched | do not retry; fix the producer |
+| `unavailable` | 75 | the socket is missing or refuses, no answer within the timeout, or an answer outside C1 | retry later with the same event |
+| `config` | 78 | bad arguments, or a key file that is unreadable, open to group or others, or not 32 bytes | do not retry; fix the inbox host |
+
+Over ssh, exit 255 is ssh's own failure to connect and means the same as `unavailable`.
+
+Install it on the inbox host, as the user that owns the inbox socket and the producer key:
+
+```bash
+install -D -m 0755 packaging/owner-inbox-relay/ummanu-inbox-relay ~/.local/bin/ummanu-inbox-relay
+```
+
+On the ummanu host, a dedicated ssh key serves only this command (`ssh-keygen -t ed25519 -N '' -f
+~/.ssh/ummanu-owner-inbox -C ummanu-owner-inbox`). Its public half goes into the inbox user's
+`~/.ssh/authorized_keys` on the inbox host as one line, with the socket and key paths of that host
+(for the secretary profile, `/run/user/UID/ulei/inbox.sock` and
+`~/.hermes/profiles/secretary/owner-inbox/producer.key`, with `~` written out):
+
+```text
+restrict,command="python3 /home/USER/.local/bin/ummanu-inbox-relay --socket /run/user/UID/ulei/inbox.sock --key-file /home/USER/.hermes/profiles/secretary/owner-inbox/producer.key" ssh-ed25519 AAAA... ummanu-owner-inbox
+```
+
+`restrict` turns off the pty and every forwarding; `command=` runs the relay whatever command the
+client asks for, so the ssh client sends only stdin. `--timeout SECONDS` (default 5, per socket
+operation) may be added to the command.
+
+Check it by hand with one test event from the ummanu host. The event is real: the secretary delivers it
+into the owner's session, so its text says what it is:
+
+```bash
+printf '{"kind":"task_result","id":"ummanu:relay-check:%s","payload":"ummanu inbox relay check","source_ts":%s}' \
+  "$(date +%s)" "$(date +%s)" > /tmp/relay-check.json
+ssh -i ~/.ssh/ummanu-owner-inbox USER@INBOX_HOST < /tmp/relay-check.json; echo "exit $?"
+ssh -i ~/.ssh/ummanu-owner-inbox USER@INBOX_HOST < /tmp/relay-check.json; echo "exit $?"
+```
+
+Both runs print `{"id":"ummanu:relay-check:...","status":"published"}` and `exit 0`; the second proves a
+repeat is harmless. `config` names the key file problem, `unavailable` the socket one.
+
 ## How long things take
 
 Three durations are recorded on every running installation, and one command measures the dashboard
