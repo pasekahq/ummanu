@@ -196,7 +196,7 @@ typecheck = [
     "mypy==2.4.1",
 ]
 memory = [
-    "mcp==2.3.0",
+    "mcp==1.30.0",
     "fastembed==0.9.1",
     "onnxruntime==1.32.0",
     "huggingface-hub==1.33.0",
