@@ -270,11 +270,7 @@ class SourceLayoutTests(unittest.TestCase):
             ("tests/probe.py", "from unittest import mock\nmock.patch('ummanu.dispatch.fakes.clock')\n"),
             ("src/ummanu/probe.py", "import importlib\nimportlib.import_module('ummanu.board.models')\n"),
             # Outside the product only a target naming `ummanu.board.fake` or a FakeBoardHost offends.
-            (
-                "tests/probe.py",
-                "from unittest import mock\nfrom tests.fakes.board import FakeBoardHost\n"
-                "fake = mock.patch('tests.x')\n",
-            ),
+            ("tests/probe.py", "from tests.fakes.board import FakeBoardHost\nfake = mock.patch('tests.x')\n"),
             ("tests/probe.py", "from tests.fakes.board import MemoryAudit\nclass Probe(MemoryAudit): pass\n"),
         ):
             with (
