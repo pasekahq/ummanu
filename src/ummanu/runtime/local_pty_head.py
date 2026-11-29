@@ -677,8 +677,8 @@ class LocalPtyHeadRuntime(PromptDeliveryMixin):
         `stop_if_quiescent` is the conditional form. The initiator is recorded on the run before the
         signal, so a stop that outlives this process names who began it. A scoped head also needs
         the durable owner's recursive empty proof; the identity going dead only confirms the exit.
-        A scoped head whose owner record is gone is stopped only when it has already ended
-        (`_ownerless_run_ended`); nothing is signalled.
+        A scoped head with no owner record is stopped only when it has already ended or never
+        started (`_ownerless_run_ended`); nothing is signalled.
 
         A caller's `remaining` (seconds left of its deadline, as a callable) cuts every wait of the
         stop: this runtime's lock, the supervisor exchange, the scope's termination and the exit
@@ -1195,16 +1195,19 @@ class LocalPtyHeadRuntime(PromptDeliveryMixin):
         )
 
     def _ownerless_run_ended(self, address: _Address, run: HeadRun) -> bool:
-        """Whether a scoped run with no owner record has ended on present evidence.
+        """Whether a scoped run with no owner record has ended or never started, on present evidence.
 
-        Its journal holds `run.exited` after its last `run.started`, its launch identity is absent
-        or dead, and its scope has no members. A missing journal proves nothing.
+        Its scope has no members, and either its journal holds `run.exited` after its last
+        `run.started` with its launch identity absent or dead, or it has no run directory (so no
+        journal) and its launch identity is absent, dead or another run's.
         """
-        return (
-            _has_exited(address)
-            and (not address.pid_file.exists() or self._identity_says_dead(address))
-            and not ScopedHeadLifecycle.scope_populated(run.run_id)
-        )
+        if address.run_dir.exists():
+            identity_ended = _has_exited(address) and (
+                not address.pid_file.exists() or self._identity_says_dead(address)
+            )
+        else:
+            identity_ended = not address.pid_file.exists() or self._identity_not_this_live_run(address, run)
+        return identity_ended and not ScopedHeadLifecycle.scope_populated(run.run_id)
 
     def _identity_says_dead(self, address: _Address) -> bool:
         """Whether the launch identity positively says the process has ended.
@@ -1213,6 +1216,18 @@ class LocalPtyHeadRuntime(PromptDeliveryMixin):
         either.
         """
         return bool(self._identity(str(address.pid_file)).get("state") == "dead")
+
+    def _identity_not_this_live_run(self, address: _Address, run: HeadRun) -> bool:
+        """Whether a readable launch identity is dead or names another run.
+
+        A per-card pid file is shared across runs, so a record of an earlier run says nothing about
+        this one; an unreadable record is not evidence either way.
+        """
+        status = self._identity(str(address.pid_file))
+        record = status.get("record") or {}
+        if not record.get("run_id"):
+            return False
+        return status.get("state") == "dead" or record["run_id"] != run.run_id
 
     def _abandon_bring_up(
         self,

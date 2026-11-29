@@ -440,6 +440,69 @@ class OwnershipTests(unittest.TestCase):
                 self.assertIn("lost its owner", stopped.reason)
                 socket.assert_not_called()
 
+    def unborn_run(self, run_id: str, identity: dict | None) -> tuple[HeadRun, LocalPtyHeadRuntime]:
+        """A scoped run admitted but never launched: no run directory, and a shared per-card pid file
+        holding `identity` (absent when None)."""
+        pid_file = self.root / "review-pid" / f"{run_id}.pid"
+        pid_file.parent.mkdir(exist_ok=True)
+        if identity is not None:
+            pid_file.write_text("{}")
+        run = HeadRun(run_id=run_id, spec=HeadSpec.from_profile("fixture", {"adapter": "codex"}),
+                      workspace=str(self.root), task_ref=TaskRef.card("card:fixture"), role="reviewer",
+                      pid_file=str(pid_file), scope_generation=run_id)
+        runtime = LocalPtyHeadRuntime(self.root / "heads", stop_timeout=0,
+                                      head_process_status=lambda *a, **k: dict(identity or {}))
+        return run, runtime
+
+    def test_ownerless_run_that_never_started_is_stopped_without_a_signal(self) -> None:
+        cases = {
+            "no-pid-file": None,
+            "dead-identity": {"state": "dead", "record": {"run_id": "dead-identity"}},
+            "earlier-run-identity": {"state": "live-match", "record": {"run_id": "earlier-run"}},
+        }
+        for run_id, identity in cases.items():
+            with self.subTest(run_id):
+                run, runtime = self.unborn_run(run_id, identity)
+                with mock.patch.object(runtime, "_ask_to_stop") as socket, mock.patch(
+                    "ummanu.runtime.head.local_pty.scoped_lifecycle.subprocess.run"
+                ) as backend:
+                    stopped = runtime.stop(run, StopInitiator(actor="fixture"))
+                self.assertTrue(stopped.ok, stopped.reason)
+                self.assertTrue(stopped.run.settled)
+                self.assertFalse(protocol.run_dir_for(runtime.root, run_id).exists())
+                socket.assert_not_called()
+                backend.assert_not_called()
+
+    def test_ownerless_run_that_never_started_still_refuses_without_proof(self) -> None:
+        cases = {
+            "populated-scope": (None, "populated 1\n"),
+            "live-this-run": ({"state": "live-match", "record": {"run_id": "live-this-run"}}, None),
+            "unreadable-identity": ({"state": "unreadable"}, None),
+        }
+        for run_id, (identity, membership) in cases.items():
+            with self.subTest(run_id):
+                run, runtime = self.unborn_run(run_id, identity)
+                if membership is not None:
+                    unit = self.root / "cgroups" / "system.slice" / scope_unit(run_id)
+                    unit.mkdir(parents=True)
+                    (unit / "cgroup.events").write_text(membership)
+                with mock.patch.object(runtime, "_ask_to_stop") as socket:
+                    stopped = runtime.stop(run, StopInitiator(actor="fixture"))
+                self.assertFalse(stopped.ok)
+                self.assertIn("lost its owner", stopped.reason)
+                socket.assert_not_called()
+
+    def test_ownerless_run_directory_without_a_journal_still_refuses(self) -> None:
+        run = self.ownerless_run("started-no-journal")
+        (self.root / run.run_id / protocol.PID_FILE_NAME).unlink()
+        runtime = LocalPtyHeadRuntime(self.root, head_process_status=lambda *a, **k: {"state": "dead"},
+                                      stop_timeout=0)
+        with mock.patch.object(runtime, "_ask_to_stop") as socket:
+            stopped = runtime.stop(run, StopInitiator(actor="fixture"))
+        self.assertFalse(stopped.ok)
+        self.assertIn("lost its owner", stopped.reason)
+        socket.assert_not_called()
+
     def test_unreadable_membership_cannot_settle_exact_generation(self) -> None:
         owner = self.owner("unreadable-membership")
         membership = self.membership(owner)
