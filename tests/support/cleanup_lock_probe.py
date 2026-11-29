@@ -200,6 +200,7 @@ def run_production_operations(data_dir: Path) -> dict[str, tuple[Any, LockProbes
             reader=mock.Mock(**{"list.side_effect": probes.recorder("reader.list", [])}),
             cleanup=SimpleNamespace(replay=probes.recorder("cleanup.replay", [])),
             pause=SimpleNamespace(summary=probes.recorder("pause.summary", {"mode": "running"})),
+            owner_inbox=None,
         )
         with contextlib.ExitStack() as stack:
             for seam, (owner, result) in work.items():

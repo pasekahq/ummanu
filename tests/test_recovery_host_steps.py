@@ -306,6 +306,7 @@ class DrainedTickFenceTests(unittest.TestCase):
             host=None,
             data_dir=Path("/nonexistent-data"),
             production_state=mock.Mock(),
+            owner_inbox=None,
         )
 
     def payload(self, record: ObserverRecord | None = None) -> dict:
