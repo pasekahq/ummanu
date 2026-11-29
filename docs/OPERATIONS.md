@@ -1085,6 +1085,68 @@ ssh -i ~/.ssh/ummanu-owner-inbox USER@INBOX_HOST < /tmp/relay-check.json; echo "
 Both runs print `{"id":"ummanu:relay-check:...","status":"published"}` and `exit 0`; the second proves a
 repeat is harmless. `config` names the key file problem, `unavailable` the socket one.
 
+### Pushing owner events to the inbox
+
+With `owner_inbox` in `instance.yaml`, every dispatcher tick sends the new owner events through the
+relay. Without the key the step does nothing and status says `not configured`.
+
+```yaml
+owner_inbox:
+  transport: ["ssh", "-i", "/home/USER/.ssh/ummanu-owner-inbox", "-o", "BatchMode=yes", "USER@INBOX_HOST"]
+  kinds: [sprint_closed, sprint_stopped]   # optional
+```
+
+`transport` is the argv the dispatcher runs with one event on stdin; the relay is that key's forced
+command. `kinds` lists the owner event kinds sent and defaults to `sprint_closed`, `sprint_stopped`,
+`sprint_stalled`, `card_handed_to_owner`, `po_card_escalated`, `po_session_moved_account`,
+`steward_needs_human` and `provider_red`. A malformed section fails instance validation.
+
+The dispatcher keeps a cursor over `owner_events` in its production state (`owner_inbox`). The first
+configured tick sets it to the newest event and sends no backlog. Each later tick, after every other
+step, reads the events past the cursor in id order: an event of another kind only moves the cursor,
+and an event of a sent kind goes to the relay, at most 10 sends per tick and 20 s each. An event
+written before the step runs leaves in that tick; the timer starts a tick 60 s after the last one
+ended. Each event is sent as:
+
+| field | value |
+| --- | --- |
+| `kind` | `task_result` for `sprint_closed`, `task_blocked` for every other kind |
+| `id` | `ummanu:` and the event's dedup key, each character outside `[a-zA-Z0-9:_-]` written as `_`; a result over 96 characters keeps its first 63 and ends in `:` and 32 hex digits of the key's SHA-256 |
+| `payload` | `ummanu KIND SUBJECT`, a newline and the event text, cut at 65536 UTF-8 bytes |
+| `source_ts` | the event's `created_at`, in Unix seconds |
+
+What the relay's answer does to the cursor:
+
+| answer | cursor | next |
+| --- | --- | --- |
+| `published` | moves past the event | the next event; this one is never sent again |
+| `unavailable` (exit 75), ssh exit 255, no answer within 20 s, `refused` with code `internal`, an exit code the relay does not use, a transport that cannot start | stays | the tick stops; the next tick resends the same id and the same bytes |
+| `conflict`, `refused` with any other code, `invalid`, `config` | moves past the event | the event is recorded as held with its outcome and message, and the next event is sent in the same tick |
+
+`ummanu status` prints one `owner inbox:` line, and `status --json` carries `dispatcher.owner_inbox`:
+`configured`, `state` (`not configured`, `not started`, `ok`, `retrying`), `cursor`, `pending` (events
+of a sent kind past the cursor at the last tick), `checked_at`, `last_success_at`, `last_failure`,
+`retry` (the event waiting, its outcome, `since` and `attempts`) and `held` (the last 20 held events).
+Doctor reads the same section:
+
+| finding | when | fix |
+| --- | --- | --- |
+| `owner_inbox_retry_pending` | one event has waited for a retry for more than 10 minutes; the message names the event, its inbox id and the last outcome | make the relay reachable: the inbox host, the ssh key, the socket |
+| `owner_inbox_held` | one per held event, naming it and its outcome | repair the cause; the held event is not resent. Accept the finding under `doctor.accepted_findings` once it is handled |
+
+A failure of the step itself, such as a board store that does not answer, is a degraded tick action
+with step `owner-inbox`; the cursor keeps what was sent before it.
+
+Check the whole path with one test event:
+
+```bash
+python3 -P -m ummanu owner-inbox test --instance INSTANCE
+```
+
+It sends one `task_result` event with id `ummanu:test:UNIX_SECONDS` through `owner_inbox.transport`, the
+way a tick sends one, and prints the relay's line. Exit status is 0 for `published`, 1 for any other
+answer (named on stderr), 2 when the instance is invalid or has no `owner_inbox`.
+
 ## How long things take
 
 Three durations are recorded on every running installation, and one command measures the dashboard

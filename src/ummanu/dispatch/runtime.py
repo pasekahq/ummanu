@@ -53,6 +53,7 @@ from ummanu.dispatch.launch import (
     merge_launch_head_run as _merge_launch_head_run,
     resolve_launch_intent as _resolve_launch_intent,
 )
+from ummanu.dispatch.owner_inbox import owner_inbox_config
 from ummanu.dispatch.pause import ProductionPause
 from ummanu.dispatch.pause_ops import (
     pause as _pause_pipeline,
@@ -180,6 +181,7 @@ class DispatcherRuntime:
         # Sprint entities live on their own board, so they need their own reader, not the card one.
         instance = getattr(catalog, "instance", {})
         limits = budget_thresholds(instance if isinstance(instance, dict) else None)
+        self.owner_inbox = owner_inbox_config(instance if isinstance(instance, dict) else None)
         self.sprints = (
             sprints
             if sprints is not None

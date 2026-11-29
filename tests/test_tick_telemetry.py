@@ -91,6 +91,7 @@ class TickMeasurementTests(unittest.TestCase):
             reader=mock.Mock(),
             cleanup=mock.Mock(),
             pause=mock.Mock(),
+            owner_inbox=None,
         )
         self.runtime.reader.list.side_effect = self.clock.work(50, [])
         self.runtime.cleanup.replay.side_effect = self.clock.work(30, [])
@@ -635,7 +636,7 @@ class CardStageTests(unittest.TestCase):
         owner.journal.remember.side_effect = self.clock.work(12)
         runtime = SimpleNamespace(
             data_dir=self.root, owner="unit-test", production_state=production.ProductionState(self.root),
-            host=host, reader=reader, cleanup=mock.Mock(), pause=mock.Mock(),
+            host=host, reader=reader, cleanup=mock.Mock(), pause=mock.Mock(), owner_inbox=None,
         )
         runtime.cleanup.replay.return_value = []
         runtime.cleanup.remember_record = owner.remember_record
@@ -913,7 +914,7 @@ class ReleaseStageTests(unittest.TestCase):
         audit.committed_event.side_effect = self.committed.get
         self.runtime = SimpleNamespace(
             data_dir=self.root, owner="unit-test", production_state=production.ProductionState(self.root),
-            host=self.host, reader=mock.Mock(), cleanup=mock.Mock(), writer=writer, audit=audit,
+            host=self.host, reader=mock.Mock(), cleanup=mock.Mock(), writer=writer, audit=audit, owner_inbox=None,
         )
         self.runtime.save_records = functools.partial(DispatcherRuntime.save_records, self.runtime)
         self.runtime.reader.show.side_effect = self.clock.work(150, {"ref": RELEASE_REF, "comments": []})

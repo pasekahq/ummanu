@@ -133,6 +133,8 @@ def _add_family(subparsers, family, selected):
         from ummanu.po.commands import add_po_subcommands as register
     elif family == "owner-events":
         from ummanu.board.owner_event_commands import add_owner_event_subcommands as register
+    elif family == "owner-inbox":
+        from ummanu.dispatch.owner_inbox_commands import add_owner_inbox_subcommands as register
     elif family == "upgrade":
         from ummanu.upgrade import add_upgrade_command as register
     elif family == "install":
@@ -174,6 +176,7 @@ def build_parser(argv: list[str] | None = None) -> argparse.ArgumentParser:
     _add_family(subparsers, "po-serve", selected)
     _add_family(subparsers, "po", selected)
     _add_family(subparsers, "owner-events", selected)
+    _add_family(subparsers, "owner-inbox", selected)
     automations = subparsers.add_parser(
         "automations",
         add_help=False,
@@ -671,6 +674,7 @@ def run_doctor(args: argparse.Namespace) -> int:
             HOOKS_PATH_FINDING,
             HEAD_CREDENTIAL_FINDING,
             *PROCESS_REVISION_FINDINGS.values(),
+            *OWNER_INBOX_FINDINGS,
         }:
             print(f"{finding['code']}: {finding['message']}")
         if accepted(finding):
@@ -862,6 +866,7 @@ def run_status(args: argparse.Namespace) -> int:
         f"in {_duration_text(checkpoint.get('checkpoint_duration_ms'))}"
     )
     print(f"checkpoint lag: {snapshot['checkpoint']['lag_minutes']} min")
+    print(snapshot["dispatcher"]["owner_inbox"]["line"])
     return 0
 
 
@@ -979,6 +984,7 @@ def _doctor_sprints(section: dict[str, Any]) -> dict[str, Any]:
 def collect_doctor_inspection(report, args: argparse.Namespace) -> DoctorInspection:
     """Collect invariant failures once for the text and JSON doctor renderers."""
     from ummanu.checkpoint import checkpoint_snapshot
+    from ummanu.dispatch.owner_inbox import inbox_findings, inbox_status
     from ummanu.dispatch.tick_telemetry import tick_p95_finding
     from ummanu.head_health import PROBE_BROKEN, HeadReadiness
     from ummanu.infra.checkpoint_run import load_checkpoint_state
@@ -1070,6 +1076,7 @@ def collect_doctor_inspection(report, args: argparse.Namespace) -> DoctorInspect
         for row in recovery["resources"]
     ]
     findings.extend({"code": "dispatcher", "message": finding} for finding in dispatcher)
+    findings.extend(inbox_findings(inbox_status(report.instance, production), time.time()))
     tick_finding = tick_p95_finding(production)
     if tick_finding is not None:
         findings.append(tick_finding)
@@ -1173,6 +1180,9 @@ def automation_run_findings(data_dir: Path | None) -> list[dict[str, object]]:
             findings.append(refused)
     return findings
 
+
+#: The doctor findings of the owner inbox publisher (`dispatch.owner_inbox.inbox_findings`).
+OWNER_INBOX_FINDINGS = ("owner_inbox_retry_pending", "owner_inbox_held")
 
 #: The doctor finding for each process state `ummanu upgrade` repairs by restarting the service.
 PROCESS_REVISION_FINDINGS = {"stale": "process_stale", "no_receipt": "process_receipt_unreadable"}

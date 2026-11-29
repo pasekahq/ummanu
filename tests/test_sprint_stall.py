@@ -241,6 +241,7 @@ class StalledSprintTickTests(unittest.TestCase):
             data_dir=root, owner="unit-test", production_state=production.ProductionState(root), host=host,
             reader=mock.Mock(**{"list.return_value": []}), cleanup=mock.Mock(**{"replay.return_value": []}),
             pause=mock.Mock(**{"summary.return_value": {"paused": False, "mode": ""}}), sprints=sprints,
+            owner_inbox=None,
         )
         seams = {
             "attempt_accounting.publish_pending_attempt_usage": [],

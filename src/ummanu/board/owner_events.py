@@ -375,6 +375,26 @@ class OwnerEventStore:
             ).fetchall()
         return [OwnerEvent(*row) for row in rows]
 
+    def after(self, event_id: int, limit: int) -> list[OwnerEvent]:
+        """At most `limit` events with an id above `event_id`, in id order."""
+        with self._connection() as connection:
+            rows = connection.execute(
+                f"SELECT {_COLUMNS} FROM {TABLE} WHERE id > %s ORDER BY id LIMIT %s", (event_id, limit)
+            ).fetchall()
+        return [OwnerEvent(*row) for row in rows]
+
+    def count_after(self, event_id: int, kinds: tuple[str, ...]) -> int:
+        """How many events of `kinds` have an id above `event_id`."""
+        with self._connection() as connection:
+            return int(connection.execute(
+                f"SELECT count(*) FROM {TABLE} WHERE id > %s AND kind = ANY(%s)", (event_id, list(kinds))
+            ).fetchone()[0])
+
+    def newest_id(self) -> int:
+        """The highest event id, 0 for an empty table."""
+        with self._connection() as connection:
+            return int(connection.execute(f"SELECT COALESCE(max(id), 0) FROM {TABLE}").fetchone()[0])
+
     def unread_count(self) -> int:
         with self._connection() as connection:
             return int(connection.execute("SELECT count(*) FROM owner_events WHERE read_at IS NULL").fetchone()[0])
@@ -557,10 +577,7 @@ def settle_kind(subject_ref: str, kind: str, *, to: Any) -> int:
 def _required_wait_store(subject_ref: str, *, to: Any) -> Iterator[Any]:
     """Let savepoint failures reach the card transaction with their backend cause intact."""
     try:
-        sink = _sink(to)
-        if sink is None:
-            raise OwnerEventsUnavailable("no board store configured")
-        yield sink
+        yield store_of(to)
     except Exception as exc:
         raise OwnerEventsUnavailable(f"required owner wait for {subject_ref}: {exc}") from exc
 
@@ -580,6 +597,14 @@ def settle_required_wait(subject_ref: str, *, to: Any, kind: str | None = None) 
             sink.settle_subject(subject_ref)
         else:
             sink.settle_kind(subject_ref, kind)
+
+
+def store_of(to: Any) -> Any:
+    """The event store `to` names (see :func:`_sink`); an installation without one is an error."""
+    sink = _sink(to)
+    if sink is None:
+        raise OwnerEventsUnavailable("no board store configured")
+    return sink
 
 
 def _bounded(text: str) -> str:
@@ -625,5 +650,6 @@ __all__ = [
     "settle",
     "settle_kind",
     "settle_required_wait",
+    "store_of",
     "writable_class_of",
 ]

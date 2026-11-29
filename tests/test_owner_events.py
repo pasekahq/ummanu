@@ -499,7 +499,7 @@ class DispatcherProducerTests(unittest.TestCase):
         ), mock.patch.object(cli, "_restore_findings", return_value=[]), mock.patch.object(
             cli, "_codex_home_status", return_value={"login_missing": "", "codex_required": False}
         ), mock.patch.object(cli, "_recovery_findings", return_value=[]):
-            report = SimpleNamespace(instance_path=Path("/i/instance.yaml"), data_dir=Path("/d"), warnings=[])
+            report = SimpleNamespace(instance_path=Path("/i/instance.yaml"), data_dir=Path("/d"), warnings=[], instance={})
             for dry_run, calls in ((True, 0), (False, 1)):
                 args = SimpleNamespace(offline=True, dry_run=dry_run, host=False, host_fixture=None, strict=False)
                 cli.collect_doctor_inspection(report, args)

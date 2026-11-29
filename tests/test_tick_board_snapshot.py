@@ -35,6 +35,7 @@ class TickBoardSnapshotTests(unittest.TestCase):
             catalog=SimpleNamespace(instance={}, observer_profile=lambda head: {}),
             production_state=production.ProductionState(self.root), save_records=lambda payload, records: None,
             _tick_task=lambda task, *args: {"status": "ok", "ref": task["ref"], "action": "idle"},
+            owner_inbox=None,
         )
         self.payload = {"observers": {SPRINT: observer.ObserverRecord(
             SPRINT, head="test-observer", state="watching", bound=True).to_json()}}
