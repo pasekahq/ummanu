@@ -1,8 +1,8 @@
 """An open sprint whose cards and decisions have not moved for `STALL_THRESHOLD_SECONDS` rings the bell.
 
-Movement is the observer's wake rule (`is_significant_observer_event`) over the sprint and its cards,
-the sprint's creation when it has none. A paused dispatcher or a paused observer records nothing.
-One `sprint_stalled` event per stall, keyed by the last movement; the next movement settles it.
+Movement (:func:`is_movement`) is read over the sprint and its cards, the sprint's creation when it has
+none. A paused dispatcher or a paused observer records nothing. One `sprint_stalled` event per stall,
+keyed by the last movement; the next movement, or the sprint leaving `open`, settles it.
 """
 
 from __future__ import annotations
@@ -12,8 +12,10 @@ from datetime import datetime
 from typing import Any
 
 from ummanu.board import owner_events
+from ummanu.board.audit_contract import is_protocol_event
+from ummanu.board.roles import Role
 from ummanu.board.sql_rows import parse_rfc3339, rfc3339
-from ummanu.board.task_protocol.rows import is_significant_observer_event
+from ummanu.board.task_protocol.rows import is_significant_observer_event, recorded_card_transition
 from ummanu.board.tick_snapshot import select_sprints
 from ummanu.dispatch.observer_state import ObserverRecord, load_observers
 from ummanu.dispatch.ready_skips import ready_skip_reasons
@@ -23,6 +25,25 @@ STALL_THRESHOLD_SECONDS = 30 * 60
 #: The production-state key holding the dedup key of each sprint's open stall event: `{sprint ref: key}`.
 STALLS_KEY = "sprint_stalls"
 STEP = "sprint-stall"
+#: Every event of these roles is work on the sprint: reports, verdicts, decisions, cards, comments, resumes.
+MOVING_ROLES = frozenset({Role.WORKER, Role.REVIEWER, Role.OBSERVER, Role.PO, Role.STEWARD})
+
+
+def is_movement(event: dict[str, Any], *, linked_refs: set[str], sprint_ref: str) -> bool:
+    """Whether a committed audit event on the sprint or its cards restarts the stall clock.
+
+    Any card transition, any successful event of a :data:`MOVING_ROLES` role, and every observer wake.
+    """
+    if event.get("ref") != sprint_ref and event.get("ref") not in linked_refs:
+        return False
+    if is_significant_observer_event(event, linked_refs=linked_refs, sprint_ref=sprint_ref):
+        return True
+    if not is_protocol_event(event) and event.get("outcome") != "success":
+        return False
+    if recorded_card_transition(event) is not None:
+        return True
+    actor = event.get("actor") if isinstance(event.get("actor"), dict) else {}
+    return actor.get("role") in MOVING_ROLES
 
 
 def notice_stalled_sprints(runtime: Any, payload: dict[str, Any], *, pause_mode: str) -> list[dict[str, Any]]:
@@ -52,7 +73,16 @@ def notice_stalled_sprints(runtime: Any, payload: dict[str, Any], *, pause_mode:
             outcome = _degraded(ref, exc)
         if outcome is not None:
             outcomes.append(outcome)
-    payload[STALLS_KEY] = {ref: key for ref, key in held.items() if ref in refs}
+    for ref in sorted(set(held) - set(refs)):
+        try:
+            settled = owner_events.settle_kind(ref, owner_events.SPRINT_STALLED, to=runtime.reader.client)
+        except Exception as exc:  # noqa: BLE001 - the key stays held and the next tick settles it
+            outcomes.append(_degraded(ref, exc))
+            continue
+        del held[ref]
+        if settled:
+            outcomes.append(_settled(ref))
+    payload[STALLS_KEY] = held
     return outcomes
 
 
@@ -69,7 +99,7 @@ def _judge(
     linked = {str(card["ref"]) for card in cards}
     last = _moment(sprint["audit"]["created_at"])
     for event in runtime.audit.events(references=linked | {ref}):
-        if is_significant_observer_event(event, linked_refs=linked, sprint_ref=ref):
+        if is_movement(event, linked_refs=linked, sprint_ref=ref):
             last = max(last, _moment(event["occurred_at"]))
     moved_at = rfc3339(last)
     key = f"{owner_events.SPRINT_STALLED}:{ref}:{moved_at}"
@@ -79,7 +109,7 @@ def _judge(
         del held[ref]
     quiet = now - last.timestamp()
     if quiet < STALL_THRESHOLD_SECONDS:
-        return {"status": "ok", "step": STEP, "sprint": ref, "action": "settled"} if settled else None
+        return _settled(ref) if settled else None
     minutes = int(quiet // 60)
     text = _stall_text(ref, cards, moved_at, minutes, record, skips)
     recorded = owner_events.record_checked(owner_events.SPRINT_STALLED, ref, text, key, to=runtime.reader.client)
@@ -129,6 +159,10 @@ def _moment(value: Any) -> datetime:
     if moment is None or moment.tzinfo is None:
         raise ValueError(f"not a zoned time: {value!r}")
     return moment
+
+
+def _settled(ref: str) -> dict[str, Any]:
+    return {"status": "ok", "step": STEP, "sprint": ref, "action": "settled"}
 
 
 def _degraded(ref: str, exc: Exception) -> dict[str, Any]:

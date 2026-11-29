@@ -12,6 +12,7 @@ from typing import Any
 from unittest import mock
 
 from tests.owner_event_fakes import FakeOwnerEvents
+from ummanu.board.audit_contract import PROTOCOL_EVENT_RECORD_TYPE
 from ummanu.board.owner_events import STALL, OwnerEventsUnavailable
 from ummanu.dispatch import production, sprint_stall
 from ummanu.dispatch.host import CommandHostRuntime
@@ -35,9 +36,14 @@ def _blocked(ref: str, moment: datetime) -> dict[str, Any]:
             "payload": {"from": "in_progress", "to": "blocked"}, "occurred_at": _at(moment)}
 
 
-def _claimed(ref: str, moment: datetime) -> dict[str, Any]:
-    return {"ref": ref, "kind": "claimed", "outcome": "success", "actor": {"role": "dispatcher"},
-            "payload": {}, "occurred_at": _at(moment)}
+def _typed(ref: str, kind: str, role: str, moment: datetime, **extra: Any) -> dict[str, Any]:
+    return {"record_type": PROTOCOL_EVENT_RECORD_TYPE, "ref": ref, "kind": kind, "actor": {"role": role, "id": role},
+            "data": {}, "occurred_at": _at(moment), **extra}
+
+
+def _generic(ref: str, kind: str, role: str, moment: datetime) -> dict[str, Any]:
+    return {"ref": ref, "kind": kind, "outcome": "success", "actor": {"role": role}, "payload": {},
+            "occurred_at": _at(moment)}
 
 
 class _Sprints:
@@ -104,11 +110,33 @@ class StalledSprintTests(unittest.TestCase):
         [stall] = self.stalls()
         self.assertEqual(stall.dedup_key, f"sprint_stalled:{SPRINT}:{_at(CREATED)}")
 
-    def test_routine_telemetry_is_not_movement(self) -> None:
-        self.audit.journal.append(_claimed("kit-1", MOVED + timedelta(minutes=25)))
+    def assert_resets_the_clock(self, event: dict[str, Any]) -> None:
+        self.audit.journal.append(event)
+        self.assertEqual(self.tick(MOVED + timedelta(minutes=31)), [])
+        self.tick(MOVED + timedelta(minutes=56))
+        [stall] = self.stalls()
+        self.assertEqual(stall.dedup_key, f"sprint_stalled:{SPRINT}:{event['occurred_at']}")
+
+    def test_a_claim_resets_the_clock(self) -> None:
+        self.assert_resets_the_clock(_typed(
+            "kit-1", "card.started", "dispatcher", MOVED + timedelta(minutes=25),
+            transition={"source": "ready", "target": "in_progress"},
+        ))
+
+    def test_a_worker_report_resets_the_clock(self) -> None:
+        self.assert_resets_the_clock(_typed("kit-1", "card.reported", "worker", MOVED + timedelta(minutes=25)))
+
+    def test_an_observer_decision_resets_the_clock(self) -> None:
+        self.assert_resets_the_clock(_typed("kit-1", "card.decided", "observer", MOVED + timedelta(minutes=25)))
+
+    def test_an_observer_resume_resets_the_clock(self) -> None:
+        self.assert_resets_the_clock(_generic(SPRINT, "resume_recorded", "observer", MOVED + timedelta(minutes=25)))
+
+    def test_a_dispatcher_vitality_comment_is_not_movement(self) -> None:
+        self.audit.journal.append(_generic("kit-1", "commented", "dispatcher", MOVED + timedelta(minutes=25)))
         self.tick(MOVED + timedelta(minutes=31))
         [stall] = self.stalls()
-        self.assertIn(_at(MOVED), stall.dedup_key)
+        self.assertEqual(stall.dedup_key, f"sprint_stalled:{SPRINT}:{_at(MOVED)}")
 
     def test_the_text_names_the_facts_the_secretary_judges_the_stall_by(self) -> None:
         self.sprints.add(SPRINT, cards=[
@@ -151,6 +179,17 @@ class StalledSprintTests(unittest.TestCase):
         first, second = self.stalls()
         self.assertIsNone(second.read_at)
         self.assertEqual(second.dedup_key, f"sprint_stalled:{SPRINT}:{_at(moved_again)}")
+
+    def test_a_held_stall_is_settled_when_its_sprint_leaves_open(self) -> None:
+        self.tick(MOVED + timedelta(minutes=31))
+        self.sprints.rows[SPRINT]["status"] = "closed"
+
+        [outcome] = self.tick(MOVED + timedelta(minutes=40))
+
+        [stall] = self.stalls()
+        self.assertEqual((outcome["action"], outcome["sprint"]), ("settled", SPRINT))
+        self.assertIsNotNone(stall.read_at)
+        self.assertEqual(self.tick(MOVED + timedelta(minutes=50)), [])
 
     def test_a_closed_or_stopped_sprint_records_nothing(self) -> None:
         for status in ("closed", "stopped"):

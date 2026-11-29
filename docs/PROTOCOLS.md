@@ -869,16 +869,21 @@ for those facts (`owner_events.READ_ONLY_KINDS`: `card_waits_for_person`, `e2e_b
 **The writer never fails its caller.** Every advisory producer calls `owner_events.record(kind,
 subject_ref, text, dedup_key, to=...)` once, at the place its fact is decided; the handover and the
 escalation write through `record_required_wait` inside their card transaction instead, and its failure
-rolls that transaction back. It is idempotent on the dedup key (`ON
+rolls that transaction back. The stall step writes through `record_checked`, which raises where
+`record` swallows, so its failure is a degraded tick outcome (below). `record` is idempotent on the dedup key (`ON
 CONFLICT DO NOTHING`) and swallows and logs every failure: a store that does not answer, a board that
 owes migrations (merged code runs before the upgrade applies them; refused as `schema_owed`, see
 [Board schema gate](#board-schema-gate)), no board store at all. A producer's
 own write never depends on it.
 
 **Stalled sprints.** Each working tick, after the observers are reconciled, the dispatcher judges every
-`open` sprint. Its last movement is the latest event over the sprint and its cards that the observer's
-wake rule counts (`is_significant_observer_event`, which also judges resume freshness), or the
-sprint's creation when there is none. When that is older than `STALL_THRESHOLD_SECONDS` (30 minutes;
+`open` sprint. Its last movement (`sprint_stall.is_movement`) is the latest committed event over the
+sprint and its cards that is a recorded card transition of any source, target or actor (claims
+included), a successful event of the worker, reviewer, observer, PO or steward role (reports, verdicts,
+decisions, created cards, comments, the observer's resume, current-task and DoD writes), or an
+observer wake (`is_significant_observer_event`: post-merge CI results, stale rounds, hotfix cards,
+budget events). Other dispatcher comments (vitality, claim announcements, gate telemetry) are not
+movement. With no movement, the sprint's creation counts. When that is older than `STALL_THRESHOLD_SECONDS` (30 minutes;
 a routine gate wait reaches 14), the step records `sprint_stalled` under the dedup key
 `sprint_stalled:<sprint>:<last movement time, RFC 3339 UTC>`, so repeated ticks over one stall record
 one event. A live observer is no reason to stay silent. A paused dispatcher (any pause mode) and a
@@ -887,7 +892,9 @@ Done with its state, each Blocked card, each card's current ready-skip reason, t
 and the minutes since, and the observer record's launch state, `idle_since`, `wake_attempts` and
 `wake_failures`. The production state keeps each sprint's open stall key (`sprint_stalls`); a later
 movement changes the key, and the step then marks that sprint's unread `sprint_stalled` events read
-(`settle_kind`), so the next stall is a new event under its own key. The step writes through
+(`settle_kind`), so the next stall is a new event under its own key. A sprint that leaves `open`
+(closed or stopped) with a held key has its unread `sprint_stalled` events marked read the same way
+before the key is dropped. The step writes through
 `record_checked`, which raises where `record` would swallow: a sprint that cannot be read or an
 owner-event store that does not answer becomes a `degraded` tick outcome with step `sprint-stall`
 and the sprint ref, and the tick and the other sprints go on.
