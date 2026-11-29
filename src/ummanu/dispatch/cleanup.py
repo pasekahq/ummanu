@@ -1126,9 +1126,14 @@ class CleanupOwner:
             raise
 
     def _drop_build_caches(self, intent: dict[str, Any], repo: Path, path: Path) -> None:
-        """Remove the build caches (`_build_caches`) of a Done card's preserved workspace; its work,
-        commits and every other ignored entry stay."""
-        if intent["task"].get("kind") == "observer" or (self._admitted or {}).get("state") != "done":
+        """Remove the build caches (`_build_caches`) of a preserved workspace once the card's release
+        merge has landed; its work, commits and every other ignored entry stay."""
+        state = (self._admitted or {}).get("state")
+        # `_validate_owner` admits an Assessment card only to the release teardown, which runs after
+        # the merge has landed and before the card moves to Post-merge CI or Done.
+        released = (state in {"post_merge_ci", "done"}
+                    or (state == "assessment" and intent["disposition"] == "done"))
+        if intent["task"].get("kind") == "observer" or not released:
             return
         identity = intent["identity"]
         if self._planned is not None:
