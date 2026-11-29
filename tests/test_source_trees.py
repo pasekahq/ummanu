@@ -76,6 +76,11 @@ class SourceIndexTests(unittest.TestCase):
         self.assertEqual(len(self.index.modules(self.root)), 4)
         self.assertEqual(self.index.parses, 4)
 
+    def test_an_admitted_read_parses_only_the_files_the_predicate_admits(self) -> None:
+        admitted = self.index.modules(self.root, admit=lambda text: "def " in text)
+        self.assertEqual([path.name for path, _ in admitted], ["c.py"])
+        self.assertEqual(self.index.parses, 1)
+
     def test_a_walk_lists_the_nodes_of_ast_walk_in_its_order(self) -> None:
         tree = self.index.parse(
             "async def f(x, /, *a, k=1, **kw):\n"

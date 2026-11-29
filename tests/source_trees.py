@@ -15,7 +15,8 @@ read-only. The lifecycle is explicit:
 * `clear()` is the only reset. A one-pass scan whose trees nobody reads again (the test files
   themselves) parses with `retain=False` and leaves nothing behind;
 * a check that looks only for nodes naming one identifier asks `modules(root, naming=...)`, and the
-  files that cannot spell it are not parsed at all.
+  files that cannot spell it are not parsed at all; a check with a narrower rule passes its own
+  `admit` text predicate instead.
 
 The cached trees are millions of long-lived container objects. Left in the collector's generations,
 each full collection would traverse all of them again, which costs more than the reparsing saved.
@@ -31,6 +32,7 @@ import gc
 import re
 import unicodedata
 from collections import deque
+from collections.abc import Callable
 from pathlib import Path
 
 
@@ -53,17 +55,24 @@ class SourceIndex:
         """
         return self._parse(source, filename, retain=retain)
 
-    def modules(self, root: Path, *, naming: tuple[str, ...] = ()) -> tuple[tuple[Path, ast.Module], ...]:
+    def modules(
+        self,
+        root: Path,
+        *,
+        naming: tuple[str, ...] = (),
+        admit: Callable[[str], bool] | None = None,
+    ) -> tuple[tuple[Path, ast.Module], ...]:
         """Every `*.py` under `root`, sorted, with its tree. Read on every call, parsed once per text.
 
         `naming` narrows the answer to the files that can hold a node naming one of those identifier
         fragments, for a check that only ever looks for such a node: a file whose text spells none of
-        them is skipped unparsed. See :func:`may_name`.
+        them is skipped unparsed. See :func:`may_name`. `admit` narrows it the same way by a text
+        predicate of the check's own: a file whose text it refuses is skipped unparsed.
         """
         found = []
         for path in sorted(root.rglob("*.py")):
             text = path.read_text(encoding="utf-8")
-            if naming and not may_name(text, naming):
+            if (naming and not may_name(text, naming)) or (admit is not None and not admit(text)):
                 continue
             found.append((path, self._parse(text, str(path), retain=True)))
         return tuple(found)
