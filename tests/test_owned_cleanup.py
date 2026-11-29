@@ -3176,13 +3176,17 @@ class OwnedCleanupTests(unittest.TestCase):
         return work, [target, pycache]
 
     def test_release_cleanup_of_a_merged_card_drops_its_build_caches(self):
-        for state in ("post_merge_ci", "assessment"):
+        # Post-merge CI has released the claim; the release teardown in Assessment still holds it,
+        # so its claim settlement waits for the terminal move.
+        for state, claimed, status in (("post_merge_ci", False, "preserved"), ("assessment", True, "pending")):
             with self.subTest(state=state):
                 self.setUp()
                 work, caches = self.release_workspace()
                 self.task["state"] = state
+                if not claimed:
+                    self.task["claim"] = {"worker": None, "claimed_at": None}
                 result = self.owner.cleanup(self.task, self.record, "done")
-                self.assertEqual(result["status"], "preserved", result["reason"])
+                self.assertEqual(result["status"], status, result["reason"])
                 self.assertIn("?? notes.txt", result["reason"])
                 self.assertFalse(any(path.exists() for path in caches))
                 self.assertEqual(work.read_text(), "author work\n")
@@ -3192,13 +3196,13 @@ class OwnedCleanupTests(unittest.TestCase):
                 self.assertNotIn("drop-build-caches", [effect["effect"] for effect in entry["effects"]])
                 listing = sorted(self.workspace.rglob("*"))
                 result = self.owner.replay_one(key)
-                self.assertEqual(result["status"], "preserved", result["reason"])
+                self.assertEqual(result["status"], status, result["reason"])
                 self.assertEqual(sorted(self.workspace.rglob("*")), listing)
                 self.assertEqual(work.read_text(), "author work\n")
                 self.assertEqual(git(self.repo, "rev-parse", "refs/heads/pipeline/sample-1"), self.base)
 
     def test_cleanup_of_an_unmerged_card_keeps_its_build_caches(self):
-        for state, closed, status in (("blocked", False, "preserved"), ("blocked", True, "preserved"),
+        for state, closed, status in (("blocked", False, "pending"), ("blocked", True, "preserved"),
                                       ("in_progress", False, "pending"), ("review", False, "pending"),
                                       ("assessment", False, "pending")):
             with self.subTest(state=state, closed=closed):
