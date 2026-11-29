@@ -5675,7 +5675,10 @@ entry of `ummanu.web.app.ROUTES`, whether anything answers that path before a pa
 `tests/test_web_front.py` runs it over the shipped renderer and over counter-examples that must be
 reported.
 
-TLS uses `tls internal` (Caddy's own CA), since the installation has no domain name; trusting the root:
+The renderer splits the sites into at most two blocks with the same body. DNS names get no `tls`
+directive, so Caddy obtains and renews a publicly trusted ACME certificate (public DNS to this host and
+inbound 80/443 required; state under the storage directory). IP literals, `localhost`, `*.localhost`,
+single-label names, `*.local` and `*.internal` get `tls internal` (Caddy's own CA); trusting its root:
 [Operations](OPERATIONS.md#the-published-web-front). Plain HTTP is only the redirect Caddy derives from
 the `https://` sites; an `http://` block serving anything but a redirect is a `check` finding.
 
