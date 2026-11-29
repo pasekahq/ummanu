@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ummanu.dispatch.gate_receipt import is_exact_sha
 from ummanu.dispatch.state import DispatcherRecord, attempt_request_id as _attempt_request_id
 from ummanu.dispatch.types import STOPPED_BY_REVIEW_VERDICT
 from ummanu.dispatch.watchdog import reset_wait as _reset_wait
@@ -20,12 +21,14 @@ def open_targeted_review(
     label: str,
     step: str,
 ) -> dict[str, Any]:
-    """Open a review round of the base move since the green verdict on `record.review_commit`.
+    """Open a review round, at Validate or from a park, of the base move since the green on `review_commit`.
 
-    From Validate or from a park in Assessment. Every effect is keyed on the reviewed SHA, so a tick
-    that died part way runs it again to the same end.
+    That pin moves to the round, and the round's reviewer pins the HEAD it judges at its launch.
+    Every effect is keyed on the reviewed SHA, so a replayed tick ends the same.
     """
     ref = task["ref"]
+    # Read before the reviewer is ended: ending it forgets the commit it judged.
+    pinned = record.review_commit
     if record.owns_head("review"):
         unconfirmed = runtime._end_review_pane_confirmed(
             record, records, payload, ref, step=step, attempt_id=attempt_id,
@@ -34,7 +37,8 @@ def open_targeted_review(
         if unconfirmed is not None:
             return unconfirmed
     if not record.targeted_review:
-        record.targeted_review = {"reviewed_sha": record.review_commit, "label": label}
+        record.targeted_review = {"reviewed_sha": pinned, "label": label}
+        record.review_commit = ""
     reviewed = record.targeted_review["reviewed_sha"]
     label = record.targeted_review["label"]
     body = (
@@ -57,8 +61,10 @@ def open_targeted_review(
     records[ref] = record
     runtime.save_records(payload, records)
     if current["state"] == "assessment":
+        # The board posts a move's reason as a comment of its own; the round's comment is the one above.
         runtime.writer.move(
-            role="dispatcher", actor=runtime.owner, reference=ref, target="review", reason=body,
+            role="dispatcher", actor=runtime.owner, reference=ref, target="review",
+            reason="Back to Review for the targeted review round above; no decision is performed.",
             request_id=_attempt_request_id(
                 record.attempt_id or attempt_id, "targeted-review-move", ref, reviewed
             ),
@@ -71,3 +77,12 @@ def open_targeted_review(
         "action": "targeted-review-opened",
         "outcome": label,
     }
+
+
+def close_unreviewable_round(record: DispatcherRecord) -> None:
+    """Close an open targeted round whose reviewed SHA is not exact.
+
+    No targeted packet can be built on such a pin, so its reviewer judges the current HEAD in full.
+    """
+    if record.targeted_review and not is_exact_sha(record.targeted_review["reviewed_sha"]):
+        record.targeted_review = {}
