@@ -100,7 +100,7 @@ class GuardCoverageTests(unittest.TestCase):
     def test_a_wildcard_cookie_value_is_not_treated_as_a_guard(self) -> None:
         expected = session_cookie_value(SAMPLE_SESSION_SECRET)
         forged = rendered().replace(expected, "*")
-        self.assertEqual(len(unguarded_routes(forged, ROUTES)), len(ROUTES))
+        self.assertEqual(len(unguarded_routes(forged, ROUTES)), len(parse(forged)) * len(ROUTES))
 
     def test_a_cookie_guard_does_not_hide_an_unguarded_no_cookie_fallback(self) -> None:
         session = session_cookie_value(SAMPLE_SESSION_SECRET)

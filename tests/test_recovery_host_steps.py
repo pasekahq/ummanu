@@ -587,7 +587,8 @@ class WebFrontSitesTests(unittest.TestCase):
     def assert_guarded(self, text: str) -> None:
         self.assertEqual(unguarded_routes(text, ROUTES), ())
         self.assertEqual(set(upstreams(text)), {"127.0.0.1:8787"})
-        self.assertIn("https://front.example, https://198.51.100.7 {", text)
+        self.assertIn("\nhttps://front.example {\n", text)
+        self.assertIn("\nhttps://198.51.100.7 {\n", text)
 
     def test_the_render_runs_before_the_host_step(self) -> None:
         self.assertLess(
