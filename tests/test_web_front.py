@@ -91,8 +91,11 @@ class GuardCoverageTests(unittest.TestCase):
                 self.assertEqual(unguarded_routes(text, [path]), ())
 
     def test_the_derived_cookie_matcher_is_itself_an_authentication_guard(self) -> None:
-        site = parse(rendered())[0]
-        self.assertEqual(site.auth_matchers, frozenset({"@owner_session"}))
+        sites = parse(rendered())
+        self.assertEqual(len(sites), 2)
+        for site in sites:
+            with self.subTest(site=site.addresses):
+                self.assertEqual(site.auth_matchers, frozenset({"@owner_session"}))
 
     def test_a_wildcard_cookie_value_is_not_treated_as_a_guard(self) -> None:
         expected = session_cookie_value(SAMPLE_SESSION_SECRET)
@@ -188,6 +191,77 @@ http://front.example {
             )
 
 
+def _directives(site) -> list[tuple[str, tuple[str, ...]]]:
+    return [(directive.name, directive.args) for directive in site.directives]
+
+
+def _tls_by_site(text: str) -> dict[tuple[str, ...], list[tuple[str, ...]]]:
+    """Each site block's addresses, mapped to the arguments of every `tls` directive it carries."""
+    return {
+        site.addresses: [args for name, args in _directives(site) if name == "tls"]
+        for site in parse(text)
+    }
+
+
+class CertificateIssuerTests(unittest.TestCase):
+    """A public DNS name gets Caddy's ACME certificate; only what no public CA signs uses `tls internal`."""
+
+    def test_a_mixed_site_list_splits_into_an_acme_block_and_an_internal_block(self) -> None:
+        text = rendered(
+            sites=(
+                "https://front.example",
+                "https://198.51.100.7",
+                "https://[2001:db8::7]",
+                "https://198.51.100.8:8443",
+                "https://other.example",
+            )
+        )
+        self.assertEqual(
+            _tls_by_site(text),
+            {
+                ("https://front.example", "https://other.example"): [],
+                ("https://198.51.100.7", "https://[2001:db8::7]", "https://198.51.100.8:8443"): [
+                    ("internal",)
+                ],
+            },
+        )
+
+    def test_a_dns_only_site_list_never_asks_for_the_internal_issuer(self) -> None:
+        text = rendered(sites=("https://front.example", "https://other.example:8443"))
+        self.assertEqual(
+            _tls_by_site(text), {("https://front.example", "https://other.example:8443"): []}
+        )
+
+    def test_an_ip_only_site_list_is_one_block_on_the_internal_issuer(self) -> None:
+        text = rendered(sites=("https://198.51.100.7", "https://[2001:db8::7]:8443"))
+        self.assertEqual(
+            _tls_by_site(text),
+            {("https://198.51.100.7", "https://[2001:db8::7]:8443"): [("internal",)]},
+        )
+
+    def test_local_names_use_the_internal_issuer(self) -> None:
+        local = ("https://localhost", "https://front.localhost", "https://box", "https://box.local")
+        self.assertEqual(
+            _tls_by_site(rendered(sites=(*local, "https://front.example"))),
+            {("https://front.example",): [], local: [("internal",)]},
+        )
+
+    def test_every_block_is_guarded_and_proxies_only_to_loopback(self) -> None:
+        text = rendered(bind=("127.0.0.1",))
+        sites = parse(text)
+        self.assertEqual(len(sites), 2)
+        for site in sites:
+            block = (
+                f"{', '.join(site.addresses)} {{\n"
+                + text.split(f"{', '.join(site.addresses)} {{\n", 1)[1].split("\n}\n", 1)[0]
+                + "\n}\n"
+            )
+            with self.subTest(site=site.addresses):
+                self.assertIn(("bind", ("127.0.0.1",)), _directives(site))
+                self.assertEqual(unguarded_routes(block, ROUTES), ())
+                self.assertEqual(upstreams(block), (f"{DEFAULT_HOST}:{DEFAULT_PORT}",) * 2)
+
+
 class RenderedConfigTests(unittest.TestCase):
     """Criterion 3: the shape of the file, and the boundary it may not cross."""
 
@@ -199,13 +273,10 @@ class RenderedConfigTests(unittest.TestCase):
             rendered(upstream_host="198.51.100.7")
         self.assertIn("loopback", str(refused.exception))
 
-    def test_tls_is_on_and_the_internal_issuer_is_named(self) -> None:
-        site = parse(rendered())[0]
-        self.assertIn(("tls", ("internal",)), [(d.name, d.args) for d in site.directives])
-
     def test_every_site_answer_is_compressed_for_a_browser_that_accepts_it(self) -> None:
-        site = parse(rendered())[0]
-        self.assertIn(("encode", ("zstd", "gzip")), [(d.name, d.args) for d in site.directives])
+        for site in parse(rendered()):
+            with self.subTest(site=site.addresses):
+                self.assertIn(("encode", ("zstd", "gzip")), _directives(site))
 
     def test_a_plain_http_site_address_is_refused(self) -> None:
         with self.assertRaises(FrontConfigError):
