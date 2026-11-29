@@ -22,6 +22,7 @@ from unittest import mock
 from tests import source_trees
 from tests.fakes.dispatcher import dispatcher_seed
 from tests.sql_backend_fixtures import card_store, terminate_session
+from tests.support.dead_pid import dead_pid
 from ummanu.cli import main
 from ummanu.config import validate
 from ummanu.runtime.head.identity import publish_heartbeat
@@ -137,23 +138,6 @@ def _production(data_dir: Path, records: dict) -> None:
     (data_dir / "dispatcher" / "production-state.json").write_text(
         json.dumps({"phase": "production", "records": records}), encoding="utf-8"
     )
-
-
-def _dead_pid() -> int:
-    """A pid that names no process, so a heartbeat pointing at it classifies as dead.
-
-    Searched downwards from the pid ceiling because those numbers are the last the kernel hands
-    out, so the answer stays dead for the length of a test.
-    """
-    ceiling = int(Path("/proc/sys/kernel/pid_max").read_text(encoding="utf-8").strip())
-    for candidate in range(ceiling - 1, 1, -1):
-        try:
-            os.kill(candidate, 0)
-        except ProcessLookupError:
-            return candidate
-        except PermissionError:
-            continue
-    raise unittest.SkipTest("this host has no free pid to prove a dead heartbeat with")
 
 
 class ReadLayerFixture(unittest.TestCase):
@@ -333,7 +317,7 @@ class AgentStateTests(ReadLayerFixture):
             json.dumps(
                 {
                     "version": 1,
-                    "pid": _dead_pid(),
+                    "pid": dead_pid(),
                     "boot_id": "boot",
                     "proc_starttime_ticks": "42",
                     "run_id": "run-ummanu-2",

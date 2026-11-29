@@ -17,7 +17,6 @@ import ast
 import io
 import ipaddress
 import json
-import os
 import re
 import socket
 import subprocess
@@ -38,6 +37,7 @@ from tests import source_trees
 from tests.fakes.tasks import SEED_COLUMN, empty_seed
 from tests.sql_backend_fixtures import card_store
 from tests.support.card_run_fixtures import record
+from tests.support.dead_pid import dead_pid
 from ummanu.config import ConfigError, load_schema
 from ummanu.runtime.head.identity import publish_heartbeat
 from ummanu.runtime.head.local_pty import RUN_EXITED, RUN_STARTED
@@ -116,19 +116,6 @@ def _registry() -> Registry:
         profiles={key: dict(value) for key, value in PROFILES.items()},
         role_defaults={},
     )
-
-
-def _dead_pid() -> int:
-    """A pid that names no process, so a heartbeat pointing at it classifies as dead."""
-    ceiling = int(Path("/proc/sys/kernel/pid_max").read_text(encoding="utf-8").strip())
-    for candidate in range(ceiling - 1, 1, -1):
-        try:
-            os.kill(candidate, 0)
-        except ProcessLookupError:
-            return candidate
-        except PermissionError:
-            continue
-    raise unittest.SkipTest("this host has no free pid to prove a dead heartbeat with")
 
 
 class FakeHeadRuntime:
@@ -911,7 +898,7 @@ class PageTests(TransportFixture):
                 + "\n"
             )
         heartbeat = json.loads(Path(run["pid_file"]).read_text(encoding="utf-8"))
-        heartbeat["pid"] = _dead_pid()
+        heartbeat["pid"] = dead_pid()
         Path(run["pid_file"]).write_text(json.dumps(heartbeat, sort_keys=True), encoding="utf-8")
 
     def test_a_card_with_no_history_says_so_rather_than_showing_nothing(self) -> None:

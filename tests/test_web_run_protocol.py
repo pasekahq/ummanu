@@ -35,6 +35,7 @@ from tests import source_trees
 from tests.fakes.dispatcher import dispatcher_seed
 from tests.fakes.tasks import SEED_COLUMN
 from tests.sql_backend_fixtures import card_store
+from tests.support.dead_pid import dead_pid
 from ummanu.cli import main
 from ummanu.config import validate
 from ummanu.runtime.head.identity import publish_heartbeat
@@ -118,19 +119,6 @@ def _registry() -> Registry:
     )
 
 
-def _dead_pid() -> int:
-    """A pid that names no process, so a heartbeat pointing at it classifies as dead."""
-    ceiling = int(Path("/proc/sys/kernel/pid_max").read_text(encoding="utf-8").strip())
-    for candidate in range(ceiling - 1, 1, -1):
-        try:
-            os.kill(candidate, 0)
-        except ProcessLookupError:
-            return candidate
-        except PermissionError:
-            continue
-    raise unittest.SkipTest("this host has no free pid to prove a dead heartbeat with")
-
-
 class FakeHeadRuntime:
     """A head backend that leaves behind exactly what a supervised head leaves behind.
 
@@ -207,7 +195,7 @@ class FakeHeadRuntime:
     def end(self, run_id: str, *, exit_code: int | None, signal: int | None) -> None:
         run_dir = self.root / run_id
         record = json.loads((run_dir / "head.pid").read_text(encoding="utf-8"))
-        record["pid"] = _dead_pid()
+        record["pid"] = dead_pid()
         (run_dir / "head.pid").write_text(json.dumps(record, sort_keys=True), encoding="utf-8")
         self._append(
             run_dir,
@@ -816,7 +804,7 @@ class RunStateTests(ProductRuntimeFixture):
             json.dumps(
                 {
                     "version": 1,
-                    "pid": _dead_pid(),
+                    "pid": dead_pid(),
                     "boot_id": "boot",
                     "proc_starttime_ticks": "42",
                     "run_id": run.run_id,
@@ -1341,7 +1329,7 @@ class LifecycleTests(ProductRuntimeFixture):
         def confirmed_stop(head, initiator, **options):
             self.runtime.stops.append((head.run_id, initiator.reason))
             record = json.loads(Path(run.pid_file).read_text(encoding="utf-8"))
-            record["pid"] = _dead_pid()
+            record["pid"] = dead_pid()
             Path(run.pid_file).write_text(json.dumps(record, sort_keys=True), encoding="utf-8")
             return StopReceipt(status=HEAD_OK, run=head)
 
