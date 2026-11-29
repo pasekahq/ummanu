@@ -1,5 +1,118 @@
 # Testing
 
+## Quick start for contributors
+
+You can run the test suite on your own machine without any of the owner's servers. Nothing in
+`tests/` needs the owner's control host, their board database, their systemd units or their
+GitHub credentials. The rest of this document is the detailed reference for exact-SHA CI. This
+section covers what an outside contributor needs.
+
+### Requirements
+
+- Linux and Python 3.12 or newer (`requires-python` in `pyproject.toml`; CI uses 3.12). Some
+  fixtures read `/proc` and drive PTYs, so macOS and Windows are not supported test hosts.
+- `git`.
+- Docker, only if you run a PostgreSQL-backed shard locally (see the table below). `unit` and
+  `component` do not need it.
+
+### Install
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -e '.[ci,dev]'        # what CI's unit job installs
+.venv/bin/python -m pip install -e '.[typecheck]'     # optional: mypy, as CI's typecheck job
+.venv/bin/python -m pip install -e '.[memory,ci]'     # optional: what the other CI suites install
+. .venv/bin/activate
+```
+
+Keep the install editable. The suite checks that it imported the checkout it lives in
+(`tests/test_hermetic_source_tree.py`). If another `ummanu` on `PYTHONPATH` takes precedence, run
+with `PYTHONPATH=$PWD/src`.
+
+### Run
+
+```bash
+python3 scripts/ci_test_shards.py --check             # validate tests/ci-shards.txt (instant)
+python3 -m tests.broad                                # unit + component: the local profile
+python3 -m tests.broad tests/test_local_check.py      # one unit/component module
+python3 -m tests.broad tests/test_local_check.py::LocalSelectorTests   # one class or test
+python3 scripts/ci_test_shards.py --suite unit        # one CI suite, plain unittest, no evidence files
+python3 -m unittest -v tests.test_board_store_schema  # any single module, CI-only ones included
+python3 -m mypy                                       # CI's typecheck job
+```
+
+Every suite is stdlib `unittest`. CI runs each suite through `scripts/ci_test_shards.py --suite`
+under `coverage`. The `pytest` in the `ci` extra is only a fixture for the pytest-selector tests.
+`tests.broad` declines modules owned by a CI-only suite. Run those modules with plain
+`python -m unittest` or `ci_test_shards.py --suite <name>`.
+
+`ummanu check` (the [control-host local profile](#control-host-local-profile)) needs a registered
+project on a configured control host. Outside one, `python3 -m tests.broad` with the same selector
+runs the same modules, without the content-bound receipt. Lint only the files you changed, with
+pinned Ruff, using the command in [Changed Python lint](#changed-python-lint).
+
+### Which suites run where
+
+| Suite | Locally | Needs | Why it is usually left to CI |
+| --- | --- | --- | --- |
+| unit, component | yes, `python3 -m tests.broad` | nothing outside the venv | — |
+| integration-board, integration-dispatcher, integration-heads, integration-recovery | possible | Docker + `postgres:16`; psycopg/SQLAlchemy/Alembic (core deps) | Each test process starts a throwaway `postgres:16` on a random loopback port (`tests/sql_backend_fixtures.py`). A missing Docker is a setup failure, not a skip |
+| integration-memory | possible | `.[memory]` extras (model downloads) | Heavy dependencies |
+| runtime-component | possible | Linux PTYs; some proofs need real systemd scopes | Scope and memory-kill proofs run only when `GITHUB_ACTIONS=true` |
+| packaging | partial | `pip install --require-hashes --no-deps -r .github/requirements/packaging-build.txt`; root for clean-host fixtures | Root-only fixtures skip without `euid 0`; use a throwaway VM/container, never a real host |
+
+The PostgreSQL fixtures never read `DATABASE_URL`/`PG*`. A board client is built only from an
+explicit instance's `board-store.env` (see [Board reads](../tests/README.md)). A live database in
+your environment therefore cannot be reached by accident. To run a PostgreSQL shard locally,
+install Docker and run `docker pull postgres:16`. Nothing else needs configuring; containers are
+labelled and removed when the process exits.
+
+Tests also skip, as designed, when their host tool is absent: `gh`, `codex`, `systemd-analyze`,
+kernel Landlock, root or a free pid. Opt-in environment variables are only for historical comparisons
+and benchmarks; routine runs need none of them: `UMMANU_FULL_BULK_BENCHMARK=1`,
+`UMMANU_UPGRADE_BASE_SOURCE`, `UMMANU_SOURCE_CUT_BASE`, `UMMANU_*_PACKET_OUT` and
+`UMMANU_TEST_TIMING_RECORD`.
+
+### What you never need
+
+No test reaches the owner's hosts, their board PostgreSQL, their `ummanu` instance, their systemd
+units, their Docker Compose project or their GitHub/API tokens. `tests/__init__.py` points `HOME`,
+`TMPDIR`, the Codex home, the pipeline state directory and the dispatcher body directory at
+throwaway paths before any test imports (see [tests/README.md](../tests/README.md)). Paths such as
+`/home/dev/...` or `secretary-instance` in test sources are literal data in fixtures and parsers.
+They are never opened. Do not export `UMMANU_INSTANCE`, `DATABASE_URL` or credentials for a test
+run. Tests that need them set their own temporary values.
+
+### Map of fixtures and test doubles
+
+The table lists what each group stands in for and who uses it. Every file below has at least one
+consumer. Before you add a helper, check `tests/support` first.
+
+| Location | Stands in for | Main consumers |
+| --- | --- | --- |
+| `tests/__init__.py`, `tests/support/shell.py` | Host home, shell rc files, temp dir, pipeline state, Codex home | Every run (hermetic defaults) |
+| `tests/sql_backend_fixtures.py`, `tests/container_cleanup.py`, `tests/integration_setup.py` | The board's PostgreSQL: one throwaway `postgres:16` per process, a database per test; typed `RequiredIntegrationSetup` when Docker is missing | integration-board/-dispatcher/-heads/-recovery |
+| `tests/fakes/tasks.py`, `tests/fakes/sprints.py`, `tests/fakes/dispatcher.py` (`dispatcher_seed`, `FakeHost`, `FakeCatalog`) | Board seed data (cards, sprints) and the dispatcher host: heads, git, GitHub, checkpoint and push | Dispatcher, sprint, web and task suites |
+| `tests/fakes/board.py`, `tests/fakes/marker_audit.py`, `tests/fakes/tick_board.py`, `tests/fakes/card_restore.py`, `tests/fakes/review_packet.py` | In-memory board/audit doubles (policy differences: [tests/fakes/README.md](../tests/fakes/README.md)) | Board rows, writer, tick snapshot, restore and review-packet tests |
+| `tests/fakes/installation.py`, `tests/fakes/upgrade.py`, `tests/fakes/snapshot_remote.py`, `tests/fakes/observer.py`, `tests/fakes/cleanup.py` | Installation/checkpoint layout, systemd unit installer, a local bare remote for snapshots, observer skill registry, cleanup clocks | Installation, upgrade, recovery, observer and cleanup suites |
+| `tests/support/fakes/gate.py`, `tests/support/fakes/sprint_reader.py` | Scripted gate command answers (no subprocess, Git or network); a read-only sprint reader | Gate and host-owner tests |
+| `tests/po_*_fakes.py`, `tests/po_fake_store.py`, `tests/owner_event_fakes.py`, `tests/origin_outbox_fakes.py`, `tests/web_fakes.py` | PO store, owner-event store, origin outbox, fake `claude`/`codex` executables, web app layers, all in memory | PO, owner-event and web suites |
+| `tests/*_fixtures.py` (dispatcher, e2e_stage, fanout, restore, checkpoint, sprint_close, product_issue, webproto_*, runtime_*, ...) | Per-domain setup over the doubles above. `e2e_stage_fixtures` fakes GitHub; restore/checkpoint fixtures build throwaway instances | The suites named in each module docstring |
+| `tests/support/*.py` (`git`, `instance`, `managed_venv`, `local_check_fixture`, `broad_check_fixture`, `call_log`, `dead_pid`, ...) | Temporary Git repos, a disposable instance, a managed venv that is the running interpreter, call-order logs, a dead pid | Shared across suites |
+| `tests/support/*_owners.py`, `tests/source_trees.py`, `tests/source_dependencies.py`, `tests/config_dependencies.py`, `tests/support/task_protocol.py` | Nothing: read-only AST indexes of the checkout for architecture/ownership guards | Architecture, owner and graph tests |
+| `tests/fixtures/local_pty_*.py`, `tests/fixtures/local_pty_recorded/`, `tests/fixtures/local_pty_journals/` | A head's PTY child (fake TUI, line reader, spinner, orphan) and recorded `claude`/`codex` terminal output | local-PTY runtime, supervisor and progress tests |
+| `tests/fixtures/github_actions_failed_logs/`, `tests/fixtures/ci_evidence/`, `tests/fixtures/gate_attestation_1883.json` | GitHub Actions logs and CI evidence | Gate and dispatcher tests |
+| `tests/fixtures/host/` | A host's `projects.txt`/`units.txt` inventory (`FixtureHostSource`) | `tests/test_host.py` |
+| Other `tests/fixtures/` `.json`, `.yaml`, `.jsonl` files | Recorded documents (onboarding contracts, head registry, memory vectors, usage sessions, recovery shapes) | The test modules that name each file |
+| `tests/fixtures/*.py.txt` | Frozen historical sources, read as text, never imported. `task_protocol_coupling.py.txt` is the research source of the task-protocol-graph workflow | Journal retention tests; `.github/workflows/task-protocol-graph.yml` |
+| `tests/ci-shards.txt` | Nothing: the suite manifest (each `tests/test_*.py` exactly once) | `scripts/ci_test_shards.py`, `tests/broad.py`, CI selection |
+
+Known small duplicates are left in place because their bodies differ: per-module `git()` helpers,
+the local-PTY suites' `_kill`/`_alive`, and the `_dead_pid` variants in `tests/test_dispatcher.py`
+(a method) and `tests/test_agent_state_lock.py`.
+
+## CI test contract
+
 Dispatcher-owned exact-SHA GitHub CI is the complete test contract. Every pull request,
 push to `main` and manual dispatch starts the workflow and publishes the terminal required
 aggregate `test`. `tests/ci-shards.txt` defines nine owners; a validated execution plan

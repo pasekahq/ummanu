@@ -20,6 +20,9 @@ python3 -m venv .venv
 .venv/bin/python -m tests.broad
 ```
 
+For requirements, local suites and the map of test doubles, see
+[Quick start for contributors](docs/TESTING.md#quick-start-for-contributors).
+
 Keep the package installed in editable mode: tests and runtime commands resolve deployment assets
 from the checkout. Use `.venv/bin/python` for the commands below, or activate `.venv` first.
 
