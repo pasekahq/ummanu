@@ -561,15 +561,45 @@ class CuratorBaselineTests(unittest.TestCase):
         self.assertEqual(self.state.pending_file.read_bytes(), before_pending)
         self.assertFalse((self.state.dir / "baseline-audit.ndjson").exists())
 
-    def test_audit_write_failure_restores_watermark_and_pending(self) -> None:
+    def test_publish_failure_restores_state_and_retry_does_not_repeat_the_audit(self) -> None:
         alpha, _beta, sessions = self._sessions()
         record = self._pending_batch(alpha, sessions)
         before_pending = self.state.pending_file.read_bytes()
         errors = io.StringIO()
         with (
             mock.patch("ummanu.automations.agents.curator.discover.claude_sessions", return_value=sessions),
-            mock.patch.object(cli, "publish_state_atomic", side_effect=OSError("audit unavailable")),
             contextlib.redirect_stderr(errors),
+        ):
+            with mock.patch.object(cli, "publish_state_atomic", side_effect=OSError("state unavailable")):
+                self.assertEqual(
+                    cli.cmd_baseline(
+                        project="alpha",
+                        actor="operator",
+                        reason="approved batch",
+                        batch_id=record["batch_id"],
+                    ),
+                    1,
+                )
+            self.assertEqual(self.state.load_watermark(), {})
+            self.assertEqual(self.state.pending_file.read_bytes(), before_pending)
+            # The write-ahead record stays; the unchanged evidence settles on retry without a duplicate.
+            self.assertEqual(len(self._audit_rows()), 1)
+            cli.baseline_settlement(
+                project="alpha", actor="operator", reason="approved batch", batch_id=record["batch_id"]
+            )
+        self.assertIn(str(alpha), self.state.load_watermark())
+        self.assertFalse(self.state.pending_file.exists())
+        self.assertEqual([row["evidence"]["id"] for row in self._audit_rows()], [record["batch_id"]])
+        self.assertNotIn("approved batch", errors.getvalue())
+
+    def test_audit_append_failure_leaves_watermark_and_pending_unchanged(self) -> None:
+        alpha, _beta, sessions = self._sessions()
+        record = self._pending_batch(alpha, sessions)
+        before_pending = self.state.pending_file.read_bytes()
+        with (
+            mock.patch("ummanu.automations.agents.curator.discover.claude_sessions", return_value=sessions),
+            mock.patch.object(cli, "append_line_durable", side_effect=OSError("audit unavailable")),
+            contextlib.redirect_stderr(io.StringIO()),
         ):
             self.assertEqual(
                 cli.cmd_baseline(
@@ -580,7 +610,54 @@ class CuratorBaselineTests(unittest.TestCase):
         self.assertEqual(self.state.load_watermark(), {})
         self.assertEqual(self.state.pending_file.read_bytes(), before_pending)
         self.assertFalse((self.state.dir / "baseline-audit.ndjson").exists())
-        self.assertNotIn("approved batch", errors.getvalue())
+
+    def test_settlement_appends_without_rewriting_existing_audit_lines(self) -> None:
+        _alpha, _beta, sessions = self._sessions()
+        path = self.state.dir / "baseline-audit.ndjson"
+        self.state.ensure_dir()
+        earlier = json.dumps({"version": 1, "event": "curator_baseline", "project": "beta"}) + "\n"
+        path.write_text(earlier, encoding="utf-8")
+        inode = path.stat().st_ino
+        concurrent = json.dumps({"version": 1, "event": "curator_baseline", "project": "other"})
+        real_append = cli.append_line_durable
+
+        def append_after_another_writer(target: Path, line: str) -> None:
+            # Another writer appends between the settlement's journal read and its own append.
+            real_append(target, concurrent)
+            real_append(target, line)
+
+        with (
+            mock.patch("ummanu.automations.agents.curator.discover.claude_sessions", return_value=sessions),
+            mock.patch.object(cli, "append_line_durable", side_effect=append_after_another_writer),
+            mock.patch.object(cli, "publish_state_atomic", wraps=cli.publish_state_atomic) as publish,
+        ):
+            cutoff = harvest.baseline_cutoff(self.state, "alpha")
+            cli.baseline_settlement(
+                project="alpha", actor="operator", reason="reviewed", cutoff_id=cutoff["cutoff_id"]
+            )
+
+        self.assertEqual(path.stat().st_ino, inode)
+        self.assertTrue(path.read_text(encoding="utf-8").startswith(earlier + concurrent + "\n"))
+        self.assertEqual([row["project"] for row in self._audit_rows()], ["beta", "other", "alpha"])
+        self.assertNotIn(path, [target for target, _text in publish.call_args.args[0]])
+
+    def test_torn_audit_tail_loses_only_that_line(self) -> None:
+        alpha, _beta, sessions = self._sessions()
+        path = self.state.dir / "baseline-audit.ndjson"
+        self.state.ensure_dir()
+        earlier = json.dumps({"version": 1, "event": "curator_baseline", "project": "beta"}) + "\n"
+        path.write_text(earlier + '{"version": 1, "event": "curator_ba', encoding="utf-8")
+        with mock.patch("ummanu.automations.agents.curator.discover.claude_sessions", return_value=sessions):
+            cutoff = harvest.baseline_cutoff(self.state, "alpha")
+            cli.baseline_settlement(
+                project="alpha", actor="operator", reason="reviewed", cutoff_id=cutoff["cutoff_id"]
+            )
+
+        lines = path.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(lines), 3)
+        self.assertEqual(json.loads(lines[0])["project"], "beta")
+        self.assertEqual(json.loads(lines[2])["evidence"], {"kind": "cutoff", "id": cutoff["cutoff_id"]})
+        self.assertIn(str(alpha), self.state.load_watermark())
 
     def test_malformed_state_and_invalid_evidence_leave_everything_unchanged(self) -> None:
         alpha, _beta, sessions = self._sessions()

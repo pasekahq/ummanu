@@ -32,6 +32,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
+from ummanu._fsutil import ndjson_line, ndjson_lines
 from ummanu.runtime.paths import MissingDefaultInstance, add_instance_argument, resolve_instance_argument
 from ummanu.runtime.redact import looks_like_credential, scrub_secrets
 from ummanu.runtime.state import (
@@ -93,23 +94,33 @@ def _baseline_audit_file() -> Path:
     return STATE.dir / "baseline-audit.ndjson"
 
 
-def _read_baseline_audit() -> str:
-    """Return a validated existing journal without exposing it to command output."""
+def _baseline_audit_settles(project: str, evidence: dict) -> bool:
+    """Whether the journal already holds a record for this exact settlement evidence.
+
+    Lines that do not parse are skipped: `append_line_durable` seals a torn tail by starting the
+    next record on a new line, so a torn line stays in the journal and only it is lost.
+    """
     path = _baseline_audit_file()
-    if not path.exists():
-        return ""
     try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeError) as exc:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
         raise harvest.PendingError("curator baseline audit is unreadable") from exc
-    for line in text.splitlines():
+    for line in ndjson_lines(text):
         try:
             record = json.loads(line)
-        except json.JSONDecodeError as exc:
-            raise harvest.PendingError("curator baseline audit is malformed") from exc
-        if not isinstance(record, dict) or record.get("version") != BASELINE_AUDIT_VERSION:
-            raise harvest.PendingError("curator baseline audit is malformed")
-    return text
+        except json.JSONDecodeError:
+            continue
+        if (
+            isinstance(record, dict)
+            and record.get("version") == BASELINE_AUDIT_VERSION
+            and record.get("event") == "curator_baseline"
+            and record.get("project") == project
+            and record.get("evidence") == evidence
+        ):
+            return True
+    return False
 
 
 def _baseline_inputs(
@@ -202,22 +213,22 @@ def baseline_settlement(
             "affected_cursor_ids": _baseline_cursor_ids(plan["pending"]),
             "outcome": "settled",
         }
-        audit_text = _read_baseline_audit()
-        if audit_text and not audit_text.endswith("\n"):
-            audit_text += "\n"
-        audit_text += json.dumps(audit, ensure_ascii=False, sort_keys=True) + "\n"
-
         mark = harvest._baseline_watermark(STATE)
         # The batch path already compared every starting cursor.  This shared guard keeps the
         # cutoff path fail-closed if state changed between proof construction and publication.
         if any(mark.get(source) != expected for source, expected in plan["base"].items()):
             raise harvest.PendingError("curator baseline cursor state is stale")
         next_mark = {**mark, **plan["pending"]}
-        writes = [
-            (STATE.watermark_file, json.dumps(next_mark, indent=2, ensure_ascii=False)),
-            (_baseline_audit_file(), audit_text),
-        ]
-        publish_state_atomic(writes, removes=[STATE.pending_file] if remove_pending else [])
+        # Write-ahead audit: the record is appended, never rewritten, before the watermark moves, so
+        # no settled cursor lacks an audit record.  If the process dies or the publication fails in
+        # between, the cursors are unchanged and the same evidence is still valid; its retry finds
+        # the earlier record and publishes without appending a duplicate.
+        if not _baseline_audit_settles(project, audit["evidence"]):
+            append_line_durable(_baseline_audit_file(), ndjson_line(audit).removesuffix("\n"))
+        publish_state_atomic(
+            [(STATE.watermark_file, json.dumps(next_mark, indent=2, ensure_ascii=False))],
+            removes=[STATE.pending_file] if remove_pending else [],
+        )
     return audit
 
 
