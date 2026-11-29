@@ -36,6 +36,7 @@ from ummanu.memory.client_config import (
     reconciled_codex_homes,
 )
 from ummanu.memory.pack import MemoryPackError, load_product_pack, materialize_product_pack
+from ummanu.memory_errors import MemoryLockError
 from ummanu.po import workspace as po_workspace
 from ummanu.runtime import git_hooks, interactive_workspace
 from ummanu.runtime.paths import env_value
@@ -269,7 +270,7 @@ def step_memory_pack(context: UpgradeContext) -> StepResult:
                 memory_dir, context.runtime_user
             ),
         )
-    except MemoryPackError as exc:
+    except (MemoryPackError, MemoryLockError) as exc:
         return StepResult("memory-pack", "failed", str(exc))
     context.memory_pack_changed = result.changed
     context.memory_pack_digest = pack.digest
