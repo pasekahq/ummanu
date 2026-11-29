@@ -3502,6 +3502,8 @@ class AssessmentStateTests(CardStoreCase):
                 (CardState.VALIDATE, CardState.REVIEW),
                 (CardState.VALIDATE, CardState.ASSESSMENT),
                 (CardState.ASSESSMENT, CardState.IN_PROGRESS),
+                # A targeted review round after a base-only move, with no decision performed.
+                (CardState.ASSESSMENT, CardState.REVIEW),
                 (CardState.ASSESSMENT, CardState.DONE),
                 (CardState.ASSESSMENT, CardState.POST_MERGE_CI),
                 (CardState.POST_MERGE_CI, CardState.DONE),
@@ -3552,6 +3554,7 @@ class AssessmentStateTests(CardStoreCase):
             ("validate", "done"),
             ("validate", "assessment"),
             ("assessment", "in_progress"),
+            ("assessment", "review"),
             ("assessment", "done"),
             ("assessment", "blocked"),
         }

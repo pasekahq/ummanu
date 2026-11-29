@@ -834,6 +834,9 @@ class DispatcherRecord:
     previous_reviewed_sha: str = ""
     previous_blockers: str = ""
     previous_review_id: str = ""
+    # An open targeted review round: `reviewed_sha` of the green verdict it re-judges and its
+    # card `label`. Set from the round's opening until a verdict of that round is consumed.
+    targeted_review: dict[str, str] = field(default_factory=dict)
     # The worker pane has the same handle-alias problem as the reviewer pane.  Keep its leafId
     # too, so an inventory alias cannot turn a live worker into a missing-terminal respawn.
     worker_leaf: str = ""
@@ -1052,6 +1055,7 @@ class DispatcherRecord:
             "previous_reviewed_sha": self.previous_reviewed_sha,
             "previous_blockers": self.previous_blockers,
             "previous_review_id": self.previous_review_id,
+            **({"targeted_review": dict(self.targeted_review)} if self.targeted_review else {}),
             "review_handle": self.review_handle,
             "review_head": self.review_head,
             "review_leaf": self.review_leaf,
@@ -1215,6 +1219,9 @@ class DispatcherRecord:
             previous_reviewed_sha=str(payload.get("previous_reviewed_sha") or ""),
             previous_blockers=str(payload.get("previous_blockers") or ""),
             previous_review_id=str(payload.get("previous_review_id") or ""),
+            targeted_review={
+                str(key): str(value) for key, value in (payload.get("targeted_review") or {}).items()
+            },
             worker_leaf=str(payload.get("worker_leaf") or ""),
             worker_pid_file=str(payload.get("worker_pid_file") or ""),
             review_pid_file=str(payload.get("review_pid_file") or ""),

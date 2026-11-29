@@ -151,7 +151,8 @@ admits a move through its one entry point, `admit_card_move`.
 
 - Only the dispatcher moves a card into In progress, Validate, CI, Review or Assessment: a claim, a report, a
   verdict, a gate outcome or a decision it performs. Its other edges are Blocked moves out of its
-  stages, the live Validate migration to CI/Review, Validate or Assessment to Done, In progress to Ready, and the two
+  stages, the live Validate migration to CI/Review, Validate or Assessment to Done, In progress to Ready,
+  Assessment to Review for a [targeted review round](#targeted-review-round), and the two
   [wait card](#wait-cards) edges. A code merge releases Assessment to Post-merge CI; the watch alone
   completes Post-merge CI to Done or resumes a confirmed live Done+watch obligation in Post-merge CI.
 - The PO moves a card along declared lifecycle edges to Issues, Ready, Blocked or Done;
@@ -1058,16 +1059,17 @@ fresh final receipt into the release audit after the mandatory exact-SHA pre-mer
 
 After review, `release_lifecycle.review_outcome` reads the reviewed SHA, HEAD and `origin/<base>`
 again before every Assessment park, release attestation and merge, and ends in one of four
-outcomes; a saved earlier outcome authorises nothing:
+outcomes; a saved earlier outcome authorises nothing, and no outcome reuses a verdict across a moved
+HEAD:
 
 - `unchanged`: HEAD is the reviewed SHA.
-- `reconciled`: HEAD carries an AttestedReceipt and `reconcile_reviewed_base_move` accepts the
-  move. A later base move is judged again from the reviewed SHA and needs a receipt on its own HEAD.
-  The release audit names the outcome, the reviewed SHA, HEAD, base SHA and reviewed path count.
-- `rework`: InvalidAttestation, or a named refusal of `reconcile_reviewed_base_move` other than
-  `git_error`. The outcome, the three SHAs and the refusal code go into the reason: at Validate the
-  card returns to the worker, at the release it is Blocked, and either way the next verdict comes
-  from a fresh review.
+- `targeted_review`: HEAD carries an AttestedReceipt and the history since the reviewed SHA has no
+  non-merge commit outside the base: `reconcile_reviewed_base_move` accepts the move, or refuses it
+  with `paths_changed:<n>` or `merge_not_clean:<M>`. A targeted review round follows.
+- `rework`: InvalidAttestation, or the refusal `foreign_commits:<n>` or `not_ancestor`. The outcome,
+  the three SHAs and the refusal code go into the reason: at Validate the card returns to the
+  worker, at the release it is Blocked, and either way the next verdict comes from a fresh review.
+  The worker's own commits after a review take this path.
 - `unanswered`: the refusal `git_error:<step>`. Git did not answer, which says nothing about the
   commits, so nothing moves: no rework, no Blocked move, the verdict and the park stay, the tick
   outcome (`review-reconciliation-retry`) names the step, and the next tick asks again, as a gate
@@ -1096,6 +1098,37 @@ The reviewer document is written outside the checkout, under the installation-pr
 head receives only a bounded pointer. `TASK.md` is a generated, git-ignored workspace handoff packet.
 Neither is repository documentation or a candidate change. A receipt does not permit skipping the
 pre-merge check or independent review.
+
+#### Targeted review round
+
+The round (`dispatch/targeted_review.py`) has a reviewer and no worker round: the retained worker
+stays held, the green verdict's reviewer is stopped, and the card comment names the outcome and
+the refusal code, if any (`targeted review: paths_changed:2`, or `targeted review` for an accepted
+move). The record keeps the reviewed SHA and that label until a
+verdict of the round is read; the review baseline moves past the comment, so the earlier green is
+not read again, and the next tick gates HEAD and launches the reviewer. A green verdict parks the
+card as any green does, a red one takes the red path as any red does, and a further base move after
+that green is judged from the SHA the round reviewed.
+
+- At Validate (the park after a green verdict) the round opens in place.
+- At the release (an accept decision, or the automatic code release, after the park) the card is
+  not Blocked: the dispatcher leaves the park, keeps the held worker, and moves the card
+  `assessment -> review` with no decision. A green verdict parks it again for a new decision; the
+  earlier accept belongs to the earlier Assessment visit. A restart between leaving the park and
+  that move finishes the move on the next tick.
+
+The round's reviewer document replaces the re-review packet with a targeted packet:
+
+- (a) main's diff, `git diff <reviewed SHA> <HEAD>`;
+- (b) the card's diff on the new base, `git diff $(git merge-base HEAD origin/<base>) HEAD`;
+- (c) for each merge M since the reviewed SHA outside the base that is not a plain automerge,
+  `git diff <merge-tree --write-tree M^1 M^2> M`, its resolution diff.
+
+It tells the reviewer to judge only how (a) interacts with (b), and with (c) when present: APIs,
+contracts, configs and invariants one side relies on and the other changes. Each diff comes with its
+stat. When the document with the diffs inline exceeds `REVIEW_PROMPT_LINE_BUDGET`, the diffs go to
+the `.evidence.md` file beside the review document and the document keeps each stat and the file's
+path. A packet git cannot read is a review launch failure, never a packet without its diffs.
 
 ## Seed and integration base
 
@@ -1598,6 +1631,8 @@ Also refused are `assessment -> ready`, `-> validate` and `-> issues`. The PO is
 is `assessment -> done`, `-> ready`, `-> issues` or `-> blocked`, and on a card of a sprint that holds
 its project it carries `--sprint-override` and a reason.
 `assessment -> blocked` takes no decision from anyone (steward escalation and dispatcher failures).
+`assessment -> review` takes none either: the dispatcher's [targeted review round](#targeted-review-round)
+after a base-only move.
 The observer takes no exit out of Assessment at all, even with a matching decision; its authority is
 `task decide`.
 
@@ -1764,9 +1799,9 @@ with the e2e result on it, and a red e2e never parks.
 The stage proceeds only on a SHA with a green run of its own, or one reconciled to a green run:
 - the validated SHA has a green run: proceed;
 - otherwise, the newest green run's SHA reconciles to it through `reconcile_reviewed_base_move`: proceed.
-  This is the rule that carries a review across a base-only move
-  ([post-review outcomes](#dispatcher-owned-exact-sha-gate-receipt)): nothing between the two SHAs
-  but base history and clean merges, and the card's own changed paths byte-identical. The
+  This is the reconciliation the [post-review outcomes](#dispatcher-owned-exact-sha-gate-receipt)
+  read: nothing between the two SHAs but base history and clean merges, and the card's own changed
+  paths byte-identical. The
   reconciliation is recorded on the green entry (`reconciled`, shown in `task show` as
   `reconciled_to`) and in the attestation of the park or the release audit
   (`E2E/base reconciliation: ...`);

@@ -35,6 +35,7 @@ from ummanu.dispatch.gate_receipt import (
 from ummanu.dispatch.helpers import scrub_host_output
 from ummanu.dispatch.production_checkout import ProductionActivationRefused
 from ummanu.dispatch.state import DispatcherRecord, attempt_request_id as _attempt_request_id
+from ummanu.dispatch.targeted_review import open_targeted_review
 from ummanu.dispatch.tick_telemetry import tick_stage
 from ummanu.dispatch.types import GateTransportError, HostError, MergeLanding
 from ummanu.knowledge_write import (
@@ -51,6 +52,10 @@ def released_verdict(task: dict[str, Any], record: DispatcherRecord) -> str:
     return "missing" if not review_required(task) or record.worker_continuation.verdict_outcome == "missing" else "green"
 
 
+BASE_ONLY_REFUSALS = ("paths_changed:", "merge_not_clean:")
+"""Refusals whose history since the reviewed SHA has no non-merge commit outside the base."""
+
+
 def review_outcome(
     runtime: Any, task: dict[str, Any], record: DispatcherRecord, attestation: object
 ) -> ReviewOutcome | None:
@@ -64,11 +69,11 @@ def review_outcome(
     host = runtime.host
     head = host.head_commit(record)
     if head == reviewed:
-        return ReviewOutcome("unchanged", reviewed, head, "", 0, "")
+        return ReviewOutcome("unchanged", reviewed, head, "", "")
     base = host.base_commit(task, record)
 
     def rework(cause: str) -> ReviewOutcome:
-        return ReviewOutcome("rework", reviewed, head, base, 0, cause)
+        return ReviewOutcome("rework", reviewed, head, base, cause)
 
     if not head:
         return rework("HEAD is unreadable")
@@ -79,11 +84,13 @@ def review_outcome(
     if isinstance(gate.evidence, InvalidAttestation):
         return rework(f"InvalidAttestation: {gate.evidence.reason}")
     facts = host.reconcile_reviewed_base_move(task, record, reviewed, head)
-    if isinstance(facts, ReconcileRefusal):
-        if facts.unanswered:
-            return ReviewOutcome("unanswered", reviewed, head, base, 0, facts.text())
-        return rework(facts.text())
-    return ReviewOutcome("reconciled", reviewed, head, str(facts["base_sha"]), int(facts["reviewed_paths"]), "")
+    if not isinstance(facts, ReconcileRefusal):
+        return ReviewOutcome("targeted_review", reviewed, head, str(facts["base_sha"]), "")
+    if facts.unanswered:
+        return ReviewOutcome("unanswered", reviewed, head, base, facts.text())
+    if facts.code.startswith(BASE_ONLY_REFUSALS):
+        return ReviewOutcome("targeted_review", reviewed, head, base, facts.text(), facts.code)
+    return rework(facts.text())
 
 
 def reconcile_retry(task: dict[str, Any], attempt_id: str, facts: str, *, step: str) -> dict[str, Any]:
@@ -115,10 +122,11 @@ def merge_readiness(
 ) -> tuple[str, GateResult | None, str]:
     """Everything that must hold before this checkout may be merged, read once.
 
-    Returns one of "drift", "unanswered", "transport", "failed", "pending", "red" or "green". Both
-    sides of the seam ask it: Validate before parking a green verdict, and the release again
-    immediately before the merge. "drift" and "unanswered" are the post-review outcomes `rework`
-    and `unanswered`, read after the gate's base refresh. "transport" is deliberately not "failed":
+    Returns one of "drift", "targeted", "unanswered", "transport", "failed", "pending", "red" or
+    "green". Both sides of the seam ask it: Validate before parking a green verdict, and the release
+    again immediately before the merge. "drift", "targeted" and "unanswered" are the post-review
+    outcomes `rework`, `targeted_review` (detail: its label) and `unanswered`, read after the gate's
+    base refresh. "transport" is deliberately not "failed":
     a backend that could not be reached says nothing about the checkout, so the caller retries
     rather than deciding the card on silence. "unanswered" is the same for a git step.
     """
@@ -132,6 +140,8 @@ def merge_readiness(
         outcome = review_outcome(runtime, task, record, result.attestation)
         if outcome is not None and outcome.kind == "rework":
             return "drift", None, rework_reason(outcome)
+        if outcome is not None and outcome.kind == "targeted_review":
+            return "targeted", None, outcome.label()
         if outcome is not None and outcome.kind == "unanswered":
             return "unanswered", None, outcome.facts()
         return "green", result, ""
@@ -386,6 +396,11 @@ def release_parked(
             return _block_release_drift(
                 runtime, task, record, records, payload, attempt_id, rework_reason(post_review)
             )
+        if post_review is not None and post_review.kind == "targeted_review":
+            return open_targeted_review(
+                runtime, task, record, records, payload, attempt_id,
+                label=post_review.label(), step="assessment",
+            )
         if post_review is not None and post_review.kind == "unanswered":
             return reconcile_retry(task, attempt_id, post_review.facts(), step="assessment")
         blocked = gate_lifecycle.accept_green_gate(
@@ -483,6 +498,10 @@ def read_release_gate(
         ), None
     if kind == "drift":
         return _block_release_drift(runtime, task, record, records, payload, attempt_id, detail), None
+    if kind == "targeted":
+        return open_targeted_review(
+            runtime, task, record, records, payload, attempt_id, label=detail, step="assessment"
+        ), None
     if kind == "unanswered":
         return reconcile_retry(task, attempt_id, detail, step="assessment"), None
     if kind != "green":
@@ -590,6 +609,11 @@ def release_effect(
         if post_review is not None and post_review.kind == "rework":
             return _block_release_drift(
                 runtime, task, record, records, payload, attempt_id, rework_reason(post_review)
+            )
+        if post_review is not None and post_review.kind == "targeted_review":
+            return open_targeted_review(
+                runtime, task, record, records, payload, attempt_id,
+                label=post_review.label(), step=step,
             )
         if post_review is not None and post_review.kind == "unanswered":
             return reconcile_retry(task, attempt_id, post_review.facts(), step=step)

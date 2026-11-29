@@ -209,14 +209,14 @@ class TwoCodeCardTests(DispatcherRuntimeFixture, unittest.TestCase):
             role="reviewer", actor="reviewer", reference=ref, kind=kind, body=body, request_id=request_id
         )
 
-    def decide(self, ref: str, kind: str) -> None:
+    def decide(self, ref: str, kind: str, visit: int = 1) -> None:
         self.writer.decide(
             role="observer",
             actor="observer",
             reference=ref,
             kind=kind,
             body=f"the observer decided {kind} for {ref}",
-            request_id=f"decision-{kind}-{ref}",
+            request_id=f"decision-{kind}-{ref}-{visit}",
         )
 
     def assert_states(self, expected: dict[str, str], result: dict) -> None:
@@ -263,28 +263,39 @@ class TwoCodeCardTests(DispatcherRuntimeFixture, unittest.TestCase):
         self.assert_states({first: "done", second: "assessment"}, self.production_tick())
         self.decide(second, "accept")
 
+        targeted = self.production_tick()
+
+        self.assert_states({first: "done", second: "review"}, targeted)
+        self.assertIn(self.host.heads[second], self.host.base_only[second])
+        self.assertEqual(self.host.completed, [first])
+        self.assertEqual(self.record(second)["targeted_review"],
+                         {"reviewed_sha": reviewed[second], "label": "targeted review"})
+        self.assertTrue(any(comment["body"].startswith("[dispatcher]\ntargeted review. ")
+                            for comment in self.reader.show(second)["comments"]))
+        self.production_tick()
+        self.assertEqual(self.state(second), "review")
+        self.assertEqual(sorted(self.host.reviews), sorted([FIRST, SECOND, second]))
+        self.assertEqual(self.record(second)["review_commit"], self.host.heads[second])
+        self.verdict(second, "green")
+        self.assert_states({first: "done", second: "assessment"}, self.production_tick())
+        self.assertNotIn("targeted_review", self.record(second))
+        self.decide(second, "accept", visit=2)
+
         released = self.production_tick()
 
         self.assert_states({first: "done", second: "done"}, released)
         self.assertEqual(self.host.completed, [first, second])
         self.assertEqual(self.host.heads[first], reviewed[first])
-        self.assertIn(self.host.heads[second], self.host.base_only[second])
         self.assertNotIn("post-review outcome", self.release_audit(first))
         self.assertIn(f"validated_sha: {reviewed[first]}", self.release_audit(first))
-        audit = self.release_audit(second)
-        for fact in (
-            "post-review outcome `reconciled`",
-            f"reviewed SHA `{reviewed[second]}`",
-            f"HEAD `{self.host.heads[second]}`",
-            f"validated_sha: {self.host.heads[second]}",
-        ):
-            self.assertIn(fact, audit)
+        self.assertNotIn("post-review outcome", self.release_audit(second))
+        self.assertIn(f"validated_sha: {self.host.heads[second]}", self.release_audit(second))
         self.assert_refs_apart()
 
-    def test_two_cards_merge_first_then_second_through_the_reconciled_base_move(self) -> None:
+    def test_two_cards_merge_first_then_second_through_a_targeted_review_of_the_base_move(self) -> None:
         self.merge_in_order(FIRST, SECOND)
 
-    def test_two_cards_merge_second_then_first_through_the_reconciled_base_move(self) -> None:
+    def test_two_cards_merge_second_then_first_through_a_targeted_review_of_the_base_move(self) -> None:
         self.merge_in_order(SECOND, FIRST)
 
     def test_with_one_code_slot_the_second_card_waits_for_it(self) -> None:

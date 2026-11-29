@@ -147,9 +147,9 @@ def accept_green_gate(
 ) -> dict[str, Any] | None:
     """Validate and persist every green gate through one exact-SHA policy boundary.
 
-    `review_outcome` is the caller's fresh post-review outcome, never `rework`, and None before
-    review. `e2e_reconciliation` is the base-only move that carries a green e2e run from the SHA it
-    ran on to this one (`dispatch/e2e_stage.py`); the attestation records it beside the review's.
+    `review_outcome` is the caller's fresh post-review outcome, `unchanged`, and None before review.
+    `e2e_reconciliation` is the base-only move that carries a green e2e run from the SHA it ran on to
+    this one (`dispatch/e2e_stage.py`); the attestation records it.
     """
     ref = task["ref"]
     accepted = AcceptedGreenGate.accept(
@@ -184,7 +184,7 @@ def accept_green_gate(
     if accepted.receipt is not None and stage in {"assessment", "release"}:
         context = gate_attestation.delivery_context(
             record, ref=ref, owner=runtime.owner, attempt_id=attempt_id, stage=stage,
-            review_outcome=review_outcome, e2e_reconciliation=e2e_reconciliation,
+            e2e_reconciliation=e2e_reconciliation,
         )
         try:
             identity, effect = gate_attestation.select_effect(

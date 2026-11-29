@@ -198,6 +198,9 @@ TRANSITIONS: dict[EntityKind, dict[TransitionKey, Transition]] = {
         (CardState.ASSESSMENT, CardState.VALIDATE): Transition(
             CardState.ASSESSMENT, CardState.VALIDATE, EventKind.CARD_MOVED
         ),
+        (CardState.ASSESSMENT, CardState.REVIEW): Transition(
+            CardState.ASSESSMENT, CardState.REVIEW, EventKind.CARD_MOVED
+        ),
         (CardState.ASSESSMENT, CardState.DONE): Transition(
             CardState.ASSESSMENT, CardState.DONE, EventKind.CARD_RELEASED
         ),

@@ -15,16 +15,10 @@ from ummanu.dispatch.gate import GateResult
 from ummanu.dispatch.gate_receipt import (
     AcceptedGreenGate,
     GateReceipt,
-    ReviewOutcome,
     mint_gate_receipt,
 )
 from ummanu.dispatch.state import DispatcherRecord
 from ummanu.tasks import TaskError
-
-
-def _reconciled(facts: dict) -> ReviewOutcome:
-    return ReviewOutcome("reconciled", facts["reviewed_sha"], facts["head_sha"], facts["base_sha"],
-                         facts["reviewed_paths"], "")
 
 
 class AttestationEffectTests(unittest.TestCase):
@@ -81,20 +75,20 @@ class AttestationEffectTests(unittest.TestCase):
         self.comments.append({"body": "[dispatcher]\n" + body, "marker": role})
         return {"replayed": False}
 
-    def accept(self, receipt=None, *, stage="assessment", reconciliation=None, review=None):
+    def accept(self, receipt=None, *, stage="assessment", reconciliation=None):
         return gate_lifecycle.accept_green_gate(
             self.runtime, {"ref": self.ref}, self.record, {self.ref: self.record}, {},
             self.record.attempt_id, GateResult("green", "CI", attestation=receipt or self.receipt()),
-            stage=stage, review_outcome=review, e2e_reconciliation=reconciliation,
+            stage=stage, review_outcome=None, e2e_reconciliation=reconciliation,
         )
 
     def reload(self):
         self.record = DispatcherRecord.from_json(json.loads(json.dumps(self.saves[-1])))
 
-    def context(self, *, stage="assessment", reconciliation=None, review=None):
+    def context(self, *, stage="assessment", reconciliation=None):
         return gate_attestation.delivery_context(
             self.record, ref=self.ref, owner=self.runtime.owner, attempt_id=self.record.attempt_id,
-            stage=stage, review_outcome=review, e2e_reconciliation=reconciliation,
+            stage=stage, e2e_reconciliation=reconciliation,
         )
 
     def test_original_bytes_survive_later_observation_and_restart_at_both_call_sites(self):
@@ -251,29 +245,26 @@ class AttestationEffectTests(unittest.TestCase):
         self.assertIn("staged legacy request", outcome["reason"])
         self.assertFalse(self.comments)
 
-    def test_legacy_release_reconciliation_is_verified_and_new_facts_select_new_effect(self):
+    def test_a_legacy_release_body_with_a_review_reconciliation_is_verified_and_selects_its_own_effect(self):
         receipt = GateReceipt.accept(self.receipt(), current_sha=self.sha)
         assert receipt is not None
         facts = {"reviewed_sha": "a" * 40, "head_sha": "a" * 40,
                  "base_sha": "b" * 40, "reviewed_paths": 3}
-        context = self.context(stage="release", reconciliation=facts, review=_reconciled(facts))
-        body = gate_attestation.render_body(receipt, context)
-        request_id = gate_attestation.legacy_request(receipt, context)
+        legacy = {**self.context(stage="release"), "review_reconciliation": facts}
+        body = gate_attestation.render_body(receipt, legacy)
+        request_id = gate_attestation.legacy_request(receipt, legacy)
         event = {"request_id": request_id, "event_id": "release-original", "kind": "commented",
                  "ref": self.ref, "actor": {"role": "dispatcher", "id": self.runtime.owner},
                  "outcome": "success", "payload": {"marker": "dispatcher", "body_sha256": gate_attestation.digest(body)}}
         self.events[request_id] = event
         self.comments.extend([{"marker": "review:green", "body": "review context"}] * self.record.review_baseline)
         self.comments.append({"marker": "dispatcher", "body": body})
-        self.assertIsNone(self.accept(receipt.as_dict(), stage="release", reconciliation=facts,
-                                      review=_reconciled(facts)))
+        self.assertIsNone(self.accept(receipt.as_dict(), stage="release"))
         effect = next(iter(self.record.gate_attestation_effects.values()))
-        self.assertEqual(effect["request_id"], request_id)
-        changed = {**facts, "base_sha": "c" * 40}
-        self.assertIsNone(self.accept(receipt.as_dict(), stage="release", reconciliation=changed,
-                                      review=_reconciled(changed)))
+        self.assertNotEqual(effect["request_id"], request_id)
+        self.assertIsNone(effect["context"]["review_reconciliation"])
         self.assertEqual(self.events[request_id], event)
-        self.assertEqual(len(self.record.gate_attestation_effects), 2)
+        self.assertEqual(len(self.record.gate_attestation_effects), 1)
 
     def test_writer_claim_race_preserves_effect_and_recovery_clears_episode(self):
         strict = self.runtime.writer.comment
@@ -308,27 +299,22 @@ class AttestationEffectTests(unittest.TestCase):
         receipt = self.receipt()
         facts = {"reviewed_sha": "a" * 40, "head_sha": "a" * 40,
                  "base_sha": "b" * 40, "reviewed_paths": 3}
-        for source in ("review", "e2e"):
-            for key, value in (("reviewed_sha", "c" * 40), ("head_sha", "c" * 40),
-                               ("base_sha", "c" * 40), ("reviewed_paths", 4)):
-                with self.subTest(source=source, key=key):
-                    review = _reconciled(facts) if source == "review" else None
-                    e2e = facts if source == "e2e" else None
-                    self.assertIsNone(self.accept(receipt, stage="release", reconciliation=e2e, review=review))
-                    context = self.context(stage="release", reconciliation=e2e, review=review)
-                    before_id = gate_attestation.semantic_identity(GateReceipt.accept(receipt, current_sha=self.sha), context)
-                    changed = {**facts, key: value}
-                    review = _reconciled(changed) if source == "review" else None
-                    e2e = changed if source == "e2e" else None
-                    changed_context = self.context(stage="release", reconciliation=e2e, review=review)
-                    self.assertNotEqual(before_id, gate_attestation.semantic_identity(
-                        GateReceipt.accept(receipt, current_sha=self.sha), changed_context))
-                    self.assertIsNone(self.accept(receipt, stage="release", reconciliation=e2e, review=review))
-                    original = copy.deepcopy((self.comments, self.events))
-                    self.reload()
-                    self.assertIsNone(self.accept({**receipt, "completed_at": "2026-10-01T00:00:00+00:00"},
-                                                  stage="release", reconciliation=e2e, review=review))
-                    self.assertEqual((self.comments, self.events), original)
+        for key, value in (("reviewed_sha", "c" * 40), ("head_sha", "c" * 40),
+                           ("base_sha", "c" * 40), ("reviewed_paths", 4)):
+            with self.subTest(key=key):
+                self.assertIsNone(self.accept(receipt, stage="release", reconciliation=facts))
+                context = self.context(stage="release", reconciliation=facts)
+                before_id = gate_attestation.semantic_identity(GateReceipt.accept(receipt, current_sha=self.sha), context)
+                changed = {**facts, key: value}
+                changed_context = self.context(stage="release", reconciliation=changed)
+                self.assertNotEqual(before_id, gate_attestation.semantic_identity(
+                    GateReceipt.accept(receipt, current_sha=self.sha), changed_context))
+                self.assertIsNone(self.accept(receipt, stage="release", reconciliation=changed))
+                original = copy.deepcopy((self.comments, self.events))
+                self.reload()
+                self.assertIsNone(self.accept({**receipt, "completed_at": "2026-10-01T00:00:00+00:00"},
+                                              stage="release", reconciliation=changed))
+                self.assertEqual((self.comments, self.events), original)
 
 
 class AttestationLifecycleTests(DispatcherRuntimeFixture, unittest.TestCase):
@@ -472,7 +458,7 @@ class AttestationLifecycleTests(DispatcherRuntimeFixture, unittest.TestCase):
         assert receipt is not None
         context = gate_attestation.delivery_context(
             record, ref=CARD_REF, owner=self.runtime.owner, attempt_id=record.attempt_id,
-            stage="assessment", review_outcome=None, e2e_reconciliation=None,
+            stage="assessment", e2e_reconciliation=None,
         )
         request_id = gate_attestation.effect_request(context, gate_attestation.semantic_identity(receipt, context))
         foreign = self.writer.comment(role="dispatcher", actor=self.runtime.owner, reference=CARD_REF,

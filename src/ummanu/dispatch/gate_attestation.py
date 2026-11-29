@@ -13,7 +13,7 @@ import re
 from datetime import datetime
 from typing import Any
 
-from ummanu.dispatch.gate_receipt import GateReceipt, ReviewOutcome, is_exact_sha
+from ummanu.dispatch.gate_receipt import GateReceipt, is_exact_sha
 from ummanu.dispatch.state import DispatcherRecord, attempt_request_id
 from ummanu.kernel.errors import TaskError
 
@@ -26,15 +26,17 @@ def digest(value: str) -> str:
 
 def delivery_context(
     record: DispatcherRecord, *, ref: str, owner: str, attempt_id: str, stage: str,
-    review_outcome: ReviewOutcome | None, e2e_reconciliation: dict[str, Any] | None,
+    e2e_reconciliation: dict[str, Any] | None,
 ) -> dict[str, Any]:
+    # `review_reconciliation` stays None: no review verdict carries across a moved HEAD. The key
+    # keeps the identity of committed attestations and the grammar of deployed release bodies.
     return copy.deepcopy({
         "ref": ref, "actor": owner, "attempt_id": record.attempt_id or attempt_id,
         "stage": stage, "review_baseline": record.review_baseline,
         "comment_baseline": record.comment_baseline,
         "report_generation": record.report_generation or record.review_baseline,
         "review_commit": record.review_commit,
-        "review_reconciliation": review_outcome.reconciliation() if review_outcome is not None else None,
+        "review_reconciliation": None,
         "e2e_reconciliation": e2e_reconciliation,
     })
 

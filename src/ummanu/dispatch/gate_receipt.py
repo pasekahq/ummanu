@@ -197,10 +197,10 @@ class ReconcileRefusal:
 
 @dataclass(frozen=True)
 class ReviewOutcome:
-    """How a verdict on `reviewed_sha` stands at HEAD: `unchanged`, `reconciled`, `rework` or `unanswered`.
+    """How a verdict on `reviewed_sha` stands at HEAD: `unchanged`, `targeted_review`, `rework` or `unanswered`.
 
-    `reconciled` is base history and clean merges over unchanged candidate paths, with an
-    AttestedReceipt on HEAD.
+    `targeted_review` is a base-only move: its round judges how the base's diff interacts with the
+    card's, and `refusal` names the reconciliation refusal it came from, empty when there was none.
     `unanswered` is a reconciliation git did not answer: the card stays as it is and is asked again.
     """
 
@@ -208,8 +208,8 @@ class ReviewOutcome:
     reviewed_sha: str
     head_sha: str
     base_sha: str
-    reviewed_paths: int
     cause: str
+    refusal: str = ""
 
     def facts(self) -> str:
         line = (
@@ -218,16 +218,10 @@ class ReviewOutcome:
         )
         return f"{line}; {self.cause}" if self.cause else line
 
-    def reconciliation(self) -> dict[str, str | int] | None:
-        """The release attestation's reconciliation facts, present only for `reconciled`."""
-        if self.kind != "reconciled":
-            return None
-        return {
-            "reviewed_sha": self.reviewed_sha,
-            "head_sha": self.head_sha,
-            "base_sha": self.base_sha,
-            "reviewed_paths": self.reviewed_paths,
-        }
+    def label(self) -> str:
+        """The round's name on the card, for example `targeted review: paths_changed:2`."""
+        name = self.kind.replace("_", " ")
+        return f"{name}: {self.refusal}" if self.refusal else name
 
 
 def mint_gate_receipt(
