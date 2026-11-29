@@ -14,7 +14,7 @@ target-version = "py312"
 # on the author's machine and another in a gate is not a gate. `required-version` makes any
 # other ruff refuse to run instead of silently reporting a different set of findings; install
 # the matching one with `pip install -e '.[dev]'`.
-required-version = "==0.16.4"
+required-version = "==0.17.6"
 # The formatter's width, chosen from what the tree already is rather than from the default:
 # p95 of the existing lines is 97 columns and p99 is 105, so 88 would rewrap working code for
 # no reason. Long prose and command examples in comments and strings are not reflowed at all,
@@ -185,7 +185,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
-    "ruff==0.16.4",
+    "ruff==0.17.6",
 ]
 ci = [
     "coverage>=7.6",
@@ -197,12 +197,12 @@ typecheck = [
 ]
 memory = [
     "mcp==1.30.0",
-    "fastembed==0.8.0",
-    "onnxruntime==1.30.0",
+    "fastembed==0.9.1",
+    "onnxruntime==1.32.0",
     "huggingface-hub==1.33.0",
     "tokenizers==0.23.3",
     "sqlite-vec==0.1.9",
-    "numpy==2.4.6",
+    "numpy==2.5.5",
 ]
 
 [project.scripts]

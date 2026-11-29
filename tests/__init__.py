@@ -68,7 +68,7 @@ from tests.support.shell import shell_tools
 
 # ONNX Runtime can initialize its telemetry uploader while importing fastembed. Disable it
 # before any test module imports the memory runtime; children inherit the same opt-out.
-# https://github.com/microsoft/onnxruntime/blob/v1.30.0/docs/Privacy.md
+# https://github.com/microsoft/onnxruntime/blob/v1.32.0/docs/Privacy.md
 os.environ["ORT_DISABLE_TELEMETRY"] = "1"
 
 # The suite's own temporary directory, and the guard that keeps it from leaking (secretary-1663).

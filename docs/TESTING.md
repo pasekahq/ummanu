@@ -803,7 +803,7 @@ deadline, grace and stop-confirmation wiring. It belongs only to `runtime-compon
 
 ## Changed Python lint
 
-CI runs pinned Ruff 0.16.4 through `scripts/ci_lint.py`, using exact PR base/head SHAs or the push's
+CI runs pinned Ruff 0.17.6 through `scripts/ci_lint.py`, using exact PR base/head SHAs or the push's
 before/head pair. Manual runs compare the candidate with its parent. Missing revisions or a checkout
 that differs from the candidate fail; non-deleted changed Python paths are passed explicitly, and an
 empty set succeeds without invoking Ruff. Renames and names containing spaces are supported. CI
