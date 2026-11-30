@@ -154,7 +154,7 @@
         "projects_root": {
           "type": "string",
           "minLength": 1,
-          "description": "Directory on the host that holds project repos, enumerated to find repos not described here."
+          "description": "Directory on the host that holds project repos, enumerated to find repos not described here. Relative paths are resolved from this instance.yaml."
         },
         "foreign_projects": {
           "type": "array",

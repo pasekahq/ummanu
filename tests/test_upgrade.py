@@ -650,30 +650,41 @@ class UpgradeStepTests(unittest.TestCase):
 
         The same instance config, read from the instance directory, reports the checkout as present;
         read from an unrelated directory it reports `host.projects_root is not a directory`, even
-        though nothing about the instance changed.
+        though nothing about the instance changed. The checkout itself is looked up under projects_root
+        too: the unrelated cwd holds a symlink loop with the project's name, which a lookup relative to
+        the cwd would stat and report as `expected project checkout path could not be inspected`.
         """
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             instance = root / "instance"
-            (instance / "projects" / "demo-project").mkdir(parents=True)
+            checkout = instance / "projects" / "demo-project"
+            checkout.mkdir(parents=True)
             elsewhere = root / "elsewhere"
             elsewhere.mkdir()
+            (elsewhere / "demo-project").symlink_to("demo-project")
             data_dir = root / "data"
             data_dir.mkdir()
             report = SimpleNamespace(
                 data_dir=data_dir,
                 instance={},
-                bindings=[{"id": "demo", "repo": "demo/demo-project", "enabled": True}],
+                bindings=[{"id": "demo", "repo": str(checkout), "enabled": True}],
                 host={"projects_root": "projects", "unit_prefix": UNIT_PREFIX},
                 instance_path=instance / "instance.yaml",
             )
             context = self.context(FakeUnitInstaller(), instance_path=instance, report=report, dry_run=True)
+
+            collected = []
 
             class QuietSystemd(LiveHostSource):
                 """Systemd probing is irrelevant here; only the project checkout check is under test."""
 
                 def _run(self, cmd):
                     return CmdResult(True, 0, "", "", "")
+
+                def collect(self, expected):
+                    result = super().collect(expected)
+                    collected.append(result)
+                    return result
 
             def run_from(cwd: Path):
                 with (
@@ -686,6 +697,9 @@ class UpgradeStepTests(unittest.TestCase):
             from_instance = run_from(instance)
             from_elsewhere = run_from(elsewhere)
 
+        self.assertEqual(len(collected), 2)
+        self.assertNotIn("projects", collected[1].errors, from_elsewhere.detail)
+        self.assertIn("demo-project", collected[1].inventory.projects)
         self.assertEqual(from_instance.status, "unchanged", from_instance.detail)
         self.assertEqual(
             (from_elsewhere.status, from_elsewhere.detail),
