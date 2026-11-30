@@ -2944,6 +2944,9 @@ text, JSON, the dashboard Installation panel and the doctor page. Only unaccepte
 affect the lamp; status faults and unavailable, failed, stale, wrong-installation, wrong-mode or
 stuck diagnostic reads retain their normal classification.
 
+A relative `host.projects_root` resolves from `instance.yaml`, like a relative `data_dir`, never from
+the current directory.
+
 Foreign projects are literal immediate child directory names, not registry IDs or paths. Empty
 or whitespace-only names, `.`, `..`, separators, absolute paths and wildcard syntax are refused.
 Doctor excludes present foreign paths from unmanaged-project findings. It does not require absent
