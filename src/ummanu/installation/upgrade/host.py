@@ -231,11 +231,20 @@ def step_host(context: UpgradeContext) -> StepResult:
     except (DataDirError, HostCommandError, ValueError) as exc:
         return StepResult("host", "failed", str(exc))
     canonical = build_doctor_expectations(
-        report.instance, report.bindings, packaged=packaged, data_dir=report.data_dir
+        report.instance,
+        report.bindings,
+        packaged=packaged,
+        data_dir=report.data_dir,
+        instance_dir=context.instance_path,
     )
     # Upgrade retains its project availability policy; unit requirements come from the same
     # canonical desired state doctor assesses, using this upgrade's explicit target catalogue.
-    projects = build_expectations(report.bindings, report.host, availability=context.project_availability)
+    projects = build_expectations(
+        report.bindings,
+        report.host,
+        availability=context.project_availability,
+        instance_dir=context.instance_path,
+    )
     expected = replace(
         projects,
         units=canonical.units,

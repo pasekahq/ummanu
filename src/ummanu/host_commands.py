@@ -17,13 +17,9 @@ from ummanu.host import (
     build_plan,
     foreign_units,
     load_managed_manifest,
+    manifest_text as _manifest_text,
     plan_changes,
     plan_input_errors,
-)
-from ummanu.host import (
-    manifest_text as _manifest_text,
-)
-from ummanu.host import (
     strict_manifest as _strict_manifest,
 )
 from ummanu.host_apply import resolve_installed_packaged, resolve_runtime_owner
@@ -48,8 +44,13 @@ def run_reconcile_plan(args) -> int:
     if args.offline:
         print("ummanu reconcile plan: --offline cannot produce a plan; use --host-fixture instead")
         return 2
-    expected = build_doctor_expectations(report.instance, report.bindings, packaged=packaged,
-                                         data_dir=report.data_dir)
+    expected = build_doctor_expectations(
+        report.instance,
+        report.bindings,
+        packaged=packaged,
+        data_dir=report.data_dir,
+        instance_dir=report.instance_path.parent,
+    )
     source = FixtureHostSource(Path(args.host_fixture)) if args.host_fixture else LiveHostSource()
     collected = source.collect(expected)
     if collected.errors:
@@ -217,8 +218,13 @@ def run_reconcile_apply(args) -> int:
     except ValueError as exc:
         print("ummanu reconcile apply: " + str(exc))
         return 2
-    expected = build_doctor_expectations(report.instance, report.bindings, packaged=packaged,
-                                         data_dir=report.data_dir)
+    expected = build_doctor_expectations(
+        report.instance,
+        report.bindings,
+        packaged=packaged,
+        data_dir=report.data_dir,
+        instance_dir=report.instance_path.parent,
+    )
     source = FixtureHostSource(Path(args.host_fixture)) if args.host_fixture else LiveHostSource(runtime_user)
     collected = source.collect(expected)
     if collected.errors:

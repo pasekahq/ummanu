@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -37,8 +38,10 @@ from ummanu.head_registry import (
 from ummanu.host import (
     CollectResult,
     HostInventory,
+    LiveHostSource,
     PlannedResource,
     SystemdLayout,
+    _CmdResult as CmdResult,
     build_plan,
     component_enabled,
     load_managed_manifest,
@@ -641,6 +644,54 @@ class UpgradeStepTests(unittest.TestCase):
             self.assertNotIn("deferred", result.detail)
             run.assert_not_called()
             self.assertEqual(strict_manifest(manifest)[0], [legacy])
+
+    def test_dry_run_project_check_does_not_depend_on_the_process_cwd(self):
+        """A relative host.projects_root must resolve against the instance, not the process cwd.
+
+        The same instance config, read from the instance directory, reports the checkout as present;
+        read from an unrelated directory it reports `host.projects_root is not a directory`, even
+        though nothing about the instance changed.
+        """
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            instance = root / "instance"
+            (instance / "projects" / "demo-project").mkdir(parents=True)
+            elsewhere = root / "elsewhere"
+            elsewhere.mkdir()
+            data_dir = root / "data"
+            data_dir.mkdir()
+            report = SimpleNamespace(
+                data_dir=data_dir,
+                instance={},
+                bindings=[{"id": "demo", "repo": "demo/demo-project", "enabled": True}],
+                host={"projects_root": "projects", "unit_prefix": UNIT_PREFIX},
+                instance_path=instance / "instance.yaml",
+            )
+            context = self.context(FakeUnitInstaller(), instance_path=instance, report=report, dry_run=True)
+
+            class QuietSystemd(LiveHostSource):
+                """Systemd probing is irrelevant here; only the project checkout check is under test."""
+
+                def _run(self, cmd):
+                    return CmdResult(True, 0, "", "", "")
+
+            def run_from(cwd: Path):
+                with (
+                    contextlib.chdir(cwd),
+                    mock.patch('ummanu.installation.upgrade.host.resolve_packaged', return_value=[]),
+                    mock.patch('ummanu.installation.upgrade.host.LiveHostSource', QuietSystemd),
+                ):
+                    return upgrade_host.step_host(context)
+
+            from_instance = run_from(instance)
+            from_elsewhere = run_from(elsewhere)
+
+        self.assertEqual(from_instance.status, "unchanged", from_instance.detail)
+        self.assertEqual(
+            (from_elsewhere.status, from_elsewhere.detail),
+            (from_instance.status, from_instance.detail),
+            "host.projects_root resolved against the process cwd instead of the instance directory",
+        )
 
     def test_no_upgrade_step_is_about_a_transport(self):
         names = [step.__name__ for step in upgrade.STEPS]

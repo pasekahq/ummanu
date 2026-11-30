@@ -191,7 +191,9 @@ def run_restore_reconcile(args: argparse.Namespace) -> int:
         _print_json({"ok": False, "action": "restore-reconcile", "error": "invalid desired state"})
         return 2
     availability = ProjectAvailability.inspect(report.bindings)
-    expected = build_expectations(report.bindings, report.host, availability=availability)
+    expected = build_expectations(
+        report.bindings, report.host, availability=availability, instance_dir=report.instance_path.parent
+    )
     collected = LiveHostSource().collect(expected)
     if collected.errors:
         _print_json({"ok": False, "action": "restore-reconcile", "error": "host inventory unavailable"})

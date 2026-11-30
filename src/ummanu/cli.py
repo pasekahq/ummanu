@@ -2551,6 +2551,7 @@ def collect_host_inventory(report, args: argparse.Namespace):
         report.bindings,
         packaged=packaged,
         data_dir=report.data_dir,
+        instance_dir=report.instance_path.parent,
     )
     collected = source.collect(expected)
     return expected, collected, inventory(expected, collected.inventory)

@@ -90,6 +90,7 @@ def collect_status(
         report.instance,
         report.bindings,
         data_dir=data_dir,
+        instance_dir=instance_dir,
         packaged=resolve_installed_packaged(
             report.instance,
             instance_path=instance_dir,

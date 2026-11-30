@@ -552,6 +552,24 @@ class CollectResult:
     errors: dict[str, str] = field(default_factory=dict)
 
 
+def _str_list(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, str) and item]
+
+
+def _anchor(value: str, base: Path | None) -> str:
+    """Root a configured relative path at ``base`` (the instance directory), never at the cwd.
+
+    Mirrors ``config._configured_data_dir``: an already-absolute value is left alone, and a missing
+    ``base`` leaves a relative value exactly as configured, for callers that have none to give.
+    """
+    if not value or base is None:
+        return value
+    candidate = Path(value).expanduser()
+    return str(candidate if candidate.is_absolute() else Path(base) / candidate)
+
+
 def _project_name(binding: dict[str, Any]) -> str:
     """Pick the host-facing name of a project binding."""
     repo = binding.get("repo")
@@ -564,17 +582,12 @@ def _project_name(binding: dict[str, Any]) -> str:
     return identifier if isinstance(identifier, str) else ""
 
 
-def _str_list(value: Any) -> list[str]:
-    if not isinstance(value, list):
-        return []
-    return [item for item in value if isinstance(item, str) and item]
-
-
 def build_expectations(
     bindings: Iterable[dict[str, Any]],
     host: dict[str, Any],
     *,
     availability: ProjectAvailability = ProjectAvailability(),
+    instance_dir: Path | None = None,
 ) -> Expectations:
     """Derive expected resource names from bindings and the instance ``host`` block."""
     host = host if isinstance(host, dict) else {}
@@ -593,17 +606,21 @@ def build_expectations(
         for name in (_project_name(binding),)
         if name
     }
+    root = host.get("projects_root", "") if isinstance(host.get("projects_root"), str) else ""
     return Expectations(
         projects=projects,
         dormant_projects=dormant - projects,
         units=set(_str_list(host.get("units"))),
         unit_prefix=host.get("unit_prefix", "") if isinstance(host.get("unit_prefix"), str) else "",
-        projects_root=host.get("projects_root", "") if isinstance(host.get("projects_root"), str) else "",
+        projects_root=_anchor(root, instance_dir),
     )
 
 
-def _normalized_repo_path(repo: str) -> str:
-    return str(Path(repo).expanduser().resolve(strict=False))
+def _normalized_repo_path(repo: str, base: Path | None = None) -> str:
+    candidate = Path(repo).expanduser()
+    if base is not None and not candidate.is_absolute():
+        candidate = Path(base) / candidate
+    return str(candidate.resolve(strict=False))
 
 
 def unit_runtime_expectations(
@@ -629,25 +646,28 @@ def build_doctor_expectations(
     *,
     packaged: Iterable[PackagedUnit] | None = None,
     data_dir: Path | None = None,
+    instance_dir: Path | None = None,
 ) -> Expectations:
     """Derive doctor parity from reconcile's canonical desired state."""
     bindings = list(bindings)
     host = instance.get("host", {}) if isinstance(instance, dict) else {}
     host = host if isinstance(host, dict) else {}
+    root = host.get("projects_root", "") if isinstance(host.get("projects_root"), str) else ""
     projects: set[str] = set()
     dormant: set[str] = set()
     foreign: set[str] = set()
     project_error = ""
     for name in _str_list(host.get("foreign_projects")):
         try:
-            foreign.add(_normalized_repo_path(str(Path(host["projects_root"]).expanduser() / name)))
+            foreign.add(_normalized_repo_path(str(Path(_anchor(root, instance_dir)).expanduser() / name)))
         except (OSError, RuntimeError):
             project_error = "foreign project checkout path could not be normalized"
     for binding in bindings:
         if not isinstance(binding, dict) or not isinstance(binding.get("repo"), str):
             continue
         try:
-            (dormant if binding_disabled(binding) else projects).add(_normalized_repo_path(binding["repo"]))
+            path = _normalized_repo_path(binding["repo"], instance_dir)
+            (dormant if binding_disabled(binding) else projects).add(path)
         except (OSError, RuntimeError):
             # A symlink loop or unreadable binding path is not evidence that the
             # checkout is absent. Leave this kind unavailable for doctor.
@@ -662,7 +682,7 @@ def build_doctor_expectations(
         projects=projects,
         units=units,
         unit_prefix=prefix,
-        projects_root=host.get("projects_root", "") if isinstance(host.get("projects_root"), str) else "",
+        projects_root=_anchor(root, instance_dir),
         foreign_units=foreign_units(host),
         unit_runtime=unit_runtime_expectations(desired, packaged),
         project_error=project_error,
@@ -926,19 +946,23 @@ class LiveHostSource(HostSource):
         if expected.project_error:
             return set(), expected.project_error
         root = expected.projects_root
+        path = Path(root).expanduser() if root else None
         actual: set[str] = set()
         for project in expected.projects:
+            # A bare project name (the upgrade path's build_expectations) is anchored at
+            # projects_root instead of stat'd relative to the process cwd; an already
+            # absolute project path (doctor's) passes through the join unchanged.
+            candidate = path / project if path is not None else Path(project)
             try:
-                mode = Path(project).stat().st_mode
+                mode = candidate.stat().st_mode
             except FileNotFoundError:
                 continue
             except (OSError, RuntimeError):
                 return set(), "expected project checkout path could not be inspected"
             if stat.S_ISDIR(mode):
                 actual.add(project)
-        if not root:
+        if path is None:
             return (actual, "host.projects_root not set") if expected.projects else (actual, "")
-        path = Path(root).expanduser()
         if not path.is_dir():
             # Never echo the configured value: it comes from private instance
             # config and could carry a secret-like path. Name the field only.
