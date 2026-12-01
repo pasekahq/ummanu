@@ -25,4 +25,4 @@ jobs:
     permissions:
       contents: read # check out the repository
       security-events: write # upload the zizmor SARIF to code scanning
-    uses: pasekahq/.github/.github/workflows/workflow-lint.yml@d3f0a36e2773900d1554cbd864b1b4b42f142a14 # main
+    uses: pasekahq/.github/.github/workflows/workflow-lint.yml@3980a7e3d40cc73a67432a2bf3739a39a5245704 # main
