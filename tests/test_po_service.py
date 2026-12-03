@@ -2318,7 +2318,7 @@ class SprintSessionTests(ServiceFixture):
         answer = service.sprint_session(sprint_ref="sprint:1", request_id="r-1")
 
         session = self.store().session(answer["session_id"])
-        self.assertEqual((session.cli, session.model, session.effort), ("claude", MODELS["claude"][0], "high"))
+        self.assertEqual((session.cli, session.model, session.effort), ("claude", "opus", "high"))
         self.settled(session.session_id, 1)
         self.assertEqual(sprints.records["sprint:1"].po_session, session.session_id)
 
@@ -2828,30 +2828,27 @@ SUCCESSOR_EFFORTS = {"claude": ("high", "low"), "codex": ("medium", "high")}
 class SuccessorChoiceTest(unittest.TestCase):
     """`successor_choice`: the CLI, model and effort a successor PO session opens with."""
 
+    def choice(self, previous, models=SUCCESSOR_MODELS):
+        return successor_choice(previous, models, SUCCESSOR_EFFORTS)
+
     def test_an_offered_model_and_effort_are_kept(self) -> None:
-        self.assertEqual(
-            successor_choice(("codex", "gpt-6-sol", "high"), SUCCESSOR_MODELS, SUCCESSOR_EFFORTS), ("codex", "gpt-6-sol", "high")
-        )
+        self.assertEqual(self.choice(("codex", "gpt-6-sol", "high")), ("codex", "gpt-6-sol", "high"))
 
     def test_a_model_taken_off_the_list_gives_way_to_the_first_offered_for_its_cli(self) -> None:
-        self.assertEqual(
-            successor_choice(("claude", "fable", "high"), SUCCESSOR_MODELS, SUCCESSOR_EFFORTS), ("claude", "claude-opus-5-5", "high")
-        )
-        self.assertEqual(
-            successor_choice(("codex", "gpt-5.6-terra", "high"), SUCCESSOR_MODELS, SUCCESSOR_EFFORTS), ("codex", "gpt-6-astra", "high")
-        )
+        self.assertEqual(self.choice(("claude", "fable", "high")), ("claude", "claude-opus-5-5", "high"))
+        self.assertEqual(self.choice(("codex", "gpt-5.6-terra", "high")), ("codex", "gpt-6-astra", "high"))
 
     def test_a_cli_with_no_model_left_gives_way_to_the_form_default(self) -> None:
         models = {"claude": (), "codex": ("gpt-6-astra",)}
-        self.assertEqual(
-            successor_choice(("claude", "fable", "low"), models, SUCCESSOR_EFFORTS), ("codex", "gpt-6-astra", "medium")
-        )
+        self.assertEqual(self.choice(("claude", "fable", "low"), models), ("codex", "gpt-6-astra", "medium"))
 
     def test_no_model_anywhere_is_none(self) -> None:
-        self.assertIsNone(successor_choice(("claude", "fable", "high"), {"claude": (), "codex": ()}, SUCCESSOR_EFFORTS))
+        self.assertIsNone(self.choice(("claude", "fable", "high"), {"claude": (), "codex": ()}))
 
     def test_no_previous_session_takes_the_form_default(self) -> None:
-        self.assertEqual(successor_choice(None, SUCCESSOR_MODELS, SUCCESSOR_EFFORTS), ("claude", "claude-opus-5-5", "high"))
+        self.assertEqual(self.choice(None), ("claude", "claude-opus-5-5", "high"))
+
+
 
 if __name__ == "__main__":
     unittest.main()
