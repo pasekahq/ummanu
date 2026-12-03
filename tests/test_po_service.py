@@ -77,6 +77,7 @@ from ummanu.po.runner import (
     RunnerError,
     still_running,
 )
+from ummanu.po.models import successor_choice
 from ummanu.po.service import PoService, ServiceStartError, listening
 from ummanu.po.sprints import (
     BoardSprintSessions,
@@ -2819,6 +2820,38 @@ class ProviderFallbackTests(ServiceFixture):
         self.assertEqual(self.store().session(session_id).cli, "claude")
         self.assertEqual(self.health(), {})
 
+
+SUCCESSOR_MODELS = {"claude": ("claude-opus-5-5",), "codex": ("gpt-6-astra", "gpt-6-sol")}
+SUCCESSOR_EFFORTS = {"claude": ("high", "low"), "codex": ("medium", "high")}
+
+
+class SuccessorChoiceTest(unittest.TestCase):
+    """`successor_choice`: the CLI, model and effort a successor PO session opens with."""
+
+    def test_an_offered_model_and_effort_are_kept(self) -> None:
+        self.assertEqual(
+            successor_choice(("codex", "gpt-6-sol", "high"), SUCCESSOR_MODELS, SUCCESSOR_EFFORTS), ("codex", "gpt-6-sol", "high")
+        )
+
+    def test_a_model_taken_off_the_list_gives_way_to_the_first_offered_for_its_cli(self) -> None:
+        self.assertEqual(
+            successor_choice(("claude", "fable", "high"), SUCCESSOR_MODELS, SUCCESSOR_EFFORTS), ("claude", "claude-opus-5-5", "high")
+        )
+        self.assertEqual(
+            successor_choice(("codex", "gpt-5.6-terra", "high"), SUCCESSOR_MODELS, SUCCESSOR_EFFORTS), ("codex", "gpt-6-astra", "high")
+        )
+
+    def test_a_cli_with_no_model_left_gives_way_to_the_form_default(self) -> None:
+        models = {"claude": (), "codex": ("gpt-6-astra",)}
+        self.assertEqual(
+            successor_choice(("claude", "fable", "low"), models, SUCCESSOR_EFFORTS), ("codex", "gpt-6-astra", "medium")
+        )
+
+    def test_no_model_anywhere_is_none(self) -> None:
+        self.assertIsNone(successor_choice(("claude", "fable", "high"), {"claude": (), "codex": ()}, SUCCESSOR_EFFORTS))
+
+    def test_no_previous_session_takes_the_form_default(self) -> None:
+        self.assertEqual(successor_choice(None, SUCCESSOR_MODELS, SUCCESSOR_EFFORTS), ("claude", "claude-opus-5-5", "high"))
 
 if __name__ == "__main__":
     unittest.main()
