@@ -1022,6 +1022,8 @@ class RealPoServiceDeliveryTests(DispatcherFixture):
         closed = self.session(service)
         service.close_session(session_id=closed, actor="owner")
         self.enterContext(mock.patch("ummanu.dispatch.wait_cards.utcnow", Clock()))
+        # The channel reads the installation's models as the service does: both offer `opus`.
+        self.enterContext(mock.patch.dict("ummanu.po.models.DEFAULT_MODELS", {"claude": ("opus",)}))
         from ummanu.dispatch.po_cards import ServicePoChannel
 
         channel = ServicePoChannel(self.data, None)
