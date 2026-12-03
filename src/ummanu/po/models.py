@@ -19,7 +19,7 @@ from typing import Any
 from ummanu.po.store import CLIS, DEFAULT_EFFORT
 
 DEFAULT_MODELS: dict[str, tuple[str, ...]] = {
-    "claude": ("fable", "claude-opus-5-5"),
+    "claude": ("claude-opus-5-5",),
     "codex": ("gpt-6-astra", "gpt-6-sol", "gpt-5.6-terra"),
 }
 

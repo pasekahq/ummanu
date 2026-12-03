@@ -171,13 +171,14 @@ class PoWebOperationTests(unittest.TestCase):
             self.layer.po_create_session(request_id="direct", cli="codex", model="gpt-4")
         self.assertEqual([item.session_id for item in self.store.sessions()], [session_id])
 
-    def test_the_default_list_opens_fable_and_gpt_6_astra_sessions_and_refuses_an_off_list_model(
+    def test_the_default_list_opens_opus_and_gpt_6_astra_sessions_and_refuses_an_off_list_model(
         self,
     ) -> None:
         self.layer = PoLayer(self.root, data_dir=self.data, store=self.store, models=DEFAULT_MODELS)
         self.app = WebApp(*(Recording() for _ in range(8)), po=self.layer)
         form = self.get("/po").body.decode()
-        self.assertIn('<option value="fable" data-cli="claude" selected>', form)
+        self.assertIn('<option value="claude-opus-5-5" data-cli="claude" selected>', form)
+        self.assertNotIn('value="fable"', form)
         self.assertIn('<option value="high" data-cli="claude" selected>high</option>', form)
         self.assertNotIn('value="default"', form)
         self.assertNotIn("CLI default", form)
@@ -188,13 +189,13 @@ class PoWebOperationTests(unittest.TestCase):
         )
 
         created = []
-        for cli, model in (("claude", "fable"), ("codex", "gpt-6-astra")):
+        for cli, model in (("claude", "claude-opus-5-5"), ("codex", "gpt-6-astra")):
             session_id = self.create(cli, model, request_id=f"create-{model}")
             session = self.store.session(session_id)
             self.assertEqual((session.cli, session.model), (cli, model))
             created.append(session_id)
 
-        for cli, model in (("claude", "haiku"), ("codex", "gpt-5.6-astra")):
+        for cli, model in (("claude", "fable"), ("claude", "haiku"), ("codex", "gpt-5.6-astra")):
             with self.subTest(cli=cli, model=model):
                 response = self.post(
                     "/po/sessions", [("request_id", f"bad-{cli}-{model}"), ("cli", cli), ("model", model)]
@@ -210,7 +211,7 @@ class PoWebOperationTests(unittest.TestCase):
             "po": {
                 "models": {
                     "codex": ["gpt-6-astra", "gpt-6-sol", "gpt-5.6-terra"],
-                    "claude": ["fable", "claude-opus-5-5"],
+                    "claude": ["claude-opus-5-5"],
                 }
             }
         }
@@ -220,7 +221,7 @@ class PoWebOperationTests(unittest.TestCase):
         self.app = WebApp(*(Recording() for _ in range(8)), po=self.layer)
         form = self.get("/po").body.decode()
         # The raw id stays the value the form posts; the text is the name.
-        self.assertIn('<option value="claude-opus-5-5" data-cli="claude">Opus 5.5</option>', form)
+        self.assertIn('<option value="claude-opus-5-5" data-cli="claude" selected>Opus 5.5</option>', form)
         self.assertIn('<option value="gpt-6-sol" data-cli="codex">GPT-6 Sol</option>', form)
         self.assertNotIn(">claude-opus-5-5</option>", form)
 
@@ -286,8 +287,8 @@ class PoWebOperationTests(unittest.TestCase):
         models = {cli: list(values) for cli, values in DEFAULT_MODELS.items()}
         efforts = {cli: list(values) for cli, values in DEFAULT_EFFORTS.items()}
         for submitted, expected in (
-            ({}, ("claude", "fable")),
-            ({"cli": "claude"}, ("claude", "fable")),
+            ({}, ("claude", "claude-opus-5-5")),
+            ({"cli": "claude"}, ("claude", "claude-opus-5-5")),
             ({"cli": "codex"}, ("codex", "gpt-6-astra")),
             ({"cli": "codex", "model": "fable"}, ("codex", "gpt-6-astra")),
             ({"cli": "codex", "model": "gpt-6-sol"}, ("codex", "gpt-6-sol")),
