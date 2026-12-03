@@ -68,6 +68,7 @@ from ummanu.po import (
     store as po_store,
 )
 from ummanu.po.client import PoServiceClient, ServiceUnavailable
+from ummanu.po.models import successor_choice
 from ummanu.po.queue import PoQueue, QueueError, queue_dir
 from ummanu.po.runner import (
     RERUN_INTERRUPTED_REASON,
@@ -77,7 +78,6 @@ from ummanu.po.runner import (
     RunnerError,
     still_running,
 )
-from ummanu.po.models import successor_choice
 from ummanu.po.service import PoService, ServiceStartError, listening
 from ummanu.po.sprints import (
     BoardSprintSessions,
@@ -2304,7 +2304,7 @@ class SprintSessionTests(ServiceFixture):
         # The installation dropped `fable` from po.models; its closed session must not bring it back.
         sprints = FakeSprints({})
         service = self.resolver(sprints)
-        old, _ = self.store().claim_session(
+        self.store().claim_session(
             session_id="dropped",
             cli="claude",
             model="fable",
