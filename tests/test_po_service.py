@@ -2299,6 +2299,28 @@ class SprintSessionTests(ServiceFixture):
         self.settled(session.session_id, 1)
         self.assertEqual(sprints.records["sprint:1"].po_session, session.session_id)
 
+    def test_a_closed_session_on_a_model_taken_off_the_list_is_replaced_on_an_offered_one(self) -> None:
+        # The installation dropped `fable` from po.models; its closed session must not bring it back.
+        sprints = FakeSprints({})
+        service = self.resolver(sprints)
+        old, _ = self.store().claim_session(
+            session_id="dropped",
+            cli="claude",
+            model="fable",
+            cwd=str(self.data / "po"),
+            cli_session_id=None,
+            effort="high",
+        )
+        service.close_session(session_id="dropped", actor="owner")
+        sprints.records["sprint:1"] = SprintRecord("sprint:1", "open", "dropped")
+
+        answer = service.sprint_session(sprint_ref="sprint:1", request_id="r-1")
+
+        session = self.store().session(answer["session_id"])
+        self.assertEqual((session.cli, session.model, session.effort), ("claude", MODELS["claude"][0], "high"))
+        self.settled(session.session_id, 1)
+        self.assertEqual(sprints.records["sprint:1"].po_session, session.session_id)
+
     def test_a_sprint_session_with_no_offered_effort_is_refused_and_opens_nothing(self) -> None:
         sprints = FakeSprints({"sprint:1": None})
         service = self.resolver(sprints, efforts={"claude": (), "codex": ("high",)})

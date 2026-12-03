@@ -675,8 +675,10 @@ the same key, and the receiving side makes the repeat a no-op:
   reserves nothing). The sprint's own session (the wait card is in a sprint whose recorded, open
   `po_session` is the one addressed) is succeeded through `sprint_session`, which opens the successor,
   seeds it and records it on the sprint. Any other session is succeeded through `create_session` with
-  the closed session's CLI, model and effort; an effort no longer offered gives way to the first one
-  offered for that CLI, and a missing session takes the new-session form's defaults, the rule
+  the closed session's CLI, model and effort; a model no longer offered (`po.models`) gives way to the
+  first one offered for that CLI, or to the new-session form's defaults when the CLI offers none, an
+  effort no longer offered gives way to the first one offered for that CLI, and a missing session
+  takes the new-session form's defaults, the rule
   `sprint_session` applies (`po.models.successor_choice`). The route is written to
   `wait_state.successors` before the call and the successor's id right after it, and the call's request
   id is `dispatcher-wait-po-successor-<card>-<closed session>-<key>`, so a repeat after a crash takes the

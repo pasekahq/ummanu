@@ -118,12 +118,24 @@ def successor_choice(
     """The CLI, model and effort of a session opened to succeed a closed or missing one.
 
     The previous session's `(cli, model, effort)`, or the new-session form's defaults when there is
-    no row (`default_session_choice`); an effort that is `default` or no longer offered gives way to
-    the first one offered for that CLI. None when no CLI offers a model. The one rule for a sprint's
-    successor (`PoService.sprint_session`) and a wait card's (`ummanu.dispatch.wait_cards`).
+    no row (`default_session_choice`). A model the installation no longer offers for that CLI gives
+    way to the first one it does offer, or to the form's defaults when the CLI offers none: a model
+    taken off `po.models` must not come back through a successor. An effort that is `default` or no
+    longer offered gives way to the first one offered for the chosen CLI. None when no CLI offers a
+    model. The one rule for a sprint's successor (`PoService.sprint_session`) and a wait card's
+    (`ummanu.dispatch.wait_cards`).
     """
     if previous is not None:
         cli, model, effort = previous
+        offered = [str(value).strip() for value in models.get(cli) or () if str(value).strip()]
+        if model not in offered:
+            if offered:
+                model = offered[0]
+            else:
+                choice = default_session_choice(models)
+                if choice is None:
+                    return None
+                (cli, model) = choice
     else:
         choice = default_session_choice(models)
         if choice is None:
