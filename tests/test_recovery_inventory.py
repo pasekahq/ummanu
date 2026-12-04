@@ -345,6 +345,7 @@ class RecoveryInventoryTests(unittest.TestCase):
                 mock.patch("ummanu.dispatch.host.CommandHostRuntime.prepare_worker") as worker,
                 mock.patch("ummanu.dispatch.host.CommandHostRuntime.start_review") as reviewer,
                 mock.patch("ummanu.dispatch.observer._launch_observer") as observer,
+                mock.patch("ummanu.dispatch.observer_wake._launch_observer") as replacement,
                 mock.patch("builtins.print"),
             ):
                 before_env = dict(os.environ)
@@ -355,6 +356,7 @@ class RecoveryInventoryTests(unittest.TestCase):
                 worker.assert_not_called()
                 reviewer.assert_not_called()
                 observer.assert_not_called()
+                replacement.assert_not_called()
 
             self.assertEqual(snapshot(), before_files)
 
