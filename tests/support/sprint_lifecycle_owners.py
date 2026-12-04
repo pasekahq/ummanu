@@ -7,7 +7,10 @@ from pathlib import Path
 
 from tests import config_dependencies, source_trees
 
-OWNERS = ("sprints", "board/sprint_protocol/lifecycle", "board/sprint_protocol/shared", "board/sprint_protocol/reservations")
+OWNERS = ("sprints", "board/sprint_protocol/lifecycle", "board/sprint_protocol/shared", "board/sprint_protocol/reservations",
+          "board/sprint_protocol/settings", "board/sprint_protocol/dod", "board/sprint_protocol/budget",
+          "board/sprint_protocol/fields")
+WRITER_MIXINS = ("SprintLifecycleMixin", "SprintSettingsMixin", "SprintDodMixin", "SprintBudgetMixin")
 
 
 def sources(root: Path) -> dict[str, str]:
@@ -31,7 +34,7 @@ def inventory(sources: dict[str, str]) -> dict[str, tuple[str, ast.AST]]:
                 result[name] = owner, node
     methods = {}
     for owner, node in result.values():
-        if isinstance(node, ast.ClassDef) and node.name in {"SprintWriter", "SprintLifecycleMixin"}:
+        if isinstance(node, ast.ClassDef) and node.name in {"SprintWriter", *WRITER_MIXINS}:
             for method in node.body:
                 if isinstance(method, ast.FunctionDef):
                     if method.name in methods:

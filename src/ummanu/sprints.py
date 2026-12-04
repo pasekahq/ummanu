@@ -6,16 +6,14 @@ import hashlib
 import json
 import uuid
 from collections.abc import Callable
-from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from ummanu.board import e2e_budget as sprint_e2e, owner_decisions, owner_events, sprint_dod
+from ummanu.board import e2e_budget as sprint_e2e, owner_decisions, sprint_dod
 from ummanu.board.backend import (
     BOARD_STORE_KIND,
     BoardIdentityError,
     entity_id,
-    entity_number,
     sprint_reference_number,
 )
 from ummanu.board.e2e_budget import DEFAULT_E2E_BUDGET
@@ -28,6 +26,15 @@ from ummanu.board.local_run import (
 from ummanu.board.models import SprintState
 from ummanu.board.roles import Role
 from ummanu.board.sprint_admission import SprintAdmission
+from ummanu.board.sprint_protocol.budget import SprintBudgetMixin
+from ummanu.board.sprint_protocol.dod import SprintDodMixin
+from ummanu.board.sprint_protocol.fields import (
+    ALLOWED_PRODUCTIONS_FIELD,
+    PO_SESSION_FIELD,
+    _budget_json,
+    _sprint_number,
+    _timestamp,
+)
 from ummanu.board.sprint_protocol.lifecycle import SprintLifecycleMixin
 from ummanu.board.sprint_protocol.reservations import (
     active_sprint_projects as active_sprint_projects,
@@ -37,6 +44,7 @@ from ummanu.board.sprint_protocol.reservations import (
     sprint_guard_index_initialized as sprint_guard_index_initialized,
     update_active_sprint_projects,
 )
+from ummanu.board.sprint_protocol.settings import SprintSettingsMixin
 from ummanu.board.sprint_protocol.shared import (
     SPRINT_CLOSED as SPRINT_CLOSED,
     SPRINT_CLOSEOUT as SPRINT_CLOSEOUT,
@@ -45,11 +53,9 @@ from ummanu.board.sprint_protocol.shared import (
     _sql_atomic,
 )
 from ummanu.board.sprint_read import (
-    BUDGET_EVENT_TYPES,
-    BUDGET_RECORDED_EVENT_TYPES,
-    BUDGET_UNCHARGED_FIELD,
+    BUDGET_EVENT_TYPES as BUDGET_EVENT_TYPES,
+    BUDGET_RECORDED_EVENT_TYPES as BUDGET_RECORDED_EVENT_TYPES,
     CURRENT_TASKS_FIELD,
-    RESUME_FIELDS,
     SprintBudget,
     SprintReadMetadata,
     SprintResume,
@@ -62,11 +68,8 @@ from ummanu.board.sprint_write import (
     SprintCreateIntent,
     SprintMutationReceipt,
     SprintWriteSnapshot,
-    changed_current_tasks,
-    current_task_values,
 )
 from ummanu.board.task_protocol.rows import (
-    _charge_time,
     _digest,
     _now,
     _rfc3339,
@@ -99,7 +102,6 @@ from ummanu.sprint_observer import (
     installed_head_profiles,
     is_executable,
     parse_observer,
-    pinned_executor,
     stored_executors,
 )
 from ummanu.tasks import TaskReader, task_audit_for
@@ -109,10 +111,6 @@ if TYPE_CHECKING:
 
 SPRINT_BOARD_NAME = "Ummanu sprints"
 SPRINT_REFERENCE_PREFIX = "sprint:"
-#: The two fields a sprint records at create for the PO channel (0016): the PO session that opened
-#: it, and the registered projects whose production its operations may touch.
-PO_SESSION_FIELD = "sprint_po_session"
-ALLOWED_PRODUCTIONS_FIELD = "sprint_allowed_productions"
 SPRINT_METADATA = {
     "sprint_goal",
     "sprint_definition_of_done",
@@ -144,9 +142,6 @@ SPRINT_CREATED = "created"
 SPRINT_STATUSES = {state.value for state in SprintState}
 # Terminal sprint states reject semantic writes, so their resume freshness is stable.
 SPRINT_TERMINAL_STATUSES = {SprintState.CLOSED.value, SprintState.STOPPED.value}
-#: A DoD write: the stored items (None when free text) and who writes it when, to the new items.
-_DodChange = Callable[[list[dict[str, Any]] | None, dict[str, str]], list[dict[str, Any]]]
-_DodFacts = Callable[[list[dict[str, Any]] | None], dict[str, Any]]
 
 
 def budget_thresholds(config: dict[str, Any] | None = None) -> dict[str, int]:
@@ -741,7 +736,7 @@ class SprintReader:
         }
 
 
-class SprintWriter(SprintLifecycleMixin):
+class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, SprintLifecycleMixin):
     """Sprint mutations with the task protocol's durable audit semantics."""
 
     def __init__(
@@ -1617,1013 +1612,6 @@ class SprintWriter(SprintLifecycleMixin):
             ),
         )
 
-    def set_current_task(
-        self, *, role: str, actor: str, reference: str, task_reference: str, change: str = "set", request_id: str | None = None
-    ) -> dict[str, Any]:
-        self._role(role, {"po", "dispatcher", "observer", "steward"}, actor=actor)
-        task_reference = task_reference.strip()
-        if not task_reference:
-            raise TaskError("validation", "current task requires a task reference", 2)
-        # Guard the resume pointer to prevent cross-sprint cursor movement.
-        request_id = request_id or str(uuid.uuid4())
-        self._guard_observer_identity(
-            role=role,
-            actor=actor,
-            reference=reference,
-            request_id=request_id,
-        )
-
-        return self._set_current_task_atomic(
-            role=role,
-            actor=actor,
-            reference=reference,
-            task_reference=task_reference,
-            change=change,
-            request_id=request_id,
-        )
-
-    @_sql_atomic
-    def _set_current_task_atomic(
-        self, *, role: str, actor: str, reference: str, task_reference: str, change: str, request_id: str
-    ) -> dict[str, Any]:
-        def mutation(sprint: SprintWriteSnapshot) -> None:
-            if change != "clear" and TaskReader(self.client).show(task_reference).get("sprint") != reference:
-                raise TaskError("validation", "current task is not linked to this sprint", 2)
-            stored = self.reader.show(reference, include_cards=False, include_resume_freshness=False)
-            current = changed_current_tasks(stored["current_tasks"], task_reference, change, reference)
-            self.client.call("saveTaskMetadata", task_id=_sprint_number(sprint), values=current_task_values(current))
-
-        payload = {"task": task_reference} if change == "set" else {"task": task_reference, "change": change}
-        return self._write("current_task_set", role, actor, reference, request_id, payload, mutation)
-
-    @_sql_atomic
-    def set_po_session(
-        self, *, role: str, actor: str, reference: str, session_id: str, request_id: str
-    ) -> dict[str, Any]:
-        """Record the PO session a sprint answers to now; the PO service's resolver is
-        the one caller. Not an edit of the sprint's contract: the resolver writes it
-        only when the recorded session no longer exists or is closed and it opened a
-        fresh one.
-        """
-        self._role(role, {"po"}, actor=actor)
-        session_id = str(session_id or "").strip()
-        if not session_id:
-            raise TaskError("validation", "a PO session id is required", 2)
-
-        def mutation(sprint: SprintWriteSnapshot) -> None:
-            self.client.call(
-                "saveTaskMetadata", task_id=_sprint_number(sprint), values={PO_SESSION_FIELD: session_id}
-            )
-
-        # A literal kind, like every `_write` call: the terminal-write table of docs/PROTOCOLS.md
-        # is pinned by a test that reads the kinds from these calls.
-        return self._write(
-            "po_session_set", role, actor, reference, request_id, {"po_session": session_id}, mutation
-        )
-
-    def allow_production(
-        self,
-        *,
-        role: str,
-        actor: str,
-        reference: str,
-        project: str,
-        reason: str,
-        request_id: str | None = None,
-    ) -> dict[str, Any]:
-        """Add one production the sprint's operations may touch: the PO's decision,
-        recorded. Role `po` only, on an open sprint, for a registered project, with a
-        reason.
-        """
-        self._role(role, {"po"}, actor=actor)
-        project = str(project or "").strip()
-        reason = str(reason or "").strip()
-        if not project:
-            raise TaskError("validation", "--project names a registered project; it is empty", 2)
-        if not reason:
-            raise TaskError("validation", "allowing a production requires a non-empty --reason", 2)
-        if self.instance is None:
-            raise TaskError("validation", "allowing a production needs the instance directory; pass --instance", 2)
-        from ummanu.product_issues import registered_projects
-
-        if project not in registered_projects(self.instance):
-            raise TaskError("validation", f"--project names unknown registered project: {project}", 2)
-        return self._allow_production_atomic(
-            role=role,
-            actor=actor,
-            reference=reference,
-            project=project,
-            reason=reason,
-            request_id=request_id or str(uuid.uuid4()),
-        )
-
-    @_sql_atomic
-    def _allow_production_atomic(
-        self, *, role: str, actor: str, reference: str, project: str, reason: str, request_id: str
-    ) -> dict[str, Any]:
-        known = self.audit.committed_event(request_id) or self.audit.pending_event(request_id)
-        allowed: list[str] = []
-        if known is not None:
-            payload = known.get("payload") if isinstance(known.get("payload"), dict) else {}
-            if (known.get("kind"), known.get("ref"), payload.get("project")) != (
-                "production_allowed",
-                reference,
-                project,
-            ):
-                raise TaskError(
-                    "validation",
-                    f"request id {request_id!r} already belongs to another sprint write; a request id is "
-                    "repeated only with the same sprint and project",
-                    2,
-                )
-        else:
-            sprint = self.reader.show(reference)
-            status = str(sprint.get("status") or "")
-            if status != SprintState.OPEN.value:
-                raise TaskError("closed", f"sprint {reference} is {status}; it allows no new production", 3)
-            allowed = [str(item) for item in sprint.get("allowed_productions") or []]
-            for entry in reversed(sprint.get("owner_decisions") or []):
-                if entry["kind"] == "production" and entry["scope"] == project:
-                    if not entry["value"]:
-                        raise TaskError("authorization_refused", f"standing owner decision {entry['id']} refuses this production; record a later quoted answer", 3)
-                    break
-            if project in allowed:
-                return {"action": "already_allowed", "sprint": sprint, "event_id": None}
-
-        def mutation(sprint: SprintWriteSnapshot) -> None:
-            self.client.call(
-                "saveTaskMetadata",
-                task_id=_sprint_number(sprint),
-                values={ALLOWED_PRODUCTIONS_FIELD: json.dumps([*allowed, project], separators=(",", ":"))},
-            )
-
-        return self._write(
-            "production_allowed",
-            role,
-            actor,
-            reference,
-            request_id,
-            {"project": project, "reason": reason},
-            mutation,
-        )
-
-    def set_executors(
-        self,
-        *,
-        role: str,
-        actor: str,
-        reference: str,
-        worker: str | None = None,
-        reviewer: str | None = None,
-        request_id: str | None = None,
-    ) -> dict[str, Any]:
-        """Re-pin an open sprint's worker and/or reviewer profile; role `po` only. A role left
-        out keeps its pin, and a card already cut keeps the profiles it was written with.
-        """
-        self._role(role, {"po"}, actor=actor)
-        if worker is None and reviewer is None:
-            raise TaskError("validation", "sprint executors needs --worker, --reviewer or both", 2)
-        stated = self._executor_intent(worker=worker, reviewer=reviewer)
-        return self._set_executors_atomic(
-            role=role,
-            actor=actor,
-            reference=reference,
-            pins={executor: profile for executor, profile in stated.items() if profile},
-            request_id=request_id or str(uuid.uuid4()),
-        )
-
-    @_sql_atomic
-    def _set_executors_atomic(
-        self, *, role: str, actor: str, reference: str, pins: dict[str, str], request_id: str
-    ) -> dict[str, Any]:
-        self.client._execute("SELECT ref FROM sprints WHERE ref = %s FOR UPDATE", (reference,))
-        previous: dict[str, str] = {}
-        known = self.audit.committed_event(request_id) or self.audit.pending_event(request_id)
-        if known is not None:
-            payload = known.get("payload") if isinstance(known.get("payload"), dict) else {}
-            if (known.get("kind"), known.get("ref"), payload.get("pins")) != ("executors_set", reference, pins):
-                raise TaskError(
-                    "validation",
-                    f"request id {request_id!r} already belongs to another sprint write; a re-pin is "
-                    "repeated only with the same sprint, --worker and --reviewer",
-                    2,
-                )
-        else:
-            sprint = self.reader.show(reference)
-            status = str(sprint.get("status") or "")
-            if status != SprintState.OPEN.value:
-                raise TaskError("closed", f"sprint {reference} is {status}; its executors are final", 3)
-            previous = {executor: pinned_executor(sprint, executor) for executor in pins}
-            if previous == pins:
-                return {"action": "already_set", "sprint": sprint, "event_id": None}
-
-        def mutation(sprint: SprintWriteSnapshot) -> None:
-            self.client.call(
-                "saveTaskMetadata",
-                task_id=_sprint_number(sprint),
-                values={EXECUTOR_FIELDS[executor]: encode_executor(profile) for executor, profile in pins.items()},
-            )
-
-        return self._write(
-            "executors_set",
-            role,
-            actor,
-            reference,
-            request_id,
-            {"pins": pins, "previous": previous},
-            mutation,
-        )
-
-    def switch_po_session(
-        self, *, role: str, actor: str, reference: str, session_id: str, request_id: str
-    ) -> dict[str, Any]:
-        """Point an open sprint at another open PO session; role `po` only, idempotent on the
-        request id. The switch is audited and announced on the sprint as the PO service.
-        """
-        self._role(role, {"po"}, actor=actor)
-        session_id = str(session_id or "").strip()
-        request_id = str(request_id or "").strip()
-        if not session_id:
-            raise TaskError("validation", "--session names an open PO session; it is empty", 2)
-        if not request_id:
-            raise TaskError("validation", "switching the PO session requires --request-id", 2)
-        return self._switch_po_session_atomic(
-            role=role, actor=actor, reference=reference, session_id=session_id, request_id=request_id
-        )
-
-    @_sql_atomic
-    def _switch_po_session_atomic(
-        self, *, role: str, actor: str, reference: str, session_id: str, request_id: str
-    ) -> dict[str, Any]:
-        from ummanu.po.sprints import RESOLVER_ACTOR
-
-        self.client._execute("SELECT ref FROM sprints WHERE ref = %s FOR UPDATE", (reference,))
-        known = self.audit.committed_event(request_id) or self.audit.pending_event(request_id)
-        if known is not None:
-            payload = known.get("payload") if isinstance(known.get("payload"), dict) else {}
-            if (known.get("kind"), known.get("ref"), payload.get("po_session")) != (
-                "po_session_set",
-                reference,
-                session_id,
-            ):
-                raise TaskError(
-                    "validation",
-                    f"request id {request_id!r} already belongs to another sprint write; a switch is "
-                    "repeated only with the same sprint and --session",
-                    2,
-                )
-            return self._write("po_session_set", role, actor, reference, request_id, payload, lambda _: None)
-        sprint = self.reader.show(reference)
-        status = str(sprint.get("status") or "")
-        if status != SprintState.OPEN.value:
-            raise TaskError("closed", f"sprint {reference} is {status}; it answers to no PO session", 3)
-        state = self._po_session_state(session_id)
-        if state is None:
-            raise TaskError("validation", f"there is no PO session {session_id}", 2)
-        if state != "open":
-            raise TaskError("validation", f"PO session {session_id} is {state}; a sprint answers to an open one", 2)
-        previous = sprint.get("po_session") or None
-        if previous == session_id:
-            return {"action": "already_set", "sprint": sprint, "event_id": None}
-
-        def mutation(snapshot: SprintWriteSnapshot) -> None:
-            self.client.call(
-                "saveTaskMetadata", task_id=_sprint_number(snapshot), values={PO_SESSION_FIELD: session_id}
-            )
-
-        result = self._write(
-            "po_session_set",
-            role,
-            actor,
-            reference,
-            request_id,
-            {"po_session": session_id, "previous": previous},
-            mutation,
-        )
-        self._comment_atomic(
-            role=role,
-            actor=RESOLVER_ACTOR,
-            reference=reference,
-            body=f"the PO session of {reference} switched from {previous or 'none'} to {session_id} by {actor}",
-            request_id=f"{request_id}-comment",
-        )
-        return result
-
-    def charge_manual_e2e(
-        self, *, role: str, actor: str, reference: str, card: str, run: str | None = None,
-        stand_intent: str | None = None, request_id: str | None = None,
-    ) -> dict[str, Any]:
-        """PO only: charge a GitHub run or physical stand intent once against an open sprint.
-        A stand intent binds permanently to one sprint/card and proves no provisioning or execution.
-        """
-        self._role(role, {"po"}, actor=actor)
-        if (run is None) == (stand_intent is None):
-            raise TaskError("validation", "give exactly one of --run or --stand-intent", 2)
-        run_id = sprint_e2e.manual_run_id(run) if run is not None else None
-        if stand_intent is not None:
-            stand_intent = sprint_e2e.stand_intent_id(stand_intent)
-        card = str(card or "").strip()
-        if not card:
-            raise TaskError("validation", "--card names the card the run belongs to; it is empty", 2)
-        return self._charge_manual_e2e_atomic(
-            role=role,
-            actor=actor,
-            reference=reference,
-            run_id=run_id,
-            stand_intent=stand_intent,
-            card=card,
-            request_id=request_id or (
-                f"e2e-charge-stand-intent-{stand_intent}" if stand_intent is not None else f"e2e-charge-{run_id}"
-            ),
-        )
-
-    @_sql_atomic
-    def _charge_manual_e2e_atomic(
-        self, *, role: str, actor: str, reference: str, run_id: str | None,
-        stand_intent: str | None, card: str, request_id: str,
-    ) -> dict[str, Any]:
-        if stand_intent is not None:
-            # Caller-owned transactions skip the decorator's cross-sprint admission lock.
-            self.client._execute("SELECT pg_advisory_xact_lock(%s)", (1_600,))
-        self.client._execute("SELECT ref FROM sprints WHERE ref = %s FOR UPDATE", (reference,))
-        if TaskReader(self.client).show(card).get("sprint") != reference:
-            raise TaskError("validation", f"{card} is not a card of {reference}", 2)
-        if stand_intent is not None:
-            dispatch_id = sprint_e2e.STAND_INTENT_PREFIX + stand_intent
-            payload = {"stand_intent": stand_intent, "card": card, "dispatch_id": dispatch_id}
-        else:
-            assert run_id is not None
-            dispatch_id = sprint_e2e.MANUAL_DISPATCH_PREFIX + run_id
-            payload = {"run": run_id, "card": card, "dispatch_id": dispatch_id}
-        known = self.audit.committed_event(request_id) or self.audit.pending_event(request_id)
-        if known is not None:
-            previous = known.get("payload") if isinstance(known.get("payload"), dict) else {}
-            same_identity = previous == payload if stand_intent is not None else (
-                previous.get("run"), previous.get("card")
-            ) == (run_id, card)
-            if (known.get("kind"), known.get("ref"), same_identity) != (
-                "e2e_charged",
-                reference,
-                True,
-            ):
-                raise TaskError(
-                    "validation",
-                    f"request id {request_id!r} already belongs to another sprint write; a charge is "
-                    "repeated only with the same sprint, run or stand intent, and --card",
-                    2,
-                )
-        if stand_intent is not None:
-            bindings = self.client._query(
-                "SELECT sprint_ref, task_ref FROM sprint_e2e_charges WHERE dispatch_id = %s", (dispatch_id,)
-            )
-            if bindings and tuple(bindings[0]) != (reference, card):
-                bound_sprint, bound_card = bindings[0]
-                raise TaskError(
-                    "stand_intent_conflict",
-                    f"stand intent {stand_intent!r} is already charged to {bound_sprint}/{bound_card}; "
-                    "it cannot be rebound to another sprint or card",
-                    2,
-                )
-        if known is None:
-            sprint = self.reader.show(reference)
-            status = str(sprint.get("status") or "")
-            if status != SprintState.OPEN.value:
-                raise TaskError("closed", f"sprint {reference} is {status}; it takes no e2e charge", 3)
-            if any(charge["dispatch_id"] == dispatch_id for charge in sprint["e2e"]["charges"]):
-                return {"action": "already_charged", "sprint": sprint, "event_id": None}
-
-        def mutation(snapshot: SprintWriteSnapshot) -> None:
-            charge = self.client.call(
-                "chargeSprintE2e", sprint_ref=reference, task_ref=card, dispatch_id=dispatch_id, at=_charge_time()
-            )
-            if not charge.get("charged"):
-                raise TaskError(
-                    "e2e_budget_spent",
-                    f"sprint {reference} has no e2e run left (e2e: {charge['used']} of {charge['budget']}) "
-                    "or a standing owner decision refuses more; raise the budget before the run",
-                    3,
-                )
-
-        return self._write(
-            "e2e_charged",
-            role,
-            actor,
-            reference,
-            request_id,
-            payload,
-            mutation,
-        )
-
-    def _decision_inputs(self, entries: Any) -> list[dict[str, Any]]:
-        try:
-            parsed = owner_decisions.parse_decisions(entries)
-        except ValueError as exc:
-            raise TaskError("validation", str(exc), 2) from None
-        if any(entry["id"].startswith("owner-comment:") for entry in parsed):
-            raise TaskError("validation", "owner-comment: IDs are reserved for the genuine owner-comment adapter", 2)
-        projects = {entry["scope"] for entry in parsed if entry["kind"] == "production" or entry["scope"] != "sprint"}
-        if projects:
-            if self.instance is None:
-                raise TaskError("validation", "owner decision project scopes need --instance", 2)
-            from ummanu.product_issues import registered_projects
-
-            unknown = projects - registered_projects(self.instance)
-            if unknown:
-                raise TaskError("validation", "unknown owner decision project scopes: " + ", ".join(sorted(unknown)), 2)
-        return parsed
-
-    def record_owner_decisions(
-        self, *, role: str, actor: str, reference: str, entries: list[dict[str, Any]],
-        request_id: str | None = None,
-    ) -> dict[str, Any]:
-        self._role(role, {"po"}, actor=actor)
-        parsed = self._decision_inputs(entries)
-        if not parsed:
-            raise TaskError("validation", "record-owner-decisions needs at least one entry", 2)
-        return self._record_owner_decisions_atomic(
-            role=role, actor=actor, reference=reference, entries=parsed,
-            request_id=request_id or str(uuid.uuid4()),
-        )
-
-    @_sql_atomic
-    def _record_owner_decisions_atomic(
-        self, *, role: str, actor: str, reference: str, entries: list[dict[str, Any]], request_id: str,
-    ) -> dict[str, Any]:
-        # Lock the same row charging updates before reading and projecting the new decisions.
-        self.client._execute("SELECT ref FROM sprints WHERE ref = %s FOR UPDATE", (reference,))
-        payload = {"entries": entries}
-        known = self.audit.committed_event(request_id) or self.audit.pending_event(request_id)
-        if known is not None:
-            if (known.get("kind"), known.get("ref"), known.get("payload")) != (
-                "owner_decisions_recorded", reference, payload,
-            ):
-                raise TaskError("validation", "request id already belongs to another sprint write", 2)
-            return self._write("owner_decisions_recorded", role, actor, reference, request_id, payload, lambda _: None)
-        sprint = self.reader.show(reference)
-        existing = list(sprint.get("owner_decisions") or [])
-        by_id = {entry["id"]: entry for entry in existing}
-        added = []
-        for entry in entries:
-            if entry["id"] in by_id:
-                if owner_decisions.input_entry(by_id[entry["id"]]) != entry:
-                    raise TaskError("validation", f"owner decision {entry['id']} already has different content", 2)
-            else:
-                added.append(entry)
-        if not added:
-            return self._write("owner_decisions_recorded", role, actor, reference, request_id, payload, lambda _: None)
-        grant = sum(entry["value"] for entry in added if entry["kind"] == "e2e_grant")
-        if int(sprint["e2e"]["budget"]) + grant > 2_147_483_647:
-            raise TaskError("validation", "e2e budget exceeds the supported finite counter", 2)
-
-        def mutation(snapshot: SprintWriteSnapshot) -> None:
-            event = self.audit.pending_event(request_id)
-            assert event is not None
-            values = {
-                owner_decisions.FIELD: json.dumps([*existing, *owner_decisions.attributed(added, event)], sort_keys=True, separators=(",", ":")),
-                ALLOWED_PRODUCTIONS_FIELD: json.dumps(owner_decisions.productions(list(sprint.get("allowed_productions") or []), added), separators=(",", ":")),
-            }
-            if grant:
-                values[sprint_e2e.SPRINT_E2E_BUDGET_ADD] = str(grant)
-            self.client.call("saveTaskMetadata", task_id=_sprint_number(snapshot), values=values)
-
-        return self._write("owner_decisions_recorded", role, actor, reference, request_id, payload, mutation)
-
-    def add_dod_items(
-        self, *, role: str, actor: str, reference: str, texts: list[str], reason: str,
-        request_id: str | None = None,
-    ) -> dict[str, Any]:
-        """Append open items as the PO, making a free-text DoD addressable."""
-        self._role(role, {"po"}, actor=actor)
-        texts = [str(text).strip() for text in texts]
-        if not texts:
-            raise TaskError("validation", "adding to the Definition of Done needs at least one --text", 2)
-        payload = {"texts": texts, "reason": _required(reason, "adding Definition of Done items needs a --reason")}
-        return self._dod_write(
-            "dod_items_added", role, actor, reference, request_id, payload,
-            lambda items, _by: sprint_dod.new_items(texts, existing=items or []),
-        )
-
-    def set_dod_weight(
-        self, *, role: str, actor: str, reference: str, item: str, weight: int, reason: str,
-        request_id: str | None = None,
-    ) -> dict[str, Any]:
-        """Weigh one DoD item; a later call re-estimates it, and each call is its own history event."""
-        self._role(role, {"po", "observer"}, actor=actor)
-        payload = {"item": item, "weight": weight, "reason": _required(reason, "a weight needs a --reason")}
-        return self._dod_write(
-            "dod_item_weighed", role, actor, reference, request_id, payload,
-            lambda items, _by: sprint_dod.weighed(_structured(items), item, weight, payload["reason"]),
-        )
-
-    def meet_dod_item(
-        self, *, role: str, actor: str, reference: str, item: str, evidence: str,
-        request_id: str | None = None,
-    ) -> dict[str, Any]:
-        self._role(role, {"po", "observer"}, actor=actor)
-        payload = {"item": item, "evidence": _required(evidence, "a met item needs its --evidence")}
-        return self._dod_write(
-            "dod_item_met", role, actor, reference, request_id, payload,
-            lambda items, by: sprint_dod.met(_structured(items), item, payload["evidence"], by),
-        )
-
-    def mark_dod_in_main(
-        self, *, role: str, actor: str, reference: str, item: str, evidence: str,
-        request_id: str | None = None,
-    ) -> dict[str, Any]:
-        """Mark delivery with evidence only for an item without any linked cards."""
-        self._role(role, {"po", "observer"}, actor=actor)
-        payload = {"item": item, "evidence": _required(evidence, "an item in main needs its --evidence")}
-        return self._dod_write(
-            "dod_item_in_main", role, actor, reference, request_id, payload,
-            lambda items, by: sprint_dod.marked_in_main(_structured(items), item, payload["evidence"], by),
-        )
-
-    def reopen_dod_item(
-        self, *, role: str, actor: str, reference: str, item: str, reason: str,
-        request_id: str | None = None,
-    ) -> dict[str, Any]:
-        """Take back a met item whose evidence did not hold."""
-        self._role(role, {"po", "observer"}, actor=actor)
-        payload = {"item": item, "reason": _required(reason, "reopening an item needs a --reason")}
-        return self._dod_write(
-            "dod_item_reopened", role, actor, reference, request_id, payload,
-            lambda items, _by: sprint_dod.reopened(_structured(items), item),
-        )
-
-    def edit_dod_item(
-        self, *, role: str, actor: str, reference: str, item: str, text: str, reason: str,
-        request_id: str | None = None,
-    ) -> dict[str, Any]:
-        """Reword one open or met item; its history event keeps the wording it replaced."""
-        self._role(role, {"po"}, actor=actor)
-        payload = {"item": item, "text": _required(text, "an item needs its new wording in --text"),
-                   "reason": _required(reason, "rewording an item needs a --reason")}
-        return self._dod_write(
-            "dod_item_edited", role, actor, reference, request_id, payload,
-            lambda items, _by: sprint_dod.reworded(_structured(items), item, payload["text"]),
-            recorded=lambda items: {"previous_text": sprint_dod.find(_structured(items), item)["text"]},
-        )
-
-    def descope_dod_item(
-        self, *, role: str, actor: str, reference: str, item: str, reason: str,
-        request_id: str | None = None,
-    ) -> dict[str, Any]:
-        """Take one open item out of the sprint's scope: it counts in no progress and blocks no close."""
-        self._role(role, {"po"}, actor=actor)
-        payload = {"item": item, "reason": _required(reason, "descoping an item needs a --reason")}
-        return self._dod_write(
-            "dod_item_descoped", role, actor, reference, request_id, payload,
-            lambda items, by: sprint_dod.descoped(_structured(items), item, payload["reason"], by),
-        )
-
-    def _dod_write(
-        self, kind: str, role: str, actor: str, reference: str, request_id: str | None,
-        payload: dict[str, Any], change: _DodChange, *, recorded: _DodFacts | None = None,
-    ) -> dict[str, Any]:
-        request_id = request_id or str(uuid.uuid4())
-        self._guard_observer_identity(role=role, actor=actor, reference=reference, request_id=request_id)
-        return self._dod_write_atomic(
-            kind=kind, role=role, actor=actor, reference=reference, request_id=request_id,
-            payload=payload, change=change, recorded=recorded,
-        )
-
-    @_sql_atomic
-    def _dod_write_atomic(
-        self, *, kind: str, role: str, actor: str, reference: str, request_id: str,
-        payload: dict[str, Any], change: _DodChange, recorded: _DodFacts | None,
-    ) -> dict[str, Any]:
-        self.client._execute("SELECT ref FROM sprints WHERE ref = %s FOR UPDATE", (reference,))
-        known = self.audit.committed_event(request_id) or self.audit.pending_event(request_id)
-        if known is not None:
-            # A replay is matched on what the caller asked; `recorded` facts were read at the first write.
-            asked = {key: (known.get("payload") or {}).get(key) for key in payload}
-            if (known.get("kind"), known.get("ref"), asked) != (kind, reference, payload):
-                raise TaskError("validation", "request id already belongs to another sprint write", 2)
-            if kind == "dod_item_in_main" and known["actor"] != {"role": role, "id": actor}:
-                raise TaskError("validation", "request id belongs to another author", 2)
-            return self._write(kind, role, actor, reference, request_id, payload, lambda _: None)
-        items = sprint_dod.items_of(self.reader.show(reference, include_cards=False)["dod"])
-        if kind == "dod_item_in_main":
-            cards = TaskReader(self.client).list(sprint=reference, include_archived=True)
-            if any(card.get("dod_item") == payload["item"] for card in cards):
-                raise TaskError("validation", "manual in-main evidence is forbidden for an item with linked cards", 2)
-        try:  # refuse a change the items cannot take before anything is staged
-            change(items, {"role": role, "actor": actor, "at": _now()})
-            if recorded is not None:
-                payload = {**payload, **recorded(items)}
-        except ValueError as exc:
-            raise TaskError("validation", str(exc), 2) from None
-
-        def mutation(snapshot: SprintWriteSnapshot) -> None:
-            event = self.audit.pending_event(request_id)
-            assert event is not None
-            by = {"role": role, "actor": actor, "at": str(event["occurred_at"])}
-            if not self.client.call(
-                "saveTaskMetadata",
-                task_id=_sprint_number(snapshot),
-                values={sprint_dod.FIELD: sprint_dod.encode(change(items, by))},
-            ):
-                raise TaskError("backend_error", "board store rejected the DoD metadata write", 1)
-
-        return self._write(kind, role, actor, reference, request_id, payload, mutation)
-
-    def raise_e2e_budget(
-        self,
-        *,
-        role: str,
-        actor: str,
-        reference: str,
-        authorized_by: str,
-        add: int | None = None,
-        request_id: str | None = None,
-    ) -> dict[str, Any]:
-        """Raise an open sprint's e2e budget as PO only, using an eligible
-        post-handover owner comment `e2e budget: raise <N>` identified by
-        `authorized_by`. Increment must match N; `no` never authorizes. One event
-        raises once, with idempotent request id derived from that event.
-        """
-        self._role(role, {"po"}, actor=actor)
-        if add is not None and (isinstance(add, bool) or not isinstance(add, int) or add < 1):
-            raise TaskError("validation", f"--add is a whole number of runs, 1 or more; not {add!r}", 2)
-        authorized_by = str(authorized_by or "").strip()
-        decision, runs = sprint_e2e.authorized_raise(self.audit, TaskReader(self.client), authorized_by, reference, add)
-        return self._raise_e2e_budget_atomic(
-            role=role,
-            actor=actor,
-            reference=reference,
-            add=runs,
-            authorized_by=authorized_by,
-            decision=decision,
-            request_id=request_id or f"e2e-budget-raise-{authorized_by}",
-        )
-
-    @_sql_atomic
-    def _raise_e2e_budget_atomic(
-        self,
-        *,
-        role: str,
-        actor: str,
-        reference: str,
-        add: int,
-        authorized_by: str,
-        decision: str,
-        request_id: str,
-    ) -> dict[str, Any]:
-        self.client._execute("SELECT ref FROM sprints WHERE ref = %s FOR UPDATE", (reference,))
-        identity = (sprint_e2e.SPRINT_BUDGET_RAISED, reference, add, authorized_by)
-        known = self.audit.committed_event(request_id) or self.audit.pending_event(request_id)
-        if known is not None:
-            payload = known.get("payload") if isinstance(known.get("payload"), dict) else {}
-            if (known.get("kind"), known.get("ref"), payload.get("add"), payload.get("authorized_by")) != identity:
-                raise TaskError(
-                    "validation",
-                    f"request id {request_id!r} already belongs to another sprint write; a raise is repeated "
-                    "only with the same sprint, --add and --authorized-by",
-                    2,
-                )
-        else:
-            if any(entry["id"] == f"owner-comment:{authorized_by}" for entry in self.reader.show(reference).get("owner_decisions") or []):
-                raise TaskError("authorization_refused", f"the owner's comment {authorized_by} already has a grant entry; each answer raises once", 3)
-            for event in self.audit.events(reference, kind=sprint_e2e.SPRINT_BUDGET_RAISED):
-                payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
-                if payload.get("authorized_by") == authorized_by:
-                    raise TaskError(
-                        "authorization_refused",
-                        f"the owner's comment {authorized_by} already authorized a raise of {reference} "
-                        f"({event.get('request_id')}); each answer raises once",
-                        3,
-                    )
-
-        def mutation(sprint: SprintWriteSnapshot) -> None:
-            current = self.reader.show(reference)
-            if int(current["e2e"]["budget"]) + add > 2_147_483_647:
-                raise TaskError("validation", "e2e budget exceeds the supported finite counter", 2)
-            authorizing = self.audit.committed_event(self.audit.event_id_owner(authorized_by))
-            body = sprint_e2e._comment_body(TaskReader(self.client), decision, authorizing["payload"]["body_sha256"])
-            if body is None:
-                raise TaskError("authorization_refused", "the authorizing owner quotation is no longer readable", 3)
-            entry = {"id": f"owner-comment:{authorized_by}", "kind": "e2e_grant", "scope": "sprint", "value": add, "quotation": body}
-            recorded = owner_decisions.attributed([entry], self.audit.pending_event(request_id))
-            self.client.call(
-                "saveTaskMetadata",
-                task_id=_sprint_number(sprint),
-                values={sprint_e2e.SPRINT_E2E_BUDGET_ADD: str(add),
-                        owner_decisions.FIELD: json.dumps([*(current.get("owner_decisions") or []), *recorded], sort_keys=True, separators=(",", ":"))},
-            )
-
-        return self._write(
-            "e2e_budget_raised",
-            role,
-            actor,
-            reference,
-            request_id,
-            {"add": add, "authorized_by": authorized_by, "decision": decision},
-            mutation,
-        )
-
-    @_sql_atomic
-    def record_budget(
-        self,
-        *,
-        role: str,
-        actor: str,
-        reference: str,
-        event_type: str,
-        request_id: str | None = None,
-        source_event_id: str = "",
-    ) -> dict[str, Any]:
-        self._role(role, {"po", "dispatcher", "steward"}, actor=actor)
-        if event_type not in BUDGET_RECORDED_EVENT_TYPES:
-            raise TaskError("validation", "unknown budget event type " + repr(event_type), 2)
-        # One recording path for both families; only the charge is conditional. An uncharged type
-        # can never reach the hard limit, so it never takes the typed hard-stop edge below.
-        charged = event_type in BUDGET_EVENT_TYPES
-        request_id = request_id or str(uuid.uuid4())
-        existing = self.audit.committed_event(request_id) or self.audit.pending_event(request_id)
-        if existing is not None:
-            if existing.get("record_type") == "board.protocol_event":
-                raise TaskError(
-                    "validation",
-                    "request id belongs to a typed Sprint lifecycle occurrence; retry its protocol recovery",
-                    2,
-                )
-            payload = existing.get("payload") if isinstance(existing.get("payload"), dict) else {}
-            if existing.get("kind") != "budget_recorded":
-                raise TaskError("validation", "request id belongs to another operation or payload", 2)
-            if bool(payload.get("hard_limit_stop")):
-                return self._finish_hard_budget(
-                    role=role,
-                    actor=actor,
-                    reference=reference,
-                    event_type=event_type,
-                    request_id=request_id,
-                    source_event_id=source_event_id,
-                    event=existing,
-                )
-            return (
-                self._committed("budget_recorded", existing)
-                if self.audit.committed_event(request_id)
-                else self._pending("budget_recorded", existing)
-            )
-        before_document = self.reader.show(reference)
-        before = SprintWriteSnapshot.from_document(before_document, thresholds=self.thresholds)
-        before_budget = before.budget
-        hard_stop = (
-            charged
-            and before.state is SprintState.OPEN
-            and before_budget.total + 1 >= self.thresholds["hard"]
-        )
-        if hard_stop:
-            counts = dict(before_budget.by_type)
-            counts[event_type] += 1
-            budget = SprintBudget.from_legacy({"by_type": counts}, thresholds=self.thresholds)
-            event = self._event(
-                "budget_recorded",
-                role,
-                actor,
-                reference,
-                request_id,
-                {
-                    "event_type": event_type,
-                    "source_event_id": source_event_id or None,
-                    "hard_limit_stop": True,
-                    "budget": {"by_type": dict(budget.by_type)},
-                },
-                before,
-            )
-            self.audit.stage(request_id, event)
-            return self._finish_hard_budget(
-                role=role,
-                actor=actor,
-                reference=reference,
-                event_type=event_type,
-                request_id=request_id,
-                source_event_id=source_event_id,
-                event=event,
-            )
-
-        def mutation(sprint: SprintWriteSnapshot) -> None:
-            budget = sprint.budget
-            if charged:
-                counts = dict(budget.by_type)
-                counts[event_type] += 1
-                normalized = SprintBudget.from_legacy({"by_type": counts}, thresholds=self.thresholds)
-                values = {"sprint_budget": _budget_json(normalized.to_document())}
-            else:
-                uncharged = dict(budget.uncharged)
-                uncharged[event_type] += 1
-                values = {
-                    BUDGET_UNCHARGED_FIELD: json.dumps(uncharged, sort_keys=True, separators=(",", ":"))
-                }
-            self.client.call("saveTaskMetadata", task_id=_sprint_number(sprint), values=values)
-
-        return self._write(
-            "budget_recorded",
-            role,
-            actor,
-            reference,
-            request_id,
-            {
-                "event_type": event_type,
-                "source_event_id": source_event_id or None,
-                "hard_limit_stop": False,
-            },
-            mutation,
-        )
-
-    def _finish_hard_budget(
-        self,
-        *,
-        role: str,
-        actor: str,
-        reference: str,
-        event_type: str,
-        request_id: str,
-        source_event_id: str,
-        event: dict[str, Any],
-    ) -> dict[str, Any]:
-        """Finish one hard charge and its stopped state as one host-owned effect. The
-        generic charge is the request owner and is staged first, but it may not publish
-        until the typed hard-stop occurrence has staged, persisted the computed budget
-        plus stopped state, and committed.
-        """
-        payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
-        if (
-            event.get("kind") != "budget_recorded"
-            or event.get("ref") != reference
-            or event.get("actor") != {"role": role, "id": actor}
-            or payload.get("event_type") != event_type
-            or payload.get("source_event_id") != (source_event_id or None)
-            or payload.get("hard_limit_stop") is not True
-        ):
-            raise TaskError("validation", "request id belongs to another operation or payload", 2)
-        stored_budget = payload.get("budget") if isinstance(payload.get("budget"), dict) else {}
-        by_type = stored_budget.get("by_type") if isinstance(stored_budget.get("by_type"), dict) else None
-        if by_type is None or set(by_type) != set(BUDGET_EVENT_TYPES):
-            raise TaskError("audit_pending", "hard-budget record lacks its normalized budget", 4)
-        counts = tuple(sorted((name, value) for name, value in by_type.items()))
-        if any(not isinstance(value, int) or isinstance(value, bool) or value < 0 for _name, value in counts):
-            raise TaskError("audit_pending", "hard-budget record has an invalid normalized budget", 4)
-        try:
-            self._transition_host(
-                role=role,
-                actor=actor,
-                reference=reference,
-                target="stopped",
-                reason="budget hard limit reached",
-                request_id=request_id + ":typed-hard-stop",
-                budget_by_type=counts,
-            )
-        except TaskError:
-            # A generic charge may wait only on the exact typed occurrence that owns the state effect.
-            # If staging/effect admission failed before that occurrence survived, retain neither record:
-            # the released generic write discarded on every failed mutation, and otherwise this request
-            # can become stranded once the Sprint changes state through another command.
-            typed_request_id = request_id + ":typed-hard-stop"
-            if self.audit.event(typed_request_id) is None:
-                self.audit.discard(request_id, event)
-            raise
-        result = (
-            self._committed("budget_recorded", event)
-            if self.audit.committed_event(request_id)
-            else self._pending("budget_recorded", event)
-        )
-        self._record_hard_stop(
-            role=role,
-            actor=actor,
-            reference=reference,
-            request_id=request_id,
-            budget_event_id=str(event.get("event_id") or ""),
-            event_type=event_type,
-            source_event_id=source_event_id,
-        )
-        # The charge that stopped the sprint, once: written in this transaction, beside the stop.
-        owner_events.record(
-            owner_events.SPRINT_STOPPED,
-            reference,
-            f"{reference} was stopped: its budget reached the hard limit ({event_type} charged)",
-            f"{owner_events.SPRINT_STOPPED}:{reference}:{request_id}",
-            to=self.client,
-        )
-        # The generic event is deliberately returned only after the typed host
-        # transition, so callers and dispatcher output observe the stopped row.
-        result["sprint"] = self.reader.show(reference)
-        return result
-
-    def _record_hard_stop(
-        self,
-        *,
-        role: str,
-        actor: str,
-        reference: str,
-        request_id: str,
-        budget_event_id: str,
-        event_type: str,
-        source_event_id: str,
-    ) -> None:
-        """Record the state transition separately from the charge that caused it."""
-        stop_request_id = request_id + ":budget-hard-stop"
-        if self.audit.committed_event(stop_request_id) is not None:
-            return
-        sprint_document = self.reader.show(reference)
-        sprint = SprintWriteSnapshot.from_document(sprint_document, thresholds=self.thresholds)
-        event = self._event(
-            "budget_hard_stopped",
-            role,
-            actor,
-            reference,
-            stop_request_id,
-            {
-                "reason": "budget_hard_limit",
-                "budget_event_id": budget_event_id or None,
-                "event_type": event_type,
-                "source_event_id": source_event_id or None,
-            },
-            sprint,
-        )
-        self.audit.stage(stop_request_id, event)
-        self._record("budget_hard_stopped", event)
-
-    def resume(
-        self,
-        *,
-        role: str,
-        actor: str,
-        reference: str,
-        entry: dict[str, Any],
-        request_id: str | None = None,
-        delivery_id: str = "",
-        through_event: str = "",
-    ) -> dict[str, Any]:
-        self._role(role, {"po", "dispatcher", "observer", "steward"}, actor=actor)
-        try:
-            normalized = SprintResume.from_legacy(entry, required=True, now=_now)
-        except ValueError as exc:
-            raise TaskError("validation", str(exc), 2) from None
-        if normalized is None:
-            raise TaskError("validation", "resume entry must be a JSON object", 2)
-        if _timestamp(normalized.recorded_at) is None:
-            raise TaskError("validation", "resume recorded_at must include a timezone", 2)
-        delivery_id = delivery_id.strip()
-        through_event = through_event.strip()
-        if bool(delivery_id) != bool(through_event):
-            raise TaskError(
-                "validation",
-                "resume delivery acknowledgement requires both delivery_id and through_event",
-                2,
-            )
-        if (delivery_id or through_event) and role != "observer":
-            raise TaskError("role_forbidden", "only an observer resume can acknowledge delivery", 3)
-        # Guard whole resumes by sprint as acknowledgements move its event cursor.
-        request_id = request_id or str(uuid.uuid4())
-        self._guard_observer_identity(
-            role=role,
-            actor=actor,
-            reference=reference,
-            request_id=request_id,
-        )
-
-        try:
-            return self._resume_atomic(
-                role=role, actor=actor, reference=reference, normalized=normalized,
-                request_id=request_id, delivery_id=delivery_id, through_event=through_event,
-            )
-        except TaskError as exc:
-            self._channel_denial(exc, role, actor, reference, request_id,
-                                 json.dumps(normalized.to_document(), sort_keys=True))
-            raise
-
-    @_sql_atomic
-    def _resume_atomic(
-        self,
-        *,
-        role: str,
-        actor: str,
-        reference: str,
-        normalized: SprintResume,
-        request_id: str,
-        delivery_id: str,
-        through_event: str,
-    ) -> dict[str, Any]:
-        def mutation(sprint: SprintWriteSnapshot) -> None:
-            self._validate_po_step(reference, normalized)
-            self.client.call(
-                "saveTaskMetadata",
-                task_id=_sprint_number(sprint),
-                values={"sprint_resume": json.dumps(normalized.to_document(), separators=(",", ":"))},
-            )
-            self.client.call(
-                "createComment",
-                task_id=_sprint_number(sprint),
-                user_id=0,
-                content="[sprint:resume]\n" + normalized.selected_step,
-            )
-
-        payload = {"fields": list(RESUME_FIELDS)}
-        if delivery_id:
-            payload.update({"delivery_id": delivery_id, "through_event": through_event})
-        return self._write("resume_recorded", role, actor, reference, request_id, payload, mutation)
-
     def _validate_po_step(self, reference: str, resume: SprintResume) -> None:
         from ummanu.board.po_channel import CREATE_CARD_HINT, names_po_card, requests_po
 
@@ -2853,15 +1841,6 @@ class SprintWriter(SprintLifecycleMixin):
         admit_role(role, actor, allowed)
 
 
-def _sprint_number(sprint: SprintWriteSnapshot | dict[str, Any] | None) -> int:
-    """The sprint's number, read through the same parser a card's number is read through."""
-    entity = sprint.entity_id if isinstance(sprint, SprintWriteSnapshot) else (sprint or {}).get("id")
-    number = entity_number("sprint", entity)
-    if number is None:
-        raise TaskError("backend_error", "board store returned an invalid sprint", 1)
-    return number
-
-
 def _is_sprint_row(raw: Any) -> bool:
     """A create writes the reference last: a row without one is an unfinished create, not a sprint."""
     return isinstance(raw, dict) and str(raw.get("reference") or "").startswith(SPRINT_REFERENCE_PREFIX)
@@ -2923,19 +1902,6 @@ def _roots_overlap(left: Path, right: Path) -> bool:
     return left == right or left in right.parents or right in left.parents
 
 
-def _required(text: str, refusal: str) -> str:
-    """The stripped text of a required option, or the validation refusal naming it."""
-    if not str(text or "").strip():
-        raise TaskError("validation", refusal, 2)
-    return str(text).strip()
-
-
-def _structured(items: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
-    if items is None:
-        raise ValueError(f"{sprint_dod.UNSTRUCTURED}; the PO adds items with `sprint dod add`")
-    return items
-
-
 def _unique_strings(values: list[str]) -> list[str]:
     return list(dict.fromkeys(str(value).strip() for value in values if str(value).strip()))
 
@@ -2949,14 +1915,6 @@ def _resume_lag_seconds(recorded_at: str, last_event_at: str) -> int | None:
     if recorded is None or event is None:
         return None
     return max(0, int((event - recorded).total_seconds()))
-
-
-def _timestamp(value: str) -> datetime | None:
-    try:
-        parsed = datetime.fromisoformat(value)
-    except ValueError:
-        return None
-    return parsed if parsed.tzinfo is not None and parsed.utcoffset() is not None else None
 
 
 def _ownership(meta: dict[str, str]) -> dict[str, Any]:
@@ -2992,8 +1950,3 @@ def _budget(
     return SprintBudget.from_legacy(value, thresholds=thresholds, uncharged=uncharged).to_document()
 
 
-def _budget_json(budget: dict[str, Any]) -> str:
-    """The `sprint_budget` field's value. The uncharged counts have their own field and stay out."""
-    return json.dumps(
-        {key: value for key, value in budget.items() if key != "uncharged"}, separators=(",", ":")
-    )

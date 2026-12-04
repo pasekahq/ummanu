@@ -14,7 +14,7 @@ from unittest import mock
 
 from tests.support import sprint_lifecycle_owners as owners
 from ummanu import sprints, tasks
-from ummanu.board.sprint_protocol import lifecycle, reservations, shared
+from ummanu.board.sprint_protocol import budget, dod, lifecycle, reservations, settings, shared
 from ummanu.kernel.errors import TaskError
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -60,6 +60,9 @@ class SprintLifecycleOwnersTests(unittest.TestCase):
             self.assertEqual(owners.facade_dependencies(owner, sources[owner]), set())
         methods = [node for node in inventory["SprintLifecycleMixin"][1].body if isinstance(node, ast.FunctionDef)]
         self.assertEqual(len(methods), 29)
+        for mixin, owner in (("SprintSettingsMixin", "settings"), ("SprintDodMixin", "dod"), ("SprintBudgetMixin", "budget")):
+            self.assertEqual(inventory[mixin][0], f"board/sprint_protocol/{owner}")
+            methods += [node for node in inventory[mixin][1].body if isinstance(node, ast.FunctionDef)]
         self.assertEqual(len([n for n in inventory["SprintWriter"][1].body if isinstance(n, ast.FunctionDef)]) + len(methods), 98)
         self.assertEqual(len([n for n in inventory["SprintReader"][1].body if isinstance(n, ast.FunctionDef)]), 14)
         self.assertEqual(len([n for n in inventory["_AuditOnce"][1].body if isinstance(n, ast.FunctionDef)]), 2)
@@ -85,7 +88,8 @@ class SprintLifecycleOwnersTests(unittest.TestCase):
                 self.assertTrue(owners.facade_dependencies("board/sprint_protocol/lifecycle", source))
 
     def test_public_identity_mro_signatures_and_self_patches(self):
-        self.assertEqual(sprints.SprintWriter.__mro__, (sprints.SprintWriter, lifecycle.SprintLifecycleMixin, object))
+        self.assertEqual(sprints.SprintWriter.__mro__, (sprints.SprintWriter, settings.SprintSettingsMixin, dod.SprintDodMixin,
+                                                        budget.SprintBudgetMixin, lifecycle.SprintLifecycleMixin, object))
         self.assertIs(lifecycle.TaskReader, tasks.TaskReader)
         self.assertIs(lifecycle.TaskWriter, tasks.TaskWriter)
         self.assertIs(sprints.TaskReader, tasks.TaskReader)

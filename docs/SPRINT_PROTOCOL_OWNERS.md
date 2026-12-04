@@ -71,3 +71,27 @@ both failed at `createProject`. The original frozen uncut coupling scanner runs 
 in the existing graph CI workflow, now also triggered by sprint owners and changed
 consumers. Wider SQL consolidation, CON-12, audit closure and deployment remain
 separate work.
+
+## Settings, DoD and budget capabilities
+
+`ummanu.sprints` reached 2999 lines, one short of the source limit, so three more writer
+capabilities moved out verbatim, with no change to any method:
+
+- `board/sprint_protocol/settings.py` (`SprintSettingsMixin`): current tasks, the PO session,
+  allowed productions, executors and the PO session switch.
+- `board/sprint_protocol/dod.py` (`SprintDodMixin`): owner decisions and the Definition of Done
+  item writes.
+- `board/sprint_protocol/budget.py` (`SprintBudgetMixin`): manual e2e charges, the e2e budget,
+  recorded usage, the hard stop and resume.
+- `board/sprint_protocol/fields.py`: the PO channel field names and the small value helpers
+  (`_sprint_number`, `_required`, `_structured`, `_timestamp`, `_budget_json`, the DoD callable
+  aliases) that both the facade and the mixins use, so no mixin imports the facade.
+
+The public writer MRO is now `SprintWriter`, `SprintSettingsMixin`, `SprintDodMixin`,
+`SprintBudgetMixin`, `SprintLifecycleMixin`, `object`. The new mixins come before lifecycle and
+share no method name with it or with the facade, so every lookup resolves to the same function
+as before. The writer still has 98 methods in total. `ummanu.sprints` keeps every name another
+module or test imports from it (`PO_SESSION_FIELD`, `ALLOWED_PRODUCTIONS_FIELD`,
+`_sprint_number`, `BUDGET_EVENT_TYPES`, `BUDGET_RECORDED_EVENT_TYPES`). A module-global patch
+targets the module executing the call: the resume probe in `tests/test_dispatcher_observer.py`
+patches `_now` in `budget` as well as in the facade, which still stamps the audit event.

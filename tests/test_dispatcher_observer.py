@@ -2346,7 +2346,10 @@ class ObserverLifecycleTests(TwoOpenSprintAdmission, unittest.TestCase):
             "next_safe_step": "create ummanu-1592",
             "recorded_at": "2099-01-01T00:00:00Z",
         }
-        with mock.patch("ummanu.sprints._now", return_value="2099-01-01T00:00:00Z"):
+        with (
+            mock.patch("ummanu.sprints._now", return_value="2099-01-01T00:00:00Z"),
+            mock.patch("ummanu.board.sprint_protocol.budget._now", return_value="2099-01-01T00:00:00Z"),
+        ):
             sprint_writer.resume(
                 role="observer",
                 actor="observer",
