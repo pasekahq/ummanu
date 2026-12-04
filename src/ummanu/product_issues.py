@@ -1213,14 +1213,24 @@ class ProductIssueStore:
         actor: str,
         request_id: str | None = None,
         role: str = "po",
+        title: str | None = None,
+        description: str | None = None,
     ) -> dict[str, Any]:
-        """Add and remove registered projects of one Product through the native audited replace;
-        PO only. A Product keeps at least one project, and a change to nothing writes nothing.
+        """Add and remove registered projects of one Product, or rename it and rewrite its
+        description, through the native audited replace; PO only. A Product keeps at least one
+        project and a non-empty title, and a change to nothing writes nothing.
         """
         admit_role(role, actor, {"po"})
         product_id = product_id.removeprefix("product:")
-        if not add and not remove:
-            raise TaskError("validation", "product edit needs --add-project, --remove-project or both", 2)
+        title = None if title is None else title.strip()
+        if not add and not remove and title is None and description is None:
+            raise TaskError(
+                "validation",
+                "product edit needs --add-project, --remove-project, --title or --description",
+                2,
+            )
+        if title == "":
+            raise TaskError("validation", "product title must be non-empty", 2)
         if set(add) & set(remove):
             raise TaskError("validation", "a project is either added or removed, not both", 2)
         if not reason.strip():
@@ -1250,12 +1260,90 @@ class ProductIssueStore:
             projects = tuple(sorted((set(current.projects) | set(add)) - set(remove)))
             if not projects:
                 raise TaskError("validation", f"{reference} would keep no project; a Product needs one", 2)
-            if known is None and projects == current.projects:
+            new_title = current.title if title is None else title
+            new_description = current.description if description is None else description
+            if known is None and (projects, new_title, new_description) == (
+                current.projects,
+                current.title,
+                current.description,
+            ):
                 return self.show_product(product_id)
-            desired = Product(current.ref, current.title, current.state, projects, current.description)
+            desired = Product(current.ref, new_title, current.state, projects, new_description)
             try:
                 operation = Replace(desired, Actor(role, actor), reason, request_id=request_id)
                 self._host_mutation(lambda: host.replace(operation))
+            except Exception as exc:  # noqa: BLE001 - normalize the host protocol at this boundary.
+                raise self._host_error(exc) from None
+            return self.show_product(product_id)
+
+    def archive_product(
+        self,
+        *,
+        product_id: str,
+        reason: str,
+        actor: str,
+        request_id: str | None = None,
+        role: str = "po",
+    ) -> dict[str, Any]:
+        """Archive one active Product along the declared active -> archived edge; PO only.
+
+        Nothing is deleted: the Product stays readable with its projects and history. A Product that
+        still has an open Issue, or an open or stopped sprint, is refused, so its work is settled
+        (closed, or moved to another Product) before it leaves the catalogue.
+        """
+        admit_role(role, actor, {"po"})
+        product_id = product_id.removeprefix("product:")
+        if not reason.strip():
+            raise TaskError("validation", "product archive requires a non-empty reason", 2)
+        reference = f"product:{product_id}"
+        request_id = request_id or str(uuid.uuid4())
+        with self.transactions.reference_lock(reference) as lock, held_lock(lock):
+            self._reject_other_pending_reference_operation(reference, request_id)
+            self._reject_other_pending_typed_operation(reference, request_id)
+            from ummanu.board.host import TransitionRequest
+            from ummanu.board.models import Actor, EntityKind, Product, ProductState
+
+            host = self._host()
+            try:
+                known = host.canon.event(request_id) if host.canon is not None else None
+            except ValueError as exc:
+                raise TaskError("validation", str(exc), 2) from None
+            current = host.read(EntityKind.PRODUCT, reference)
+            if not isinstance(current, Product):
+                raise TaskError("validation", f"{reference} is not a Product", 2)
+            if known is None:
+                if current.state is not ProductState.ACTIVE:
+                    raise TaskError("closed", f"{reference} is already archived", 3)
+                open_issues = self.list_issues(product=product_id)
+                if open_issues:
+                    raise TaskError(
+                        "validation",
+                        f"{reference} has {len(open_issues)} open issue(s); close or move them first",
+                        2,
+                    )
+                from ummanu.sprints import SprintReader
+
+                live = sorted(
+                    str(sprint.get("ref") or "")
+                    for sprint in SprintReader(self.client, data_dir=self.data_dir).list(
+                        statuses={"open", "stopped"}
+                    )
+                    if str(sprint.get("product") or "").removeprefix("product:") == product_id
+                )
+                if live:
+                    raise TaskError(
+                        "validation", f"{reference} has a live sprint ({', '.join(live)}); close it first", 2
+                    )
+            try:
+                operation = TransitionRequest(
+                    EntityKind.PRODUCT,
+                    reference,
+                    ProductState.ARCHIVED,
+                    Actor(role, actor),
+                    reason,
+                    request_id=request_id,
+                )
+                self._host_mutation(lambda: host.transition(operation))
             except Exception as exc:  # noqa: BLE001 - normalize the host protocol at this boundary.
                 raise self._host_error(exc) from None
             return self.show_product(product_id)

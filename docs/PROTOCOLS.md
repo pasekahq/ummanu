@@ -2204,6 +2204,8 @@ board export, checkpoint and restore carry their metadata and comments.
 ```bash
 python3 -P -m ummanu product create --role po --id ummanu --project ummanu --title Ummanu
 python3 -P -m ummanu product edit --role po --id ummanu --add-project PROJECT --remove-project PROJECT --reason REASON
+python3 -P -m ummanu product edit --role po --id ummanu --title TITLE --description-file DESCRIPTION.md --reason REASON
+python3 -P -m ummanu product archive --role po --id ummanu --reason REASON
 python3 -P -m ummanu issue create --role po --product ummanu --kind feature --priority P2 --title TITLE
 python3 -P -m ummanu issue create --role observer --kind improvement --priority P3 --title TITLE
 python3 -P -m ummanu issue list --product ummanu
@@ -2222,7 +2224,7 @@ Who writes what:
 
 | Verb | `po` | `observer` |
 | --- | --- | --- |
-| `product create`, `product edit` | yes | not offered |
+| `product create`, `product edit`, `product archive` | yes | not offered |
 | `issue create` | yes, any product (`--product` required) | yes, under the [identity guard](#the-sprint-guard), for its sprint's product |
 | `issue update-priority`, `issue append`, `issue edit` | yes | not offered |
 | `issue close` | yes | not offered (an observer's `sprint close` closes its sprint's declared issues on its verdicts, in its name) |
@@ -2249,7 +2251,16 @@ the instance `projects/` directory. `product edit` adds and removes projects of 
 repeatable, an added one must be registered, the set never becomes empty) with a non-empty reason, as
 one `entity.updated` audit event; a repeat of the request id replays, the same request id with another
 change is `validation`, and a change that leaves the set as it is writes nothing. An archived Product
-refuses it as `validation` naming "product is closed", before any write. Every new issue requires its Product, one kind (`bug`, `feature`,
+refuses it as `validation` naming "product is closed", before any write. `product edit --title` and
+`--description` (or `--description-file`) rename the Product and replace its description under the
+same one `entity.updated` event, alone or together with a project change; an empty title is
+`validation`. `product archive` moves an active Product along the declared active -> archived edge:
+PO-only, a non-empty literal reason, a `[product:archived]` board comment and one `product.archived`
+audit event. Nothing is deleted: the archived Product keeps its title, description, projects and
+history, `product list` shows it with `closed: true`, and it takes no new issue and no edit. A Product
+with an open issue, or with an open or stopped sprint, is refused as `validation` before any write, so
+its issues are closed or moved to another Product first; archiving an archived Product is `closed`,
+and a repeat of the request id replays. Every new issue requires its Product, one kind (`bug`, `feature`,
 `question`, `improvement`) and one priority (`P0`–`P3`). A priority change requires a non-empty
 reason, adds an `[issue:priority]` board comment and a durable audit event. Only the PO closes an
 issue with `issue close`, with exactly one of `resolved`, `invalid`, `duplicate` or `wont_do`; closure

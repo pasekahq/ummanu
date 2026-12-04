@@ -998,6 +998,180 @@ class ProductProjectEditTests(ProductIssueFixture, unittest.TestCase):
         self.assertIsNone(self.store._host().canon.event("closed-edit"))
 
 
+class ProductTitleDescriptionEditTests(ProductIssueFixture, unittest.TestCase):
+    """`product edit --title/--description`: the PO renames a Product and rewrites its description."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.create_product(
+            product_id="codegen",
+            projects=["ummanu"],
+            title="Codegen",
+            description="old text",
+            actor="po",
+            request_id="codegen-create",
+        )
+
+    def invoke(self, *flags: str, request_id: str = "rename") -> tuple[int, str]:
+        output = io.StringIO()
+        with (
+            mock.patch("ummanu.product_issue_commands.board_client", return_value=self.client),
+            contextlib.redirect_stdout(output),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            code = main(
+                ["product", "edit", "--id", "codegen", "--role", "po", "--actor", "po", "--request-id", request_id,
+                 "--instance", str(self.root), "--data-dir", str(self.root / "data"), *flags]
+            )
+        return code, output.getvalue()
+
+    def _updates(self) -> list[dict]:
+        return [
+            event
+            for event in self.audit_events()
+            if event.get("ref") == "product:codegen" and event.get("kind") == "entity.updated"
+        ]
+
+    def test_the_cli_renames_and_redescribes_once_with_one_audit_event(self) -> None:
+        description = self.root / "description.md"
+        description.write_text("Codegen: one product\nsecond line", encoding="utf-8")
+
+        code, output = self.invoke(
+            "--title", "Codegen platform", "--description-file", str(description), "--reason", "merge"
+        )
+
+        self.assertEqual(code, 0, output)
+        shown = self.product("codegen")
+        self.assertEqual(
+            (shown["title"], shown["description"], shown["projects"], shown["closed"]),
+            ("Codegen platform", "Codegen: one product\nsecond line", ["ummanu"], False),
+        )
+        self.assertEqual(
+            self.invoke("--title", "Codegen platform", "--description-file", str(description), "--reason", "merge")[0],
+            0,
+        )
+        self.assertEqual(self.invoke("--title", "Codegen platform", "--reason", "merge", request_id="same")[0], 0)
+        [event] = self._updates()
+        self.assertEqual((event["request_id"], event["actor"]["role"], event["reason"]), ("rename", "po", "merge"))
+        self.assertEqual(self.invoke("--description", "short", "--reason", "trim", request_id="trim")[0], 0)
+        self.assertEqual(
+            (self.product("codegen")["title"], self.product("codegen")["description"]), ("Codegen platform", "short")
+        )
+        self.assertEqual(len(self._updates()), 2)
+
+    def test_refusals_write_nothing(self) -> None:
+        for request_id, values, code in (
+            ("empty-title", {"title": "  "}, "validation"),
+            ("reason", {"title": "New", "reason": " "}, "validation"),
+            ("role", {"title": "New", "role": "observer", "actor": "observer"}, "role_forbidden"),
+        ):
+            with self.subTest(request_id=request_id), self.assertRaises(TaskError) as raised:
+                self.store.edit_product_projects(
+                    product_id="codegen",
+                    add=[],
+                    remove=[],
+                    request_id=request_id,
+                    **{"reason": "merge", "actor": "po", **values},
+                )
+            self.assertEqual(raised.exception.code, code)
+        self.assertEqual(
+            self.invoke("--description", "a", "--description-file", "b", "--reason", "x", request_id="both")[0], 2
+        )
+        shown = self.product("codegen")
+        self.assertEqual((shown["title"], shown["description"]), ("Codegen", "old text"))
+        self.assertEqual(self._updates(), [])
+
+
+class ProductArchiveTests(ProductIssueFixture, unittest.TestCase):
+    """`product archive`: the PO archives a settled Product; nothing is deleted."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.create_product(
+            product_id="codegen",
+            projects=["ummanu"],
+            title="Codegen",
+            description="kept",
+            actor="po",
+            request_id="codegen-create",
+        )
+
+    def invoke(self, *flags: str, request_id: str = "archive") -> tuple[int, str]:
+        output = io.StringIO()
+        with (
+            mock.patch("ummanu.product_issue_commands.board_client", return_value=self.client),
+            contextlib.redirect_stdout(output),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            code = main(
+                ["product", "archive", "--id", "codegen", "--role", "po", "--actor", "po", "--request-id", request_id,
+                 "--instance", str(self.root), "--data-dir", str(self.root / "data"), *flags]
+            )
+        return code, output.getvalue()
+
+    def _archived(self) -> list[dict]:
+        return [
+            event
+            for event in self.audit_events()
+            if event.get("ref") == "product:codegen" and event.get("kind") == "product.archived"
+        ]
+
+    def test_the_cli_archives_once_and_keeps_the_record(self) -> None:
+        code, output = self.invoke("--reason", "merged into another product")
+
+        self.assertEqual(code, 0, output)
+        shown = self.product("codegen")
+        self.assertEqual(
+            (shown["closed"], shown["title"], shown["description"], shown["projects"]),
+            (True, "Codegen", "kept", ["ummanu"]),
+        )
+        self.assertIn("product:codegen", [product["ref"] for product in self.store.list_products()])
+        [event] = self._archived()
+        self.assertEqual(event["transition"], {"source": "active", "target": "archived"})
+        self.assertEqual((event["request_id"], event["reason"]), ("archive", "merged into another product"))
+        self.assertEqual(self.invoke("--reason", "merged into another product")[0], 0)
+        self.assertEqual(len(self._archived()), 1)
+        with self.assertRaises(TaskError) as raised:
+            self.store.archive_product(product_id="codegen", reason="again", actor="po", request_id="again")
+        self.assertEqual(raised.exception.code, "closed")
+        with self.assertRaisesRegex(TaskError, "product is closed"):
+            self.store.edit_product_projects(
+                product_id="codegen", add=[], remove=[], title="New", reason="x", actor="po", request_id="edit"
+            )
+        with self.assertRaises(TaskError) as raised:
+            self.create_issue(
+                product="codegen", issue_kind="bug", priority="P2", title="Late", description="", actor="po"
+            )
+        self.assertEqual(len(self._archived()), 1)
+
+    def test_an_open_issue_or_a_live_sprint_refuses_the_archive(self) -> None:
+        reference = self.create_issue(
+            product="codegen", issue_kind="bug", priority="P2", title="Open", description="", actor="po"
+        )["ref"]
+        with self.assertRaisesRegex(TaskError, "1 open issue") as raised:
+            self.store.archive_product(product_id="codegen", reason="merge", actor="po", request_id="with-issue")
+        self.assertEqual(raised.exception.code, "validation")
+        self.store.close_issue(reference=reference, reason="wont_do", actor="po", request_id="close")
+        live = [{"ref": "sprint:7", "product": "codegen", "status": "open"}]
+        with (
+            mock.patch("ummanu.sprints.SprintReader.list", return_value=live),
+            self.assertRaisesRegex(TaskError, "sprint:7") as raised,
+        ):
+            self.store.archive_product(product_id="codegen", reason="merge", actor="po", request_id="with-sprint")
+        self.assertEqual(raised.exception.code, "validation")
+        for request_id, values, code in (
+            ("reason", {"reason": " "}, "validation"),
+            ("role", {"role": "observer", "actor": "observer"}, "role_forbidden"),
+        ):
+            with self.subTest(request_id=request_id), self.assertRaises(TaskError) as raised:
+                self.store.archive_product(
+                    product_id="codegen", request_id=request_id, **{"reason": "merge", "actor": "po", **values}
+                )
+            self.assertEqual(raised.exception.code, code)
+        self.assertFalse(self.product("codegen")["closed"])
+        self.assertEqual(self._archived(), [])
+
+
 class IssueEditFixture(ProductIssueFixture):
     """One product with one open bug, and the Issue CLI run over the fixture's store."""
 

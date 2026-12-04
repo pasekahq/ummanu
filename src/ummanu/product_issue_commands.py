@@ -45,13 +45,28 @@ def add_product_issue_subcommands(subparsers) -> None:
     _common(show)
     show.add_argument("--id", required=True)
     show.set_defaults(handler=run_product_show)
-    edit = product_sub.add_parser("edit", help="PO only: add or remove registered projects of a Product")
+    edit = product_sub.add_parser(
+        "edit",
+        help="PO only: add or remove registered projects of a Product, or change its title or description",
+    )
     _common(edit, write=True, roles=("po",))
     edit.add_argument("--id", required=True)
     edit.add_argument("--add-project", action="append", default=[])
     edit.add_argument("--remove-project", action="append", default=[])
+    edit.add_argument("--title", help="the new title of the Product")
+    edit_description = edit.add_mutually_exclusive_group()
+    edit_description.add_argument("--description", help="the new description of the Product")
+    edit_description.add_argument("--description-file", help="read the new description from this file")
     edit.add_argument("--reason", required=True)
     edit.set_defaults(handler=run_product_edit)
+    archive = product_sub.add_parser(
+        "archive",
+        help="PO only: archive a Product with no open issue and no live sprint; nothing is deleted",
+    )
+    _common(archive, write=True, roles=("po",))
+    archive.add_argument("--id", required=True)
+    archive.add_argument("--reason", required=True)
+    archive.set_defaults(handler=run_product_archive)
     lanes = product_sub.add_parser(
         "reconcile-lanes",
         help="move Product and Issue rows into the lane of their product; plans unless --apply",
@@ -197,12 +212,31 @@ def run_product_show(args):
 
 
 def run_product_edit(args):
-    return _write(
-        args,
-        lambda store, actor: store.edit_product_projects(
+    def edit(store, actor):
+        description = args.description
+        if args.description_file is not None:
+            with open(args.description_file, encoding="utf-8") as handle:
+                description = handle.read()
+        return store.edit_product_projects(
             product_id=args.id,
             add=args.add_project,
             remove=args.remove_project,
+            reason=args.reason,
+            actor=actor,
+            request_id=args.request_id,
+            role=args.role,
+            title=args.title,
+            description=description,
+        )
+
+    return _write(args, edit)
+
+
+def run_product_archive(args):
+    return _write(
+        args,
+        lambda store, actor: store.archive_product(
+            product_id=args.id,
             reason=args.reason,
             actor=actor,
             request_id=args.request_id,

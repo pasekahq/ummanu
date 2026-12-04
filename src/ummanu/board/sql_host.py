@@ -300,12 +300,15 @@ class SqlBoardHost:
         return MutationResult(self.read(EntityKind.ISSUE, entity.ref), event)
 
     def _replace_product(self, operation: Replace) -> MutationResult:
-        """Change only a Product's project set, under one `entity.updated` event."""
+        """Change a Product's project set, title or description, under one `entity.updated` event.
+
+        The lifecycle state is never changed here: archiving is the `product.archived` transition.
+        """
         self._require_product_issue_configuration()
         entity = operation.entity
         assert isinstance(entity, Product)
         if operation.description_append is not None or operation.description_edit is not None:
-            raise BoardProtocolError("Product replace changes only its projects")
+            raise BoardProtocolError("Product replace changes only its projects, title and description")
         request_id = self._request_id(operation.request_id, "product-replace")
         related = self._related(entity, operation.related_refs)
         existing = self._existing(request_id, entity, operation.actor, operation.reason)
@@ -315,12 +318,15 @@ class SqlBoardHost:
             current = self.read(EntityKind.PRODUCT, entity.ref)
             if (
                 not isinstance(current, Product)
-                or (entity.title, entity.state, entity.description)
-                != (current.title, current.state, current.description)
+                or current.state is not ProductState.ACTIVE
+                or entity.state is not current.state
+                or not entity.title.strip()
                 or not entity.projects
                 or len(set(entity.projects)) != len(entity.projects)
             ):
-                raise BoardProtocolError("Product replace only supports a non-empty project set change")
+                raise BoardProtocolError(
+                    "Product replace only supports an active Product with a title and a non-empty project set"
+                )
         event = existing or self._entity_event(
             EventKind.ENTITY_UPDATED, entity, operation.actor, operation.reason, related, request_id
         )
@@ -329,7 +335,15 @@ class SqlBoardHost:
             row = self._raw_by_ref(entity.ref)
             if row is None:
                 raise BoardProtocolError("Product was not found")
-            saved = self.client.call("saveTaskMetadata", task_id=self._row_id(row), values=self._metadata_for(entity))
+            task_id = self._row_id(row)
+            if (str(row.get("title") or ""), str(row.get("description") or "")) != (
+                entity.title,
+                entity.description,
+            ) and not self.client.call(
+                "updateTask", id=task_id, title=entity.title, description=entity.description
+            ):
+                raise BoardProtocolError("board store rejected the Product title or description")
+            saved = self.client.call("saveTaskMetadata", task_id=task_id, values=self._metadata_for(entity))
             if saved is not True:
                 raise BoardProtocolError("board store rejected the Product projects")
 
@@ -337,13 +351,99 @@ class SqlBoardHost:
             row = self._raw_by_ref(entity.ref)
             confirmed = self._normalized_row(row) if row is not None else None
             if confirmed != entity:
-                raise BoardProtocolError("Product project change is not proven")
+                raise BoardProtocolError("Product change is not proven")
             return confirmed
 
         MutationEventTransaction(self.canon, request_id=request_id, event=event).execute(
             effect, confirm=confirm
         )
         return MutationResult(self.read(EntityKind.PRODUCT, entity.ref), event)
+
+    def _transition_product(self, operation: TransitionRequest) -> MutationResult:
+        """Archive an active Product along its one declared edge, with the PO's reason.
+
+        The audit comment and the closed row are the effect; the archived Product stays readable and
+        keeps its projects, title and description. Its Issues and sprints are the caller's to settle
+        first.
+        """
+        self._require_product_issue_configuration()
+        if operation.target is not ProductState.ARCHIVED:
+            raise BoardProtocolError("Product transitions only archive a Product")
+        if operation.actor.role != "po" or not operation.reason.strip():
+            raise BoardProtocolError("Product archive requires the PO and a non-empty reason")
+        request_id = self._request_id(operation.request_id, "product-archive")
+        known = self.canon.event(request_id) if self.canon is not None else None
+        current = self.read(EntityKind.PRODUCT, operation.ref)
+        if not isinstance(current, Product):
+            raise BoardProtocolError("Product transition resolved a non-Product entity")
+        if known is not None:
+            if (
+                known.entity_kind is not EntityKind.PRODUCT
+                or known.ref != operation.ref
+                or known.actor != operation.actor
+                or known.reason != operation.reason
+                or known.target_state != operation.target.value
+            ):
+                raise ValueError("request id belongs to another operation or payload")
+            successor = _product_from_payload(known.data)
+            kind = known.kind
+        else:
+            moved, declaration = transition(current, operation.target)
+            if not isinstance(moved, Product):
+                raise BoardProtocolError("Product transition resolved an invalid successor")
+            successor = moved
+            kind = declaration.event_kind
+        related = self._related(current, operation.related_refs)
+        existing = self._existing(
+            request_id, successor, operation.actor, operation.reason, target=operation.target.value
+        )
+        if existing is not None and self.canon.committed(request_id) is not None:
+            return MutationResult(self.read(EntityKind.PRODUCT, operation.ref), existing)
+        event = existing or self._entity_event(
+            kind,
+            successor,
+            operation.actor,
+            operation.reason,
+            related,
+            request_id,
+            source=current.state.value,
+            target=operation.target.value,
+        )
+        content = f"[product:archived]\n{operation.reason}\n[request-id:{request_id}]"
+
+        def effect() -> None:
+            row = self._raw_by_ref(current.ref)
+            if row is None:
+                raise BoardProtocolError("Product was not found")
+            task_id = self._row_id(row)
+            comments = self.client.call("getAllComments", task_id=task_id) or []
+            if not any(
+                isinstance(comment, dict) and comment.get("comment") == content for comment in comments
+            ):
+                saved = self.client.call("createComment", task_id=task_id, user_id=0, content=content)
+                if not _comment_saved(saved):
+                    raise BoardProtocolError("board store rejected the Product archive comment")
+            if int(row.get("is_active", 1) or 0) != 0 and not self.client.call("closeTask", task_id=task_id):
+                raise BoardProtocolError("board store rejected the Product archive")
+
+        def confirm() -> BoardEntity:
+            row = self._raw_by_ref(current.ref)
+            if row is None:
+                raise BoardProtocolError("Product archive is not proven")
+            comments = self.client.call("getAllComments", task_id=self._row_id(row)) or []
+            if not any(
+                isinstance(comment, dict) and comment.get("comment") == content for comment in comments
+            ):
+                raise BoardProtocolError("Product archive comment is not proven")
+            confirmed = self._normalized_row(row)
+            if confirmed != successor:
+                raise BoardProtocolError("Product archive is not proven")
+            return confirmed
+
+        MutationEventTransaction(self.canon, request_id=request_id, event=event).execute(
+            effect, confirm=confirm
+        )
+        return MutationResult(self.read(EntityKind.PRODUCT, operation.ref), event)
 
     def _append_description(
         self, entity: Issue, append: DescriptionAppend, event: Event, request_id: str
@@ -464,6 +564,8 @@ class SqlBoardHost:
             return self._transition_sprint(operation)
         if operation.kind is EntityKind.ISSUE:
             return self._transition_issue(operation)
+        if operation.kind is EntityKind.PRODUCT:
+            return self._transition_product(operation)
         if operation.kind is not EntityKind.CARD:
             self._migration_pending("transition", operation.kind)
         if self.canon is None:
@@ -773,6 +875,20 @@ class SqlBoardHost:
             entity = _issue_from_payload(event.data)
         if event.kind is EventKind.ENTITY_CREATED:
             return self.create(Create(entity, event.actor, event.reason, event.related_refs, request_id))
+        if event.kind is EventKind.ENTITY_UPDATED and isinstance(entity, Product):
+            return self.replace(Replace(entity, event.actor, event.reason, event.related_refs, request_id))
+        if event.kind is EventKind.PRODUCT_ARCHIVED and isinstance(entity, Product):
+            return self.transition(
+                TransitionRequest(
+                    EntityKind.PRODUCT,
+                    entity.ref,
+                    entity.state,
+                    event.actor,
+                    event.reason,
+                    event.related_refs,
+                    request_id,
+                )
+            )
         if event.kind is EventKind.ENTITY_UPDATED and isinstance(entity, Issue):
             try:
                 append = (
@@ -1185,7 +1301,7 @@ class SqlBoardHost:
             return Product(
                 str(row.get("reference") or ""),
                 str(row.get("title") or ""),
-                ProductState.ACTIVE,
+                ProductState.ARCHIVED if int(row.get("is_active", 1) or 0) == 0 else ProductState.ACTIVE,
                 tuple(str(value) for value in projects),
                 str(row.get("description") or ""),
             )
