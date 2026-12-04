@@ -1,7 +1,7 @@
 """The candidate-history preflight's own decisions (secretary-1401).
 
 The gate-level tests — where the check sits relative to the branch push — live next to the other
-gate tests in `tests/test_dispatcher.py::DispatcherGateTests`. These are about the decision itself:
+gate tests in `tests/test_dispatcher_gates.py::DispatcherGateTests`. These are about the decision itself:
 which trailers are forbidden, which are ordinary collaboration, and what the worker is told.
 """
 

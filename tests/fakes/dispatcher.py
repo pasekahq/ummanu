@@ -4,6 +4,7 @@ import contextlib
 import hashlib
 import json
 import os
+import subprocess
 import sys
 import time
 from collections.abc import Callable
@@ -1843,3 +1844,87 @@ __all__ = [
     "_legacy_unbound_v1_run",
     "dispatcher_seed",
 ]
+
+
+class _LocalRepoCatalog(FakeCatalog):
+    """The fake registry, with every project bound to one local checkout."""
+
+    def __init__(self, repo: Path) -> None:
+        super().__init__()
+        self.repo = repo
+
+    def binding(self, project: str) -> dict:
+        return {"repo": str(self.repo), "default_branch": "main"}
+
+
+class GitBranchHost(CommandHostRuntime):
+    """A real host placing a card in a real git worktree of a local checkout with no remote."""
+
+    def __init__(self, root: Path, *, audit: object) -> None:
+        repo = root / "project"
+        if not (repo / ".git").exists():
+            repo.mkdir(parents=True, exist_ok=True)
+            git(repo, "init", "--initial-branch", "main")
+            git(repo, "config", "user.name", "Test User")
+            git(repo, "config", "user.email", "test@example.invalid")
+            (repo / "README.md").write_text("seed\n", encoding="utf-8")
+            git(repo, "add", "README.md")
+            git(repo, "commit", "-m", "seed")
+        super().__init__(_LocalRepoCatalog(repo), root, mode="real", audit=audit)  # type: ignore[arg-type]
+        self.root = root
+        self.launched: list[tuple[str, str]] = []
+        self.launch_prompts: list[str | None] = []
+        self.launch_documents: list[str] = []
+
+    def _fetch_seed(self, repo: Path, seed: str, *, project: str) -> str:
+        # No remote to fetch from: the seed branch is cut locally.
+        return seed
+
+    def _run_setup(self, project: str, workspace: str) -> None:
+        return None
+
+    def _launch(
+        self,
+        workspace: str,
+        title: str,
+        head: str,
+        prompt_file: str,
+        *,
+        role: str,
+        env_name: str,
+        launch_prompt: str | None = None,
+        prompt_document: str = "",
+        task: dict | None = None,
+        failover: bool = False,
+        heartbeat_run_id: str = "",
+        local_run_policy: tuple[dict | None, bool] | None = None,
+    ) -> LaunchedHead:
+        self.launched.append((head, prompt_file))
+        self.launch_prompts.append(launch_prompt)
+        self.launch_documents.append(prompt_document)
+        return LaunchedHead(f"test:{head}", head)
+
+
+def _configure_git_user(repo: Path) -> None:
+    git(repo, "config", "user.name", "Test User")
+    git(repo, "config", "user.email", "test@example.invalid")
+
+
+def _commit_file(repo: Path, relative: str, text: str, message: str) -> str:
+    path = repo / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    git(repo, "add", relative)
+    git(repo, "commit", "--quiet", "-m", message)
+    return git(repo, "rev-parse", "HEAD")
+
+
+def git(cwd: Path, *args: str) -> str:
+    result = subprocess.run(
+        ["git", *args],
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return result.stdout.strip()

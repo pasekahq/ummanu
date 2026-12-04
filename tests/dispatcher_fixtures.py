@@ -128,8 +128,9 @@ class DispatcherRuntimeFixture:
     """Shared runtime fixture for tests that tick one card through the dispatcher.
 
     A plain mixin (not a ``TestCase``), so the loader discovers each test exactly once:
-    classes that only need the fixture inherit this, and ``DispatcherRuntimeTests``
-    adds ``(DispatcherRuntimeFixture, unittest.TestCase)``. Before S1-4's review this
+    classes that only need the fixture inherit this, and the dispatcher runtime suites
+    add ``(DispatcherRuntimeCase, unittest.TestCase)`` over its helper subclass in
+    ``tests/dispatcher_runtime_fixtures.py``. Before S1-4's review this
     setup lived directly on the TestCase, and every subclass re-ran the whole class's
     tests again.
     """

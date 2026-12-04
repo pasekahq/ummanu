@@ -109,7 +109,7 @@ consumer. Before you add a helper, check `tests/support` first.
 | `tests/ci-shards.txt` | Nothing: the suite manifest (each `tests/test_*.py` exactly once) | `scripts/ci_test_shards.py`, `tests/broad.py`, CI selection |
 
 Known small duplicates are left in place because their bodies differ: per-module `git()` helpers,
-the local-PTY suites' `_kill`/`_alive`, and the `_dead_pid` variants in `tests/test_dispatcher.py`
+the local-PTY suites' `_kill`/`_alive`, and the `_dead_pid` variants in `tests/dispatcher_runtime_fixtures.py`
 (a method) and `tests/test_agent_state_lock.py`.
 
 ## CI test contract
