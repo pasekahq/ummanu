@@ -33,6 +33,7 @@ from ummanu.board.models import Actor, CardState, EntityKind, Event, RelatedRefs
 from ummanu.board.sql_audit import SqlTaskAudit
 from ummanu.board.sql_host import SqlBoardHost
 from ummanu.board.steward_reports import StewardReportBoard
+from ummanu.board.task_protocol import creation
 from ummanu.board.transitions import TRANSITIONS, transition_for
 from ummanu.cli import main
 from ummanu.data import export_board, init_layout
@@ -1982,7 +1983,7 @@ class TaskWriterTests(BoardFixture, CardStoreCase):
         """
         before = self.board_snapshot()
         with (
-            mock.patch.object(tasks, "next_project_reference", return_value="ummanu-468"),
+            mock.patch.object(creation, "next_project_reference", return_value="ummanu-468"),
             self.open_sprint() as sprint,
             self.assertRaisesRegex(TaskError, "ummanu-468 is already claimed") as raised,
         ):

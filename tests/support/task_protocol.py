@@ -23,7 +23,7 @@ def definitions(source: str, filename: str) -> dict[str, ast.AST]:
     for node in tree.body:
         if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
             if isinstance(node, ast.ClassDef) and node.name in {
-                "TaskReader", "TaskWriter", "DispatcherTaskWrites", "SprintGuardMixin", "RecoveryMixin",
+                "TaskReader", "TaskWriter", "DispatcherTaskWrites", "SprintGuardMixin", "RecoveryMixin", "TaskCreationMixin",
             }:
                 prefix = "TaskReader" if node.name == "TaskReader" else "TaskWriter"
                 for method in node.body:

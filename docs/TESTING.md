@@ -222,7 +222,7 @@ successful preparation remains separately covered with its precise filename/erro
 The startup fixtures replace serving and unrelated read sources and touch no socket. Original real
 runtime/backend, API/CLI lifecycle, transport and recovery checks remain in their native CI shards.
 
-`tests.test_task_protocol_owners` (unit) checks DEC-01's six task files, unique owning
+`tests.test_task_protocol_owners` (unit) checks DEC-01's seven task files, unique owning
 definitions and exact ASTs (including decorators/defaults/annotations), operative
 instance and owner-global patches, shared error identities and recovery refusal distinctions.
 `docs/task-protocol-inventory.json` is a capture of dc84b45e source, not an independently
