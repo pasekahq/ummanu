@@ -9,10 +9,9 @@ from typing import Any
 from ummanu.board.models import SprintState
 from ummanu.board.sprint_protocol.fields import ALLOWED_PRODUCTIONS_FIELD, PO_SESSION_FIELD, _sprint_number
 from ummanu.board.sprint_protocol.shared import _sql_atomic
-from ummanu.board.sprint_write import SprintWriteSnapshot, changed_current_tasks, current_task_values
+from ummanu.board.sprint_write import SprintWriteSnapshot
 from ummanu.kernel.errors import TaskError
 from ummanu.sprint_observer import EXECUTOR_FIELDS, encode_executor, pinned_executor
-from ummanu.tasks import TaskReader
 
 
 class SprintSettingsMixin:
@@ -44,20 +43,6 @@ class SprintSettingsMixin:
         )
 
     @_sql_atomic
-    def _set_current_task_atomic(
-        self, *, role: str, actor: str, reference: str, task_reference: str, change: str, request_id: str
-    ) -> dict[str, Any]:
-        def mutation(sprint: SprintWriteSnapshot) -> None:
-            if change != "clear" and TaskReader(self.client).show(task_reference).get("sprint") != reference:
-                raise TaskError("validation", "current task is not linked to this sprint", 2)
-            stored = self.reader.show(reference, include_cards=False, include_resume_freshness=False)
-            current = changed_current_tasks(stored["current_tasks"], task_reference, change, reference)
-            self.client.call("saveTaskMetadata", task_id=_sprint_number(sprint), values=current_task_values(current))
-
-        payload = {"task": task_reference} if change == "set" else {"task": task_reference, "change": change}
-        return self._write("current_task_set", role, actor, reference, request_id, payload, mutation)
-
-    @_sql_atomic
     def set_po_session(
         self, *, role: str, actor: str, reference: str, session_id: str, request_id: str
     ) -> dict[str, Any]:
@@ -80,42 +65,6 @@ class SprintSettingsMixin:
         # is pinned by a test that reads the kinds from these calls.
         return self._write(
             "po_session_set", role, actor, reference, request_id, {"po_session": session_id}, mutation
-        )
-
-    def allow_production(
-        self,
-        *,
-        role: str,
-        actor: str,
-        reference: str,
-        project: str,
-        reason: str,
-        request_id: str | None = None,
-    ) -> dict[str, Any]:
-        """Add one production the sprint's operations may touch: the PO's decision,
-        recorded. Role `po` only, on an open sprint, for a registered project, with a
-        reason.
-        """
-        self._role(role, {"po"}, actor=actor)
-        project = str(project or "").strip()
-        reason = str(reason or "").strip()
-        if not project:
-            raise TaskError("validation", "--project names a registered project; it is empty", 2)
-        if not reason:
-            raise TaskError("validation", "allowing a production requires a non-empty --reason", 2)
-        if self.instance is None:
-            raise TaskError("validation", "allowing a production needs the instance directory; pass --instance", 2)
-        from ummanu.product_issues import registered_projects
-
-        if project not in registered_projects(self.instance):
-            raise TaskError("validation", f"--project names unknown registered project: {project}", 2)
-        return self._allow_production_atomic(
-            role=role,
-            actor=actor,
-            reference=reference,
-            project=project,
-            reason=reason,
-            request_id=request_id or str(uuid.uuid4()),
         )
 
     @_sql_atomic
@@ -252,60 +201,3 @@ class SprintSettingsMixin:
             role=role, actor=actor, reference=reference, session_id=session_id, request_id=request_id
         )
 
-    @_sql_atomic
-    def _switch_po_session_atomic(
-        self, *, role: str, actor: str, reference: str, session_id: str, request_id: str
-    ) -> dict[str, Any]:
-        from ummanu.po.sprints import RESOLVER_ACTOR
-
-        self.client._execute("SELECT ref FROM sprints WHERE ref = %s FOR UPDATE", (reference,))
-        known = self.audit.committed_event(request_id) or self.audit.pending_event(request_id)
-        if known is not None:
-            payload = known.get("payload") if isinstance(known.get("payload"), dict) else {}
-            if (known.get("kind"), known.get("ref"), payload.get("po_session")) != (
-                "po_session_set",
-                reference,
-                session_id,
-            ):
-                raise TaskError(
-                    "validation",
-                    f"request id {request_id!r} already belongs to another sprint write; a switch is "
-                    "repeated only with the same sprint and --session",
-                    2,
-                )
-            return self._write("po_session_set", role, actor, reference, request_id, payload, lambda _: None)
-        sprint = self.reader.show(reference)
-        status = str(sprint.get("status") or "")
-        if status != SprintState.OPEN.value:
-            raise TaskError("closed", f"sprint {reference} is {status}; it answers to no PO session", 3)
-        state = self._po_session_state(session_id)
-        if state is None:
-            raise TaskError("validation", f"there is no PO session {session_id}", 2)
-        if state != "open":
-            raise TaskError("validation", f"PO session {session_id} is {state}; a sprint answers to an open one", 2)
-        previous = sprint.get("po_session") or None
-        if previous == session_id:
-            return {"action": "already_set", "sprint": sprint, "event_id": None}
-
-        def mutation(snapshot: SprintWriteSnapshot) -> None:
-            self.client.call(
-                "saveTaskMetadata", task_id=_sprint_number(snapshot), values={PO_SESSION_FIELD: session_id}
-            )
-
-        result = self._write(
-            "po_session_set",
-            role,
-            actor,
-            reference,
-            request_id,
-            {"po_session": session_id, "previous": previous},
-            mutation,
-        )
-        self._comment_atomic(
-            role=role,
-            actor=RESOLVER_ACTOR,
-            reference=reference,
-            body=f"the PO session of {reference} switched from {previous or 'none'} to {session_id} by {actor}",
-            request_id=f"{request_id}-comment",
-        )
-        return result

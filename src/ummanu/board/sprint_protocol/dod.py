@@ -17,31 +17,11 @@ from ummanu.board.sprint_protocol.fields import (
 )
 from ummanu.board.sprint_protocol.shared import _sql_atomic
 from ummanu.board.sprint_write import SprintWriteSnapshot
-from ummanu.board.task_protocol.rows import _now
 from ummanu.kernel.errors import TaskError
-from ummanu.tasks import TaskReader
 
 
 class SprintDodMixin:
     """Sprint owner decisions and Definition of Done item writes."""
-
-    def _decision_inputs(self, entries: Any) -> list[dict[str, Any]]:
-        try:
-            parsed = owner_decisions.parse_decisions(entries)
-        except ValueError as exc:
-            raise TaskError("validation", str(exc), 2) from None
-        if any(entry["id"].startswith("owner-comment:") for entry in parsed):
-            raise TaskError("validation", "owner-comment: IDs are reserved for the genuine owner-comment adapter", 2)
-        projects = {entry["scope"] for entry in parsed if entry["kind"] == "production" or entry["scope"] != "sprint"}
-        if projects:
-            if self.instance is None:
-                raise TaskError("validation", "owner decision project scopes need --instance", 2)
-            from ummanu.product_issues import registered_projects
-
-            unknown = projects - registered_projects(self.instance)
-            if unknown:
-                raise TaskError("validation", "unknown owner decision project scopes: " + ", ".join(sorted(unknown)), 2)
-        return parsed
 
     def record_owner_decisions(
         self, *, role: str, actor: str, reference: str, entries: list[dict[str, Any]],
@@ -198,42 +178,3 @@ class SprintDodMixin:
             payload=payload, change=change, recorded=recorded,
         )
 
-    @_sql_atomic
-    def _dod_write_atomic(
-        self, *, kind: str, role: str, actor: str, reference: str, request_id: str,
-        payload: dict[str, Any], change: _DodChange, recorded: _DodFacts | None,
-    ) -> dict[str, Any]:
-        self.client._execute("SELECT ref FROM sprints WHERE ref = %s FOR UPDATE", (reference,))
-        known = self.audit.committed_event(request_id) or self.audit.pending_event(request_id)
-        if known is not None:
-            # A replay is matched on what the caller asked; `recorded` facts were read at the first write.
-            asked = {key: (known.get("payload") or {}).get(key) for key in payload}
-            if (known.get("kind"), known.get("ref"), asked) != (kind, reference, payload):
-                raise TaskError("validation", "request id already belongs to another sprint write", 2)
-            if kind == "dod_item_in_main" and known["actor"] != {"role": role, "id": actor}:
-                raise TaskError("validation", "request id belongs to another author", 2)
-            return self._write(kind, role, actor, reference, request_id, payload, lambda _: None)
-        items = sprint_dod.items_of(self.reader.show(reference, include_cards=False)["dod"])
-        if kind == "dod_item_in_main":
-            cards = TaskReader(self.client).list(sprint=reference, include_archived=True)
-            if any(card.get("dod_item") == payload["item"] for card in cards):
-                raise TaskError("validation", "manual in-main evidence is forbidden for an item with linked cards", 2)
-        try:  # refuse a change the items cannot take before anything is staged
-            change(items, {"role": role, "actor": actor, "at": _now()})
-            if recorded is not None:
-                payload = {**payload, **recorded(items)}
-        except ValueError as exc:
-            raise TaskError("validation", str(exc), 2) from None
-
-        def mutation(snapshot: SprintWriteSnapshot) -> None:
-            event = self.audit.pending_event(request_id)
-            assert event is not None
-            by = {"role": role, "actor": actor, "at": str(event["occurred_at"])}
-            if not self.client.call(
-                "saveTaskMetadata",
-                task_id=_sprint_number(snapshot),
-                values={sprint_dod.FIELD: sprint_dod.encode(change(items, by))},
-            ):
-                raise TaskError("backend_error", "board store rejected the DoD metadata write", 1)
-
-        return self._write(kind, role, actor, reference, request_id, payload, mutation)

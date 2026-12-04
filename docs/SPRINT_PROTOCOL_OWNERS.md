@@ -87,6 +87,13 @@ capabilities moved out verbatim, with no change to any method:
   (`_sprint_number`, `_required`, `_structured`, `_timestamp`, `_budget_json`, the DoD callable
   aliases) that both the facade and the mixins use, so no mixin imports the facade.
 
+The mixins import nothing from the uncut source graph's largest cycle, so they do not join it
+(`tests/test_kernel_source_graph.py` caps that cycle at 60 modules). The writer steps that do
+reach into the cycle stay on `SprintWriter` in the facade: `_set_current_task_atomic`,
+`allow_production`, `_switch_po_session_atomic`, `_decision_inputs`, `_dod_write_atomic`,
+`_charge_manual_e2e_atomic`, `raise_e2e_budget` and `_raise_e2e_budget_atomic` (they read cards
+through `TaskReader`, product issues or the PO sprint channel).
+
 The public writer MRO is now `SprintWriter`, `SprintSettingsMixin`, `SprintDodMixin`,
 `SprintBudgetMixin`, `SprintLifecycleMixin`, `object`. The new mixins come before lifecycle and
 share no method name with it or with the facade, so every lookup resolves to the same function
