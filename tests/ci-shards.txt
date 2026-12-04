@@ -327,6 +327,11 @@ unit tests/test_task_routing.py
 unit tests/test_task_dod_link.py
 unit tests/test_head_changes.py
 integration-board tests/test_tasks.py
+integration-board tests/test_task_cli.py
+integration-board tests/test_task_assessment_state.py
+integration-board tests/test_task_journals.py
+integration-board tests/test_task_report_contracts.py
+integration-board tests/test_task_request_ids.py
 integration-board tests/test_tasks_sql_backend.py
 integration-heads tests/test_automations_dispatch.py
 runtime-component tests/test_automations_dispatch_local_pty.py
