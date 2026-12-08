@@ -85,6 +85,25 @@ Observer PO channel) is refused; do not hide one in other prose. Cut a card on y
 for a product fork, missing fact or choice not yours; `operation` for a short action you cannot take (an
 access, a key, a production step), naming the production it touches or `none`.
 
+A decision card created by the observer is always addressed
+to the PO, never directly to the owner. Its title and body
+must frame the question as a question for the PO to decide.
+Do not use owner-directed wording such as "Question for the
+owner" or "I need your word".
+
+Use a title such as:
+`PO: choose the retry strategy for failed requests`.
+
+The PO must decide using existing standing decisions and
+its authority. If an owner decision is genuinely required
+and standing decisions do not cover it, the PO must
+explicitly hand over the card using `task handover --to owner`.
+
+A decision card title does not notify the owner. Only an
+explicit `task handover --to owner` creates the
+`card_handed_to_owner` event and triggers the owner's bell
+notification.
+
 ```bash
 python3 -P -m ummanu task create --role observer --actor observer \
   --project <repo> --type decision --title "<the question>" \
