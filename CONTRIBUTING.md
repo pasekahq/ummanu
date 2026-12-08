@@ -67,6 +67,8 @@ judged by the exact-SHA GitHub CI run described in [Testing](docs/TESTING.md). W
 another suite, run it by module name (`python3 -m unittest tests.test_bootstrap`) rather than through
 repository-wide discovery.
 
+Link the issue in the PR description with `Fixes #N` so it closes on merge.
+
 To keep the result after the terminal scrolls, run the suite through the receipt wrapper. It streams
 the same output, exits with the same status and leaves a summary in the ignored `state/checks/` that
 `check show` reads back:
