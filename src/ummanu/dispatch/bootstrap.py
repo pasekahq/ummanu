@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from ummanu.board.backend import CARD, PRODUCT_ISSUE, SPRINT, board_client
+from ummanu.board.backend import CARD, SPRINT, board_client
 from ummanu.checkpoint import tick_checkpoint_pusher, tick_checkpoint_writer
 from ummanu.config import DataDirError, instance_data_dir
 from ummanu.dispatch.git_workspace import orca_workspaces_root, workspace_roots_overlap
@@ -45,7 +45,7 @@ def runtime_from_args(
         validate_workspace_roots(data)
     # DispatcherRuntime also constructs a SprintReader from this client. The client is built by
     # the switch rather than by naming one backend here.
-    client = board_client(instance_path, serves=(CARD, PRODUCT_ISSUE, SPRINT))
+    client = board_client(instance_path, serves=(CARD, SPRINT))
     catalog = InstanceCatalog(instance_path)
     # The audit follows the client: the same requests/board_events tables the writer commits to.
     # The command host reads the same one, so TASK.md
