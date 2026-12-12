@@ -122,6 +122,16 @@ class InstanceCatalog:
         """
         return code_concurrency(self.registered_bindings.get(project) or {})
 
+    def github_issue_claims(self, project: str) -> bool:
+        """Whether sprints claim the GitHub issues of `project`'s repository (`policy.github_issue_claims`).
+
+        Only an enabled binding opts in; an absent field is false.
+        """
+        claims = ((self.bindings.get(project) or {}).get("policy") or {}).get("github_issue_claims", False)
+        if not isinstance(claims, bool):
+            raise TypeError(f"policy.github_issue_claims must be a boolean, got {claims!r}")
+        return claims
+
     def project_availability(self, project: str) -> ProjectAvailability:
         """Inspect one enabled binding using the recovery checkout rule."""
         binding = dict(self.binding(project))

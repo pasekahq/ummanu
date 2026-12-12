@@ -412,12 +412,17 @@ class FakeCatalog:
         # The installation's `head_capacity` and each project's `policy.code_concurrency`.
         self.capacity = DEFAULT_HEAD_CAPACITY
         self.code_caps: dict[str, int] = {}
+        # The projects whose binding sets `policy.github_issue_claims: true`.
+        self.issue_claims: set[str] = set()
 
     def head_capacity(self) -> int:
         return self.capacity
 
     def code_concurrency(self, project: str) -> int:
         return self.code_caps.get(project, DEFAULT_CODE_CONCURRENCY)
+
+    def github_issue_claims(self, project: str) -> bool:
+        return project in self.issue_claims
 
     def project_default_branch(self, project: str) -> str:
         return str(self.binding(project).get("default_branch") or "main")

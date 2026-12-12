@@ -1893,6 +1893,42 @@ python3 -P -m ummanu sprint close-result --ref sprint:1431 --event-id evt_<...>
 `ummanu sprint comment` on a closed or stopped sprint saves and audits the comment and does nothing
 else: no reopen, no reservation, no head. `sprint comment-delivery` answers `not_deliverable`.
 
+## GitHub issue claims
+
+While a sprint works on an Issue that mirrors a GitHub issue, every production tick marks that issue
+as taken, so nobody outside the factory picks it up. The step is off by default; turn it on per
+project in the binding:
+
+```yaml
+policy:
+  github_issue_claims: true
+```
+
+An Issue of a sprint is in scope when it has a GitHub link (`owner/repo#N`) and the link's repository
+is the GitHub repository (`gh repo view` in the project's checkout) of a project the sprint reserves
+whose binding sets the field. Nothing else makes a `gh` call.
+
+- An open sprint claims each in-scope Issue: `gh issue edit N --repo owner/repo --add-assignee @me`
+  and one comment `In progress in sprint sprint:ID (agent factory); please pick another issue.`
+- A closed sprint releases each Issue it claimed unless a Done card of the sprint names it in
+  `closes_issues` (`task create --closes-issue`): `--remove-assignee @me` and one comment `Released:
+  sprint sprint:ID closed without a fix; this issue is free again.` Once its Issues are settled, the
+  sprint costs no further calls.
+- A stopped sprint keeps its claims.
+
+Each comment carries a hidden marker naming the sprint, and the step reads the issue's comments before
+posting, so a lost dispatcher state or a restart never posts a second one. Progress lives in the
+`github_issue_claims` key of the dispatcher's production state. A `gh` refusal or a missing answer is
+a degraded tick action with `step: github-issue-claims`, the sprint and the Issue; the next tick
+retries it, and no card or sprint changes.
+
+The account `gh` is authenticated as on the dispatcher host is the assignee and the comment author,
+and it needs the right to assign issues in that repository (triage or write access). The fix itself
+closes the issue through the `Fixes` line the gate writes into the card's pull request
+([Protocols](PROTOCOLS.md#the-pull-request-a-github-gate-opens)); GitHub honours `Fixes #N` only on a
+merge into the repository's default branch, so a card merged into another integration base leaves the
+issue open, and the release step then leaves its assignee in place.
+
 ## The two-sprint pilot
 
 The default is one open sprint per installation. Up to three are enabled by an instance setting.

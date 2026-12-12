@@ -255,6 +255,7 @@ class StalledSprintTickTests(unittest.TestCase):
             "reconcile_observers": [],
             "_production_claim_ready": None,
             "notice_long_ready_skips": [],
+            "reconcile_github_issue_claims": [],
             "reconcile_origin_returns": [],
         }
         patched = {name: self.enterContext(mock.patch("ummanu.dispatch.production." + name, return_value=result))

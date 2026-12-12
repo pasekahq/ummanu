@@ -26,6 +26,7 @@ from ummanu.dispatch import attempt_accounting
 from ummanu.dispatch.claim import claim_ready_task
 from ummanu.dispatch.cleanup import REPLAY_ALLOWANCE as CLEANUP_REPLAY_ALLOWANCE, ownership_lock
 from ummanu.dispatch.e2e_after_merge import after_merge_snapshot, reconcile_after_merge
+from ummanu.dispatch.github_issue_claims import reconcile_github_issue_claims
 from ummanu.dispatch.host import CommandHostRuntime
 from ummanu.dispatch.launch import (
     FAILURE_CLASS_INFRASTRUCTURE,
@@ -638,6 +639,10 @@ def _production_tick_with_snapshot(
     # After the observers are reconciled, so the stall names the liveness this tick left them in.
     try:
         outcomes += notice_stalled_sprints(runtime, payload, pause_mode=str(pause.get("mode") or ""))
+    except Exception as exc:  # noqa: BLE001 - one step's failure is recorded, never ends the tick
+        errors.append(_unexpected_error("", exc))
+    try:
+        outcomes += reconcile_github_issue_claims(runtime, payload)
     except Exception as exc:  # noqa: BLE001 - one step's failure is recorded, never ends the tick
         errors.append(_unexpected_error("", exc))
     # Last, after every move this tick made (a claim can Block a decision/operation card): every
