@@ -1197,6 +1197,14 @@ redacted like other board excerpts, and stripped of board references (`issue:`, 
 `research:`) and host paths. The paragraphs keep the language they were written in. Every later gate
 run, and the one before merge, brings an already-open PR up to the best description it can build.
 
+Between `## How verified` and `Card:` the body carries one `Fixes` line per distinct GitHub issue
+linked by an Issue the card closes (`task create --closes-issue`), ordered by repository and number:
+`Fixes #N` when the link's `owner/repo` is the pull request's repository (compared
+case-insensitively), `Fixes owner/repo#N` otherwise, so GitHub closes the issue when the pull request
+merges. A card with no closing Issue, or whose closing Issues carry no link, gets neither these lines
+nor any other closing keyword. The gate reads those Issues on every run that writes the body, and a
+failed read fails the tick.
+
 On every tick an open PR is checked against the card's integration base and retargeted when it
 points elsewhere. The candidate, card state and worker are untouched. Because `pull_request`
 workflows subscribe to `opened`, `synchronize` and `reopened` and a base change is none of those, the
@@ -3192,6 +3200,14 @@ task reader/list expose `dod_item` as the saved id or `null` for an unlinked car
 infer a link from prose, position or `current_task`; existing cards remain unlinked until assigned.
 Dispatcher follow-up cards carry the source card's explicit saved item when they use its sprint;
 an unlinked source supplies no inferred item and still requires an operator's assignment.
+
+`task create --closes-issue issue:<id>` (repeatable) marks the card as the one that completes that
+Issue. Each named Issue must exist and be open, and on a card with `--sprint` it must be among that
+sprint's declared `issues`; otherwise the create is refused as `validation`, exit 2, before any card is
+written. The marks are stored in `task_issues` with the card, take part in request-id identity, and
+`task show` and `task list` expose them as `closes_issues: ["issue:<id>", ...]` (absent on an unmarked
+card). They are not editable after create. The gate turns them into the `Fixes` lines of the card's
+[pull request](#the-pull-request-a-github-gate-opens).
 
 `task bind-dod --ref PROJECT-N --sprint sprint:N --dod-item dN --role observer --request-id ID`
 assigns an existing unlinked card, including a Done or archived card, to an item of its own open

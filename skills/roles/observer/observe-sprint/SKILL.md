@@ -307,6 +307,9 @@ A card without a saved item is unlinked: nothing infers one from its text, title
 Link an existing unlinked card once with `task bind-dod --ref <card-ref> --sprint <sprint-ref>
 --dod-item <item-id> --role observer --actor observer --request-id <id>`.
 
+When you cut the card that completes a sprint Issue, pass `--closes-issue issue:<id>`; an Issue served
+by one card gets the mark on that card, and its PR closes the linked GitHub issue on merge.
+
 The reviewer is from the other family (`claude-*` ↔ `codex-*`); if unavailable, wait or take another of
 its profiles, and only if that blocks the sprint long, a same-family reviewer on another profile,
 recorded in a resume.

@@ -7,7 +7,7 @@ import hashlib
 import os
 import re
 import subprocess
-from collections.abc import Collection, Iterable, Iterator, Mapping
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -753,6 +753,7 @@ def _create_metadata(
     sprint: str,
     steward_report: bool,
     dod_item: str = "",
+    closes_issues: Sequence[str] = (),
 ) -> dict[str, str]:
     """The one metadata write of a create, shared by a fresh create and a pending-create repair."""
     values = {
@@ -794,6 +795,7 @@ def _create_metadata(
         ("codex_launch_mode", codex_launch_mode),
         ("sprint_ref", sprint),
         ("dod_item", dod_item),
+        ("issues", ",".join(closes_issues)),
     ):
         if value:
             values[metadata_key] = value
@@ -841,6 +843,7 @@ def _create_metadata_values(payload: dict[str, Any]) -> dict[str, str]:
         sprint=_text(payload.get("sprint")),
         dod_item=_text(payload.get("dod_item")),
         steward_report=payload.get("steward_report") is True,
+        closes_issues=[_text(ref) for ref in payload.get("closes_issues") or ()],
     )
 
 

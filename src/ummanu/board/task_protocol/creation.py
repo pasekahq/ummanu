@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -19,6 +19,7 @@ from ummanu.board import (
 from ummanu.board.backend import BOARD_STORE_KIND, entity_id
 from ummanu.board.estimate import create_refusal as estimate_create_refusal, parse_minutes
 from ummanu.board.legacy_codec import positive_int as _positive_int
+from ummanu.board.models import EntityKind, IssueState
 from ummanu.board.owner_handover import CLEAR_MARK, OWNER_ESCALATION, attention_record, carries_mark_fields
 from ummanu.board.production_rights import (
     ACTIVATION_OPERATION_REQUEST_PREFIX,
@@ -97,6 +98,7 @@ class TaskCreationMixin:
         live_impact: bool = False,
         touches_production: str = "",
         estimate_minutes: str = "",
+        closes_issues: Sequence[str] = (),
         wait: Mapping[str, Any] | None = None,
         origin: Mapping[str, Any] | None = None,
         po_execution: Mapping[str, Any] | None = None,
@@ -137,6 +139,7 @@ class TaskCreationMixin:
             live_impact=live_impact,
             touches_production=touches_production,
             estimate_minutes=estimate_minutes,
+            closes_issues=closes_issues,
             wait=wait,
             origin=origin,
             po_execution=po_execution,
@@ -176,6 +179,7 @@ class TaskCreationMixin:
         live_impact: bool = False,
         touches_production: str = "",
         estimate_minutes: str = "",
+        closes_issues: Sequence[str] = (),
         wait: Mapping[str, Any] | None = None,
         origin: Mapping[str, Any] | None = None,
         po_execution: Mapping[str, Any] | None = None,
@@ -464,6 +468,7 @@ class TaskCreationMixin:
             sprint_dod.card_item(linked_sprint, dod_item, required=not restoring)
         except ValueError as exc:
             raise TaskError("validation", str(exc), 2) from None
+        closing = self._closing_issues(closes_issues, sprint=sprint, linked_sprint=linked_sprint)
         if budget_event not in {"", "recreated_task", "hotfix"}:
             raise TaskError("validation", "budget event must be recreated_task or hotfix", 2)
         if budget_event and not sprint:
@@ -523,6 +528,7 @@ class TaskCreationMixin:
             **({"live_impact": True} if live_impact else {}),
             **({"touches_production": touches_production} if touches_production else {}),
             **({"estimate_minutes": estimate} if estimate is not None else {}),
+            **({"closes_issues": list(closing)} if closing else {}),
             # The flags as given: a retry recomputes the same request, never the same clock.
             **({"wait_request": wait_request} if waits else {}),
             # Where a delegated card came from: part of the identity, so a replay is the same turn's.
@@ -614,6 +620,7 @@ class TaskCreationMixin:
                     live_impact=live_impact,
                     touches_production=touches_production,
                     estimate_minutes=estimate,
+                    closes_issues=closing,
                     wait_spec=spec.text() if spec is not None else "",
                     po_origin=(
                         origin_field.origin_text(origin_record["session"], origin_record["request"])
@@ -710,6 +717,7 @@ class TaskCreationMixin:
         request_id: str,
         dod_item: str = "",
         estimate_minutes: int | None = None,
+        closes_issues: Sequence[str] = (),
         wait_spec: str = "",
         po_origin: str = "",
         po_execution: str = "",
@@ -783,6 +791,7 @@ class TaskCreationMixin:
                         sprint=sprint,
                         dod_item=dod_item,
                         steward_report=steward_report,
+                        closes_issues=closes_issues,
                     )
                     self.client.call("saveTaskMetadata", task_id=task_id, values=values)
                     if steward_report:
@@ -799,6 +808,26 @@ class TaskCreationMixin:
                 except Exception as exc:
                     raise _CommittedWriteError() from exc
                 return created_ref
+
+    def _closing_issues(
+        self, refs: Sequence[str], *, sprint: str, linked_sprint: Mapping[str, Any] | None
+    ) -> tuple[str, ...]:
+        """The Issues a new card closes: each exists, is open and, on a sprint card, is declared by that sprint."""
+        closing = tuple(dict.fromkeys(ref.strip() for ref in refs))
+        for ref in closing:
+            if not ref.startswith("issue:") or ref == "issue:":
+                raise TaskError("validation", f"--closes-issue takes issue:<id>, not {ref!r}", 2)
+            try:
+                issue = self.board_host.read(EntityKind.ISSUE, ref)
+            except TaskError as exc:
+                if exc.code != "not_found":
+                    raise
+                raise TaskError("validation", f"closing Issue {ref} does not exist", 2) from None
+            if issue.state is IssueState.CLOSED:
+                raise TaskError("validation", f"closing Issue {ref} is closed", 2)
+            if linked_sprint is not None and ref not in linked_sprint.get("issues", []):
+                raise TaskError("validation", f"closing Issue {ref} is not among the issues of {sprint}", 2)
+        return closing
 
     def _refuse_unreleasable_dependency(self, blocked_by: str, supersedes: str) -> None:
         """A new card's `blocked_by` must name a card that can still reach Done."""

@@ -55,13 +55,21 @@ def runtime_from_args(
     # live root gets the snapshot exporter, and the pusher publishes its snapshot branch instead
     # (docs/RECOVERY.md, "Writers").
     checkpoint = tick_checkpoint_writer(data, catalog.instance_dir)
+    writer = TaskWriter(client, data_dir=data)
     return DispatcherRuntime(
         TaskReader(client),
-        TaskWriter(client, data_dir=data),
+        writer,
         audit,
         data,
         catalog,
-        CommandHostRuntime(catalog, data, mode=host_mode, audit=audit, sprint_reader=SprintReader(client)),
+        CommandHostRuntime(
+            catalog,
+            data,
+            mode=host_mode,
+            audit=audit,
+            sprint_reader=SprintReader(client),
+            issue_reader=writer.board_host,
+        ),
         owner=owner,
         checkpoint=checkpoint,
         checkpoint_push=tick_checkpoint_pusher(checkpoint),

@@ -9,8 +9,10 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Sequence
 from pathlib import Path
 
+from ummanu.board.models import GitHubIssueLink
 from ummanu.candidate_history import without_ai_attribution
 from ummanu.dispatch import github_ci
 from ummanu.dispatch.gate_receipt import is_exact_sha
@@ -202,8 +204,26 @@ read-back identity and must detect human edits.
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-def _pr_body(task: dict, branch: str, sha: str, required: list[str]) -> str:
-    """The PR description: What, Why and How verified, then the card ref, built only from board text.
+def _fixes_lines(closes: Sequence[GitHubIssueLink], repository: str) -> list[str]:
+    """One `Fixes` line per distinct GitHub issue, ordered by repository and number; `#N` in `repository`."""
+    if closes and not repository:
+        raise ValueError("a Fixes line needs the pull request's owner/repo")
+    distinct = {(link.repository.lower(), link.number): link for link in closes}
+    return [
+        f"Fixes #{link.number}" if link.repository.lower() == repository.lower() else f"Fixes {link}"
+        for _key, link in sorted(distinct.items())
+    ]
+
+
+def _pr_body(
+    task: dict,
+    branch: str,
+    sha: str,
+    required: list[str],
+    closes: Sequence[GitHubIssueLink] = (),
+    repository: str = "",
+) -> str:
+    """The PR description: What, Why, How verified, the `Fixes` lines of `closes`, then the card ref.
 
     Deterministic, so `_refresh_pr` can compare its way to a no-op. Authorship is kept outside the
     pull request, in `record.gate_pr_authorship`, never marked in the text.
@@ -214,7 +234,11 @@ def _pr_body(task: dict, branch: str, sha: str, required: list[str]) -> str:
     why = _pr_section(task.get("description")) or card_title or "(the card carries no statement)"
     checks = ", ".join(f"`{safe_one_line(name, limit=120)}`" for name in required) or "every check of the `pull_request` workflow"
     verified = f"CI runs {checks} on `{sha[:12]}`; the merge waits for them to pass."
-    return "\n".join(["## What", "", what, "", "## Why", "", why, "", "## How verified", "", verified, "", f"Card: `{ref}`"])
+    fixes = _fixes_lines(closes, repository)
+    return "\n".join([
+        "## What", "", what, "", "## Why", "", why, "", "## How verified", "", verified, "",
+        *([*fixes, ""] if fixes else []), f"Card: `{ref}`",
+    ])
 
 
 def _pr_authorship(record) -> GatePrAuthorship | None:
@@ -318,7 +342,16 @@ def _edit_pr(host, workspace: str, number: int, fields: list[str]) -> bool:
 
 
 def _ensure_pr(
-    host, workspace: str, task: dict, record, branch: str, base: str, sha: str, required: list[str]
+    host,
+    workspace: str,
+    task: dict,
+    record,
+    branch: str,
+    base: str,
+    sha: str,
+    required: list[str],
+    closes: Sequence[GitHubIssueLink] = (),
+    repository: str = "",
 ) -> None:
     """Ensure an open candidate PR into the project integration base.
 
@@ -326,7 +359,7 @@ Its pull_request CI needs an open PR, not merely a feature-branch push.
 Never treat a failed creation as a successful validation launch.
     """
     title = _pr_title(task, branch)
-    body = _pr_body(task, branch, sha, required)
+    body = _pr_body(task, branch, sha, required, closes, repository)
     open_pr = _open_pr(host, workspace, branch)
     if open_pr is not None:
         number = int(open_pr["number"])

@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from ummanu.board.models import EntityKind, GitHubIssueLink
 from ummanu.candidate_history import Commit, ai_attributions, parse_shas, repair_message
 from ummanu.dispatch import gate_pr, gate_workflows, github_ci
 from ummanu.dispatch.gate_receipt import is_exact_sha, mint_gate_receipt
@@ -281,8 +282,10 @@ def _github_gate(
     refused = gate_pr._publish_branch(host, record, workspace, branch, sha, task["project"])
     if refused is not None:
         return refused
-    gate_pr._ensure_pr(host, workspace, task, record, branch, base, sha, required or [])
-    repo = github_ci._name_with_owner(host, workspace)
+    closes = _closing_issue_links(host, task)
+    repo = github_ci._name_with_owner(host, workspace) if closes else ""
+    gate_pr._ensure_pr(host, workspace, task, record, branch, base, sha, required or [], closes, repo)
+    repo = repo or github_ci._name_with_owner(host, workspace)
     rerun_run_id = str(getattr(record, "gate_infrastructure_rerun_run_id", "") or "")
     rerun_sha = str(getattr(record, "gate_infrastructure_reruns_sha", "") or "")
     if rerun_run_id and rerun_sha == sha:
@@ -365,6 +368,17 @@ def _github_gate(
         f"CI {rollup.lower()} for `{branch}` @ `{short}` — no terminal result yet",
         attestation=receipt,
     )
+
+
+def _closing_issue_links(host, task: dict) -> list[GitHubIssueLink]:
+    """The GitHub links of the Issues the card closes; a failed Issue read propagates and fails the tick."""
+    refs = task.get("closes_issues") or []
+    if not refs:
+        return []
+    if host.issue_reader is None:
+        raise HostError(f"gate cannot read the Issues {task['ref']} closes: the host has no Issue reader")
+    issues = [host.issue_reader.read(EntityKind.ISSUE, ref) for ref in refs]
+    return [issue.github_issue for issue in issues if issue.github_issue is not None]
 
 
 def _rev_parse(host, workspace: str, rev: str, label: str) -> str:
