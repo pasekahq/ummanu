@@ -3,6 +3,7 @@ from __future__ import annotations
 import unittest
 
 from ummanu.board.models import (
+    GitHubIssueLink,
     Issue,
     IssueCloseReason,
     IssueKind,
@@ -84,3 +85,21 @@ class IssueVocabularyTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GitHubIssueLinkTests(unittest.TestCase):
+    def test_the_text_form_parses_to_repository_and_number_and_prints_back(self) -> None:
+        link = GitHubIssueLink.parse("Acme-1/wid_get.s#42")
+
+        self.assertEqual((link.repository, link.number), ("Acme-1/wid_get.s", 42))
+        self.assertEqual(str(link), "Acme-1/wid_get.s#42")
+        self.assertEqual(GitHubIssueLink.from_payload(link.payload()), link)
+
+    def test_every_other_form_is_refused(self) -> None:
+        for text in (
+            "acme/widgets", "acme/widgets#", "acme/widgets#0", "acme/widgets#-3", "acme/widgets#x",
+            "acme/widgets#1.5", "acme/widgets#\u0661", "acme/widgets#1#2", "widgets#3", "/widgets#3", "acme/#3",
+            "acme/widgets/extra#3", "ac me/widgets#3", "acme/wid+gets#3",
+        ):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                GitHubIssueLink.parse(text)

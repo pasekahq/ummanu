@@ -148,6 +148,7 @@ _PRODUCT_ISSUE_METADATA = (
     "issue_kind",
     "issue_priority",
     "issue_closed_reason",
+    "issue_github_issue",
 )
 
 

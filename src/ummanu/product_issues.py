@@ -9,6 +9,7 @@ import os
 import tempfile
 import uuid
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -16,6 +17,7 @@ import yaml
 
 from ummanu._fsutil import file_lock, held_lock
 from ummanu.board.backend import entity_id
+from ummanu.board.models import GitHubIssueLink
 from ummanu.kernel.errors import TaskError
 from ummanu.kernel.identifiers import is_machine_id, machine_id_refusal
 from ummanu.tasks import (
@@ -41,6 +43,8 @@ META_ISSUE_PRODUCT = "issue_product"
 META_ISSUE_KIND = "issue_kind"
 META_ISSUE_PRIORITY = "issue_priority"
 META_ISSUE_CLOSED_REASON = "issue_closed_reason"
+#: The mirrored GitHub issue as `owner/repo#N` text, absent without a link (`GitHubIssueLink`).
+META_ISSUE_GITHUB = "issue_github_issue"
 ISSUE_KINDS = {"bug", "feature", "question", "improvement"}
 ISSUE_PRIORITIES = {"P0", "P1", "P2", "P3"}
 ISSUE_CLOSE_REASONS = {"resolved", "invalid", "duplicate", "wont_do"}
@@ -111,6 +115,19 @@ def validate_product_issue_records(
                 raise ProductIssueValidationError("closed Issue has an invalid close reason")
         elif reason:
             raise ProductIssueValidationError("open Issue has a close reason")
+
+
+def _github_issue_link(text: str) -> GitHubIssueLink:
+    """Parse a requested `owner/repo#N`, refused as `validation` (exit 2) before any write."""
+    try:
+        return GitHubIssueLink.parse(text)
+    except ValueError as exc:
+        raise TaskError("validation", str(exc), 2) from None
+
+
+def _payload(value: Any) -> Any:
+    """A value as JSON views and audit event data spell it."""
+    return value.payload() if isinstance(value, GitHubIssueLink) else value
 
 
 def _product_id_valid(product_id: object) -> bool:
@@ -568,6 +585,7 @@ class ProductIssueStore:
                     "kind": metadata.get(META_ISSUE_KIND, ""),
                     "priority": metadata.get(META_ISSUE_PRIORITY, ""),
                     "close_reason": metadata.get(META_ISSUE_CLOSED_REASON) or None,
+                    "github_issue": _payload(GitHubIssueLink.from_metadata(metadata.get(META_ISSUE_GITHUB))),
                 }
             )
         return view
@@ -1360,6 +1378,7 @@ class ProductIssueStore:
         request_id: str | None = None,
         role: str = "po",
         sprint_close: str = "",
+        github_issue: str | None = None,
     ) -> dict[str, Any]:
         """File one Issue: the PO for any product, the observer for the product of its own sprint.
 
@@ -1369,6 +1388,7 @@ class ProductIssueStore:
         `sprint_close` names the sprint whose owner close files this Issue, as a related ref.
         """
         admit_role(role, actor, {"po", "observer"})
+        link = None if github_issue is None else _github_issue_link(github_issue)
         product = product.removeprefix("product:")
         request_id = request_id or str(uuid.uuid4())
         related: tuple[str, ...] = (sprint_close,) if sprint_close else ()
@@ -1413,6 +1433,7 @@ class ProductIssueStore:
                         priority=priority,
                         issue_kind=issue_kind,
                         description=description,
+                        github_issue=link,
                     ),
                     Actor(role, actor),
                     "Issue created",
@@ -1472,16 +1493,7 @@ class ProductIssueStore:
                 raise TaskError("validation", "reference is not an Issue", 2)
             if current.state.value == "closed":
                 raise TaskError("closed", "cannot reprioritize a closed issue", 3)
-            desired = Issue(
-                current.ref,
-                current.title,
-                current.product_ref,
-                current.state,
-                priority,
-                current.issue_kind,
-                current.description,
-                current.close_reason,
-            )
+            desired = replace(current, priority=priority)
             try:
                 operation = Replace(desired, Actor(role, actor), reason, request_id=request_id)
                 self._host_mutation(lambda: host.replace(operation))
@@ -1541,16 +1553,7 @@ class ProductIssueStore:
             if current.state.value == "closed":
                 raise TaskError("closed", "cannot append to a closed issue", 3)
             description = appended_description(current.description, body, actor=actor, at=_now())
-            desired = Issue(
-                current.ref,
-                current.title,
-                current.product_ref,
-                current.state,
-                current.priority,
-                current.issue_kind,
-                description,
-                current.close_reason,
-            )
+            desired = replace(current, description=description)
             try:
                 operation = Replace(
                     desired,
@@ -1615,16 +1618,7 @@ class ProductIssueStore:
                 raise TaskError("validation", "reference is not an Issue", 2)
             if current.state.value == "closed":
                 raise TaskError("closed", "cannot edit a closed issue", 3)
-            desired = Issue(
-                current.ref,
-                current.title,
-                current.product_ref,
-                current.state,
-                current.priority,
-                current.issue_kind,
-                description,
-                current.close_reason,
-            )
+            desired = replace(current, description=description)
             try:
                 operation = Replace(
                     desired,
@@ -1646,21 +1640,27 @@ class ProductIssueStore:
         actor: str,
         title: str | None = None,
         issue_kind: str | None = None,
+        github_issue: str | None = None,
+        clear_github_issue: bool = False,
         request_id: str | None = None,
         role: str = "po",
     ) -> dict[str, Any]:
-        """Replace an open Issue's title, kind or both through the native audited mutation; PO only.
+        """Replace an open Issue's title, kind or GitHub issue link through the native audited mutation; PO only.
 
         Only the fields whose value changes are written and recorded; a change to nothing writes nothing.
         """
         admit_role(role, actor, {"po"})
-        requested = {
+        requested: dict[str, Any] = {
             name: value
             for name, value in (("issue_kind", issue_kind), ("title", None if title is None else title.strip()))
             if value is not None
         }
+        if github_issue is not None and clear_github_issue:
+            raise TaskError("validation", "issue edit sets or clears the GitHub issue, not both", 2)
+        if github_issue is not None or clear_github_issue:
+            requested["github_issue"] = None if github_issue is None else _github_issue_link(github_issue)
         if not requested:
-            raise TaskError("validation", "issue edit needs a new title, kind or description", 2)
+            raise TaskError("validation", "issue edit needs a new title, kind, GitHub issue or description", 2)
         if requested.get("title") == "":
             raise TaskError("validation", "issue title must be non-empty", 2)
         if issue_kind is not None and issue_kind not in ISSUE_KINDS:
@@ -1671,8 +1671,6 @@ class ProductIssueStore:
         with self.transactions.reference_lock(reference) as lock, held_lock(lock):
             self._reject_other_pending_reference_operation(reference, request_id)
             self._reject_other_pending_typed_operation(reference, request_id)
-            from dataclasses import replace
-
             from ummanu.board.host import ISSUE_EDIT_FIELDS, FieldEdit, Replace
             from ummanu.board.models import Actor, EntityKind, Issue
 
@@ -1692,7 +1690,7 @@ class ProductIssueStore:
                     or not isinstance(evidence, list)
                     or not evidence
                     or not set(evidence) <= set(requested)
-                    or any(known.data.get(name) != value for name, value in requested.items())
+                    or any(known.data.get(name) != _payload(value) for name, value in requested.items())
                 ):
                     raise TaskError("validation", "request id belongs to another operation or payload", 2)
                 try:

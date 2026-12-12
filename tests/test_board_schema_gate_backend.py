@@ -58,6 +58,7 @@ OWED = (
     "0038_card_post_merge_ci",
     "0039_sprint_current_task_set",
     "0040_sprint_stalled",
+    "0041_issue_github_link",
 )
 
 

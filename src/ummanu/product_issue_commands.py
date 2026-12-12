@@ -111,6 +111,7 @@ def add_product_issue_subcommands(subparsers) -> None:
     create.add_argument("--priority", required=True, choices=("P0", "P1", "P2", "P3"))
     create.add_argument("--title", required=True)
     create.add_argument("--description", default="")
+    create.add_argument("--github-issue", help="the GitHub issue this Issue mirrors, as owner/repo#N")
     create.set_defaults(handler=run_issue_create)
     listing = issue_sub.add_parser("list")
     _common(listing)
@@ -136,7 +137,8 @@ def add_product_issue_subcommands(subparsers) -> None:
     append.add_argument("--body-file", required=True, help="the block to append, read as UTF-8")
     append.set_defaults(handler=run_issue_append)
     edit = issue_sub.add_parser(
-        "edit", help="PO only: replace an open issue's description, or its title and kind, with native audit"
+        "edit",
+        help="PO only: replace an open issue's description, or its title, kind and GitHub issue, with native audit",
     )
     _common(edit, write=True, roles=("po",))
     edit.add_argument("--ref", required=True)
@@ -146,6 +148,9 @@ def add_product_issue_subcommands(subparsers) -> None:
     content.add_argument("--body-file", help="full replacement description, read as UTF-8")
     edit.add_argument("--title", help="new title")
     edit.add_argument("--kind", choices=("bug", "feature", "question", "improvement"), help="new kind")
+    github = edit.add_mutually_exclusive_group()
+    github.add_argument("--github-issue", help="set or replace the mirrored GitHub issue, as owner/repo#N")
+    github.add_argument("--clear-github-issue", action="store_true", help="remove the mirrored GitHub issue")
     edit.set_defaults(handler=run_issue_edit)
     close = issue_sub.add_parser("close")
     _common(close, write=True, roles=("po",))
@@ -261,6 +266,7 @@ def run_issue_create(args):
             actor=actor,
             request_id=args.request_id,
             role=args.role,
+            github_issue=args.github_issue,
         ),
     )
 
@@ -328,11 +334,14 @@ def run_issue_edit(args):
         actor = _actor(args)
         admit_role(args.role, actor, {"po"})
         replaces_text = args.description is not None or args.body_file is not None
-        replaces_fields = args.title is not None or args.kind is not None
+        replaces_fields = (
+            args.title is not None or args.kind is not None or args.github_issue is not None or args.clear_github_issue
+        )
         if replaces_text == replaces_fields:
             raise TaskError(
                 "validation",
-                "issue edit takes --description or --body-file, or --title and/or --kind, not both",
+                "issue edit takes --description or --body-file, or any of --title, --kind and "
+                "--github-issue/--clear-github-issue, not both",
                 2,
             )
         if replaces_fields:
@@ -340,6 +349,8 @@ def run_issue_edit(args):
                 reference=args.ref,
                 title=args.title,
                 issue_kind=args.kind,
+                github_issue=args.github_issue,
+                clear_github_issue=args.clear_github_issue,
                 reason=args.reason,
                 actor=actor,
                 request_id=args.request_id,

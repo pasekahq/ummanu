@@ -153,6 +153,8 @@ class Issue(Base):
     priority = sa.Column(sa.Text, nullable=False)
     state = sa.Column(sa.Text, nullable=False, server_default=sa.text("'open'"))
     close_reason = sa.Column(sa.Text)
+    github_repository = sa.Column(sa.Text)  # owner/repo of the mirrored GitHub issue
+    github_number = sa.Column(sa.Integer)
     # 0002: nine leftover metadata keys ride on 158 Issue rows, and 72 Issues sit in a lane that
     # is not their product's.  Without this column the import drops them; with it they are
     # provenance a query can find, exactly as `tasks.extensions` is (§8.2).
@@ -170,6 +172,10 @@ class Issue(Base):
         sa.CheckConstraint(
             "(state = 'closed') = (close_reason IS NOT NULL)",
             name="issue_close_reason_matches_state",
+        ),
+        sa.CheckConstraint(
+            "(github_repository IS NULL) = (github_number IS NULL)",
+            name="issue_github_link_is_whole",
         ),
     )
 

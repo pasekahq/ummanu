@@ -282,6 +282,7 @@ def transition(entity: BoardEntity, target: LifecycleState) -> tuple[BoardEntity
             entity.issue_kind,
             entity.description,
             entity.close_reason,
+            entity.github_issue,
         ), declaration
     if isinstance(entity, Sprint) and isinstance(target, SprintState):
         return Sprint(

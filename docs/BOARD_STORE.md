@@ -158,13 +158,22 @@ CREATE TABLE issues (
     priority     text NOT NULL CHECK (priority IN ('P0','P1','P2','P3')),
     state        text NOT NULL DEFAULT 'open' CHECK (state IN ('open','closed')),
     close_reason text CHECK (close_reason IN ('resolved','invalid','duplicate','wont_do')),
+    github_repository text,                           -- owner/repo of the mirrored GitHub issue
+    github_number     integer,                        -- its issue number
     extensions   jsonb NOT NULL DEFAULT '{}'::jsonb, -- (J6); see §8.2
     created_at   timestamptz NOT NULL,
     updated_at   timestamptz NOT NULL,
     CONSTRAINT issue_close_reason_matches_state
-        CHECK ((state = 'closed') = (close_reason IS NOT NULL))
+        CHECK ((state = 'closed') = (close_reason IS NOT NULL)),
+    CONSTRAINT issue_github_link_is_whole
+        CHECK ((github_repository IS NULL) = (github_number IS NULL))
 );
 ```
+
+An Issue's optional GitHub link is `GitHubIssueLink` (`board/models.py`): `github_repository` is
+exactly `owner/repo` of `[A-Za-z0-9_.-]` and `github_number` a positive integer. Its one text form,
+`owner/repo#N`, is parsed only by `GitHubIssueLink.parse`; the board metadata key
+`issue_github_issue` carries that text, absent without a link.
 
 ### 3.3 Sprints
 
@@ -838,6 +847,7 @@ Revisions (`src/ummanu/board/migrations/versions/`):
 | `0038_card_post_merge_ci` | additive: widens `task_state_in_vocabulary` with `post_merge_ci`; changes no existing row, claim, round or event; downgrade refuses while a card is in that state |
 | `0039_sprint_current_task_set` | additive: table `sprint_current_tasks`, one row per current card scoped by `sprint_current_task_set_is_in_this_sprint`; every stored `current_task_ref` becomes its sprint's one row and the column stays; downgrade refuses while a sprint holds more than one |
 | `0040_sprint_stalled` | additive: `sprint_stalled` (class `stall`) in `owner_event_kind_in_vocabulary`, `stall` in `owner_event_class_in_vocabulary`, and `owner_event_class_follows_kind` binding the two; all three restated; no column; the downgrade restores `0033`'s constraints and fails while a `sprint_stalled` row exists |
+| `0041_issue_github_link` | additive: nullable `issues.github_repository` and `issues.github_number` with `issue_github_link_is_whole` (both set or both null); every existing Issue loads with no link; the downgrade fails while an Issue carries one |
 
 `0007` upgrades an occupied `0006` store in place: it assigns keys in stable reference order,
 advances the sequence past the backfill, runs `SET CONSTRAINTS ALL IMMEDIATE`, then makes the column
@@ -849,7 +859,7 @@ non-null, unique and range-checked. Refs, numbers, relations, comments and audit
 admit.
 
 Catalogue at head, counted from a real `postgres:16` by `tests/test_board_store_schema.py`
-(including `alembic_version`): 32 tables, 62 `CHECK`, 47 foreign keys, 32 primary keys, 19 `UNIQUE`,
+(including `alembic_version`): 32 tables, 63 `CHECK`, 47 foreign keys, 32 primary keys, 19 `UNIQUE`,
 5 partial unique indexes.
 
 ---
@@ -1231,7 +1241,7 @@ and restore reads stay outside latency-sensitive paths.
   runs in its own transaction (`transaction_per_migration`); `0001` has no downgrade.
 - **Version table:** Alembic's `alembic_version`; no other bookkeeping.
   `migrate.EXPECTED_SCHEMA_REVISION` and `migrate.head_revision()` name the head
-  (`0040_sprint_stalled`); a test holds them equal. PostgreSQL restore compares against `head_revision()`.
+  (`0041_issue_github_link`); a test holds them equal. PostgreSQL restore compares against `head_revision()`.
 - **Connection:** no `alembic.ini`. `ummanu.board.migrate` builds the Alembic `Config` in code
   and passes `env.py` an owner connection from `board-store.env`; `env.py` refuses to open its own.
 - **Role passwords:** read from `board-store.env`, passed in `config.attributes`, never stored in a

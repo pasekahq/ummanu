@@ -19,6 +19,7 @@ from ummanu.board.events import (
     render_marker_comment,
 )
 from ummanu.board.host import (
+    ISSUE_EDIT_FIELDS,
     Create,
     DescriptionAppend,
     DescriptionEdit,
@@ -37,6 +38,7 @@ from ummanu.board.models import (
     EntityKind,
     Event,
     EventKind,
+    GitHubIssueLink,
     Issue,
     IssueState,
     Product,
@@ -55,7 +57,7 @@ from ummanu.board.task_routing import ACTIVE_STATES
 from ummanu.board.tick_snapshot import select_cards, select_sprints
 from ummanu.board.transitions import BoardProtocolError, transition, transition_for
 from ummanu.dispatch.ownership import reference_lock
-from ummanu.product_issues import ProductIssueStore, product_swimlane_id
+from ummanu.product_issues import META_ISSUE_GITHUB, ProductIssueStore, product_swimlane_id
 from ummanu.sprints import SprintReader
 from ummanu.tasks import TaskReader, task_audit_for
 
@@ -228,12 +230,15 @@ class SqlBoardHost:
                 _require_field_edit(current, entity, fields)
             elif append is not None:
                 _require_description_append(current, entity, append)
-            elif (entity.title, entity.product_ref, entity.state, entity.issue_kind, entity.description) != (
+            elif (
+                entity.title, entity.product_ref, entity.state, entity.issue_kind, entity.description, entity.github_issue
+            ) != (
                 current.title,
                 current.product_ref,
                 current.state,
                 current.issue_kind,
                 current.description,
+                current.github_issue,
             ) or entity.priority not in {"P0", "P1", "P2", "P3"}:
                 raise BoardProtocolError("Issue replace only supports a non-empty priority change")
         event = existing or self._entity_event(
@@ -500,7 +505,7 @@ class SqlBoardHost:
         return MutationResult(self.read(EntityKind.ISSUE, entity.ref), event)
 
     def _edit_fields(self, entity: Issue, fields: FieldEdit, event: Event, request_id: str) -> MutationResult:
-        """Write the named title and kind; both writes share the store's one transaction."""
+        """Write the named fields; every write shares the store's one transaction."""
 
         def effect() -> None:
             row = self._raw_by_ref(entity.ref)
@@ -513,6 +518,11 @@ class SqlBoardHost:
                 "saveTaskMetadata", task_id=task_id, values={"issue_kind": entity.issue_kind}
             ) is not True:
                 raise BoardProtocolError("board store rejected the issue kind")
+            link = "" if entity.github_issue is None else str(entity.github_issue)
+            if "github_issue" in fields.fields and self.client.call(
+                "saveTaskMetadata", task_id=task_id, values={META_ISSUE_GITHUB: link}
+            ) is not True:
+                raise BoardProtocolError("board store rejected the issue's GitHub issue")
 
         def confirm() -> BoardEntity:
             row = self._raw_by_ref(entity.ref)
@@ -1315,6 +1325,7 @@ class SqlBoardHost:
                 str(metadata.get("issue_kind") or ""),
                 str(row.get("description") or ""),
                 str(metadata.get("issue_closed_reason") or "") or None,
+                GitHubIssueLink.from_metadata(metadata.get(META_ISSUE_GITHUB)),
             )
         if allow_incomplete:
             # Staged create proves the unique effect; finish supplies its typed shape.
@@ -1344,12 +1355,15 @@ class SqlBoardHost:
                 "product_id": entity.ref.removeprefix("product:"),
                 "product_projects": json.dumps(list(entity.projects), separators=(",", ":")),
             }
-        return {
+        metadata = {
             "record_type": "issue",
             "issue_product": entity.product_ref.removeprefix("product:"),
             "issue_kind": entity.issue_kind,
             "issue_priority": entity.priority,
         }
+        if entity.github_issue is not None:
+            metadata[META_ISSUE_GITHUB] = str(entity.github_issue)
+        return metadata
 
     @staticmethod
     def _create_marker(request_id: str) -> str:
@@ -1575,6 +1589,7 @@ def _issue(record: dict[str, Any]) -> Issue:
         issue_kind=str(record.get("kind") or ""),
         description=str(record.get("description") or ""),
         close_reason=record.get("close_reason"),
+        github_issue=GitHubIssueLink.from_payload(record["github_issue"]),
     )
 
 
@@ -1624,7 +1639,7 @@ def _entity_payload(entity: Product | Issue) -> dict[str, Any]:
             "projects": list(entity.projects),
             "description": entity.description,
         }
-    return {
+    data = {
         "ref": entity.ref,
         "title": entity.title,
         "product_ref": entity.product_ref,
@@ -1634,6 +1649,10 @@ def _entity_payload(entity: Product | Issue) -> dict[str, Any]:
         "description": entity.description,
         "close_reason": entity.close_reason,
     }
+    # Absent rather than null without a link, so the events of Issues without one keep their bytes.
+    if entity.github_issue is not None:
+        data["github_issue"] = entity.github_issue.payload()
+    return data
 
 
 def _event_data(
@@ -1650,6 +1669,8 @@ def _event_data(
         data["edit"] = edit.event_data()
     if fields is not None:
         data["fields"] = fields.event_data()
+        if "github_issue" in fields.fields:
+            data.setdefault("github_issue", None)
     return data
 
 
@@ -1662,6 +1683,7 @@ def _require_description_append(current: Issue, successor: Issue, append: Descri
         successor.priority,
         successor.issue_kind,
         successor.close_reason,
+        successor.github_issue,
     ) == (
         current.title,
         current.product_ref,
@@ -1669,6 +1691,7 @@ def _require_description_append(current: Issue, successor: Issue, append: Descri
         current.priority,
         current.issue_kind,
         current.close_reason,
+        current.github_issue,
     )
     if (
         not kept
@@ -1690,17 +1713,17 @@ def _require_description_edit(current: Issue, successor: Issue, edit: Descriptio
 
 
 def _require_field_edit(current: Issue, successor: Issue, fields: FieldEdit) -> None:
-    """Admit a new title, kind or both, exactly the named fields, and nothing else."""
+    """Admit new values of exactly the named fields of `ISSUE_EDIT_FIELDS`, and nothing else."""
     from dataclasses import replace
 
     changed = tuple(name for name in fields.fields if getattr(successor, name) != getattr(current, name))
     if (
         changed != fields.fields
-        or replace(successor, title=current.title, issue_kind=current.issue_kind) != current
+        or replace(successor, **{name: getattr(current, name) for name in ISSUE_EDIT_FIELDS}) != current
         or not successor.title.strip()
         or successor.issue_kind is None
     ):
-        raise BoardProtocolError("Issue field edit changes only the named title or kind to a new value")
+        raise BoardProtocolError("Issue field edit changes only the named title, kind or GitHub issue to a new value")
 
 
 def _issue_from_payload(data: dict[str, Any]) -> Issue:
@@ -1714,6 +1737,7 @@ def _issue_from_payload(data: dict[str, Any]) -> Issue:
             str(data["issue_kind"]),
             str(data.get("description") or ""),
             str(data.get("close_reason") or "") or None,
+            GitHubIssueLink.from_payload(data.get("github_issue")),
         )
     except (KeyError, ValueError) as exc:
         raise BoardProtocolError("pending Issue event has invalid normalized evidence") from exc
