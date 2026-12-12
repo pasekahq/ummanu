@@ -422,6 +422,7 @@ class TickTests(PublisherCase):
             "_production_claim_ready": None,
             "notice_long_ready_skips": [],
             "notice_stalled_sprints": [],
+            "reconcile_github_issue_claims": [],
             "reconcile_origin_returns": [],
         }
         for name, value in seams.items():

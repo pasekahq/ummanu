@@ -102,6 +102,7 @@ class CheckpointRunTests(unittest.TestCase):
             "reconcile_after_merge": [],
             "_reconcile_sprint_budget": [],
             "notice_stalled_sprints": [],
+            "reconcile_github_issue_claims": [],
             "reconcile_observers": [],
             "reconcile_origin_returns": [],
             "retry_pending_observer_stops": [],

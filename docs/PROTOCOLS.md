@@ -3207,7 +3207,10 @@ sprint's declared `issues`; otherwise the create is refused as `validation`, exi
 written. The marks are stored in `task_issues` with the card, take part in request-id identity, and
 `task show` and `task list` expose them as `closes_issues: ["issue:<id>", ...]` (absent on an unmarked
 card). They are not editable after create. The gate turns them into the `Fixes` lines of the card's
-[pull request](#the-pull-request-a-github-gate-opens).
+[pull request](#the-pull-request-a-github-gate-opens). A project that opts in to
+[GitHub issue claims](OPERATIONS.md#github-issue-claims) keeps a sprint's linked GitHub issues
+assigned while the sprint runs; a Done card carrying the mark keeps the closed sprint from releasing
+that Issue.
 
 `task bind-dod --ref PROJECT-N --sprint sprint:N --dod-item dN --role observer --request-id ID`
 assigns an existing unlinked card, including a Done or archived card, to an item of its own open

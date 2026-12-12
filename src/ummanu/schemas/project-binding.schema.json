@@ -69,6 +69,10 @@
           "type": "integer",
           "minimum": 0,
           "description": "How many of this project's code cards may be active at once. Absent means 1; 0 claims none."
+        },
+        "github_issue_claims": {
+          "type": "boolean",
+          "description": "Whether the dispatcher marks this repository's GitHub issues as taken while a sprint reserving the project works on their Issues. Absent means false."
         }
       }
     }

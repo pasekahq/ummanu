@@ -109,6 +109,7 @@ class TickMeasurementTests(unittest.TestCase):
             "reconcile_origin_returns": (130, []),
             "retry_pending_observer_stops": (140, []),
             "auto_resume_expired_freeze": (0, None),
+            "reconcile_github_issue_claims": (0, []),
         }
         for name, (ms, result) in seams.items():
             self.enterContext(
