@@ -172,6 +172,7 @@ TICK_WORK: dict[str, tuple[Any, Any]] = {
     "reconcile_observers": (production, []),
     "_production_claim_ready": (production, None),
     "reconcile_origin_returns": (production, []),
+    "reconcile_github_issue_claims": (production, []),
 }
 #: The probe's work: one active card advanced and the claim path, each through its abort-only runtime.
 PROBE_WORK: dict[str, tuple[Any, Any]] = {
