@@ -217,7 +217,7 @@ class SqlRowsTests(unittest.TestCase):
             self.assertEqual(meta["record_type"], "task")
             self.records._by_kind = mock.Mock(return_value=([], {"product": [8], "issue": [9]}))
             self.records._stored = mock.Mock(side_effect=[{8: ("p", stored_bag)},
-                                                         {9: ("i", "p", "bug", "P2", None, stored_bag)}])
+                                                         {9: ("i", "p", "bug", "P2", None, None, None, stored_bag)}])
             self.client._query.side_effect = [[]]
             metadata = self.records.metadata_of([8, 9])
             for key, kind in ((8, "product"), (9, "issue")):
