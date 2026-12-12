@@ -7,6 +7,7 @@ before one of these objects crosses the protocol boundary.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -188,6 +189,51 @@ class Product:
         return EntityKind.PRODUCT
 
 
+_GITHUB_REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+
+
+@dataclass(frozen=True, slots=True)
+class GitHubIssueLink:
+    """The GitHub issue an Issue mirrors: `owner/repo` and a positive issue number."""
+
+    repository: str
+    number: int
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.repository, str) or not _GITHUB_REPOSITORY.fullmatch(self.repository):
+            raise ValueError(f"GitHub repository must be owner/repo of [A-Za-z0-9_.-], not {self.repository!r}")
+        if type(self.number) is not int or self.number <= 0:
+            raise ValueError(f"GitHub issue number must be a positive integer, not {self.number!r}")
+
+    @classmethod
+    def parse(cls, text: str) -> GitHubIssueLink:
+        """The one reader of the text form `owner/repo#N`; anything else is a ValueError."""
+        repository, separator, number = str(text).partition("#")
+        if not separator or not number.isascii() or not number.isdigit():
+            raise ValueError(f"GitHub issue must be owner/repo#N with a positive integer N, not {text!r}")
+        return cls(repository, int(number))
+
+    @classmethod
+    def from_metadata(cls, value: object) -> GitHubIssueLink | None:
+        """Read board metadata text: `owner/repo#N`, or None or empty for no link."""
+        return cls.parse(str(value)) if value else None
+
+    @classmethod
+    def from_payload(cls, data: object) -> GitHubIssueLink | None:
+        """Read `payload()` back; None is no link."""
+        if data is None:
+            return None
+        if not isinstance(data, dict) or set(data) != {"repository", "number"}:
+            raise ValueError(f"GitHub issue evidence must be {{repository, number}}, not {data!r}")
+        return cls(data["repository"], data["number"])
+
+    def payload(self) -> dict[str, Any]:
+        return {"repository": self.repository, "number": self.number}
+
+    def __str__(self) -> str:
+        return f"{self.repository}#{self.number}"
+
+
 @dataclass(frozen=True, slots=True, init=False)
 class Issue:
     ref: EntityRef
@@ -198,6 +244,7 @@ class Issue:
     issue_kind: IssueKind | None
     description: str
     close_reason: IssueCloseReason | None
+    github_issue: GitHubIssueLink | None
 
     def __init__(
         self,
@@ -209,6 +256,7 @@ class Issue:
         issue_kind: IssueKind | str | None = None,
         description: str = "",
         close_reason: IssueCloseReason | str | None = None,
+        github_issue: GitHubIssueLink | None = None,
     ) -> None:
         # A staged board create historically exposes ``pending/pending`` before its metadata
         # finish step.  Keep accepting that recovery-only wire shape, but normalize it to absence
@@ -238,12 +286,15 @@ class Issue:
         object.__setattr__(self, "issue_kind", normalized_kind)
         object.__setattr__(self, "description", description)
         object.__setattr__(self, "close_reason", normalized_close_reason)
+        object.__setattr__(self, "github_issue", github_issue)
         self.__post_init__()
 
     def __post_init__(self) -> None:
         _non_empty(self.ref, "issue ref")
         _non_empty(self.title, "issue title")
         _non_empty(self.product_ref, "issue product ref")
+        if self.github_issue is not None and not isinstance(self.github_issue, GitHubIssueLink):
+            raise ValueError("Issue github_issue must be a GitHubIssueLink or None")
 
     @property
     def kind(self) -> EntityKind:

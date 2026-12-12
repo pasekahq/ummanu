@@ -593,8 +593,9 @@ class SchemaModelTests(unittest.TestCase):
         # 56 since `0022` added `origin_returns` with three (secretary-1792); 57 since `0023` added the
         # sprint's e2e counts (secretary-1796); 58 since `0026` added the local-run array shape;
         # 59 since `0027` added quoted decisions; 60 with `0029`'s typed PO wait shape;
-        # 61 with `0030`'s PO input metadata object; 62 with `0031`'s DoD item array.
-        self.assertEqual(len(checks), 62, "§3.13 counts 62 CHECK constraints at the head revision")
+        # 61 with `0030`'s PO input metadata object; 62 with `0031`'s DoD item array; 63 with `0041`'s
+        # whole GitHub issue link.
+        self.assertEqual(len(checks), 63, "§3.13 counts 63 CHECK constraints at the head revision")
         for vocabulary in (
             "state IN ('active','archived')",
             "priority IN ('P0','P1','P2','P3')",
@@ -779,6 +780,7 @@ class MigrationScriptTests(unittest.TestCase):
         self.assertEqual(
             revisions,
             [
+                "0041_issue_github_link",
                 "0040_sprint_stalled",
                 "0039_sprint_current_task_set",
                 "0038_card_post_merge_ci",

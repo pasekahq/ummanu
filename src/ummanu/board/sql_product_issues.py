@@ -44,6 +44,7 @@ from typing import Any
 
 from ummanu.board.backend import record_key, record_key_kind
 from ummanu.board.extension_bag import EXTENSION_BAG
+from ummanu.board.models import GitHubIssueLink
 from ummanu.board.sql_rows import (
     board_row,
     comment_marker,
@@ -65,6 +66,7 @@ ISSUE_KEYS = (
     "issue_kind",
     "issue_priority",
     "issue_closed_reason",
+    "issue_github_issue",
 )
 
 _REQUEST_STAMP = re.compile(r"^\[request-id:([^\]\r\n]+)\]$")
@@ -383,10 +385,13 @@ class ProductIssueRecords:
                 result[key] = meta
         if stored["issue"]:
             issues = self._stored(
-                "issue", stored["issue"], "product_id, issue_kind, priority, close_reason, extensions"
+                "issue",
+                stored["issue"],
+                "product_id, issue_kind, priority, close_reason, github_repository, github_number, extensions",
             )
             for key in stored["issue"]:
-                _identifier, product_id, issue_kind, priority, close_reason, extensions = issues[key]
+                (_identifier, product_id, issue_kind, priority, close_reason,
+                 repository, number, extensions) = issues[key]
                 meta = {
                     "record_type": "issue",
                     "issue_product": _text(product_id),
@@ -395,6 +400,8 @@ class ProductIssueRecords:
                 }
                 if close_reason:
                     meta["issue_closed_reason"] = _text(close_reason)
+                if repository is not None:
+                    meta["issue_github_issue"] = str(GitHubIssueLink(repository, number))
                 bag = json_document(extensions)
                 for name, value in (bag.get(EXTENSION_BAG) or {}).items():
                     if name not in ISSUE_KEYS:
@@ -445,10 +452,11 @@ class ProductIssueRecords:
             product_id = _text(values.get("issue_product"))
             if not product_id:
                 raise self._error(f"an Issue names its Product: {reference} named none")
+            link = GitHubIssueLink.from_metadata(values.get("issue_github_issue"))
             self.client._execute(
                 "INSERT INTO issues (issue_id, board_key, product_id, title, description, issue_kind, "
-                "priority, state, extensions, created_at, updated_at) "
-                "VALUES (%s, %s, %s, %s, %s, %s, %s, 'open', %s::jsonb, %s, %s)",
+                "priority, state, github_repository, github_number, extensions, created_at, updated_at) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, 'open', %s, %s, %s::jsonb, %s, %s)",
                 (
                     identifier,
                     key,
@@ -457,6 +465,8 @@ class ProductIssueRecords:
                     staged["description"],
                     _text(values.get("issue_kind")),
                     _text(values.get("issue_priority")),
+                    None if link is None else link.repository,
+                    None if link is None else link.number,
                     json.dumps({EXTENSION_BAG: self._extension_bag(values, ISSUE_KEYS)}),
                     staged["created_at"],
                     now,
@@ -529,6 +539,10 @@ class ProductIssueRecords:
             if key in values:
                 assignments.append(f"{column} = %s")
                 params.append(_text(values[key]))
+        if "issue_github_issue" in values:
+            link = GitHubIssueLink.from_metadata(values["issue_github_issue"])
+            assignments.append("github_repository = %s, github_number = %s")
+            params.extend((None, None) if link is None else (link.repository, link.number))
         bag = self._extension_bag(values, ISSUE_KEYS)
         if bag:
             assignments.append(

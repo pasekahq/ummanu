@@ -87,18 +87,18 @@ class DescriptionEdit:
 
 
 #: The Issue fields a field edit may replace, in their recorded order.
-ISSUE_EDIT_FIELDS = ("issue_kind", "title")
+ISSUE_EDIT_FIELDS = ("github_issue", "issue_kind", "title")
 
 
 @dataclass(frozen=True, slots=True)
 class FieldEdit:
-    """The Issue fields one edit replaces: its title, its kind or both, each to a new value."""
+    """The Issue fields one edit replaces, any of `ISSUE_EDIT_FIELDS`, each to a new value."""
 
     fields: tuple[str, ...]
 
     def __post_init__(self) -> None:
         if not self.fields or self.fields != tuple(name for name in ISSUE_EDIT_FIELDS if name in self.fields):
-            raise ValueError("field edit names title, issue_kind or both, once each")
+            raise ValueError("field edit names github_issue, issue_kind or title, once each and in that order")
 
     def event_data(self) -> list[str]:
         return list(self.fields)

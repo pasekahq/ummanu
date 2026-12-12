@@ -2206,7 +2206,7 @@ python3 -P -m ummanu product create --role po --id ummanu --project ummanu --tit
 python3 -P -m ummanu product edit --role po --id ummanu --add-project PROJECT --remove-project PROJECT --reason REASON
 python3 -P -m ummanu product edit --role po --id ummanu --title TITLE --description-file DESCRIPTION.md --reason REASON
 python3 -P -m ummanu product archive --role po --id ummanu --reason REASON
-python3 -P -m ummanu issue create --role po --product ummanu --kind feature --priority P2 --title TITLE
+python3 -P -m ummanu issue create --role po --product ummanu --kind feature --priority P2 --title TITLE --github-issue OWNER/REPO#N
 python3 -P -m ummanu issue create --role observer --kind improvement --priority P3 --title TITLE
 python3 -P -m ummanu issue list --product ummanu
 python3 -P -m ummanu issue list --product ummanu --closed
@@ -2216,6 +2216,8 @@ python3 -P -m ummanu issue update-priority --role po --ref issue:123 --priority 
 python3 -P -m ummanu issue append --role po --ref issue:123 --reason REASON --body-file BLOCK.md
 python3 -P -m ummanu issue edit --role po --actor ACTOR --ref issue:123 --reason REASON --body-file DESCRIPTION.md
 python3 -P -m ummanu issue edit --role po --ref issue:123 --reason REASON --title TITLE --kind bug
+python3 -P -m ummanu issue edit --role po --ref issue:123 --reason REASON --github-issue OWNER/REPO#N
+python3 -P -m ummanu issue edit --role po --ref issue:123 --reason REASON --clear-github-issue
 python3 -P -m ummanu issue close --role po --ref issue:123 --reason resolved
 python3 -P -m ummanu issue reopen --role po --ref issue:123 --reason REASON
 ```
@@ -2283,16 +2285,24 @@ as given), `description_sha256_was` and `description_sha256`. A repeat of the sa
 the same ref, reason and block (matched by `body_sha256`) is answered without a second block or event;
 the same id with anything else is `validation`.
 
+An Issue may carry the GitHub issue it mirrors: `issue create --github-issue owner/repo#N` (PO or
+observer) stores it, and `issue show` and `issue list` print it as `"github_issue": {"repository":
+"owner/repo", "number": N}`, or `"github_issue": null` without one. The repository is exactly
+`owner/repo` of `[A-Za-z0-9_.-]` and `N` a positive integer; any other form is `validation`, exit 2,
+and nothing is written. The `entity.created` event carries the link.
+
 `issue edit --ref issue:123 --role po --actor ACTOR --reason "correct the description"
-(--description "full text" | --body-file DESCRIPTION.md | [--title TITLE] [--kind KIND])` edits an
+(--description "full text" | --body-file DESCRIPTION.md | [--title TITLE] [--kind KIND]
+[--github-issue owner/repo#N | --clear-github-issue])` edits an
 open issue in one of two forms, never both in one request: it replaces exactly the description,
-including an explicitly empty one, or it replaces the title, the kind (`bug`, `feature`, `question`,
-`improvement`) or both. It accepts the ordinary instance, data-dir and request-id options, and a
+including an explicitly empty one, or it replaces any of the title, the kind (`bug`, `feature`,
+`question`, `improvement`) and the GitHub issue, which `--clear-github-issue` removes. It accepts the ordinary instance, data-dir and request-id options, and a
 non-empty literal reason is required. Only the PO may edit; every field the request does not name,
 closure, comments and prior audit stay intact. The native Replace mutation writes one
 `entity.updated` event: a description edit carries `data.edit` with the exact before/after SHA-256
-description digests, a title or kind edit carries `data.fields` naming the fields it changed, and a
-title or kind equal to the current one writes nothing. Same request/payload replays once and
+description digests, a field edit carries `data.fields` naming the fields it changed (`github_issue`, `issue_kind`,
+`title`), one naming `github_issue` also `data.github_issue`, the link after the edit or `null` once
+cleared, and a value equal to the current one writes nothing. Same request/payload replays once and
 returns current readback, without overwriting later edits; changed payload or a request id of
 another operation is refused. Missing files, an empty title, an unknown kind, invalid input, closed
 issues and role refusals write no effect/event. The edit and canonical event commit or roll back in

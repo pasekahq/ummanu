@@ -8,6 +8,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from typing import ClassVar
 from unittest import mock
 
 from tests.observer_identity import as_observer
@@ -290,8 +291,10 @@ class ProductIssueStoreTests(ProductIssueFixture, unittest.TestCase):
                 actor="observer",
                 role="observer",
                 request_id="observer-finding",
+                github_issue="acme/widgets#7",
             )
         self.assertEqual(issue["product"], "ummanu")
+        self.assertEqual(issue["github_issue"], {"repository": "acme/widgets", "number": 7})
         created = [
             event
             for event in self.audit_events()
@@ -299,6 +302,7 @@ class ProductIssueStoreTests(ProductIssueFixture, unittest.TestCase):
         ]
         self.assertEqual(len(created), 1)
         self.assertEqual(created[0]["actor"], {"role": "observer", "id": "observer"})
+        self.assertEqual(created[0]["data"]["github_issue"], {"repository": "acme/widgets", "number": 7})
         self.assertEqual(created[0]["related_refs"], ["sprint:1465", "product:ummanu"])
         # The PO's issue keeps its own role, and a PO write in the observer's name files nothing.
         po_issue = self.store.create_issue(
@@ -1261,6 +1265,109 @@ class IssueTitleKindEditTests(IssueEditFixture, unittest.TestCase):
 
         self.assertEqual(raised.exception.code, "edit_forbidden")
         self.assertEqual(self.issue(self.ref)["title"], "Crash")
+
+
+class IssueGitHubLinkTests(IssueEditFixture, unittest.TestCase):
+    """An Issue's link to the GitHub issue it mirrors: stored, edited, cleared and shown."""
+
+    WIDGETS_7: ClassVar[dict[str, object]] = {"repository": "acme/widgets", "number": 7}
+    INVALID = (
+        "acme/widgets",
+        "acme/widgets#",
+        "acme/widgets#0",
+        "acme/widgets#-3",
+        "acme/widgets#x",
+        "acme/widgets#1.5",
+        "widgets#3",
+        "acme/widgets/extra#3",
+        "ac me/widgets#3",
+    )
+
+    def cli(self, *argv: str) -> tuple[int, str]:
+        output = io.StringIO()
+        with (
+            mock.patch("ummanu.product_issue_commands.board_client", return_value=self.client),
+            contextlib.redirect_stdout(output),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            code = main([*argv, "--instance", str(self.root), "--data-dir", str(self.root / "data")])
+        return code, output.getvalue()
+
+    def create(self, *flags: str, request_id: str = "linked") -> tuple[int, str]:
+        return self.cli(
+            "issue", "create", "--role", "po", "--actor", "po", "--request-id", request_id, "--product", "ummanu",
+            "--kind", "bug", "--priority", "P2", "--title", "Linked", *flags,
+        )
+
+    def link(self, reference: str) -> object:
+        code, output = self.cli("issue", "show", "--ref", reference)
+        self.assertEqual(code, 0, output)
+        return json.loads(output)["github_issue"]
+
+    def test_create_stores_the_link_and_show_and_list_print_it_or_null(self) -> None:
+        code, output = self.create("--github-issue", "acme/widgets#7")
+
+        self.assertEqual(code, 0, output)
+        linked = json.loads(output)
+        self.assertEqual(linked["github_issue"], self.WIDGETS_7)
+        self.assertEqual(self.link(linked["ref"]), self.WIDGETS_7)
+        self.assertIsNone(self.link(self.ref))
+        code, output = self.cli("issue", "list", "--product", "ummanu")
+        self.assertEqual(code, 0, output)
+        listed = {issue["ref"]: issue["github_issue"] for issue in json.loads(output)}
+        self.assertEqual(listed, {linked["ref"]: self.WIDGETS_7, self.ref: None})
+        [created] = [event for event in self.audit_events() if event.get("ref") == linked["ref"]]
+        self.assertEqual(created["data"]["github_issue"], self.WIDGETS_7)
+        self.assertEqual(self.create("--github-issue", "acme/widgets#7")[0], 0)
+        self.assertEqual(self.create("--github-issue", "acme/widgets#8")[0], 2)
+        self.assertEqual(self.link(linked["ref"]), self.WIDGETS_7)
+        self.assertEqual(len([event for event in self.audit_events() if event.get("ref") == linked["ref"]]), 1)
+
+    def test_edit_sets_replaces_and_clears_the_link_each_audited_and_replays_by_payload(self) -> None:
+        for request_id, flags, expected in (
+            ("set", ("--github-issue", "acme/widgets#7"), self.WIDGETS_7),
+            ("replace", ("--github-issue", "acme/gadgets#9"), {"repository": "acme/gadgets", "number": 9}),
+            ("clear", ("--clear-github-issue",), None),
+        ):
+            with self.subTest(request_id=request_id):
+                code, output = self.invoke("edit", *flags, "--reason", "mirror", request_id=request_id)
+                self.assertEqual(code, 0, output)
+                self.assertEqual(self.link(self.ref), expected)
+                event = self.events("entity.updated")[-1]
+                self.assertEqual((event["request_id"], event["reason"]), (request_id, "mirror"))
+                self.assertEqual((event["data"]["fields"], event["data"]["github_issue"]), (["github_issue"], expected))
+                self.assertEqual(self.invoke("edit", *flags, "--reason", "mirror", request_id=request_id)[0], 0)
+        self.assertEqual(self.invoke("edit", "--github-issue", "acme/widgets#8", "--reason", "mirror", request_id="set")[0], 2)
+        self.assertEqual(self.invoke("edit", "--clear-github-issue", "--reason", "mirror", request_id="replace")[0], 2)
+        self.assertIsNone(self.link(self.ref))
+        self.assertEqual([event["request_id"] for event in self.events("entity.updated")], ["set", "replace", "clear"])
+
+    def test_other_writes_keep_the_link(self) -> None:
+        self.assertEqual(self.invoke("edit", "--github-issue", "acme/widgets#7", "--reason", "mirror")[0], 0)
+
+        self.store.update_priority(reference=self.ref, priority="P0", reason="urgent", actor="po", request_id="p0")
+        self.store.edit_fields(reference=self.ref, title="Renamed", reason="triage", actor="po", request_id="title")
+        self.store.edit_description(
+            reference=self.ref, description="rewritten", reason="triage", actor="po", request_id="description"
+        )
+        self.store.close_issue(reference=self.ref, reason="resolved", actor="po", request_id="close")
+        self.store.reopen_issue(reference=self.ref, reason="again", actor="po", request_id="reopen")
+
+        shown = self.issue(self.ref)
+        self.assertEqual((shown["github_issue"], shown["title"], shown["priority"]), (self.WIDGETS_7, "Renamed", "P0"))
+
+    def test_every_invalid_form_is_refused_with_exit_2_and_nothing_written(self) -> None:
+        before = (self.store.list_issues(include_closed=True), self.audit_events())
+
+        for text in self.INVALID:
+            with self.subTest(text=text):
+                self.assertEqual(self.create("--github-issue", text, request_id="create-" + text)[0], 2)
+                code, _output = self.invoke("edit", "--github-issue", text, "--reason", "mirror", request_id="edit-" + text)
+                self.assertEqual(code, 2)
+        self.assertEqual(
+            self.invoke("edit", "--github-issue", "acme/widgets#7", "--clear-github-issue", "--reason", "mirror")[0], 2
+        )
+        self.assertEqual((self.store.list_issues(include_closed=True), self.audit_events()), before)
 
 
 class IssueReopenTests(IssueEditFixture, unittest.TestCase):
