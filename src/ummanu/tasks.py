@@ -582,6 +582,8 @@ class TaskReader:
                 "backend": {"kind": kind, f"{kind}_task_id": task_id, "board": self.board_name},
             },
         }
+        if meta.get("issues"):
+            result["closes_issues"] = meta["issues"].split(",")
         extensions = {key: value for key, value in meta.items() if key not in _KNOWN_METADATA}
         lane = swimlanes.get(_positive_int(card.get("swimlane_id")) or -1)
         if lane:
@@ -647,6 +649,7 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
         self.board_host = SqlBoardHost(
             client,
             data_dir=os.fspath(data_dir),
+            instance=os.fspath(self.instance_dir),
             audit=self.audit,
         )
         self.workspace = Path(workspace) if workspace is not None else None

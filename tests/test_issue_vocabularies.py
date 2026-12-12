@@ -83,10 +83,6 @@ class IssueVocabularyTests(unittest.TestCase):
                 )
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class GitHubIssueLinkTests(unittest.TestCase):
     def test_the_text_form_parses_to_repository_and_number_and_prints_back(self) -> None:
         link = GitHubIssueLink.parse("Acme-1/wid_get.s#42")
@@ -103,3 +99,7 @@ class GitHubIssueLinkTests(unittest.TestCase):
         ):
             with self.subTest(text=text), self.assertRaises(ValueError):
                 GitHubIssueLink.parse(text)
+
+
+if __name__ == "__main__":
+    unittest.main()

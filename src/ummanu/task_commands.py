@@ -165,6 +165,14 @@ def add_task_subcommands(subparsers) -> None:
         help="code, research and infra only: the expected worker time in minutes, a positive integer; "
         f"a reference point, not a ceiling (default {DEFAULT_ESTIMATE_MINUTES})",
     )
+    task_create.add_argument(
+        "--closes-issue",
+        action="append",
+        default=[],
+        metavar="issue:<id>",
+        help="repeatable: an open Issue this card completes (on a sprint card, one the sprint declares); "
+        "its GitHub link gets a Fixes line in the card's pull request",
+    )
     _add_wait_create_args(task_create)
     task_create.add_argument("--slug", default="")
     task_create.add_argument(
@@ -677,6 +685,7 @@ def run_task_create(args: argparse.Namespace) -> int:
             live_impact=args.live_impact,
             touches_production=args.touches_production,
             estimate_minutes=args.estimate_minutes,
+            closes_issues=args.closes_issue,
             wait=_wait_args(args),
             origin=_po_turn_origin(args.role),
             request_id=args.request_id,

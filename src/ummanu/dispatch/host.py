@@ -239,6 +239,7 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         production_runtime: ProductionRuntime | None = None,
         audit: Any | None = None,
         sprint_reader: Any | None = None,
+        issue_reader: Any | None = None,
     ) -> None:
         self.catalog = catalog
         self.data_dir = data_dir
@@ -251,6 +252,8 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         # builds -- refuses the read by name instead (`_card_audit`).
         self.audit = audit
         self.sprint_reader = sprint_reader
+        # Reads the Issues a card closes, for the `Fixes` lines of its pull request.
+        self.issue_reader = issue_reader
         self.mode = mode
         # Fixed once for this dispatcher process. Every lifecycle fence asks this same value rather
         # than independently guessing an interpreter, checkout or workspace namespace.
