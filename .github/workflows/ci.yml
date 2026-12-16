@@ -49,6 +49,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ci-selection-${{ github.event.pull_request.head.sha || github.sha }}
+          overwrite: true
           path: ${{ runner.temp }}/ci-selection/plan.json
           if-no-files-found: error
           retention-days: 14
@@ -128,6 +129,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ci-evidence-${{ matrix.suite }}-${{ github.event.pull_request.head.sha || github.sha }}
+          overwrite: true
           path: ${{ runner.temp }}/ci-evidence/${{ matrix.suite }}
           if-no-files-found: error
           retention-days: 14
@@ -137,6 +139,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ci-coverage-${{ matrix.suite }}-${{ github.event.pull_request.head.sha || github.sha }}
+          overwrite: true
           path: ${{ runner.temp }}/ci-coverage/${{ matrix.suite }}/coverage.${{ matrix.suite }}
           if-no-files-found: error
           retention-days: 14
@@ -247,6 +250,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ci-coverage-combined-${{ github.event.pull_request.head.sha || github.sha }}
+          overwrite: true
           path: ${{ runner.temp }}/ci-coverage-combined
           if-no-files-found: warn
           retention-days: 14
@@ -273,6 +277,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ci-coverage-baseline-${{ github.sha }}
+          overwrite: true
           path: ${{ runner.temp }}/ci-coverage-combined
           if-no-files-found: error
           retention-days: 90
