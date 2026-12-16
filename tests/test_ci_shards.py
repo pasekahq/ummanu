@@ -942,6 +942,7 @@ class CiTestSuiteManifestTests(unittest.TestCase):
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ci-evidence-${{{{ matrix.suite }}}}-{candidate_sha}
+          overwrite: true
           path: ${{{{ runner.temp }}}}/ci-evidence/${{{{ matrix.suite }}}}
           if-no-files-found: error
           retention-days: 14""",
@@ -963,10 +964,28 @@ class CiTestSuiteManifestTests(unittest.TestCase):
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ci-coverage-${{{{ matrix.suite }}}}-{candidate_sha}
+          overwrite: true
           path: ${{{{ runner.temp }}}}/ci-coverage/${{{{ matrix.suite }}}}/coverage.${{{{ matrix.suite }}}}
           if-no-files-found: error""",
             workflow,
         )
+
+    def test_workflow_uploads_overwrite_so_a_rerun_replaces_stale_evidence(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        workflow = yaml.safe_load((root / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+        uploads = [
+            (job_name, step["with"])
+            for job_name, job in workflow["jobs"].items()
+            for step in job.get("steps", [])
+            if str(step.get("uses", "")).startswith("actions/upload-artifact@")
+        ]
+        names = {upload["name"].split("-$", 1)[0] for _, upload in uploads}
+        self.assertTrue({"ci-selection", "ci-evidence", "ci-coverage"} <= names)
+        for job_name, upload in uploads:
+            with self.subTest(job=job_name, artifact=upload["name"]):
+                # "Re-run failed jobs" keeps the run's artifacts; without overwrite the new
+                # attempt's upload fails and the aggregate reads attempt 1's evidence.
+                self.assertIs(upload.get("overwrite"), True)
 
     def test_workflow_aggregate_downloads_and_classifies_all_suite_evidence(self) -> None:
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text(
