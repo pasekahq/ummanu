@@ -160,7 +160,7 @@ class BoardEventCanon:
         by_request: dict[str, tuple[Event, AttemptUsagePayload, bool]] = {}
         request_claims: dict[str, tuple[dict[str, Any], bool]] = {}
         event_claims: dict[str, tuple[str, bool]] = {}
-        phase_owners: dict[tuple[str, str, int, int, str], tuple[str, str]] = {}
+        phase_owners: dict[tuple[str, str, str, int, int, str], str] = {}
         order: list[str] = []
         for record, pending in records:
             usage_shaped = record.get("kind") == EventKind.ATTEMPT_USAGE.value
@@ -200,14 +200,19 @@ class BoardEventCanon:
                 continue
             if not isinstance(request_id, str) or not request_id:
                 raise ValueError("attempt usage occurrence has no request id")
+            # A phase slot is one attempt's own. A gate or review stage resumed under a new attempt
+            # id with no worker round (`claim.continue_validation`) runs the review of the same round
+            # and generation again, so two attempts each owning that slot is history, not a conflict;
+            # two requests for one attempt's slot still are.
             phase = (
                 event.ref,
+                payload.attempt_id,
                 payload.role.value,
                 payload.attempt,
                 payload.report_generation,
                 payload.phase.value,
             )
-            owner = (payload.attempt_id, request_id)
+            owner = request_id
             previous_owner = phase_owners.get(phase)
             if previous_owner is not None and previous_owner != owner:
                 raise ValueError(f"attempt usage phase {phase!r} has conflicting occurrence owners")

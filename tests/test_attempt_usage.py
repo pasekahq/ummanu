@@ -1154,6 +1154,30 @@ class AttemptUsageProjectionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "conflicting occurrence owners"):
             self.canon.attempt_usage_occurrences(ref=CARD_REF)
 
+    def test_a_resumed_stage_under_a_new_attempt_owns_its_own_review_slot(self) -> None:
+        """paseka-evals-36: a review stage resumed with no worker round reruns round 1 generation 1
+        under a new attempt id; both accounts project, and the card's release can read them."""
+        first = usage_event(attempt=1, report_generation=1, role="reviewer", phase="review",
+                            attempt_id="attempt-blocked")
+        resumed = Event(
+            event_id="evt_resumed",
+            kind=first.kind,
+            entity_kind=first.entity_kind,
+            ref=first.ref,
+            actor=first.actor,
+            reason=first.reason,
+            occurred_at=first.occurred_at,
+            data={**first.data, "attempt_id": "attempt-resumed"},
+        )
+        self.canon.commit("first-request", first)
+        self.canon.commit("resumed-request", resumed)
+
+        projected = self.canon.attempt_usage_occurrences(ref=CARD_REF)
+
+        self.assertEqual(
+            [item.event.data["attempt_id"] for item in projected], ["attempt-blocked", "attempt-resumed"]
+        )
+
 
 class DispatcherAttemptUsageTests(DispatcherRuntimeFixture, unittest.TestCase):
     """The seam: one occurrence per finished phase, bound to the run that earned it, deciding
