@@ -544,6 +544,44 @@ class PostMergeLifecycleTests(_ReleaseFixture, unittest.TestCase):
                 runtime.host.complete_green.assert_called_once()
                 runtime.host.teardown.assert_called_once()
 
+    def test_an_already_merged_release_of_a_resumed_review_round_reaches_done(self):
+        """paseka-evals-36: Blocked by a refused merge, resumed with no worker round under a new
+        attempt id and reviewed again, so round 1 generation 1 holds a review account from each
+        attempt. The merge landed and its watch was saved, but the move into Post-merge CI raised on
+        every tick because the usage projection refused the two accounts, and the card stood in
+        Assessment with its PR merged."""
+        runtime = self.prepare(managed=True)
+        self.record.attempt_round = 1
+        self.record.report_generation = 1
+        unbound = dict.fromkeys(("cache_input", "cache_read_input", "input", "output", "reasoning"))
+        for attempt_id in ("blocked-round", "release-round"):
+            runtime.writer.board_host.canon.commit(f"usage-review-{attempt_id}", Event(
+                f"evt-usage-{attempt_id}", EventKind.ATTEMPT_USAGE, EntityKind.CARD, "demo-1",
+                Actor("dispatcher", runtime.owner), "attempt.usage: review phase",
+                datetime(2026, 12, 19, 14, tzinfo=UTC), data={
+                    "attempt": 1, "attempt_id": attempt_id, "phase": "review", "role": "reviewer",
+                    "report_generation": 1, "head": "reviewer", "adapter": "claude", "model": "opus",
+                    "model_source": "profile", "session_id": None,
+                    "session_id_reason": "claude session id was not available at launch (unbound)",
+                    "launch_id": f"launch-{attempt_id}", "outcome": "source_unavailable",
+                    "detail": "claude structured record source is unbound for this run",
+                    "source_kind": "claude_session_jsonl", "records": 0, "skipped_records": 0,
+                    "tokens": unbound, "session_totals": unbound, "phase_baseline": unbound,
+                }))
+        # The PR is already merged when the release is checked: the landed merge's watch is saved.
+        post_merge.open_watch(runtime.reader.show("demo-1"), self.payload,
+                              MergeLanding(SHA, "main", "github-pr", "github", BRANCH),
+                              workspace=self.record.workspace,
+                              release={"attempt_id": "release-round", "attempt_round": 1,
+                                       "report_generation": 1})
+
+        self.assertEqual(self.release()["to"], "post_merge_ci")
+        runtime.host.complete_green.assert_not_called()
+        runtime.host.check_runs = [_check("unit")]
+        self.store.meta[record_key("sprint", "sprint:1")]["sprint_status"] = "stopped"
+        self.assertEqual(self.reconcile()[0]["result"], "green")
+        self.assertEqual(runtime.reader.show("demo-1")["state"], "done")
+
     def test_manual_moves_and_uncommitted_or_wrong_green_cannot_complete(self):
         runtime = self.prepare()
         self.release()
