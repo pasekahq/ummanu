@@ -185,7 +185,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
-    "ruff==0.17.6",
+    "ruff==0.17.7",
 ]
 ci = [
     "coverage>=7.6",
