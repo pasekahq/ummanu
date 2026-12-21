@@ -197,7 +197,7 @@ typecheck = [
 ]
 memory = [
     "mcp==1.30.0",
-    "fastembed==0.9.1",
+    "fastembed==0.10.0",
     "onnxruntime==1.32.0",
     "huggingface-hub==2.7.0",
     "tokenizers==0.23.3",

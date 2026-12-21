@@ -189,8 +189,8 @@ ONNX Runtime inference limit (default `1`). `ummanu doctor` prints the cache pat
 `data_dir` puts it under a temporary directory.
 
 The default model uses `qdrant/multilingual-e5-large-onnx` revision
-`66076b8dc6e367337e3e90e6fb309fb0f3addaf6`. The memory extra pins fastembed `0.9.1`,
-ONNX Runtime `1.32.0`, huggingface-hub `1.33.0`, tokenizers `0.23.3` and NumPy `2.5.5`.
+`66076b8dc6e367337e3e90e6fb309fb0f3addaf6`. The memory extra pins fastembed `0.10.0`,
+ONNX Runtime `1.32.0`, huggingface-hub `2.7.0`, tokenizers `0.23.3` and NumPy `2.5.5`.
 `ummanu.memory.model.MODEL_FILES` fixes SHA-256 for the graph, external weights, tokenizer and
 three JSON configuration files. Tokenization truncates at 512 tokens and uses the pinned padding
 and special tokens. Documents and queries use attention-masked mean pooling, followed by the
