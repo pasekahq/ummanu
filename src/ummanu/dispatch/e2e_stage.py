@@ -38,7 +38,8 @@ Outcomes, read off the wait's frozen result:
 - conclusion `failure`: rework, like a red gate (`gate_lifecycle.gate_red_to_worker`), with the run
   URL, the failed jobs and steps and the gate's bounded `--log-failed` fragment; in the release audit,
   where no rework round is open, Blocked with the same evidence;
-- any other conclusion, and every wait outcome other than `target_reached`: Blocked, classified as
+- conclusion `failure` that the gate's log classification reads as `infrastructure` in every failed job,
+  any other conclusion, and every wait outcome other than `target_reached`: Blocked, classified as
   infrastructure (`blocked_reason: infrastructure`), with the outcome and the link.
 
 A run whose result Blocked the card records that move's request id; once it is committed the run's
@@ -577,6 +578,15 @@ def _act(
         return None
     if outcome == wait_card.TARGET_REACHED and conclusion == FAILURE:
         summary, log, fingerprint = _red_evidence(runtime, run)
+        if run.infrastructure_failure:
+            _close(
+                run,
+                f"The e2e stage is red: {summary}. That is the e2e infrastructure, not the candidate's "
+                f"code: the card is Blocked, and no worker round is charged. "
+                f"Wait card: {run.wait_ref}.\nTail:\n```\n{log}\n```",
+            )
+            _persist(runtime, ref, state)
+            return _block_run(runtime, task, record, records, payload, run, step=step)
         if step == "assessment":
             # An accept decision opens no rework round: the card stops with the evidence on it.
             _close(
@@ -623,8 +633,10 @@ def _act(
 
 
 def _red_evidence(runtime: Any, run: E2eRun) -> tuple[str, str, str]:
-    """The red run as a gate verdict: `(summary, log fragment, fingerprint)`."""
+    """The red run as a gate verdict: `(summary, log fragment, fingerprint)`. Its class goes
+    on the run, which the caller persists."""
     evidence = red_evidence(runtime.host, run.repo, run.run_id, run.run_url)
+    run.failure_class = evidence.failure_class
     failed = "; ".join(
         f"job «{safe_one_line(job) or '?'}»"
         + (", step " + ", ".join(f'"{safe_one_line(step)}"' for step in steps) if steps else "")
@@ -636,6 +648,8 @@ def _red_evidence(runtime: Any, run: E2eRun) -> tuple[str, str, str]:
     )
     if evidence.note:
         summary += f" ({evidence.note})"
+    if run.infrastructure_failure:
+        summary += f"; infrastructure failure: {evidence.fragment.failure_reason}"
     fragment = evidence.fragment
     log = fragment.text if fragment.available else f"log unavailable: {fragment.reason}"
     first_job, first_steps = evidence.jobs[0] if evidence.jobs else ("", ())
@@ -708,7 +722,9 @@ def _block_run(
         reason=run.closing_reason,
         step=step,
         outcome="e2e " + (run.status() if run.result or run.dispatch == REFUSED else "run unavailable"),
-        blocked_reason="gate" if run.result is not None and run.conclusion == FAILURE else "infrastructure",
+        blocked_reason=(
+            "gate" if run.conclusion == FAILURE and not run.infrastructure_failure else "infrastructure"
+        ),
     )
 
 

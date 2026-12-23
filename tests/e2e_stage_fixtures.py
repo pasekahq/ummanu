@@ -36,6 +36,7 @@ FAILED_LOG = (
     "mega\tRun e2e suite\tstarting stands\n"
     "mega\tRun e2e suite\t##[error]stand 2 never answered its health check\n"
 )
+RUNNER_LOST_LOG = "mega\tSet up job\t##[error]The hosted runner failed to start\n"
 
 
 class SimulatedCrash(Exception):

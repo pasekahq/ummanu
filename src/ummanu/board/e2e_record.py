@@ -86,6 +86,10 @@ AM_REQUEUED = "requeued"
 AM_BLOCKED = "blocked"
 _AM_STATES = (AM_PENDING, AM_COVERED, AM_GREEN, AM_RED, AM_BUDGET_WAIT, AM_DECLINED, AM_BLOCKED)
 
+#: The `git_ref_state` of a run whose branch create got no answer. The dispatch follows only a recorded
+#: `created`, so no dispatch was sent for such a run and the create may be repeated.
+REF_UNANSWERED = "unanswered"
+
 #: The request-id prefix of the one `code` card the dispatcher may create: the hotfix of a red
 #: after-merge run, `dispatcher-e2e-am-hotfix-<dispatch id>` (`dispatch/e2e_after_merge.py`).
 AFTER_MERGE_HOTFIX_REQUEST_PREFIX = "dispatcher-e2e-am-hotfix-"
@@ -116,6 +120,8 @@ class E2eRun:
     wait_ref: str = ""
     # {outcome, conclusion, summary, evidence, key}: the wait card's frozen result, copied once.
     result: dict[str, str] | None = None
+    # The gate's class of a `failure`: `infrastructure` when the CI service failed, not the candidate.
+    failure_class: str = ""
     # The request id of the Blocked move this run's result (or its dispatch) ended in, and its reason,
     # written before the move so a repeat after a crash moves with the same id and the same words.
     closing: str = ""
@@ -125,13 +131,15 @@ class E2eRun:
     # Base-only moves this green run was carried across (`reconcile_reviewed_base_move`'s record).
     reconciled: list[dict[str, Any]] = field(default_factory=list)
     # After merge only (secretary-1807): `after_merge`; the covered cards `{ref, merge_sha}`; the
-    # dispatcher-owned branch the run was dispatched on and whether it is `created` or `deleted`; what
-    # paid for it (a sprint, or `cards`: each covered card's own cap); how its result was acted on
-    # (`green`, `red`, `requeued`) and the hotfix card a red one created.
+    # dispatcher-owned branch the run was dispatched on and whether it is `unanswered`, `created` or
+    # `deleted`; what paid for it (a sprint, or `cards`: each covered card's own cap); how its result was
+    # acted on (`green`, `red`, `requeued`) and the hotfix card a red one created.
     placement: str = ""
     covered: list[dict[str, str]] = field(default_factory=list)
     git_ref: str = ""
     git_ref_state: str = ""
+    # When the branch was created: no dispatch was sent before it. Empty reads as `intent_at`.
+    git_ref_at: str = ""
     charged_to: str = ""
     resolution: str = ""
     hotfix: str = ""
@@ -152,6 +160,11 @@ class E2eRun:
             and self.result.get("outcome") == "target_reached"
             and (self.conclusion == SUCCESS)
         )
+
+    @property
+    def infrastructure_failure(self) -> bool:
+        """The run concluded `failure` on the CI service, not on the candidate's code."""
+        return self.conclusion == FAILURE and self.failure_class == "infrastructure"
 
     def status(self) -> str:
         """One word for `task show`."""
@@ -185,11 +198,13 @@ class E2eRun:
                 "identified_by",
                 "recovery_rule",
                 "wait_ref",
+                "failure_class",
                 "closing",
                 "closing_reason",
                 "placement",
                 "git_ref",
                 "git_ref_state",
+                "git_ref_at",
                 "charged_to",
                 "resolution",
                 "hotfix",

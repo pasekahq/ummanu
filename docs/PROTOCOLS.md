@@ -1960,6 +1960,10 @@ copying it into the entry.
   run URL, the conclusion, each failed job with its failed steps, and the gate's bounded
   `gh run view --log-failed` fragment of the first failed job. In the release audit, where no rework
   round is open, the same evidence Blocks the card instead (`blocked_reason: gate`);
+- a conclusion `failure` whose every failed job the gate's log classification reads as `infrastructure`
+  (at most 10 jobs are read; an unreadable log or job list counts as the candidate's): Blocked with the
+  same evidence, `blocked_reason: infrastructure`, in the release audit too. No worker round is opened or
+  charged;
 - any other conclusion (`cancelled`, `timed_out`, `action_required`, ...) and every other wait outcome
   (`deadline_passed`, `source_unreachable`, `cancelled`): Blocked with the outcome, the run link and
   the wait card, `blocked_reason: infrastructure`. No worker round is opened or charged.
@@ -2171,10 +2175,16 @@ acted on the dispatcher deletes it (`DELETE .../git/refs/heads/<branch>`). The b
 only when GitHub answers the delete with success, or answers it 422 or 404 and a follow-up `GET
 git/ref/heads/<branch>` answers 404: GitHub also answers 422 for a delete it refused (validation, a
 protected branch, spam limiting). Any other answer, a 422 whose read still finds the branch or whose read
-fails included, keeps it in the queue's `cleanup` list, asked again each pass until it is gone. The
-dispatch is sent only in the tick that wrote the intent: a dispatcher that died after the intent, the
-branch or the POST looks the run up and never dispatches it again; none found within the identification
-window is an outcome like any other non-verdict (below).
+fails included, keeps it in the queue's `cleanup` list, asked again each pass until it is gone.
+
+The dispatch is sent only in the tick that wrote the intent, with one exception. A branch create that
+got no answer or was rate limited is recorded as `ref_state: unanswered`: nothing was dispatched, so each
+pass repeats the create (`e2e-after-merge-ref-retry`) and dispatches once it succeeds, on the same intent
+and charge. The retries end 75 minutes after the intent, on a refusal by GitHub, on the sprint's standing
+e2e refusal, or when the adapter no longer declares that workflow; the run is then `blocked` (below).
+Otherwise a dispatcher that died after the intent, the branch or the POST looks the run up and never
+dispatches it again; none found within the identification window is an outcome like any other non-verdict
+(below).
 
 **Budget.** The run is charged at the intent, atomically, exactly as a run of the stage above:
 
@@ -2228,6 +2238,9 @@ charged sprint while it is open (else in none), returning to `card:<carrier>`, c
   Every covered card gets one `## E2E after merge — red` comment naming the hotfix, and its mark says
   `red -> <hotfix card>`. The cards do not go back to the pending set: the hotfix, once merged, is covered
   by the next run.
+- Conclusion `failure` classified as `infrastructure`, as in the stage above: the run is `requeued` with no
+  hotfix, and one PO operation holding the evidence decides on any further paid run; the covered cards are
+  marked `blocked` on it.
 - Anything else: another conclusion (`cancelled`, `timed_out`, ...), a wait outcome other than
   `target_reached` (`deadline_passed`, `source_unreachable`, `cancelled`), a refused dispatch or branch,
   a run never identified, several candidates, or a run on another SHA (the run's state is `blocked`: it
@@ -2244,7 +2257,7 @@ the run is marked acted on only after all of them.
 `declined`), `merge_sha`, `run` (the link), `covered_by` (the dispatch id), `carrier`, `hotfix`,
 `decision` and `note` (the last outcome that sent it back, or why it was declined), and `mark` with
 `waiting_on` while it waits on a budget decision. The carrier also lists `after_merge_runs`: per run the
-dispatch id, SHA, workflow, `ref` (the branch) and `ref_state` (`created`, `deleted`), `covered`,
+dispatch id, SHA, workflow, `ref` (the branch) and `ref_state` (`unanswered`, `created`, `deleted`), `covered`,
 `charged_to` (the sprint, or `cards`), `state` (the resolution once acted on), `run`, `wait_card`,
 `hotfix`, `reason` and `result`.
 
