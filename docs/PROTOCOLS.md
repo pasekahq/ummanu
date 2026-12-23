@@ -4244,8 +4244,8 @@ the operator's own workspace (used by the manual archive command to freeze from 
 A freeze set by an automation on the configured allowlist expires after a TTL
 (`TA_HARD_PAUSE_AUTO_RESUME_TTL_S`, default 45 minutes): the tick checks this before skipping on freeze
 and lifts the pause through the ordinary `resume` under the same tick lock. A freeze set by a person
-holds until an explicit `resume`. A frozen tick moves no cards but keeps the checkpoint cadence and
-due-push coordination. Runbooks: [Operations](OPERATIONS.md#pause-or-breakage).
+holds until an explicit `resume`. A frozen tick moves no cards but sends new owner events to the owner
+inbox and keeps the checkpoint cadence and due-push coordination. Runbooks: [Operations](OPERATIONS.md#pause-or-breakage).
 
 ### The pause as protocol operations
 

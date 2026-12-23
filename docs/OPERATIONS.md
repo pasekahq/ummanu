@@ -1131,8 +1131,8 @@ command. `kinds` lists the owner event kinds sent and defaults to `sprint_closed
 `steward_needs_human` and `provider_red`. A malformed section fails instance validation.
 
 The dispatcher keeps a cursor over `owner_events` in its production state (`owner_inbox`). The first
-configured tick sets it to the newest event and sends no backlog. Each later tick, after every other
-step, reads the events past the cursor in id order: an event of another kind only moves the cursor,
+configured tick sets it to the newest event and sends no backlog. Each later tick, a frozen one
+included, after every other step, reads the events past the cursor in id order: an event of another kind only moves the cursor,
 and an event of a sent kind goes to the relay, at most 10 sends per tick and 20 s each. An event
 written before the step runs leaves in that tick; the timer starts a tick 60 s after the last one
 ended. Each event is sent as:
@@ -2598,7 +2598,8 @@ For a resume of a freeze in that state, `restored` lists are `null`, not empty.
   ([Waiting watchdogs](#waiting-watchdogs)).
 
 A frozen tick answers `skipped` with the reason and a pause snapshot; the health probe answers ok. It
-keeps the checkpoint cadence and due-push coordination.
+sends new owner events to the [owner inbox](#pushing-owner-events-to-the-inbox) and keeps the checkpoint
+cadence and due-push coordination.
 
 ### A freeze that lifts itself
 
