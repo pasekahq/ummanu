@@ -131,6 +131,10 @@ unexpected image/volume/port, role drift or migration failure stops the upgrade 
 restart: preserve the file, Compose definition and volume, repair the named cause and rerun the same
 command. A rerun keeps the volume and credentials and applies only owed migrations.
 
+A missing volume also stops the upgrade: it never creates an empty board in place of a lost one. If
+Docker's data directory is only unmounted, mount it and rerun. If the volume is lost, run `bootstrap`
+and then `recover` ([Fresh install and recovery](RECOVERY.md#fresh-install-and-recovery)).
+
 No credential rotation command is shipped. Editing `POSTGRES_PASSWORD` does not rotate an owner in a
 non-empty volume. Rotation is one explicit manual operation: `ALTER ROLE`, an atomic whole-file rewrite
 of `board-store.env`, and a restart of the web and dispatcher consumers together.
@@ -3609,7 +3613,7 @@ Each step prints `changed`, `unchanged`, `skipped` or `failed`; the first failur
 | `runtime-owner` | after a root-run upgrade, give `runtime.env`, `.gitignore` and `.git` back to the runtime user; a malformed `runtime.env` fails here |
 | `dependencies` | compare the venv with the checkout through the dependency receipt (tracked-manifest digest, extras, venv path); on a mismatch, a snapshot install or a wrong Ruff pin, `pip install -e <root>[dev,…]` with every extra this installation uses, then write the receipt |
 | `dependency-provenance` | import `ummanu`, psycopg, SQLAlchemy and Alembic with `-P` from the selected root and venv |
-| `board-store-provision` | no-op before provisioning; otherwise verify/start the pinned `postgres:16` service and volume without rotating credentials |
+| `board-store-provision` | no-op before provisioning; otherwise verify/start the pinned `postgres:16` service and volume without rotating credentials; a missing volume is refused |
 | `board-store` | connect as owner and apply Alembic to the shipped head |
 | `board-store-roles` | verify owner/app/read credentials, attributes and privilege boundaries |
 | `memory-clients` | reconcile the `po_memory` MCP entries (Claude, `~/.codex`, the legacy Codex home and an existing `DATA_DIR/codex-home`, seeding what it lacks) without touching provider login state |

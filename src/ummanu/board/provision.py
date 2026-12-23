@@ -282,6 +282,7 @@ def provision(
     An absent configuration is an ordinary no-op unless bootstrap explicitly sets
     ``allow_create``.  A pre-existing volume without configuration is refused because the
     entrypoint environment is not an authority for the password already stored in that volume.
+    A configuration without its volume is a lost store: only ``allow_create`` may start an empty one.
     """
     instance = Path(instance_dir)
     if test_owner_pid is not None:
@@ -303,6 +304,14 @@ def provision(
             f"board store volume {volume_name} exists without board-store.env; refusing new credentials"
         )
     config = store.resolve(instance) if present else None
+    # Compose would create the missing volume, and an empty board would pass for the lost one.
+    if present and not allow_create and not dry_run and not _exists("volume", volume_name):
+        raise BoardStoreError(
+            f"board store volume {volume_name} is missing although board-store.env exists; refusing to "
+            "create an empty board store. If Docker's data directory is not mounted, mount it and rerun; "
+            "if the volume is lost, run `ummanu bootstrap` and then `ummanu recover` to restore the last "
+            "checkpoint (docs/RECOVERY.md, Fresh install and recovery)"
+        )
     installed = inspect_compose(compose_path, expected_text=expected_text)
     if installed.status == "legacy" and present and not dry_run:
         old_container = _run(_compose_argv(compose_path, project, config_path, "ps", "--all", "--quiet", "postgres"))
