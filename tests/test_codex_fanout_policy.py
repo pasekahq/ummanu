@@ -5,6 +5,7 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
+from typing import ClassVar
 
 from ummanu.dispatch.host import CommandHostRuntime
 from ummanu.runtime import codex_preflight
@@ -260,7 +261,7 @@ class CodexFanoutPolicyTests(unittest.TestCase):
 
     def test_dispatcher_worker_reviewer_and_observer_allow_without_schema(self) -> None:
         class Catalog:
-            profile = {
+            profile: ClassVar[dict[str, str]] = {
                 "adapter": "codex",
                 "model": "gpt-5.6-terra",
                 "codex_mode": "tui",

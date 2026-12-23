@@ -35,7 +35,7 @@ from __future__ import annotations
 import argparse
 import re
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from http.client import HTTPConnection, HTTPResponse
 from threading import Thread
 from typing import Any
@@ -400,10 +400,14 @@ def _an_interrupted_create(browser: Browser, installation: Installation, record:
 def transcript(record: list[Step]) -> str:
     lines = [
         "The sprint form, walked as a path over a real socket.",
-        f"walked at {datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')} "
-        f"by tests/sprint_user_path.py, on an isolated installation: temporary instance,",
-        "temporary data plane, the repository's in-process board fake. No live installation, no "
-        "board store, no restart.",
+        (
+            f"walked at {datetime.now(UTC).strftime('%Y-%m-%dT%H:%M:%SZ')} "
+            "by tests/sprint_user_path.py, on an isolated installation: temporary instance,"
+        ),
+        (
+            "temporary data plane, the repository's in-process board fake. No live installation, no "
+            "board store, no restart."
+        ),
         "",
     ]
     lines += [step.render() for step in record]

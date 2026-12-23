@@ -14,6 +14,7 @@ most of the claude family pins none, and "default" is what that means.
 from __future__ import annotations
 
 import unittest
+from dataclasses import FrozenInstanceError
 from pathlib import Path
 
 from ummanu.dispatch.host import CommandHostRuntime
@@ -97,7 +98,7 @@ class InstalledSnapshotTests(unittest.TestCase):
         self.assertIsNone(bare.model)
 
     def test_a_spec_cannot_be_edited_under_the_operation_holding_it(self) -> None:
-        with self.assertRaises(Exception):
+        with self.assertRaises(FrozenInstanceError):
             self.specs["codex"].adapter = "claude"  # type: ignore[misc]
 
     def test_a_legacy_codex_id_resolves_to_the_profile_serving_it(self) -> None:
