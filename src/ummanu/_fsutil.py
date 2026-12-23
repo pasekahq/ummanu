@@ -291,8 +291,9 @@ def _restore_file(path: Path, before: bytes | None) -> None:
                 os.fsync(handle.fileno())
             os.replace(temp, path)
         finally:
-            temp.unlink(missing_ok=True)
-    # The sync may be the very call that failed; the other files must still be restored.
+            with contextlib.suppress(OSError):
+                temp.unlink(missing_ok=True)
+    # Neither the cleanup nor the sync may stop the other files from being restored.
     with contextlib.suppress(OSError):
         fsync_directory(path.parent)
 
