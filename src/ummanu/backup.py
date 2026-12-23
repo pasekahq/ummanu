@@ -41,6 +41,7 @@ from ummanu.data import (
     export_all,
     init_layout,
 )
+from ummanu.infra.export_allowlist import is_exported
 from ummanu.runtime.paths import instance_file as config_file
 
 PIPELINE_PAUSE_REASON = "ummanu backup create"
@@ -380,8 +381,10 @@ def _pause_owned_by_backup(status: dict[str, Any]) -> bool:
 
 
 def _skip_instance_config_entry(relative: Path) -> bool:
+    """Leave out host-local files; under `secrets/` only what the snapshot exports may leave the host."""
     return (
         ".git" in relative.parts
+        or (relative.parts[0] == "secrets" and not is_exported(relative))
         or relative.name in {"runtime.env", STORE_FILE}
         or relative.name.startswith(".env")
     )
@@ -463,8 +466,10 @@ def _json_text(payload: Any) -> str:
 
 
 def _write_tar(destination: Path, source: Path) -> None:
+    """Write the archive readable by its owner only, whatever the umask."""
     try:
-        with tarfile.open(destination, "w") as archive:
+        descriptor = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(descriptor, "wb") as handle, tarfile.open(fileobj=handle, mode="w") as archive:
             archive.add(source, arcname=ARCHIVE_ROOT, recursive=True)
     except (tarfile.TarError, OSError) as exc:
         raise RuntimeError(f"could not write backup tar: {exc}") from None

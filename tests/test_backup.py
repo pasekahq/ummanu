@@ -4,6 +4,7 @@ import errno
 import fcntl
 import json
 import os
+import stat
 import subprocess
 import tarfile
 import tempfile
@@ -186,6 +187,53 @@ class BackupTests(unittest.TestCase):
             mock.patch("ummanu.backup.export_all", return_value=exports),
         ):
             return create_backup(instance)
+
+    def test_the_installation_key_stays_out_and_the_encrypted_store_goes_in(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            instance = root / "instance"
+            data_dir = root / "ummanu-data"
+            _write_instance(instance, data_dir)
+            _write_export_surface(data_dir)
+            values = instance / "secrets" / "values"
+            values.mkdir(parents=True)
+            exported = {
+                "secrets/catalog.yaml": "secrets: []\n",
+                "secrets/installation-key.json": "{}\n",
+                "secrets/values/token.enc.json": "{}\n",
+            }
+            for relative, text in exported.items():
+                (instance / relative).write_text(text, encoding="utf-8")
+            for relative in ("secrets/installation.key", "secrets/.installation.key.ab12.tmp"):
+                (instance / relative).write_bytes(b"synthetic-raw-key")
+
+            result = self._create_full(instance, data_dir)
+
+            with tarfile.open(result.archive, "r") as archive:
+                members = [member for member in archive.getmembers() if member.isfile()]
+                bodies = b"".join(archive.extractfile(member).read() for member in members)
+            prefix = "ummanu-backup/instance/"
+            self.assertEqual(
+                {member.name.removeprefix(prefix) for member in members if member.name.startswith(f"{prefix}secrets/")},
+                set(exported),
+            )
+            self.assertNotIn(b"synthetic-raw-key", bodies)
+            self.assertEqual(verify_backup(result.archive).warnings, [])
+
+    def test_the_archive_is_readable_by_its_owner_only(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            instance = root / "instance"
+            data_dir = root / "ummanu-data"
+            _write_instance(instance, data_dir)
+            _write_export_surface(data_dir)
+            previous = os.umask(0o022)
+            try:
+                result = self._create_full(instance, data_dir)
+            finally:
+                os.umask(previous)
+
+            self.assertEqual(stat.S_IMODE(result.archive.stat().st_mode), 0o600)
 
     def test_a_nested_versions_json_gets_a_checksum_and_the_archive_verifies(self):
         # Only the root manifest skips checksumming (ummanu-8).

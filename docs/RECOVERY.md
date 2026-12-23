@@ -670,7 +670,10 @@ snapshot the dump reads, so rows the pause itself writes are in both or neither.
 checks the manifest's counts are well formed but does not decode the dump; `restore-postgres` is the
 check that the restored rows match them. No
 archive carries a database password, role secret, `board-store.env` or the memory model cache
-`memory/fastembed-cache` (the index rebuild downloads the model again).
+`memory/fastembed-cache` (the index rebuild downloads the model again). Of `secrets/` an archive
+carries only the encrypted store the snapshot also exports, never `installation.key`: opening the
+values needs the recovery phrase, as in a recovery from the snapshot. `backup verify` warns about an
+archive that does contain the raw key; `restore` still reads it.
 
 `ummanu restore-postgres ARCHIVE --instance TARGET` restores only
 into a distinct disposable target whose `board-store.env`, container, database and owner/app/read roles

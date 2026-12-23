@@ -20,6 +20,7 @@ from ummanu.backup_policy import (
     should_skip_data_entry,
 )
 from ummanu.board.provision import IMAGE, POSTGRES_MAJOR
+from ummanu.secret_store import KEY_RELATIVE
 
 
 @dataclass(frozen=True)
@@ -89,6 +90,12 @@ def _verify_plain_tar(path: Path) -> VerifyResult:
 
     forbidden_names = [name for name in sorted(names) if _is_forbidden_archive_entry(name)]
     findings.extend(f"forbidden archive entry: {name}" for name in forbidden_names)
+    # A warning, because `restore` refuses an archive with findings and this one restores.
+    if f"{ARCHIVE_ROOT}/instance/{KEY_RELATIVE}" in names:
+        warnings.append(
+            f"archive contains the raw installation key ({KEY_RELATIVE}): "
+            "whoever can read it can open every installation secret"
+        )
     transcript_copy_names = [
         name
         for name in sorted(names)

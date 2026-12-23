@@ -2468,8 +2468,9 @@ python3 -P -m ummanu backup create --instance INSTANCE --kind both
 python3 -P -m ummanu backup verify ARCHIVE.tar [--strict]
 ```
 
-`create` writes an unencrypted tar into `backups/` (`core`, `full` or `both`). `board-store.env` and the
-memory model cache are never included; staging files are `0600` and no password reaches argv or logs.
+`create` writes an unencrypted tar, mode `0600`, into `backups/` (`core`, `full` or `both`).
+`board-store.env`, the raw installation key and the memory model cache are never included, and no
+password reaches argv or logs.
 `verify` returns `0` on success, `1` for findings or strict warnings, `2` for an unreadable archive.
 
 Legacy extraction is `ummanu restore ARCHIVE.tar`. A `full` archive restores into a separately
