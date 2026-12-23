@@ -3368,7 +3368,9 @@ failure — action-download HTTP 5xx, unavailable image registry or Buildx regis
 unavailable runner during `Set up job`. Classification reads only the `gh run view --log-failed`
 fragment: action download needs its runner notice adjacent to a failed-download 5xx entry; registry
 failures need a container/Buildx step and either a named registry outage or a Docker daemon HTTP 5xx;
-runner failures need a runner-service diagnostic. A setup-step name, card comment or manual flag never
+runner failures need a runner-service diagnostic. The closing step of the aggregate `test` job only
+repeats other jobs' results: its red is infrastructure only when every other failed job of the run has a
+log that classifies so, and a failed or cancelled job without one keeps it substantive. A setup-step name, card comment or manual flag never
 classifies; a pytest assertion mentioning a registry or 503, or a broken workflow setup, stays
 substantive. The SHA stays in its CI or Review stage for an automatic retry with no worker round, no `gate-red`
 transition and no `red_ci` budget event: the gate asks GitHub to rerun the failed run and treats the

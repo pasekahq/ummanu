@@ -224,6 +224,12 @@ for each missing artifact. Other reds and infrastructure reds keep their fragmen
 
 def _failed_suites(host, repo: str, run_id: str) -> list[str]:
     """Suite names of the run's failed `test / <suite>` matrix jobs."""
+    matches = (_SUITE_JOB_RE.match(name) for name in _failed_jobs(host, repo, run_id))
+    return [match.group(1) for match in matches if match]
+
+
+def _failed_jobs(host, repo: str, run_id: str) -> list[str]:
+    """Names of the run's jobs that failed or were cancelled."""
     completed = _backend_call(
         host, ["gh", "run", "view", run_id, "-R", repo, "--json", "jobs"], "gate run jobs"
     )
@@ -233,12 +239,11 @@ def _failed_suites(host, repo: str, run_id: str) -> list[str]:
         jobs = json.loads((completed.stdout or "").strip())["jobs"]
     except (ValueError, KeyError, TypeError):
         raise HostError("`gh run view --json jobs` answered without a jobs list") from None
-    suites = []
-    for job in jobs:
-        match = _SUITE_JOB_RE.match(str(job.get("name") or ""))
-        if match and str(job.get("conclusion") or "").upper() in _FAIL_CONCLUSIONS:
-            suites.append(match.group(1))
-    return suites
+    return [
+        str(job.get("name") or "")
+        for job in jobs
+        if str(job.get("conclusion") or "").upper() in _FAIL_CONCLUSIONS
+    ]
 
 
 def _download_artifact(host, repo: str, run_id: str, artifact: str, directory: str) -> None:
@@ -512,7 +517,8 @@ def _failed_log(host, repo: str, item: dict, lines: int = GATE_LOG_FRAGMENT_LINE
     """Extract a failed GitHub Actions job/step and its relevant log fragment.
 
 gh run view --log-failed interleaves steps; keep the selected failure
-bounded and attributed to the appropriate job and step.
+bounded and attributed to the appropriate job and step. The closing step of the
+aggregate job only repeats other jobs' results, so its class comes from them.
     """
     run_id = _actions_run_id(item)
     if not run_id:
@@ -531,6 +537,47 @@ bounded and attributed to the appropriate job and step.
         return _LogFragment(available=False, reason="the gate received an empty log")
     job_name = str(item.get("name") or item.get("context") or "")
     scoped = [entry for entry in entries if not job_name or entry[0] == job_name] or entries
+    fragment = _job_fragment(scoped, lines)
+    if fragment.step == _AGGREGATE_STEP and fragment.failure_class != "infrastructure":
+        return _aggregate_outage(host, repo, run_id, job_name, entries, lines) or fragment
+    return fragment
+
+
+def _aggregate_outage(
+    host, repo: str, run_id: str, aggregate: str, entries: list[tuple[str, str, str]], lines: int
+) -> _LogFragment | None:
+    """The infrastructure failure behind an aggregate red, or None when any job may have failed on its own.
+
+    Every other failed job of the run must have a log that classifies as infrastructure. A failed or
+    cancelled job without one, or an unreadable job list, leaves the red as it is.
+    """
+    logged: dict[str, list[tuple[str, str, str]]] = {}
+    for entry in entries:
+        if entry[0] not in ("", aggregate):
+            logged.setdefault(entry[0], []).append(entry)
+    causes = {name: _job_fragment(own, lines) for name, own in logged.items()}
+    if not causes or any(cause.failure_class != "infrastructure" for cause in causes.values()):
+        return None
+    try:
+        failed = _failed_jobs(host, repo, run_id)
+    except HostError:
+        return None
+    if not set(failed) - {aggregate} <= set(causes):
+        return None
+    kept = max(3, lines // len(causes))
+    return _LogFragment(
+        available=True,
+        step=_AGGREGATE_STEP,
+        text="\n".join(
+            line for name, cause in causes.items() for line in (f"{name}:", *cause.text.splitlines()[-kept:])
+        ),
+        failure_class="infrastructure",
+        failure_reason=", ".join(sorted({cause.failure_reason for cause in causes.values()})),
+    )
+
+
+def _job_fragment(scoped: list[tuple[str, str, str]], lines: int) -> _LogFragment:
+    """The last `lines` log entries up to the failure's cause, classified by their step."""
     cause_idx = next(
         (
             i
