@@ -312,6 +312,67 @@ class GitWorkspaceManagerTests(unittest.TestCase):
         self.assertFalse(self.git_path.exists())
         self.assertEqual(self.host.argvs, [], "neither fetched nor cut")
 
+    # -- a branch kept without its checkout ----------------------------------------------------
+
+    def _kept_branch(self) -> str:
+        """Publish a candidate, then let cleanup take its checkout down; the unmerged branch stays."""
+        for key, value in (("user.name", "Test User"), ("user.email", "test@example.invalid")):
+            git(self.fixture.repo, "config", key, value)
+        workspace = self._prepare(_task())
+        (workspace / "candidate.txt").write_text("candidate\n", encoding="utf-8")
+        git(workspace, "add", "candidate.txt")
+        git(workspace, "commit", "--quiet", "-m", "candidate")
+        git(workspace, "push", "--quiet", "origin", BRANCH)
+        # The bring-up's TASK.md is no work of the card; the real host excludes it.
+        (workspace / "TASK.md").unlink()
+        record = _record(str(workspace))
+        self.host.cleanup_owner._state = lambda: {"records": {REF: record.to_json()}}
+        receipt = self.host.teardown(record)
+        self.assertIsNotNone(receipt)
+        self.assertIn("unmerged candidate ref retained", receipt["reason"])
+        self.assertFalse(self.git_path.exists())
+        return git(self.fixture.repo, "rev-parse", BRANCH)
+
+    def _assert_continues_on_the_kept_branch(self, **kwargs: Any) -> None:
+        tip = self._kept_branch()
+
+        workspace = self._prepare(_task(), **kwargs)
+
+        self.assertEqual(workspace, self.git_path)
+        self.assertEqual(git(workspace, "branch", "--show-current"), BRANCH)
+        self.assertEqual(git(workspace, "rev-parse", "HEAD"), tip)
+
+    def test_the_next_launch_continues_on_the_branch_cleanup_kept(self) -> None:
+        self._assert_continues_on_the_kept_branch()
+
+    def test_a_resumed_round_continues_on_the_branch_cleanup_kept(self) -> None:
+        self._assert_continues_on_the_kept_branch(require_existing_workspace=True)
+
+    def test_a_kept_branch_behind_its_base_is_rebased_like_a_reused_checkout(self) -> None:
+        self._kept_branch()
+        author = self.root / "author"
+        git(author, "checkout", "--quiet", "main")
+        (author / "later.txt").write_text("later\n", encoding="utf-8")
+        git(author, "add", "later.txt")
+        git(author, "commit", "--quiet", "-m", "later")
+        git(author, "push", "--quiet", "origin", "main")
+
+        prepared = self.host.prepare_worker(_task(), WORKER, WORKER_HEAD, attempt_id="attempt-2")
+
+        self.assertEqual(prepared["base_sync"], {"behind": 1, "action": "rebased"})
+        self.assertEqual(git(self.git_path, "log", "--format=%s", "origin/main..HEAD"), "candidate")
+
+    def test_a_card_branch_checked_out_elsewhere_is_left_there_and_refused(self) -> None:
+        tip = self._kept_branch()
+        elsewhere = self.root / "elsewhere"
+        git(self.fixture.repo, "worktree", "add", "--quiet", str(elsewhere), BRANCH)
+
+        with self.assertRaisesRegex(HostError, "already exists"):
+            self._prepare(_task())
+
+        self.assertFalse(self.git_path.exists())
+        self.assertEqual(git(elsewhere, "rev-parse", "HEAD"), tip)
+
     # -- stop and teardown ---------------------------------------------------------------------
 
     def test_stop_and_teardown_remove_the_worktree_with_no_orca_call(self) -> None:

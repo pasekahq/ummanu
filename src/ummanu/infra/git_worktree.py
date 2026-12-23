@@ -52,6 +52,12 @@ def add(
     return git(["worktree", "add", *placement, str(target), start], Path(repo))
 
 
+def attach(git: GitRunner, repo: Path, target: Path, branch: str) -> subprocess.CompletedProcess[str]:
+    """Check an existing `branch` out into `target`; git refuses one another worktree holds."""
+    Path(target).parent.mkdir(parents=True, exist_ok=True)
+    return git(["worktree", "add", str(target), branch], Path(repo))
+
+
 def remove(git: GitRunner, repo: Path, target: Path, *,
            admitted_missing: Callable[[], None] | None = None) -> bool:
     """Remove an exact registered, clean linked worktree and prove both effects.

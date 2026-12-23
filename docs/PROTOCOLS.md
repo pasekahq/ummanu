@@ -1163,6 +1163,11 @@ tracked change not committed, aborts the update with HEAD and branch as they wer
 launches: the bring-up fails with cause `workspace_contract`, its reason names the lag and the paths,
 and the outcome carries `base_sync` with `action: refused`, `reason: conflict|dirty` and `paths`.
 
+Cleanup removes a clean, published checkout but keeps its unmerged `pipeline/<ref>` branch. The next
+claim checks that branch out at the card's workspace path and treats it as a reused checkout, base
+update included; its commits take precedence over the card's seed. A branch another worktree
+registration still names is not attached, and the bring-up fails.
+
 A successor inherits its predecessor's content, never its branch as a target:
 
     ummanu task create --project <p> --type code --title '<t>' \
@@ -3904,7 +3909,8 @@ the gate runs under its receipt rules, and the reviewer is launched on the same 
 Every other return opens a worker round:
 
 - The claim opens a new attempt whose worker round runs in the same workspace and branch. It requires
-  the existing checkout; a missing one is the `workspace_contract` bring-up failure. A card refused
+  the existing checkout, or the card branch cleanup kept after removing it; with neither, the bring-up
+  fails with cause `workspace_contract`. A card refused
   before it had a checkout (sprint reservation, live-root project, broad-check contract or Git access
   preflight, Codex fan-out policy) gets a fresh one.
 - The round continues the card's generation: it takes the one after the highest generation any worker

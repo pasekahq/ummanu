@@ -447,7 +447,10 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         base = self.catalog.integration_base(project, task.get("workspace", {}).get("base_branch"))
         seed = self.catalog.workspace_seed(project, task)
         workspace = self.restore_workspace(task, worker_id)
-        reused = Path(workspace).exists()
+        reused = Path(workspace).exists() or (
+            self.mode != "noop"
+            and self._git_workspaces.attach_kept_branch(task, worker_id, expected=workspace)
+        )
         base_sync: dict[str, Any] = {}
         if reused:
             self._validate_resumable_workspace(task, workspace)
@@ -460,7 +463,7 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         else:
             if require_existing_workspace:
                 # The card was requeued onto the checkout its own last attempt preserved, and that
-                # checkout is gone. No host repairs it and no later tick finds it: this is the one
+                # checkout is gone with no free branch to restore it from. No host repairs it and no later tick finds it: this is the one
                 # bring-up family that is about the card rather than the host.
                 raise HostError("resume workspace is missing", bring_up_cause=CAUSE_WORKSPACE_CONTRACT)
             if self.mode == "noop":
