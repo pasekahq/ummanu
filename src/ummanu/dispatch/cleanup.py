@@ -527,6 +527,8 @@ class CleanupOwner:
                     pass  # Stop the exact head, but preserve unproven Git placement.
         disposition = "observer-close" if sprint["status"] == "closed" else "observer-stop"
         key = self.journal.remember(task, raw, identity=identity, disposition=disposition)
+        if disposition == "observer-stop":
+            self.journal.release_handoff(key)
         return self.replay_one(key)
 
     def _close_committed(self, intent: dict[str, Any], current: dict[str, Any]) -> bool:

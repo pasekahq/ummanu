@@ -2101,6 +2101,26 @@ class OwnedCleanupTests(unittest.TestCase):
         self.assertEqual(self.stops, [("observer-run", "")])
         self.assertEqual(self.launch_refusal(), "")
 
+    def test_an_observer_whose_close_rolled_back_can_still_be_replaced(self):
+        _, path, record = self.observer()
+        record.launches = 1
+        key = self.staged_closeout(record)
+        self.runtime.host.observer_workspace = lambda ref: str(path)
+        self.owner.replay()
+        self.assertEqual(self.stops, [], "the head may be the one running the close")
+        self.stop_failure = True
+        self.assertEqual(self.owner.cleanup_observer(record)["status"], "pending")
+        self.assertIn("has not verified head settlement", self.launch_refusal())
+        self.stop_failure = False
+        self.owner.clock.now += RETRY_COOLDOWN
+        result = self.owner.cleanup_observer(record)
+        self.assertEqual(result["status"], "completed", result["reason"])
+        self.assertEqual(self.stops, [("observer-run", "")] * 2)
+        self.assertEqual(self.launch_refusal(), "")
+        # The repeated close names the settled obligation and reopens nothing.
+        self.assertEqual(self.owner.journal.observer_handoff(self.sprint), key)
+        self.assertEqual(self.owner.journal.load_intent(key)["status"], "completed")
+
     def test_a_second_close_after_a_reopen_settles_the_new_launch(self):
         _, path, first = self.observer()
         first.launches, first.launched_at = 1, 100.0

@@ -849,6 +849,16 @@ class CleanupJournal:
                 "project": "observers", "kind": "observer", "claim": {}}
         return self.remember(task, raw, disposition="observer-close")
 
+    @journal_mutation
+    def release_handoff(self, key: str) -> None:
+        """The dispatcher stops this launch while its sprint is open, so the stop no longer waits for
+        the close that staged it. A rolled back close leaves its handoff here, outside its transaction.
+        """
+        intent = self.intent(key)
+        if intent["disposition"] == "observer-close" and intent["status"] in {"pending", "preserved"}:
+            intent["disposition"] = "observer-stop"
+            self._write_intent(key, intent)
+
     def summary(self, *, sprint: str = "", project: str = "") -> list[dict[str, Any]]:
         return [{"id": key, "ref": intent["task"]["ref"], "status": intent["status"],
                  "disposition": intent["disposition"], "reason": intent["reason"],

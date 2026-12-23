@@ -2157,6 +2157,8 @@ without waiting for card cleanup: it stops every head that launch recorded and v
 when the sprint was reopened with the same profile. Until then no new observer starts. Only a handoff
 whose record shows no launch attempt at all (zero launches, no head, handle or pid file) does not block
 the new observer. A closeout refused because its close has not committed is due again on the next tick.
+When that close rolled back, the dispatcher can still stop or replace the observer: a stop it requests
+while the sprint is open does not wait for a close.
 Neither the closing observer nor
 a code worker cleans live residue. Installation and final residue proof belong to the subsequent
 authorized PO operation.
