@@ -3,7 +3,9 @@ dispatcher's runtime."""
 
 from __future__ import annotations
 
+import json
 import os
+import subprocess
 import threading
 import unittest
 from collections.abc import Callable
@@ -202,6 +204,38 @@ class CardCancelTests(CancelFixture, unittest.TestCase):
 
         self.assertEqual((again["replayed"], again["record_removed"]), (True, True))
         self.assertNotIn(CARD_REF, self.records())
+
+
+    def test_the_gate_s_pull_request_is_closed_after_the_archive_and_a_repeat_retries_one_left_open(self) -> None:
+        self.start_dispatcher()
+        self.tick()
+        state = self.runtime.production_state
+        payload = state.load()
+        payload["records"][CARD_REF]["gate_pr_authorship"] = {"number": 7, "digest": "d", "sent": "s"}
+        state.save(payload)
+        silent, closed = [True], []
+
+        def gh(args, label, *, cwd=None, timeout=None):
+            self.assertTrue(self.reader.show(CARD_REF)["closed"], "nothing leaves the host before the archive")
+            if silent[0]:
+                return subprocess.CompletedProcess(args, 1, "", "error connecting to api.example.invalid")
+            if args[2] == "close":
+                closed.append(args[3])
+                return subprocess.CompletedProcess(args, 0, "", "")
+            view = {"state": "OPEN", "headRefName": f"pipeline/{CARD_REF}", "isCrossRepository": False}
+            return subprocess.CompletedProcess(args, 0, json.dumps(view), "")
+
+        self.host.run_capture = gh
+        first = self.cancel("cancel-pr")
+        silent[0] = False
+        again = self.cancel("cancel-pr")
+
+        [left] = first["pull_requests"]
+        self.assertEqual((left["number"], left["state"]), (7, "not_closed"))
+        self.assertIn("error connecting", left["reason"])
+        self.assertNotIn(CARD_REF, self.records())
+        self.assertEqual((again["replayed"], [one["state"] for one in again["pull_requests"]]), (True, ["closed"]))
+        self.assertEqual(closed, ["7"])
 
 
 SUCCESSOR = "ummanu-511"
