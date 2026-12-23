@@ -163,9 +163,6 @@ def create_backups(
                     engine_dump.parent.mkdir(parents=True)
                     shutil.copyfile(postgres_dump_path, engine_dump)
                     engine_dump.chmod(0o600)
-                if kind == "core":
-                    core_board_count = _filter_core_board_export(payload / "ummanu-data" / "board")
-                    manifest["components"]["board"]["count"] = core_board_count
                 manifest["checksums"] = _payload_checksums(payload)
                 _write_json(payload / "versions.json", manifest)
 
@@ -403,42 +400,6 @@ def _copy_data_snapshot(data_dir: Path, destination: Path, *, backup_kind: Backu
         return should_skip_data_entry(relative, policy=policy)
 
     _copy_tree_filtered(data_dir, destination, skip=skip)
-
-
-def _filter_core_board_export(board_dir: Path) -> int:
-    cards_path = board_dir / "cards.json"
-    ndjson_path = board_dir / "cards.ndjson"
-    export_path = board_dir / "export.json"
-    try:
-        payload = json.loads(cards_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError, UnicodeError) as exc:
-        raise RuntimeError(f"could not read core board export: {exc}") from None
-    cards = payload.get("cards") if isinstance(payload, dict) else None
-    if not isinstance(cards, list):
-        raise RuntimeError("core board export has no cards list")  # noqa: TRY004 - backup refusals share RuntimeError
-    filtered = [
-        card
-        for card in cards
-        if not (isinstance(card, dict) and str(card.get("column", "")).casefold() == "done")
-    ]
-    payload["cards"] = filtered
-    _write_json(cards_path, payload)
-    ndjson_path.write_text(
-        "".join(json.dumps(card, sort_keys=True) + "\n" for card in filtered),
-        encoding="utf-8",
-    )
-    try:
-        export_payload = json.loads(export_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError, UnicodeError):
-        export_payload = {"version": 1}
-    if isinstance(export_payload, dict):
-        export_payload["card_count"] = len(filtered)
-        export_payload["policy"] = {
-            **(export_payload.get("policy") if isinstance(export_payload.get("policy"), dict) else {}),
-            "done_cards": "excluded",
-        }
-        _write_json(export_path, export_payload)
-    return len(filtered)
 
 
 def _filtered_entries(source: Path, *, skip: Callable[[Path], bool]) -> Iterator[tuple[Path, Path]]:

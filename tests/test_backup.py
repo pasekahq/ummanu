@@ -14,12 +14,16 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+from tests.origin_checkpoint_fixtures import obligations, write_outbox
 from tests.restore_fixtures import (
     ENGINE_DUMP_BYTES,
+    _restore_card,
+    _write_checksums,
     create_backup,
     engine_dump_component,
     fake_engine_dump,
 )
+from ummanu._fsutil import write_json, write_ndjson
 from ummanu.backup import create_backups, verify_backup
 from ummanu.backup_policy import POLICIES, should_skip_data_entry
 from ummanu.data import DataExport
@@ -848,44 +852,72 @@ class BackupTests(unittest.TestCase):
 
             self.assertEqual(list((data_dir / "backups").glob("*.tar")), [])
 
-    def test_core_filters_done_cards(self):
+    def _core_with_a_done_card_and_its_return(self, root: Path):
+        """A core archive of a board whose Done card still has its origin return on record."""
+        instance = root / "instance"
+        data_dir = root / "ummanu-data"
+        _write_instance(instance, data_dir)
+        rows, history = obligations(2)
+
+        def exports(data_dir_arg, _instance_dir, **_kwargs):
+            result = _fake_exports(data_dir_arg, include_done=True)
+            board = data_dir_arg / "board"
+            write_json(board / "audit.json", {"version": 1, "events": history})
+            write_ndjson(board / "audit.ndjson", history)
+            write_outbox(board, [row for row in rows if row["target_state"] == "done"])
+            return result
+
+        with (
+            mock.patch("ummanu.backup._pipeline_status", return_value={"paused": False}),
+            mock.patch("ummanu.backup._pipeline_action", return_value=None),
+            mock.patch("ummanu.backup.export_all", side_effect=exports),
+        ):
+            return create_backup(instance, backup_kind="core")
+
+    def test_a_core_archive_keeps_done_cards_so_its_board_can_be_restored(self):
+        from ummanu.restore import check_board_export, restore_backup
+
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
-            instance = root / "instance"
-            data_dir = root / "ummanu-data"
-            _write_instance(instance, data_dir)
+            result = self._core_with_a_done_card_and_its_return(root)
+            target = root / "target-instance"
+            restored = root / "restored-data"
+            _write_instance(target, restored)
 
+            restore_backup(result.archive, target)
 
-            with (
-                mock.patch("ummanu.backup._pipeline_status", return_value={"paused": False}),
-                mock.patch("ummanu.backup._pipeline_action", return_value=None),
-                mock.patch(
-                    "ummanu.backup.export_all",
-                    side_effect=lambda data_dir_arg, _instance_dir, **_kwargs: _fake_exports(
-                        data_dir_arg,
-                        include_done=True,
-                    ),
-                ),
-            ):
-                result = create_backup(
-                    instance,
-                    backup_kind="core",
-                )
+            check_board_export(restored)
+            cards = json.loads((restored / "board" / "cards.json").read_text(encoding="utf-8"))["cards"]
+            self.assertEqual([card["reference"] for card in cards], ["ummanu-2", "ummanu-1"])
 
+    def test_verify_reports_a_board_that_restore_would_refuse(self):
+        from ummanu.restore import restore_backup
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            result = self._core_with_a_done_card_and_its_return(root)
+            unpacked = root / "unpacked"
             with tarfile.open(result.archive, "r") as archive:
-                names = archive.getnames()
-                cards = json.loads(
-                    archive.extractfile("ummanu-backup/ummanu-data/board/cards.json")
-                    .read()
-                    .decode("utf-8")
-                )
-                manifest = json.loads(
-                    archive.extractfile("ummanu-backup/versions.json").read().decode("utf-8")
-                )
-            self.assertEqual([card["reference"] for card in cards["cards"]], ["active-1"])
-            self.assertEqual(manifest["components"]["board"]["count"], 1)
-            self.assertIn("ummanu-backup/ummanu-data/board/audit.json", names)
-            self.assertIn("ummanu-backup/ummanu-data/board/audit.ndjson", names)
+                archive.extractall(unpacked, filter="data")
+            payload = unpacked / "ummanu-backup"
+            cards = [_restore_card(task_id=2, reference="ummanu-2")]
+            write_json(payload / "ummanu-data" / "board" / "cards.json", {"version": 1, "cards": cards})
+            write_ndjson(payload / "ummanu-data" / "board" / "cards.ndjson", cards)
+            manifest = json.loads((payload / "versions.json").read_text(encoding="utf-8"))
+            _write_checksums(payload, manifest)
+            write_json(payload / "versions.json", manifest)
+            orphaned = root / "orphaned.tar"
+            with tarfile.open(orphaned, "w") as archive:
+                archive.add(payload, arcname="ummanu-backup")
+
+            verified = verify_backup(orphaned)
+            target = root / "target-instance"
+            _write_instance(target, root / "restored-data")
+            restore_backup(orphaned, target)
+
+            self.assertEqual(verified.code, 1)
+            self.assertIn("board export cannot be restored", verified.findings[0])
+            self.assertTrue((root / "restored-data" / "board" / "cards.json").is_file())
 
     def test_retention_keeps_one_core_and_removes_old_full(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1240,9 +1272,9 @@ def _write_instance(instance: Path, data_dir: Path) -> None:
 
 
 def _write_export_surface(data_dir: Path, *, include_done: bool = False) -> None:
-    cards = [{"reference": "active-1", "column": "Ready"}]
+    cards = [_restore_card(task_id=2, reference="ummanu-2")]
     if include_done:
-        cards.append({"reference": "done-1", "column": "Done"})
+        cards.append(_restore_card(task_id=1, reference="ummanu-1", column="Done"))
     (data_dir / "board").mkdir(parents=True, exist_ok=True)
     (data_dir / "board" / "cards.json").write_text(
         json.dumps({"version": 1, "cards": cards}) + "\n",

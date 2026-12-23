@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import json
 import tarfile
-from dataclasses import dataclass
+import tempfile
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -39,9 +40,33 @@ def verify_backup(
         return VerifyResult(2, [f"archive not found: {archive}"], [])
 
     try:
-        return _verify_plain_tar(archive)
+        verified = _verify_plain_tar(archive)
+        if not verified.findings:
+            verified.findings.extend(_verify_board_restores(archive))
     except RuntimeError as exc:
         return VerifyResult(1, [str(exc)], [])
+    return replace(verified, code=1 if verified.findings else 0)
+
+
+def _verify_board_restores(path: Path) -> list[str]:
+    """Apply restore's own reading of the board export to an archive whose entries are already verified.
+
+    `restore` itself does not ask: it only unpacks, and an archive this refuses still holds usable data.
+    """
+    from ummanu.restore import RestoreError, check_board_export
+
+    prefix = f"{ARCHIVE_ROOT}/ummanu-data/board/"
+    try:
+        with tempfile.TemporaryDirectory(prefix="ummanu-backup-verify-") as temporary:
+            with tarfile.open(path, "r") as archive:
+                board = [member for member in archive.getmembers() if member.name.startswith(prefix)]
+                archive.extractall(temporary, members=board, filter="data")
+            check_board_export(Path(temporary) / ARCHIVE_ROOT / "ummanu-data")
+    except RestoreError as exc:
+        return [f"board export cannot be restored: {exc}"]
+    except (OSError, tarfile.TarError) as exc:
+        return [f"could not inspect the board export: {exc}"]
+    return []
 
 
 def _verify_plain_tar(path: Path) -> VerifyResult:
@@ -331,10 +356,4 @@ def _verify_core_archive(names: set[str], path: Path, policy: BackupPolicy) -> l
     if not isinstance(card_list, list):
         findings.append("core board export has no cards list")
         return findings
-    done_refs = [
-        str(card.get("reference") or card.get("id") or "(unknown)")
-        for card in card_list
-        if isinstance(card, dict) and str(card.get("column", "")).casefold() == "done"
-    ]
-    findings.extend(f"core archive contains Done card: {ref}" for ref in done_refs)
     return findings
