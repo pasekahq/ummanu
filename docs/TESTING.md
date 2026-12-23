@@ -804,11 +804,13 @@ deadline, grace and stop-confirmation wiring. It belongs only to `runtime-compon
 
 ## Changed Python lint
 
-CI runs pinned Ruff 0.17.6 through `scripts/ci_lint.py`, using exact PR base/head SHAs or the push's
+CI runs the pinned Ruff through `scripts/ci_lint.py`, using exact PR base/head SHAs or the push's
 before/head pair. Manual runs compare the candidate with its parent. Missing revisions or a checkout
 that differs from the candidate fail; non-deleted changed Python paths are passed explicitly, and an
-empty set succeeds without invoking Ruff. Renames and names containing spaces are supported. CI
-checks lint only; local format verification remains scoped to edited code below.
+empty set succeeds without invoking Ruff, unless `pyproject.toml` changed: then Ruff checks
+`scripts/ci_lint.py`, so a pin that disagrees with `required-version` fails. Renames and names
+containing spaces are supported. CI checks lint only; local format verification remains scoped to
+edited code below.
 
 
 The dispatcher-owned `.ummanu-task-env/venv` installs the candidate's `.[dev,typecheck]` extras when its adapter

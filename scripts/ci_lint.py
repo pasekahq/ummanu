@@ -38,6 +38,10 @@ def changed_python(root: Path, base: str, head: str) -> list[str]:
     return sorted(path.decode() for path in paths.split(b"\0") if path)
 
 
+def config_changed(root: Path, base: str, head: str) -> bool:
+    return bool(git(root, "diff", "--name-only", base, head, "--", "pyproject.toml"))
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base-sha", default="")
@@ -45,9 +49,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     root = Path(__file__).resolve().parents[1]
     try:
-        paths = changed_python(
-            root, candidate_base(root, args.base_sha, args.candidate_sha), args.candidate_sha
-        )
+        base = candidate_base(root, args.base_sha, args.candidate_sha)
+        paths = changed_python(root, base, args.candidate_sha)
+        if not paths and config_changed(root, base, args.candidate_sha):
+            # Ruff reads its configuration only when it has a path to check.
+            paths = ["scripts/ci_lint.py"]
         if not paths:
             print("No changed Python files; Ruff has no applicable paths.")
             return 0

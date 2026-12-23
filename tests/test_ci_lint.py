@@ -62,6 +62,17 @@ class CandidateLintTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("No changed Python files", result.stdout)
 
+    def test_a_config_change_alone_makes_ruff_load_the_config(self):
+        config = self.root / "pyproject.toml"
+        config.write_text('[tool.ruff]\nrequired-version = "==0.0.1"\n')
+        refused = self.run_lint(self.commit())
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("Required version", refused.stderr)
+
+        config.write_text('[tool.ruff.lint]\nselect = ["F"]\n')
+        accepted = self.run_lint(self.commit())
+        self.assertEqual(accepted.returncode, 0, accepted.stdout + accepted.stderr)
+
     def test_missing_base_and_mismatched_checkout_fail_closed(self):
         with self.assertRaises(subprocess.CalledProcessError):
             changed_python(self.root, "a" * 40, self.base)
