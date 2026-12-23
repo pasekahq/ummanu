@@ -6,7 +6,7 @@ from collections.abc import Callable
 from typing import Any, Literal
 
 from ummanu.kernel.errors import TaskError
-from ummanu.tasks import TaskReader, TaskWriter
+from ummanu.tasks import TaskReader, TaskWriter, recorded_card_transition, task_audit_for
 
 
 class StewardReportBoard:
@@ -107,3 +107,21 @@ class StewardSignalBoard:
             if self._error_mapper is not None:
                 self._error_mapper(exc)
             raise
+
+    def blocked_by_steward(self, references: set[str]) -> set[str]:
+        """The cards of `references` whose latest transition is a move to Blocked by the steward role."""
+        found: set[str] = set()
+        try:
+            for reference in references:
+                moves = [
+                    (moved[1], event["actor"]["role"])
+                    for event in task_audit_for(self.reader.client).events(reference)
+                    if (moved := recorded_card_transition(event)) is not None
+                ]
+                if moves and moves[-1] == ("blocked", "steward"):
+                    found.add(reference)
+        except TaskError as exc:
+            if self._error_mapper is not None:
+                self._error_mapper(exc)
+            raise
+        return found

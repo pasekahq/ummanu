@@ -64,6 +64,8 @@ class StewardSignalReader(Protocol):
         self, *, states: set[str] | None = None, project: str | None = None
     ) -> list[StewardSignalCard]: ...
 
+    def blocked_by_steward(self, references: set[str]) -> set[str]: ...
+
 
 _STATE_COLUMNS = {
     "issues": "Issues",

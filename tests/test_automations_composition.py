@@ -34,6 +34,9 @@ class StewardCliReaderTests(unittest.TestCase):
         def active_cards(self, *, states=None, project=None):
             return []
 
+        def blocked_by_steward(self, references):
+            return set()
+
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -68,6 +71,24 @@ class StewardCliReaderTests(unittest.TestCase):
             self.state.ensure_dir()
             self.state.pending_file.write_text(json.dumps({"notified_blocked": []}), encoding="utf-8")
             self.assertEqual(steward_cli.cmd_advance(self.reader), 0)
+
+    def test_advance_silences_only_the_cards_the_steward_blocked_since_the_scan(self) -> None:
+        blocked = ["sample-1"]
+        reader = mock.Mock()
+        reader.active_cards.side_effect = lambda *, states: [
+            {"reference": reference, "state": "blocked", "steward_report": ""} for reference in blocked
+        ]
+        reader.blocked_by_steward.side_effect = lambda references: {"sample-2"} & set(references)
+        self.enterContext(mock.patch.object(steward_cli, "STATE", self.state))
+        self.state.ensure_dir()
+        self.state.pending_file.write_text(json.dumps({"notified_blocked": ["sample-1"]}), encoding="utf-8")
+        blocked += ["sample-2", "sample-3"]
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(steward_cli.cmd_advance(reader), 0)
+
+        new, _ = steward_cli.signals._blocked_signals(self.state.load_watermark(), reader)
+        self.assertEqual(new, ["sample-3"])
 
 
 class StandingAgentEntrypointTests(unittest.TestCase):
