@@ -211,6 +211,19 @@ class PoAccountFallbackTests(unittest.TestCase):
             self.assertEqual(self.submit_card(session, ref, CARD_INPUT, "decision").state, po_store.FAILED)
         self.assertEqual(len(self.events.rows), 4)
 
+    def test_a_failure_after_a_move_is_not_blamed_on_the_refusal_before_it(self) -> None:
+        codex = Path(self.runner.executables["codex"])
+        codex.write_text("#!/bin/sh\necho \"You've hit your usage limit.\" >&2\nexit 1\n", encoding="utf-8")
+        session = self.runner.create_session("codex", "gpt-6-sol", "high")
+
+        turn = self.run_turn(session.session_id, "FAIL")
+
+        self.assertEqual(turn.state, po_store.FAILED)
+        self.assertEqual(self.accounts(), [("claude", None)])
+        self.assertEqual(set(self.health()), {"openai-sub"})
+        self.assertIn("boom from fake claude", turn.reason)
+        self.assertNotIn("usage limit", turn.reason)
+
 
 if __name__ == "__main__":
     unittest.main()

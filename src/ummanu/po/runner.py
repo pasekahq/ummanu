@@ -256,6 +256,24 @@ class TurnFiles:
 
 
 @dataclass(frozen=True)
+class OutputStart:
+    """Where the current process's output begins in a turn's files, which every process of it appends to."""
+
+    stdout: int = 0
+    stderr: int = 0
+
+    @classmethod
+    def now(cls, files: TurnFiles) -> OutputStart:
+        def size(path: Path) -> int:
+            try:
+                return path.stat().st_size
+            except OSError:
+                return 0
+
+        return cls(size(files.stdout), size(files.stderr))
+
+
+@dataclass(frozen=True)
 class PoAccount:
     """One login a PO CLI runs a turn on: the registry resource held red for it and, for claude, the
     settings file that selects it (None: the runtime user's own login)."""
@@ -1035,20 +1053,20 @@ class PoRunner:
             if relaunched is not None:
                 code = relaunched.wait()
             final_process = relaunched if relaunched is not None else process
-            offset = 0
+            start = OutputStart()
             tried = {account.resource}
             prompt: str | None = None
             # Each move leaves a resource tried and red, so the walk ends within the registry's accounts.
             while True:
-                fallen = self._fall_over(session, account, seq, code, files, offset, tried, prompt)
+                fallen = self._fall_over(session, account, seq, code, files, start, tried, prompt)
                 if fallen is None:
                     break
-                session, account, final_process, offset, prompt = fallen
+                session, account, final_process, start, prompt = fallen
                 tried.add(account.resource)
                 code = final_process.wait()
             self._settle(
                 session, seq, code, files,
-                head_loss_reason=getattr(final_process, "head_loss_reason", None), offset=offset,
+                head_loss_reason=getattr(final_process, "head_loss_reason", None), start=start,
             )
         except Exception as exc:  # noqa: BLE001 - a waiter must never leave a turn running without a word
             try:
@@ -1108,12 +1126,12 @@ class PoRunner:
 
     def _settle(
         self, session: Session, seq: int, code: int, files: TurnFiles,
-        *, head_loss_reason: str | None = None, offset: int = 0,
+        *, head_loss_reason: str | None = None, start: OutputStart,
     ) -> None:
         with self.admission.locked(), self._lock:
             if self.store.turn(session.session_id, seq).state != RUNNING:
                 return
-            stdout = files.stdout.read_bytes()[offset:].decode("utf-8", errors="replace")
+            stdout = files.stdout.read_bytes()[start.stdout:].decode("utf-8", errors="replace")
             self._capture_thread_id(session, files.stdout, stdout)
             if session.cli == "claude":
                 answer, missing = claude_final_answer(stdout)
@@ -1125,7 +1143,7 @@ class PoRunner:
                 )
             if code != 0:
                 reason = f"{head_loss_reason}: {session.cli} exited with status {code}" if head_loss_reason else f"{session.cli} exited with status {code}"
-                tail = self._stderr_tail(files)
+                tail = self._stderr_tail(files, start.stderr)
                 if tail:
                     reason += f": {tail}"
                 self._finish(session.session_id, seq, FAILED, reason, resolved_model=resolved)
@@ -1180,14 +1198,14 @@ class PoRunner:
         )
 
     def _provider_failure(
-        self, session: Session, account: PoAccount, code: int, files: TurnFiles, *, offset: int = 0
+        self, session: Session, account: PoAccount, code: int, files: TurnFiles, start: OutputStart
     ) -> ProviderError | None:
         """Read provider refusal from failed-turn output, or None.
 
         A refusal marks `account`'s resource red until its reset or bounded backoff.
         """
         try:
-            stdout = files.stdout.read_bytes()[offset:].decode("utf-8", errors="replace")
+            stdout = files.stdout.read_bytes()[start.stdout:].decode("utf-8", errors="replace")
         except OSError:
             stdout = ""
         if session.cli == "claude":
@@ -1196,7 +1214,7 @@ class PoRunner:
             answer, _missing = self._codex_final_answer(files)
         if code == 0 and answer is not None:
             return None
-        failure = po_provider_error(session.cli, stdout, self._stderr_tail(files))
+        failure = po_provider_error(session.cli, stdout, self._stderr_tail(files, start.stderr))
         if failure is not None:
             resource = account.resource
             now = time.time()
@@ -1213,22 +1231,22 @@ class PoRunner:
         return failure
 
     def _fall_over(
-        self, session: Session, account: PoAccount, seq: int, code: int, files: TurnFiles, offset: int,
+        self, session: Session, account: PoAccount, seq: int, code: int, files: TurnFiles, start: OutputStart,
         tried: set[str], prompt: str | None,
-    ) -> tuple[Session, PoAccount, Any, int, str] | None:
+    ) -> tuple[Session, PoAccount, Any, OutputStart, str] | None:
         """Retry a provider-refused turn in a fresh conversation prefixed with the session's recent feed.
 
         Another ready account of the same CLI comes first when the refusal is the account's or its
         resource was already held red; then fallback_choice's CLI. `prompt` is the turn's own input,
-        None to read it from the prompt file. Return session, account, process, replacement stdout
-        offset and input, or None when the turn stays where it is.
+        None to read it from the prompt file. Return session, account, process, where the
+        replacement's output starts and input, or None when the turn stays where it is.
         """
         if self.fallback_choice is None:
             return None
         if self.restored_contexts.context(session.session_id) is not None:
             return None
         already = HeadHealth(None, self.data_dir).red_resources()
-        failure = self._provider_failure(session, account, code, files, offset=offset)
+        failure = self._provider_failure(session, account, code, files, start)
         if failure is None:
             return None
         choice = self.fallback_choice(session)
@@ -1267,10 +1285,7 @@ class PoRunner:
             files.prompt.write_text(
                 self._fallback_prompt(session, account, moved, joined, seq, failure, prompt), encoding="utf-8"
             )
-            try:
-                offset = files.stdout.stat().st_size
-            except OSError:
-                offset = 0
+            start = OutputStart.now(files)
             process = self._launch(moved, seq, self.argv(moved, files, joined, established=False), files)
             live = self._live.get((session.session_id, seq))
             if live is not None:
@@ -1285,7 +1300,7 @@ class PoRunner:
             f"refused it ({failure.kind}): {failure.summary}", failure,
             held.until if held is not None else 0.0, fresh=True,
         ))
-        return moved, joined, process, offset, prompt
+        return moved, joined, process, start, prompt
 
     def _other_cli(
         self, choice: tuple[str, str, str], tried: set[str], refused: str
@@ -1374,10 +1389,10 @@ class PoRunner:
         return (answer, None) if answer else (None, "codex's last message is empty")
 
     @staticmethod
-    def _stderr_tail(files: TurnFiles) -> str:
+    def _stderr_tail(files: TurnFiles, start: int = 0) -> str:
         try:
             with files.stderr.open("rb") as stream:
-                stream.seek(max(0, stream.seek(0, os.SEEK_END) - STDERR_TAIL_BYTES))
+                stream.seek(max(start, stream.seek(0, os.SEEK_END) - STDERR_TAIL_BYTES))
                 data = stream.read(STDERR_TAIL_BYTES)
         except OSError:
             return ""
