@@ -13,7 +13,7 @@ def context_budget_bytes(config: Mapping[str, Any] | None) -> int:
         raise ValueError("instance configuration must be an object")
     po = (config or {}).get("po", {})
     if not isinstance(po, Mapping):
-        raise ValueError("po configuration must be an object")
+        raise ValueError("po configuration must be an object")  # noqa: TRY004 - callers turn ValueError into a refusal
     value = po.get("context_budget_bytes", DEFAULT_CONTEXT_BUDGET_BYTES)
     if type(value) is not int or value <= 0:
         raise ValueError("po.context_budget_bytes must be a positive integer")

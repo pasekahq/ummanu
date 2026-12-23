@@ -49,7 +49,7 @@ def _positive_int(value: object, name: str) -> int:
 
 def _string(value: object, message: str) -> str:
     if not isinstance(value, str):
-        raise ValueError(message)
+        raise ValueError(message)  # noqa: TRY004 - recorded-document refusals share ValueError
     return value
 
 
@@ -165,7 +165,7 @@ class OutcomeRoundContext:
 
         request_ids_value = data.get("request_ids")
         if not isinstance(request_ids_value, list):
-            raise ValueError("outcome round context needs unique request ids")
+            raise ValueError("outcome round context needs unique request ids")  # noqa: TRY004 - recorded-document refusals share ValueError
         request_ids = tuple(request_ids_value)
         if (
             not request_ids
