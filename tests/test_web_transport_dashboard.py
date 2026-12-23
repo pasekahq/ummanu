@@ -469,7 +469,7 @@ class DashboardPageTests(FakeAppFixture):
         """The duration in the text, the exact ISO moment as the title -- `_reset`'s convention."""
         page = self.text(self.get("/sprints"))
         self.assertIn('title="2026-09-13T09:00:00Z"', page)
-        self.assertIn("3h in this state", page)
+        self.assertIn("3h 0m in this state", page)
         self.assertIn(">in progress<", page)
 
     def test_a_card_the_journal_dates_no_transition_for_shows_no_age(self) -> None:
@@ -795,8 +795,7 @@ class DashboardPageTests(FakeAppFixture):
         reported = page[page.index('id="ev-e2"'):]
         self.assertIn('<div class="ev-body doc clamp-body"><h4>What changed</h4><ul>', reported)
         self.assertIn('<label class="more-toggle" for="more-raw-e2-0">', reported)
-        self.assertIn(f'<span class="mid" title="{workspace}"><span class="mid-a">/srv/work/acme-api/.wt/acme-api-142/</span>'
-                      '<span class="mid-b">checkout</span></span>', page)
+        self.assertIn(f'<dt>workspace</dt><dd><span class="ref">{workspace}</span></dd>', page)
 
     def test_top_level_pages_carry_no_crumbs_and_nested_pages_only_the_identifier(self) -> None:
         self.assertNotIn('class="crumbs"', self.text(self.get("/history")))

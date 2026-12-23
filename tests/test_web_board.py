@@ -194,7 +194,7 @@ class TileTests(unittest.TestCase):
         self.assertIn('<a class="ref" href="/tasks/u-1" title="u-1">u-1</a>', linked)
         self.assertIn('<p class="tile-title" title="title of u-1">title of u-1</p>', linked)
         self.assertIn('<a href="/sprints/sprint%3A7">sprint:7</a>', linked)
-        self.assertIn(">3h</span>", linked)
+        self.assertIn(">3h 0m</span>", linked)
         outside = text(tile_of(html, "u-2"))
         self.assertIn("research codegen вне спринта", outside)
 
