@@ -43,6 +43,9 @@ from ummanu.runtime.paths import instance_file as config_file
 
 PIPELINE_PAUSE_REASON = "ummanu backup create"
 PIPELINE_PAUSE_ACTOR = "ummanu-backup"
+STAGING_PREFIX = ".ummanu-backup-"
+DUMP_STAGING_PREFIX = ".ummanu-postgres-dump-"
+STAGING_SUFFIX = ".tmp"
 PRODUCT_REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -80,7 +83,8 @@ def create_backups(
     else:
         exclude_workspace = caller_workspace.expanduser().resolve()
     instance_file = config_file(instance_path.expanduser())
-    data_dir = (data_dir or _load_data_dir(instance_file)).expanduser().resolve()
+    pause_data_dir = _load_data_dir(instance_file).expanduser().resolve()
+    data_dir = data_dir.expanduser().resolve() if data_dir else pause_data_dir
     from ummanu.board.postgres_recovery import PostgresRecoveryError, inspect_source
 
     try:
@@ -98,13 +102,21 @@ def create_backups(
     paused_by_us = False
     completed = False
     temp_paths: list[Path] = []
-    with _backup_create_lock(backups_dir):
+    # The lock sits beside the pause flag, so whoever holds it owns any freeze `backup create` took.
+    lock_dir = pause_data_dir / "backups"
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    with _backup_create_lock(lock_dir):
+        _remove_abandoned_staging(backups_dir)
         final_archives = [
             _unique_archive_path(backups_dir / f"ummanu-backup-{kind}-{stamp}.tar") for kind in kinds
         ]
         try:
             pre_pause = _pipeline_status(instance_file=instance_file, command=pipeline_command)
-            if pre_pause.get("paused"):
+            if _pause_owned_by_backup(pre_pause):
+                # Its owner died before the resume. Resuming puts back the heads that freeze stopped
+                # and gives this run a freeze with its own start time and excluded workspace.
+                _pipeline_action("resume", instance_file=instance_file, command=pipeline_command)
+            elif pre_pause.get("paused"):
                 raise RuntimeError("pipeline is already paused; backup create must own the freeze")
             pause_status = _pipeline_action(
                 "pause",
@@ -127,7 +139,7 @@ def create_backups(
                 # a unit's PrivateTmp is another filesystem (EXDEV on the final rename) and, for the
                 # dump, a path the Docker daemon cannot see.
                 dump_staging = Path(
-                    tempfile.mkdtemp(prefix=".ummanu-postgres-dump-", suffix=".tmp", dir=backups_dir)
+                    tempfile.mkdtemp(prefix=DUMP_STAGING_PREFIX, suffix=STAGING_SUFFIX, dir=backups_dir)
                 )
                 dump_staging.chmod(0o700)
                 temp_paths.append(dump_staging)
@@ -141,7 +153,9 @@ def create_backups(
 
             staged: list[Path] = []
             for kind, final_archive in zip(kinds, final_archives, strict=True):
-                staging = Path(tempfile.mkdtemp(prefix=".ummanu-backup-", suffix=".tmp", dir=backups_dir))
+                staging = Path(
+                    tempfile.mkdtemp(prefix=STAGING_PREFIX, suffix=STAGING_SUFFIX, dir=backups_dir)
+                )
                 temp_paths.append(staging)
                 payload = staging / ARCHIVE_ROOT
                 payload.mkdir()
@@ -213,6 +227,13 @@ def _claimed_workspace_from_cwd(cwd: Path | None = None) -> Path | None:
         if (candidate / "TASK.md").is_file():
             return candidate
     return None
+
+
+def _remove_abandoned_staging(backups_dir: Path) -> None:
+    """Remove the board copies a killed `backup create` left. The caller holds the create lock."""
+    for prefix in (STAGING_PREFIX, DUMP_STAGING_PREFIX):
+        for path in backups_dir.glob(f"{prefix}*{STAGING_SUFFIX}"):
+            _remove_path_quietly(path)
 
 
 @contextmanager

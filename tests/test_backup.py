@@ -707,6 +707,58 @@ class BackupTests(unittest.TestCase):
             ):
                 create_backup(instance)
 
+    def test_create_replaces_the_freeze_and_staging_a_killed_backup_left(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            instance = root / "instance"
+            data_dir = root / "ummanu-data"
+            _write_instance(instance, data_dir)
+            backups = data_dir / "backups"
+            for name in (".ummanu-backup-dead.tmp", ".ummanu-postgres-dump-dead.tmp"):
+                (backups / name).mkdir(parents=True)
+                (backups / name / "postgres.dump").write_bytes(b"left behind")
+            left_behind = {
+                "paused": True,
+                "mode": "freeze",
+                "actor": "ummanu-backup",
+                "reason": "ummanu backup create",
+            }
+
+            with (
+                mock.patch("ummanu.backup._pipeline_status", return_value=left_behind),
+                mock.patch("ummanu.backup._pipeline_action", return_value=None) as pipeline_action,
+                mock.patch(
+                    "ummanu.backup.export_all",
+                    side_effect=lambda data_dir_arg, _instance_dir, **_kwargs: _fake_exports(data_dir_arg),
+                ),
+            ):
+                result = create_backup(instance)
+
+            self.assertEqual(
+                [call.args[0] for call in pipeline_action.call_args_list], ["resume", "pause", "resume"]
+            )
+            self.assertEqual(
+                sorted(path.name for path in backups.iterdir()),
+                [".create.lock", "old.tar", result.archive.name],
+            )
+
+    def test_a_backup_into_another_data_dir_leaves_a_running_backup_its_freeze(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            instance = root / "instance"
+            data_dir = root / "ummanu-data"
+            _write_instance(instance, data_dir)
+            (data_dir / "backups").mkdir(parents=True)
+            with (
+                (data_dir / "backups" / ".create.lock").open("w") as running,
+                mock.patch("ummanu.backup._pipeline_action") as pipeline_action,
+            ):
+                fcntl.flock(running, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                with self.assertRaisesRegex(RuntimeError, "already running"):
+                    create_backup(instance, data_dir=root / "elsewhere")
+
+            pipeline_action.assert_not_called()
+
     def test_create_releases_lock_when_preexisting_freeze_is_rejected(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
