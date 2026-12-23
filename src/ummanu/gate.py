@@ -134,7 +134,9 @@ def _run_gate_locked(
             return 1, _conflict_result(draft, run_id, provision_run, digest, "current gate result is corrupt")
         if previous.get("status") == "passed" and binding.get("enabled") is True:
             return 0, previous
-        if previous.get("status") == "passed":
+        # Only a withdrawn pass (`_disable_stale_enabled`) is superseded. Under any other draft the
+        # result was published and the enable was not, so the checks run again and publish both.
+        if previous.get("status") == "passed" and draft["gate"]["status"] == "failed":
             return 1, _conflict_result(draft, run_id, provision_run, digest, "passed result is superseded")
 
     result = _base_result(draft, run_id, provision_run, digest)
@@ -220,6 +222,7 @@ def _run_gate_locked(
         result["status"] = "failed"
         result["findings"] = [{"code": "gate.failed", "message": "gate output is invalid"}]
         return _publish_result(result_path, result)
+    # The binding enables the project, so it is last: until then the next gate runs again.
     writes = [
         (result_path, json.dumps(result, indent=2, sort_keys=True) + "\n"),
         (draft_path, yaml.safe_dump(updated, sort_keys=False)),
@@ -363,6 +366,7 @@ def _disable_stale_enabled(
     stale["status"] = "stale"
     stale["findings"] = [{"code": "stale.input", "message": "enabled gate inputs changed"}]
     try:
+        # The other way round than an enable: the binding stops the project, so it is first.
         publish_state_atomic(
             [
                 (instance / "projects" / f"{project_id}.yaml", yaml.safe_dump(disabled, sort_keys=False)),

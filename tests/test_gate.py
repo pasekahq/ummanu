@@ -11,6 +11,7 @@ from unittest import mock
 
 import yaml
 
+from tests.support.crash import kill_after
 from tests.support.git import git, make_repo
 from ummanu import gate
 from ummanu.config import load_config, validate
@@ -44,6 +45,17 @@ class GateTests(unittest.TestCase):
     @property
     def binding(self) -> Path:
         return self.instance / "projects" / "sample-project.yaml"
+
+    @property
+    def draft_path(self) -> Path:
+        return self.storage.draft("sample-project")
+
+    def gate(self) -> tuple[int, dict]:
+        return run_gate(str(self.instance), "sample-project")
+
+    def restart(self) -> None:
+        self.tearDown()
+        self.setUp()
 
     @property
     def adapter(self) -> Path:
@@ -287,6 +299,124 @@ class GateTests(unittest.TestCase):
         self.assertEqual(result["findings"][0]["code"], "publication.failed")
         self.assertFalse(load_config(self.binding)["enabled"])
         self.assert_no_derived_artifacts()
+
+    def test_an_interrupted_enable_is_completed_by_the_next_gate(self) -> None:
+        for step in ("result", "draft", "binding"):
+            with self.subTest(killed_after=step):
+                self.restart()
+                self.provision()
+                with mock.patch("ummanu.gate.publish_state_atomic", side_effect=OSError(5, "probe")):
+                    run_id = self.gate()[1]["run_id"]
+                result_path = self.storage.gate_runs("sample-project") / run_id / "result.json"
+                targets = {
+                    "result": result_path,
+                    "draft": self.draft_path,
+                    "binding": self.binding,
+                }
+                kill_after(targets[step], self.gate)
+
+                self.assertEqual(load_config(self.binding)["enabled"], step == "binding")
+                self.assertEqual(json.loads(result_path.read_text(encoding="utf-8"))["status"], "passed")
+
+                code, result = self.gate()
+                self.assertEqual(code, 0, result)
+                self.assertTrue(load_config(self.binding)["enabled"])
+                self.assertEqual(load_config(self.draft_path)["gate"]["status"], "passed")
+                self.assertEqual(self.gate(), (0, result))
+
+    def test_an_interrupted_enable_is_proved_again_not_trusted(self) -> None:
+        self.provision()
+        kill_after(self.draft_path, self.gate)
+        with mock.patch(
+            "ummanu.gate._command", return_value=mock.Mock(returncode=1, stdout="", stderr="broken")
+        ):
+            code, result = self.gate()
+        self.assertEqual((code, result["status"]), (1, "failed"))
+        self.assertFalse(load_config(self.binding)["enabled"])
+
+    def test_a_withdrawn_pass_stays_superseded(self) -> None:
+        self.provision()
+        self.assertEqual(self.gate()[0], 0)
+        head = git(self.repo, "rev-parse", "HEAD")
+        git(self.repo, "commit", "--allow-empty", "-m", "Next revision")
+        self.assertEqual(self.gate()[1]["status"], "stale")
+        git(self.repo, "reset", "--hard", head)
+        code, result = self.gate()
+        self.assertEqual((code, result["findings"][0]["message"]), (1, "passed result is superseded"))
+        self.assertFalse(load_config(self.binding)["enabled"])
+
+    def test_an_interrupted_stale_disable_never_leaves_the_enable(self) -> None:
+        for step in ("binding", "draft"):
+            with self.subTest(killed_after=step):
+                self.restart()
+                self.provision()
+                self.assertEqual(self.gate()[0], 0)
+                git(self.repo, "commit", "--allow-empty", "-m", "Next revision")
+                kill_after(self.binding if step == "binding" else self.draft_path, self.gate)
+
+                self.assertFalse(load_config(self.binding)["enabled"])
+                self.assertEqual(self.gate()[0], 1)
+                self.assertFalse(load_config(self.binding)["enabled"])
+                code, artifact = project_add(str(self.repo), str(self.instance), dry_run=False)
+                self.assertEqual(code, 0, artifact)
+                self.assertEqual(
+                    (artifact["provision"]["status"], artifact["gate"]["status"]), ("pending", "pending")
+                )
+
+    def test_an_interrupted_provision_apply_is_completed_by_a_retry(self) -> None:
+        for step in ("adapter", "draft"):
+            with self.subTest(killed_after=step):
+                self.restart()
+                kill_after(self.adapter if step == "adapter" else self.draft_path, self.provision)
+
+                if step == "adapter":
+                    # The gate reads the draft first, so an adapter alone enables nothing.
+                    self.assertEqual(self.gate()[1]["finding"], "provision is not drafted")
+                code, applied = apply_provision_result(
+                    str(self.instance), "sample-project", str(self.instance / "result.yaml")
+                )
+                self.assertEqual(code, 0, applied)
+                self.assertEqual(
+                    load_config(self.draft_path)["provision"]["adapter"], load_config(self.adapter)
+                )
+                self.assertEqual(self.gate()[0], 0)
+
+    def test_an_interrupted_re_onboarding_is_completed_by_a_retry(self) -> None:
+        for step in ("draft", "binding", "adapter"):
+            with self.subTest(killed_after=step):
+                self.restart()
+                self.provision()
+                self.assertEqual(self.gate()[0], 0)
+
+                def add():
+                    return project_add(str(self.repo), str(self.instance), dry_run=False, re_onboard=True)
+
+                kill_after(
+                    {"draft": self.draft_path, "binding": self.binding, "adapter": self.adapter}[step], add
+                )
+
+                self.assertEqual(load_config(self.binding)["enabled"], step == "draft")
+                code, artifact = add()
+                self.assertEqual(code, 0, artifact)
+                self.assertFalse(load_config(self.binding)["enabled"])
+                self.assertFalse(self.adapter.exists())
+                self.assertEqual(load_config(self.draft_path), artifact)
+
+    def test_an_interrupted_first_add_is_completed_by_a_retry(self) -> None:
+        for step in ("draft", "binding"):
+            with self.subTest(killed_after=step):
+                self.restart()
+                self.draft_path.unlink()
+                self.binding.unlink()
+
+                def add():
+                    return project_add(str(self.repo), str(self.instance), dry_run=False)
+
+                kill_after(self.draft_path if step == "draft" else self.binding, add)
+                code, artifact = add()
+                self.assertEqual(code, 0, artifact)
+                self.assertEqual(load_config(self.draft_path), artifact)
+                self.assertFalse(load_config(self.binding)["enabled"])
 
     def test_repo_revision_invalidates_enabled_result(self):
         self.provision()

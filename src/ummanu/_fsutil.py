@@ -243,17 +243,32 @@ def publish_state_atomic(
     *,
     removes: list[Path] | None = None,
 ) -> None:
-    """Apply one onboarding state transition and restore every path on failure."""
+    """Replace the files of one state transition in the given order, then remove `removes`.
+
+    An `OSError` restores every path. A kill or host crash restores nothing: each file is then whole,
+    old or new, and the new ones are a prefix of the given order, because every step reaches its
+    directory before the next one starts (the rollback undoes them last to first). So the caller,
+    which holds the lock of these files, must order the steps so that its next run can finish or
+    repeat the transition from any prefix, normally with the file that authorizes something last. A
+    kill may also leave staged `.NAME.*.tmp` files, mode 0600, beside the targets.
+    """
     removals = removes or []
     paths = [path for path, _ in writes] + removals
     before = {path: path.read_bytes() if path.exists() else None for path in paths}
+    created = {parent for path, _ in writes for parent in path.parents if not parent.exists()}
     staged: list[tuple[Path, Path]] = []
     try:
-        staged = [(path, stage_text(path, text)) for path, text in writes]
+        for path, text in writes:
+            staged.append((path, stage_text(path, text)))
+        for directory in sorted(created):
+            fsync_directory(directory.parent)
         for path, temp in staged:
             os.replace(temp, path)
+            fsync_directory(path.parent)
         for path in removals:
-            path.unlink(missing_ok=True)
+            if before[path] is not None:
+                path.unlink(missing_ok=True)
+                fsync_directory(path.parent)
     except OSError:
         for path in reversed(paths):
             _restore_file(path, before[path])
@@ -267,8 +282,19 @@ def _restore_file(path: Path, before: bytes | None) -> None:
     if before is None:
         path.unlink(missing_ok=True)
     else:
-        restore = stage_text(path, before.decode("utf-8"))
-        os.replace(restore, path)
+        fd, name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+        temp = Path(name)
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(before)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temp, path)
+        finally:
+            temp.unlink(missing_ok=True)
+    # The sync may be the very call that failed; the other files must still be restored.
+    with contextlib.suppress(OSError):
+        fsync_directory(path.parent)
 
 
 @contextlib.contextmanager

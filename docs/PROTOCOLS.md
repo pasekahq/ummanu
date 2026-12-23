@@ -4465,8 +4465,10 @@ only complete non-emitting records advances those cursors atomically without wri
 Advance accepts only the fact-bearing pending form, verifies its identity and each source's starting
 cursor, then moves only the listed cursors. Line-based watermarks stay readable until a source advances
 to a byte cursor; unversioned, stale, foreign, corrupt or cursor-only pending data is never guessed,
-rewritten or advanced. A row-limited scan records the complete non-emitting or oversized records it
-classified, so noise prefixes cannot stall a source. An incomplete trailing JSONL record is
+rewritten or advanced. The watermark moves before the pending record is removed, so a record whose
+every cursor the watermark already holds is a settlement killed in between: the next harvest, precheck,
+advance or baseline with the same `batch_id` only removes it. A row-limited scan records the complete
+non-emitting or oversized records it classified, so noise prefixes cannot stall a source. An incomplete trailing JSONL record is
 source-local: that cursor stays at its last complete record while other safe records settle, and the
 partial source is reported and retried after its writer completes the row. Precheck takes the
 transaction nonblocking; contention returns the dedicated `102` defer result, which the gate answers

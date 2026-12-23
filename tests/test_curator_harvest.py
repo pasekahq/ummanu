@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from tests.support.crash import kill_after
 from ummanu.automations.agents.curator import cli, harvest
 from ummanu.runtime.state import PRECHECK_DEFERRED, PRECHECK_SKIP, AgentState
 
@@ -674,6 +675,63 @@ class CuratorBaselineTests(unittest.TestCase):
                 )
         self.assertEqual(self.state.watermark_file.read_bytes(), before)
         self.assertFalse((self.state.dir / "baseline-audit.ndjson").exists())
+
+    def _interruptible_batch(self) -> None:
+        self.alpha, _beta, sessions = self._sessions()
+        self.enterContext(
+            mock.patch("ummanu.automations.agents.curator.discover.claude_sessions", return_value=sessions)
+        )
+        self.batch_id = self._pending_batch(self.alpha, sessions)["batch_id"]
+
+    def _settle(self) -> dict:
+        return cli.baseline_settlement(
+            project="alpha", actor="operator", reason="approved batch", batch_id=self.batch_id
+        )
+
+    def test_an_interrupted_baseline_is_completed_by_a_retry_with_one_audit_record(self) -> None:
+        self._interruptible_batch()
+        kill_after(self.state.watermark_file, self._settle)
+        settled = self.state.load_watermark()
+        self.assertIn(str(self.alpha), settled)
+        self.assertTrue(self.state.pending_file.exists())
+
+        self._settle()
+
+        self.assertEqual(self.state.load_watermark(), settled)
+        self.assertFalse(self.state.pending_file.exists())
+        self.assertEqual([row["evidence"]["id"] for row in self._audit_rows()], [self.batch_id])
+
+    def test_an_interrupted_baseline_does_not_stop_the_next_harvest(self) -> None:
+        self._interruptible_batch()
+        kill_after(self.state.watermark_file, self._settle)
+        with self.alpha.open("a", encoding="utf-8") as handle:
+            handle.write(claude("newer"))
+
+        batch = cli._prepare_batch(project="alpha")
+
+        self.assertEqual([turn["text"] for turn in batch["sessions"][0]["turns"]], ["newer"])
+
+    def test_an_interrupted_advance_is_completed_by_a_retry(self) -> None:
+        self._interruptible_batch()
+        kill_after(self.state.watermark_file, lambda: cli.cmd_advance("alpha"))
+        settled = self.state.load_watermark()
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.cmd_advance("alpha"), 0)
+        self.assertEqual(self.state.load_watermark(), settled)
+        self.assertFalse(self.state.pending_file.exists())
+
+    def test_a_partly_moved_watermark_is_still_stale(self) -> None:
+        self._interruptible_batch()
+        record = json.loads(self.state.pending_file.read_text(encoding="utf-8"))
+        batch = {**record["batch"], "pending": {**record["batch"]["pending"], "other": {"last_id": 2}}}
+        mixed = harvest.pending_record(batch, record["identity"], {**record["base"], "other": None}, "alpha")
+        self.state.pending_file.write_text(json.dumps(mixed), encoding="utf-8")
+        self.state.save_watermark(record["batch"]["pending"])
+        with self.assertRaisesRegex(harvest.PendingError, "stale"):
+            cli._prepare_batch(project="alpha")
+        with self.assertRaisesRegex(harvest.PendingError, "stale"):
+            harvest.advance(self.state, mixed, project="alpha")
+        self.assertTrue(self.state.pending_file.exists())
 
 
 class CuratorCliPreparationTests(unittest.TestCase):
