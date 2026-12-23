@@ -21,6 +21,13 @@ from tests.owner_event_fakes import FakeOwnerEvents
 from tests.po_cli_fakes import FAKE_CLAUDE, FAKE_CODEX, SETTLE_SECONDS, unscoped_test_launch
 from tests.po_fake_store import FakeBoard, FakePoStore
 from ummanu.board.owner_events import NEEDS_OWNER, PO_SESSION_MOVED_ACCOUNT
+from ummanu.board.production_rights import (
+    CARD_INPUT,
+    DELEGATED_RESULT_INPUT,
+    WAIT_KIND,
+    WAIT_OUTCOME_INPUT,
+    card_facts,
+)
 from ummanu.head_health import HeadHealth, until_text
 from ummanu.po import store as po_store
 from ummanu.po.runner import PoRunner
@@ -71,7 +78,7 @@ class PoAccountFallbackTests(unittest.TestCase):
             env={**os.environ, "FAKE_LOG": str(self.log), "FAKE_CODEX_HOME": str(home)},
         )
         self.events = FakeOwnerEvents()
-        PoService(self.runner, data_dir=self.data, models=MODELS, owner_events=self.events)
+        self.service = PoService(self.runner, data_dir=self.data, models=MODELS, owner_events=self.events)
         self.addCleanup(self.stop_everything)
 
     def stop_everything(self) -> None:
@@ -172,6 +179,37 @@ class PoAccountFallbackTests(unittest.TestCase):
         self.assertEqual(len(self.events.rows), 2)
         newest = max(self.events.rows.values(), key=lambda row: row.id)
         self.assertIn(f"claude-sub exhausted until {until_text(LATER)}", newest.text)
+
+    def submit_card(self, session_id: str, ref: str, input: str, kind: str = "code") -> po_store.Turn:
+        """One dispatcher input about card `ref`, waited to its settled turn."""
+        self.service.submit(
+            session_id=session_id, text=f"about {ref}", request_id=f"r-{ref}", source="dispatcher",
+            card=card_facts(card_ref=ref, kind=kind, touches_production=None, sprint_ref="", input=input),
+        )
+        return self.runner.wait(session_id, len(self.runner.store.turns(session_id)), SETTLE_SECONDS)
+
+    def test_with_every_po_account_red_the_owner_hears_of_each_result_the_po_did_not_get(self) -> None:
+        self.log.with_name(self.log.name + ".refuse-claude").write_text(limit(HELD) + "\n", encoding="utf-8")
+        for resource in ("claude-sub", "claude-swarm", "openai-sub"):
+            self.hold(resource)
+        session = self.runner.create_session("claude", "opus", "high").session_id
+
+        for ref, input, kind in (("demo-1", DELEGATED_RESULT_INPUT, "code"), ("demo-2", DELEGATED_RESULT_INPUT, "code"),
+                                 ("demo-3", WAIT_OUTCOME_INPUT, WAIT_KIND)):
+            self.assertEqual(self.submit_card(session, ref, input, kind).state, po_store.FAILED)
+
+        rows = sorted(self.events.rows.values(), key=lambda row: row.id)
+        self.assertEqual({(row.kind, row.subject_ref) for row in rows},
+                         {(PO_SESSION_MOVED_ACCOUNT, f"po-session:{session}")})
+        self.assertEqual(len(rows), 3)
+        for row, ref in zip(rows, ("demo-1", "demo-2", "demo-3"), strict=True):
+            self.assertIn(f"the result of {ref} ", row.text)
+            self.assertIn(f"claude-sub exhausted until {until_text(HELD)}", row.text)
+
+        # The dispatcher follows a decision card itself and escalates it: only the accounts are told, once.
+        for ref in ("demo-4", "demo-5"):
+            self.assertEqual(self.submit_card(session, ref, CARD_INPUT, "decision").state, po_store.FAILED)
+        self.assertEqual(len(self.events.rows), 4)
 
 
 if __name__ == "__main__":

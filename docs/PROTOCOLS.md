@@ -801,7 +801,10 @@ The delivery is complete when, in this order: (1) the PO submit, idempotent by i
 accepted; (2) the row is marked delivered. The row is the only delivery record, and the delivery writes
 no owner event. A crash between the two repeats the submit next tick under the same request id: the
 service takes it as the earlier input (a `request_conflict` on an id the service holds for the session
-is taken as it), so there is no second input. A marked row is never selected again.
+is taken as it), so there is no second input. A marked row is never selected again, even when the turn
+that took the input fails: the failed turn may already have acted on the result, so nothing repeats it.
+When it failed because every PO account is held red, the owner is told which card's result it carried
+([Owner events](#owner-events-and-the-bell)).
 
 The PO delivery is the one the wait cards use (`dispatch/po_delivery.py`). A service that does not
 answer, or refuses, postpones it to the next tick (`origin-return-postponed`, degraded). A closed or
@@ -858,6 +861,7 @@ rule as CHECKs.
 | `po_session_moved_account` | `needs_owner` | the PO service, when its runner moved a turn to the other CLI family after an auth, plan or quota refusal (`PoRunner._fall_over`) | `po-session:<id>` | `po_session_moved_account:<session>:<seq>` |
 | `po_session_moved_account` | `needs_owner` | the same, when a turn ran on another account of its CLI because its own was refused or held red | `po-session:<id>` | `po_session_moved_account:<session>:<left resource>:<joined resource>:<left until>` |
 | `po_session_moved_account` | `needs_owner` | the same, when a refused turn failed with every account it could use held red | `po-session:<id>` | `po_session_moved_account:no-account:<resource>@<until>,...` |
+| `po_session_moved_account` | `needs_owner` | the same, when that turn's input was a delegated card's result or a wait card's outcome; the text names the card | `po-session:<id>` | `po_session_moved_account:lost-result:<session>:<seq>` |
 | `po_session_moved` | `notice` | the same, for any other provider refusal (429, 5xx, reconnect exhaustion) | `po-session:<id>` | `po_session_moved:<session>:<seq>` |
 | `sprint_closed` | `notice` | `SprintWriter.close`, after the close commits | the sprint | `sprint_closed:<sprint>:<close event id>` |
 | `sprint_stopped` | `notice` | `SprintWriter` in the budget charge that reached the hard limit (the dispatcher's budget pass), in its transaction | the sprint | `sprint_stopped:<sprint>:<charge request id>` |
@@ -1413,7 +1417,8 @@ switched back.
 its status and its reset time in the reason; the candidate, gate receipt and workspace are kept. A PO
 turn with no ready account left settles `failed`; when every account it could use is held red, the owner
 gets one `po_session_moved_account` naming each resource and its reset time, and again only when that set
-or a reset time changes.
+or a reset time changes. A turn that carried a card's result or a wait's outcome gets its own, naming the
+card, because the dispatcher does not send that input again.
 
 **Configuration.** `ummanu config check` and `ummanu doctor` fail, naming the profile, when a `claude` or
 `codex` profile's chain reaches no profile of the other family on another resource at the same effort
