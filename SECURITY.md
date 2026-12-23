@@ -27,8 +27,8 @@ untrusted tenants. Anything an agent can reach, a compromised agent can reach.
   deliberate loopback, single-owner trust boundary: local agent code can read process environment
   and owner-readable files, so filesystem modes do not isolate it.
 - Installation secrets live in an encrypted store in the live root, which the checkpoint carries to the
-  private instance remote. The raw installation key stays on the host, mode `0600`, never exported; the recovery phrase is printed once
-  and is never stored by the product.
+  private instance remote. The raw installation key stays on the host, mode `0600`, in no checkpoint or
+  cold archive; the recovery phrase is printed once and is never stored by the product.
 - The store gives observability, versioning and recoverability. It does not isolate workers: the
   installation key opens every secret at once, and any process of the installation user can read
   it. There is no broker and no per-role grants.

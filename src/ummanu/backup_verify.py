@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import json
 import tarfile
-from dataclasses import dataclass
+import tempfile
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,8 @@ from ummanu.backup_policy import (
     should_skip_data_entry,
 )
 from ummanu.board.provision import IMAGE, POSTGRES_MAJOR
+from ummanu.infra.export_allowlist import is_exported
+from ummanu.secret_store import KEY_RELATIVE
 
 
 @dataclass(frozen=True)
@@ -32,15 +35,42 @@ class VerifyResult:
 
 def verify_backup(
     archive: Path,
+    *,
+    scratch: Path | None = None,
 ) -> VerifyResult:
+    """Check an archive; its board is unpacked for a while under `scratch`, by default the system temp."""
     archive = archive.expanduser()
     if not archive.is_file():
         return VerifyResult(2, [f"archive not found: {archive}"], [])
 
     try:
-        return _verify_plain_tar(archive)
+        verified = _verify_plain_tar(archive)
+        if not verified.findings:
+            verified.findings.extend(_verify_board_restores(archive, scratch))
     except RuntimeError as exc:
         return VerifyResult(1, [str(exc)], [])
+    return replace(verified, code=1 if verified.findings else 0)
+
+
+def _verify_board_restores(path: Path, scratch: Path | None) -> list[str]:
+    """Apply restore's own reading of the board export to an archive whose entries are already verified.
+
+    `restore` itself does not ask: it only unpacks, and an archive this refuses still holds usable data.
+    """
+    from ummanu.restore import RestoreError, check_board_export
+
+    prefix = f"{ARCHIVE_ROOT}/ummanu-data/board/"
+    try:
+        with tempfile.TemporaryDirectory(prefix="ummanu-backup-verify-", dir=scratch) as temporary:
+            with tarfile.open(path, "r") as archive:
+                board = [member for member in archive.getmembers() if member.name.startswith(prefix)]
+                archive.extractall(temporary, members=board, filter="data")
+            check_board_export(Path(temporary) / ARCHIVE_ROOT / "ummanu-data")
+    except RestoreError as exc:
+        return [f"board export cannot be restored: {exc}"]
+    except (OSError, tarfile.TarError) as exc:
+        return [f"could not inspect the board export: {exc}"]
+    return []
 
 
 def _verify_plain_tar(path: Path) -> VerifyResult:
@@ -87,8 +117,14 @@ def _verify_plain_tar(path: Path) -> VerifyResult:
     if policy.kind == "full":
         findings.extend(_verify_postgres_archive_signature(path))
 
-    forbidden_names = [name for name in sorted(names) if _is_forbidden_archive_entry(name)]
+    forbidden_names = [name for name in sorted(names) if is_forbidden_archive_entry(name)]
     findings.extend(f"forbidden archive entry: {name}" for name in forbidden_names)
+    # A warning, because `restore` refuses an archive with findings and this one restores.
+    if f"{ARCHIVE_ROOT}/instance/{KEY_RELATIVE}" in names:
+        warnings.append(
+            f"archive contains the raw installation key ({KEY_RELATIVE}): "
+            "whoever can read it can open every installation secret"
+        )
     transcript_copy_names = [
         name
         for name in sorted(names)
@@ -292,13 +328,18 @@ def _unsafe_member(member: tarfile.TarInfo) -> bool:
     )
 
 
-def _is_forbidden_archive_entry(name: str) -> bool:
+def is_forbidden_archive_entry(name: str) -> bool:
+    """Whether an archive may not hold this entry; an owner's exported file may bear a generated file's name."""
     parts = Path(name).parts
     data_relative = Path(*parts[2:]) if parts[:2] == (ARCHIVE_ROOT, "ummanu-data") else Path()
+    if (".git" in parts and not is_memory_journal_git_entry(data_relative)) or any(
+        part.startswith(".env") or part == "board-store.env" for part in parts
+    ):
+        return True
+    if parts[:2] == (ARCHIVE_ROOT, "instance") and is_exported("/".join(parts[2:])):
+        return False
     return (
-        (".git" in parts and not is_memory_journal_git_entry(data_relative))
-        or any(part.startswith(".env") or part == "board-store.env" for part in parts)
-        or "index.sqlite" in parts
+        "index.sqlite" in parts
         or "backups" in parts
         or any(part.endswith((".service", ".timer")) for part in parts)
         or (len(parts) >= 3 and parts[1:3] == ("ummanu-data", "worktrees"))
@@ -324,10 +365,4 @@ def _verify_core_archive(names: set[str], path: Path, policy: BackupPolicy) -> l
     if not isinstance(card_list, list):
         findings.append("core board export has no cards list")
         return findings
-    done_refs = [
-        str(card.get("reference") or card.get("id") or "(unknown)")
-        for card in card_list
-        if isinstance(card, dict) and str(card.get("column", "")).casefold() == "done"
-    ]
-    findings.extend(f"core archive contains Done card: {ref}" for ref in done_refs)
     return findings

@@ -63,6 +63,28 @@ class RestoreArchiveTests(unittest.TestCase):
             self.assertTrue((data_dir / "board" / "cards.json").is_file())
             self.assertTrue((data_dir / "memory" / "facts").is_dir())
 
+    def test_an_archive_that_carries_the_installation_key_warns_and_still_restores(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            instance = _write_instance(root, "test")
+            archive = _core_archive(root, "test")
+            payload = root / ARCHIVE_ROOT
+            (payload / "instance" / "secrets").mkdir()
+            (payload / "instance" / "secrets" / "installation.key").write_bytes(b"synthetic-raw-key")
+            manifest = json.loads((payload / "versions.json").read_text(encoding="utf-8"))
+            _write_checksums(payload, manifest)
+            (payload / "versions.json").write_text(json.dumps(manifest), encoding="utf-8")
+            with tarfile.open(archive, "w") as bundle:
+                bundle.add(payload, arcname=ARCHIVE_ROOT)
+
+            verified = verify_backup(archive)
+            restore_backup(archive, instance)
+
+            self.assertEqual((verified.code, verified.findings), (0, []))
+            self.assertEqual(len(verified.warnings), 1)
+            self.assertIn("raw installation key", verified.warnings[0])
+            self.assertTrue((root / "ummanu-data" / "board" / "cards.json").is_file())
+
     def test_restore_runs_checksum_preflight_once(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)

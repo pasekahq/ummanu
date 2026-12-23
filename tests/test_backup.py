@@ -4,6 +4,7 @@ import errno
 import fcntl
 import json
 import os
+import stat
 import subprocess
 import tarfile
 import tempfile
@@ -13,12 +14,16 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+from tests.origin_checkpoint_fixtures import obligations, write_outbox
 from tests.restore_fixtures import (
     ENGINE_DUMP_BYTES,
+    _restore_card,
+    _write_checksums,
     create_backup,
     engine_dump_component,
     fake_engine_dump,
 )
+from ummanu._fsutil import write_json, write_ndjson
 from ummanu.backup import create_backups, verify_backup
 from ummanu.backup_policy import POLICIES, should_skip_data_entry
 from ummanu.data import DataExport
@@ -186,6 +191,73 @@ class BackupTests(unittest.TestCase):
             mock.patch("ummanu.backup.export_all", return_value=exports),
         ):
             return create_backup(instance)
+
+    def test_the_installation_key_stays_out_and_the_encrypted_store_goes_in(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            instance = root / "instance"
+            data_dir = root / "ummanu-data"
+            _write_instance(instance, data_dir)
+            _write_export_surface(data_dir)
+            values = instance / "secrets" / "values"
+            values.mkdir(parents=True)
+            exported = {
+                "secrets/catalog.yaml": "secrets: []\n",
+                "secrets/installation-key.json": "{}\n",
+                "secrets/values/token.enc.json": "{}\n",
+            }
+            for relative, text in exported.items():
+                (instance / relative).write_text(text, encoding="utf-8")
+            for relative in ("secrets/installation.key", "secrets/.installation.key.ab12.tmp"):
+                (instance / relative).write_bytes(b"synthetic-raw-key")
+
+            result = self._create_full(instance, data_dir)
+
+            with tarfile.open(result.archive, "r") as archive:
+                members = [member for member in archive.getmembers() if member.isfile()]
+                bodies = b"".join(archive.extractfile(member).read() for member in members)
+            prefix = "ummanu-backup/instance/"
+            self.assertEqual(
+                {member.name.removeprefix(prefix) for member in members if member.name.startswith(f"{prefix}secrets/")},
+                set(exported),
+            )
+            self.assertNotIn(b"synthetic-raw-key", bodies)
+            self.assertEqual(verify_backup(result.archive).warnings, [])
+
+    def test_notes_named_like_generated_files_are_archived_and_verify(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            instance = root / "instance"
+            data_dir = root / "ummanu-data"
+            _write_instance(instance, data_dir)
+            _write_export_surface(data_dir)
+            notes = ("state/knowledge/backups/plan.md", "state/knowledge/units/example.service")
+            for relative in (*notes, "leftover/example.timer"):
+                (instance / relative).parent.mkdir(parents=True, exist_ok=True)
+                (instance / relative).write_text("text\n", encoding="utf-8")
+
+            result = self._create_full(instance, data_dir)
+
+            with tarfile.open(result.archive, "r") as archive:
+                names = set(archive.getnames())
+            self.assertLessEqual({f"ummanu-backup/instance/{relative}" for relative in notes}, names)
+            self.assertNotIn("ummanu-backup/instance/leftover/example.timer", names)
+            self.assertEqual(verify_backup(result.archive).findings, [])
+
+    def test_the_archive_is_readable_by_its_owner_only(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            instance = root / "instance"
+            data_dir = root / "ummanu-data"
+            _write_instance(instance, data_dir)
+            _write_export_surface(data_dir)
+            previous = os.umask(0o022)
+            try:
+                result = self._create_full(instance, data_dir)
+            finally:
+                os.umask(previous)
+
+            self.assertEqual(stat.S_IMODE(result.archive.stat().st_mode), 0o600)
 
     def test_a_nested_versions_json_gets_a_checksum_and_the_archive_verifies(self):
         # Only the root manifest skips checksumming (ummanu-8).
@@ -635,6 +707,58 @@ class BackupTests(unittest.TestCase):
             ):
                 create_backup(instance)
 
+    def test_create_replaces_the_freeze_and_staging_a_killed_backup_left(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            instance = root / "instance"
+            data_dir = root / "ummanu-data"
+            _write_instance(instance, data_dir)
+            backups = data_dir / "backups"
+            for name in (".ummanu-backup-dead.tmp", ".ummanu-postgres-dump-dead.tmp"):
+                (backups / name).mkdir(parents=True)
+                (backups / name / "postgres.dump").write_bytes(b"left behind")
+            left_behind = {
+                "paused": True,
+                "mode": "freeze",
+                "actor": "ummanu-backup",
+                "reason": "ummanu backup create",
+            }
+
+            with (
+                mock.patch("ummanu.backup._pipeline_status", return_value=left_behind),
+                mock.patch("ummanu.backup._pipeline_action", return_value=None) as pipeline_action,
+                mock.patch(
+                    "ummanu.backup.export_all",
+                    side_effect=lambda data_dir_arg, _instance_dir, **_kwargs: _fake_exports(data_dir_arg),
+                ),
+            ):
+                result = create_backup(instance)
+
+            self.assertEqual(
+                [call.args[0] for call in pipeline_action.call_args_list], ["resume", "pause", "resume"]
+            )
+            self.assertEqual(
+                sorted(path.name for path in backups.iterdir()),
+                [".create.lock", "old.tar", result.archive.name],
+            )
+
+    def test_a_backup_into_another_data_dir_leaves_a_running_backup_its_freeze(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            instance = root / "instance"
+            data_dir = root / "ummanu-data"
+            _write_instance(instance, data_dir)
+            (data_dir / "backups").mkdir(parents=True)
+            with (
+                (data_dir / "backups" / ".create.lock").open("w") as running,
+                mock.patch("ummanu.backup._pipeline_action") as pipeline_action,
+            ):
+                fcntl.flock(running, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                with self.assertRaisesRegex(RuntimeError, "already running"):
+                    create_backup(instance, data_dir=root / "elsewhere")
+
+            pipeline_action.assert_not_called()
+
     def test_create_releases_lock_when_preexisting_freeze_is_rejected(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
@@ -800,44 +924,72 @@ class BackupTests(unittest.TestCase):
 
             self.assertEqual(list((data_dir / "backups").glob("*.tar")), [])
 
-    def test_core_filters_done_cards(self):
+    def _core_with_a_done_card_and_its_return(self, root: Path):
+        """A core archive of a board whose Done card still has its origin return on record."""
+        instance = root / "instance"
+        data_dir = root / "ummanu-data"
+        _write_instance(instance, data_dir)
+        rows, history = obligations(2)
+
+        def exports(data_dir_arg, _instance_dir, **_kwargs):
+            result = _fake_exports(data_dir_arg, include_done=True)
+            board = data_dir_arg / "board"
+            write_json(board / "audit.json", {"version": 1, "events": history})
+            write_ndjson(board / "audit.ndjson", history)
+            write_outbox(board, [row for row in rows if row["target_state"] == "done"])
+            return result
+
+        with (
+            mock.patch("ummanu.backup._pipeline_status", return_value={"paused": False}),
+            mock.patch("ummanu.backup._pipeline_action", return_value=None),
+            mock.patch("ummanu.backup.export_all", side_effect=exports),
+        ):
+            return create_backup(instance, backup_kind="core")
+
+    def test_a_core_archive_keeps_done_cards_so_its_board_can_be_restored(self):
+        from ummanu.restore import check_board_export, restore_backup
+
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
-            instance = root / "instance"
-            data_dir = root / "ummanu-data"
-            _write_instance(instance, data_dir)
+            result = self._core_with_a_done_card_and_its_return(root)
+            target = root / "target-instance"
+            restored = root / "restored-data"
+            _write_instance(target, restored)
 
+            restore_backup(result.archive, target)
 
-            with (
-                mock.patch("ummanu.backup._pipeline_status", return_value={"paused": False}),
-                mock.patch("ummanu.backup._pipeline_action", return_value=None),
-                mock.patch(
-                    "ummanu.backup.export_all",
-                    side_effect=lambda data_dir_arg, _instance_dir, **_kwargs: _fake_exports(
-                        data_dir_arg,
-                        include_done=True,
-                    ),
-                ),
-            ):
-                result = create_backup(
-                    instance,
-                    backup_kind="core",
-                )
+            check_board_export(restored)
+            cards = json.loads((restored / "board" / "cards.json").read_text(encoding="utf-8"))["cards"]
+            self.assertEqual([card["reference"] for card in cards], ["ummanu-2", "ummanu-1"])
 
+    def test_verify_reports_a_board_that_restore_would_refuse(self):
+        from ummanu.restore import restore_backup
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            result = self._core_with_a_done_card_and_its_return(root)
+            unpacked = root / "unpacked"
             with tarfile.open(result.archive, "r") as archive:
-                names = archive.getnames()
-                cards = json.loads(
-                    archive.extractfile("ummanu-backup/ummanu-data/board/cards.json")
-                    .read()
-                    .decode("utf-8")
-                )
-                manifest = json.loads(
-                    archive.extractfile("ummanu-backup/versions.json").read().decode("utf-8")
-                )
-            self.assertEqual([card["reference"] for card in cards["cards"]], ["active-1"])
-            self.assertEqual(manifest["components"]["board"]["count"], 1)
-            self.assertIn("ummanu-backup/ummanu-data/board/audit.json", names)
-            self.assertIn("ummanu-backup/ummanu-data/board/audit.ndjson", names)
+                archive.extractall(unpacked, filter="data")
+            payload = unpacked / "ummanu-backup"
+            cards = [_restore_card(task_id=2, reference="ummanu-2")]
+            write_json(payload / "ummanu-data" / "board" / "cards.json", {"version": 1, "cards": cards})
+            write_ndjson(payload / "ummanu-data" / "board" / "cards.ndjson", cards)
+            manifest = json.loads((payload / "versions.json").read_text(encoding="utf-8"))
+            _write_checksums(payload, manifest)
+            write_json(payload / "versions.json", manifest)
+            orphaned = root / "orphaned.tar"
+            with tarfile.open(orphaned, "w") as archive:
+                archive.add(payload, arcname="ummanu-backup")
+
+            verified = verify_backup(orphaned)
+            target = root / "target-instance"
+            _write_instance(target, root / "restored-data")
+            restore_backup(orphaned, target)
+
+            self.assertEqual(verified.code, 1)
+            self.assertIn("board export cannot be restored", verified.findings[0])
+            self.assertTrue((root / "restored-data" / "board" / "cards.json").is_file())
 
     def test_retention_keeps_one_core_and_removes_old_full(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -878,6 +1030,35 @@ class BackupTests(unittest.TestCase):
             self.assertFalse(old_core.exists())
             self.assertFalse(old_full.exists())
             self.assertTrue(recent_full.exists())
+
+    def test_an_archive_that_fails_verification_is_not_published_and_prunes_nothing(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            instance = root / "instance"
+            data_dir = root / "ummanu-data"
+            _write_instance(instance, data_dir)
+            backups = data_dir / "backups"
+            backups.mkdir(parents=True)
+            old_core = backups / "ummanu-backup-core-20260708T000000Z.tar"
+            old_core.write_bytes(b"old")
+
+            def exports(data_dir_arg, _instance_dir, **_kwargs):
+                result = _fake_exports(data_dir_arg)
+                (data_dir_arg / "board" / "cards.ndjson").write_text("", encoding="utf-8")
+                return result
+
+            with (
+                mock.patch("ummanu.backup._pipeline_status", return_value={"paused": False}),
+                mock.patch("ummanu.backup._pipeline_action", return_value=None) as pipeline_action,
+                mock.patch("ummanu.backup.export_all", side_effect=exports),
+                self.assertRaisesRegex(RuntimeError, "older archives are kept.*parity mismatch"),
+            ):
+                create_backup(instance, backup_kind="core")
+
+            self.assertEqual([call.args[0] for call in pipeline_action.call_args_list], ["pause", "resume"])
+            self.assertEqual(
+                sorted(path.name for path in backups.iterdir()), [".create.lock", "old.tar", old_core.name]
+            )
 
     def test_verify_reports_missing_runs_state_sidecars(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1192,9 +1373,9 @@ def _write_instance(instance: Path, data_dir: Path) -> None:
 
 
 def _write_export_surface(data_dir: Path, *, include_done: bool = False) -> None:
-    cards = [{"reference": "active-1", "column": "Ready"}]
+    cards = [_restore_card(task_id=2, reference="ummanu-2")]
     if include_done:
-        cards.append({"reference": "done-1", "column": "Done"})
+        cards.append(_restore_card(task_id=1, reference="ummanu-1", column="Done"))
     (data_dir / "board").mkdir(parents=True, exist_ok=True)
     (data_dir / "board" / "cards.json").write_text(
         json.dumps({"version": 1, "cards": cards}) + "\n",
