@@ -398,8 +398,8 @@ evidence and a full coverage baseline. No adapter, branch protection or dispatch
 
 Before reporting completion, inspect the check runs on the exact candidate SHA, including other
 workflow runs on that SHA. The dispatcher reads all instances of its selected check names; a green
-PR run does not supersede a failed or cancelled manual run with the same names. Cancelling a
-redundant current-candidate run can leave a failed `test` aggregate even after the PR run succeeds.
+PR run does not supersede a failed run with the same names, and supersedes a cancelled one only under
+[Cancelled runs of the same SHA](PROTOCOLS.md#cancelled-runs-of-the-same-sha).
 Use the existing PR run when it supplies the required evidence. Let already-started runs finish;
 if a selected run was interrupted, rerun its failed/cancelled jobs and wait for their terminal
 results. Do not report completion while a selected check remains failed, cancelled or pending.

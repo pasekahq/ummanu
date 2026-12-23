@@ -353,10 +353,71 @@ def _poll_ci(
         for item in _gh_api_pages(host, f"repos/{repo}/commits/{sha}/check-runs", "check_runs")
         if _actions_run_id(item) not in auxiliary
     ]
+    items = without_superseded(items, runs)
     items.extend(_gh_api_pages(host, f"repos/{repo}/commits/{sha}/status", "statuses"))
     settled = bool(runs) and all(run.get("status") == "completed" for run in runs)
     rollup, failed = _rollup(items, required, runs_settled=settled)
     return rollup, failed, _selected_checks(items, required or [])
+
+
+def without_superseded(items: list[dict], runs: list[dict]) -> list[dict]:
+    """The check runs of one sha without those a cancelled run left behind and a newer run settled.
+
+    Only an interrupted check of a cancelled run can go, never one that failed by itself. A cancelled
+    `workflow_dispatch` run is auxiliary and needs no successor. For any other, a newer run is a later
+    one of the same workflow, event and branch: while one is unfinished the interrupted check reads as
+    pending; once all have completed it goes if one of them posted a success under the same name, and
+    stays a failure otherwise.
+    """
+    cancelled = {str(run.get("id")): run for run in runs if run.get("conclusion") == "cancelled"}
+    checks: dict[str, list[dict]] = {}
+    for item in items:
+        checks.setdefault(_actions_run_id(item), []).append(item)
+    kept: list[dict] = []
+    for item in items:
+        run_id = _actions_run_id(item)
+        run = cancelled.get(run_id)
+        if run is None or not _interrupted(item, checks[run_id]):
+            kept.append(item)
+            continue
+        if run.get("event") == "workflow_dispatch":
+            continue
+        newer = _newer_runs(run, runs)
+        if any(other.get("status") != "completed" for other in newer):
+            kept.append({**item, "status": "in_progress", "conclusion": None, "completed_at": None})
+        elif not any(
+            _check_name(check) == _check_name(item) and str(check.get("conclusion") or "").upper() == "SUCCESS"
+            for other in newer
+            for check in checks.get(str(other["id"]), [])
+        ):
+            kept.append(item)
+    return kept
+
+
+def _newer_runs(run: dict, runs: list[dict]) -> list[dict]:
+    """The later runs of the same workflow, event and branch; none when GitHub named no workflow."""
+    lineage = ("workflow_id", "event", "head_branch")
+    if not run.get("workflow_id"):
+        return []
+    return [
+        other
+        for other in runs
+        if all(other.get(key) == run.get(key) for key in lineage) and other["id"] > run["id"]
+    ]
+
+
+def _interrupted(item: dict, own: list[dict]) -> bool:
+    """Whether a check of a cancelled run ended by the cancel: it says so, or it is the aggregate
+    (which runs even then and fails) over suites that were cancelled, with no other failure."""
+    if str(item.get("conclusion") or "").upper() == "CANCELLED":
+        return True
+    others = [other for other in own if _check_result(other) == "fail" and _check_name(other) != _AGGREGATE_JOB]
+    return (
+        _check_name(item) == _AGGREGATE_JOB
+        and _check_result(item) == "fail"
+        and any(_check_name(other).startswith(f"{_AGGREGATE_JOB} / ") for other in others)
+        and all(str(other.get("conclusion") or "").upper() == "CANCELLED" for other in others)
+    )
 
 
 def _selected_checks(items: list[dict], required: list[str]) -> list[dict]:

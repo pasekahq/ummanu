@@ -251,6 +251,56 @@ class GithubCiReaderTests(unittest.TestCase):
         rollup, _failed = self._poll(CiAnswers(checks, [DONE_PR_RUN, cancelled_pr]), ["test"])
         self.assertEqual(rollup, "FAILURE")
 
+    def _superseded(self, old_checks, new_checks, *, new=None, required=("test",)):
+        """The rollup over cancelled run 11 and a later run 12 of the same workflow, event and branch."""
+        lineage = {"workflow_id": 1, "event": "pull_request", "head_branch": "pipeline/p-1"}
+        old = {"id": 11, "status": "completed", "conclusion": "cancelled", **lineage}
+        later = {"id": 12, "status": "completed", "conclusion": "success", **lineage, **(new or {})}
+        checks = [_run_check(*check) for check in old_checks]
+        checks += [_run_check(*check, run=later["id"]) for check in new_checks]
+        return self._poll(CiAnswers(checks, [later, old]), required)[0]
+
+    def test_a_newer_green_run_supersedes_the_interrupted_checks_of_a_cancelled_run(self):
+        green = [("test", "success")]
+        aggregate = [("test / unit", "cancelled"), ("lint", "cancelled"), ("test", "failure")]
+        self.assertEqual(self._superseded([("test", "cancelled")], green), "SUCCESS")
+        self.assertEqual(self._superseded(aggregate, green), "SUCCESS")
+        self.assertEqual(self._superseded(aggregate, [*green, ("lint", "success"), ("test / unit", "success")],
+                                          required=()), "SUCCESS")
+
+    def test_a_cancelled_run_stays_red_without_a_newer_success_of_the_same_check(self):
+        cancelled, green = [("test", "cancelled")], [("test", "success")]
+        cases = {
+            "the newer run failed": (cancelled, [("test", "failure")], {"conclusion": "failure"}),
+            "the newer run was cancelled": (cancelled, cancelled, {"conclusion": "cancelled"}),
+            "the newer run skipped the check": (cancelled, [("test", "skipped")], {}),
+            "the newer run never posted the check": (cancelled, [("lint", "success")], {}),
+            "another workflow": (cancelled, green, {"workflow_id": 2}),
+            "another event": (cancelled, green, {"event": "push"}),
+            "another branch": (cancelled, green, {"head_branch": "other"}),
+            "the green run is the older one": (cancelled, green, {"id": 10}),
+        }
+        for label, (old, later, new) in cases.items():
+            with self.subTest(label):
+                self.assertEqual(self._superseded(old, later, new=new), "FAILURE")
+
+    def test_a_check_that_failed_before_the_cancel_stays_red(self):
+        green = [("test", "success"), ("lint", "success"), ("test / unit", "success"), ("test / web", "success")]
+        failed_suite = [("test / unit", "failure"), ("test / web", "cancelled"), ("test", "failure")]
+        failed_lint = [("lint", "failure"), ("test / unit", "cancelled"), ("test", "failure")]
+        for old in ([("test", "failure")], failed_suite, failed_lint):
+            for required in (("test",), ()):
+                with self.subTest(old=old, required=required):
+                    self.assertEqual(self._superseded(old, green, required=required), "FAILURE")
+
+    def test_an_interrupted_check_waits_for_an_unfinished_newer_run(self):
+        running = {"status": "in_progress", "conclusion": None}
+        cancelled = [("test", "cancelled")]
+        for later in ([], [("lint", "success")], [("test", "success")]):
+            for required in (("test",), ()):
+                with self.subTest(later=later, required=required):
+                    self.assertEqual(self._superseded(cancelled, later, new=running, required=required), "PENDING")
+
 
 if __name__ == "__main__":
     unittest.main()

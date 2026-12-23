@@ -1286,6 +1286,16 @@ ambiguous local part alone is not evidence. A trailer with no address is compare
 agents' exact full names. Anything unreadable — missing workspace, unresolvable base, unreadable
 message — fails closed and stops the card.
 
+### Cancelled runs of the same SHA
+
+A cancelled check is red, except where a cancelled run left it behind and a later run of the same
+workflow, event and branch covers it (`github_ci.without_superseded`; the gate and the post-merge watch
+share it). While a later run is unfinished the check is pending; once they have completed it is dropped
+if one of them posted a success under the same name, and stays red otherwise. A check that failed by
+itself before the cancel is never dropped. The aggregate `test`, which runs and fails even in a cancelled
+run, counts as cancelled only over cancelled suites and with no other failure in its run. A cancelled
+`workflow_dispatch` run is auxiliary and needs no later run.
+
 ### Gate transport failures
 
 A gate that could not reach its backend gave no verdict. A timeout, TLS or DNS failure, dropped
@@ -2829,12 +2839,12 @@ merge, teardown or use of the old marker. The same round retries an unreadable l
 merging twice. A watch without this identity can still settle its committed Done release, but
 cannot authorize a new candidate.
 
-Each tick reads the base's CI for that exact commit (every check-runs page and the combined status) and
-judges it in one place, `post_merge.read_merge_ci`, with the gate's rollup narrowed to
+Each tick reads the base's CI for that exact commit (its workflow runs, every check-runs page and the
+combined status) and judges it in one place, `post_merge.read_merge_ci`, with the gate's rollup narrowed to
 `validation.required_checks` when declared. The result is terminal only for a reading that is complete
 and exact: every answer a well-formed JSON object of the expected shape, every check run and the status
-naming the full merge commit, the check runs read across all pages adding up to `total_count`, and
-every required check present. The watch resolves to exactly one of:
+naming the full merge commit, the check runs read across all pages adding up to `total_count`, every
+check run that has not passed belonging to a listed workflow run, and every required check present. The watch resolves to exactly one of:
 
 - `green` — every selected check finished successfully;
 - `red` — at least one failed; the result carries the run ids, the failed check names and the gate's
