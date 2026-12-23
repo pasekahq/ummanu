@@ -93,8 +93,9 @@ whitespace and ignores empty lines.
 At most 4096 hashes are retained in FIFO order, cleared at `turn.started`. Eviction does not make
 a still-visible line progress again. Windows with no new line emit nothing; their bytes and
 `folded_windows` accumulate in the next progress record. `turn.finished.output_bytes` counts
-all turn output; `turn.finished.folded_windows` includes remaining folds. Quiet-turn timing is
-unchanged. See `runtime/head/local_pty/journal.py` for the journal contract.
+all turn output; `turn.finished.folded_windows` includes remaining folds. A turn closes after the
+quiet window only when the terminal holds no unread output, so a stall of the supervisor itself is
+not taken for the head's silence. See `runtime/head/local_pty/journal.py` for the journal contract.
 
 `JournalWriter`, under the existing exclusive supervisor lifecycle lock, owns bounded JSONL
 retention. Schema 1, event kinds, run IDs and original increasing sequence numbers are unchanged.

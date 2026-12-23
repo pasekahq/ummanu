@@ -564,11 +564,21 @@ class Supervisor:
             if mask & selectors.EVENT_READ:
                 self._read_client(client)
 
+    def _turn_is_quiet(self, now: float) -> bool:
+        """Whether the open turn has had no output read for the quiet window."""
+        return (
+            self._turn_open and self._last_output_at > 0 and now - self._last_output_at >= self.quiet_seconds
+        )
+
     def _tick(self) -> None:
         now = time.monotonic()
         if self._signalled and not self._stopping:
             self._begin_stop(f"signal:{self._signalled}", signal.SIGTERM)
-        if self._turn_open and self._last_output_at and now - self._last_output_at >= self.quiet_seconds:
+        if self._turn_is_quiet(now) and self._master >= 0:
+            # A slow write of this process can outlast the window with the head's output unread.
+            self._read_head()
+            now = time.monotonic()
+        if self._turn_is_quiet(now):
             self._flush_progress()
             self._append(
                 TURN_FINISHED,
