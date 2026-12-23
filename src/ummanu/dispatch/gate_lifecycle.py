@@ -123,6 +123,7 @@ def run_gate(
             outcome["git_access_refusal"] = {"project": exc.project, "code": exc.code}
         return outcome
     gate_answered(runtime, ref, record, records, payload)
+    release_lifecycle.comment_pr_text_failure(runtime, task, record, result, attempt_id)
     if result.status == "green":
         return accept_green_gate(runtime, 
             task, record, records, payload, attempt_id, result, stage="initial", review_outcome=None

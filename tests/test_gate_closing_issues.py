@@ -92,6 +92,55 @@ class ClosingIssueFixesTests(unittest.TestCase):
 
         self.assertEqual(body, self._unmarked_body("p-1"))
 
+    def _reported_body(self, report: str, *closes: str, issues: _Issues | None = None) -> str:
+        card = self._card("p-1", *closes)
+        card["comments"] = [{"marker": "report:done", "body": f"[report:done]\n{report}"}]
+        return self._opened_body(card, issues or _Issues())
+
+    def _filler(self) -> str:
+        return "The parser reads every line. " * (gate_pr.PR_BODY_SECTION_CHARS // 28 + 1)
+
+    def test_closing_references_past_the_cut_of_the_report_become_fixes_lines(self) -> None:
+        body = self._reported_body(self._filler() + "Closes #1. Closes #2.")
+
+        self.assertIn("truncated", body)
+        self.assertTrue(body.endswith("pass.\n\nFixes #1\nFixes #2\n\nCard: `p-1`"), body)
+
+    def test_a_carried_reference_does_not_repeat_the_line_of_a_marked_issue(self) -> None:
+        body = self._reported_body(
+            self._filler() + "Closes #12 and resolves #2.", "issue:one",
+            issues=_Issues(_issue("issue:one", "org/repo#12")),
+        )
+
+        self.assertTrue(body.endswith("pass.\n\nFixes #12\nFixes #2\n\nCard: `p-1`"), body)
+
+    def test_a_report_within_the_limit_gets_no_added_lines(self) -> None:
+        body = self._reported_body("Reads every line. Closes #1.")
+
+        self.assertIn("## What\n\nReads every line. Closes #1.\n", body)
+        self.assertNotIn("Fixes", body)
+
+    def test_a_reference_that_is_not_the_worker_s_own_sentence_is_not_carried(self) -> None:
+        for tail in (
+            'The old body said "Done. Closes #5. Bye."',
+            "The template ends with `Closes #5.`",
+            "This change no longer closes #5.",
+            "The gate dropped the line\nCloses #5 from the text.",
+            "Closes acme/lib#5.",
+        ):
+            with self.subTest(tail=tail):
+                self.assertNotIn("Fixes", self._reported_body(self._filler() + tail))
+
+    def test_a_closing_reference_in_a_later_paragraph_is_not_carried(self) -> None:
+        self.assertNotIn("Fixes", self._reported_body(self._filler() + "\n\nCloses #5."))
+
+    def test_the_cut_never_splits_an_issue_number(self) -> None:
+        lead = ("word " * gate_pr.PR_BODY_SECTION_CHARS)[: gate_pr.PR_BODY_SECTION_CHARS - len("x. Closes #89")]
+        body = self._reported_body(f"{lead}x. Closes #890.")
+
+        self.assertNotRegex(body, r"#89\b")
+        self.assertIn("\n\nFixes #890\n\nCard:", body)
+
     def test_a_failed_issue_read_fails_the_gate_before_a_pull_request_is_written(self) -> None:
         host, _task, record, _sha = github_fixture()
         host.answers.update({"gate pr list": (0, "[]", ""), "gate pr create": (0, "", "")})

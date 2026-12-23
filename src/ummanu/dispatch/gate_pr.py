@@ -26,6 +26,11 @@ from ummanu.runtime import git_hooks
 _INTERNAL_REF_RE = re.compile(r"\b(?:issue|sprint|task|research):[A-Za-z0-9][\w.-]*")
 _HOST_PATH_RE = re.compile(r"(?<![\w.])/(?:home|tmp|var|srv|opt|root|run|mnt|etc)/\S*")
 
+# A sentence made only of closing references to issues of the pull request's own repository.
+_CLOSE_REF = r"(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+#\d+"
+_CLOSING_SENTENCE_RE = re.compile(rf"(?=[CFR])(?i:{_CLOSE_REF}(?:(?:,|\s)\s*(?:and\s+)?{_CLOSE_REF})*)[.!]?")
+_QUOTED_RE = re.compile(r"`[^`]*`|\"[^\"]*\"|“[^”]*”|«[^»]*»")
+
 
 # A ref update the remote refused because the branch is not where the push expected it to be.
 # Under `--force-with-lease` every divergence collapses into `stale info`; the other two shapes
@@ -177,11 +182,15 @@ def _pr_title(task: dict, branch: str) -> str:
     return (f"{ref}: {title}" if title else ref)[:240].rstrip()
 
 
-def _pr_section(text: object) -> str:
-    """The first prose paragraph of a board text, scrubbed of secrets, board refs and host paths, bounded."""
+class _PrTextError(Exception):
+    """GitHub did not serve or accept a pull request text, or gave no answer."""
+
+
+def _pr_paragraph(text: object) -> str:
+    """The first prose paragraph of a board text, scrubbed of secrets, board refs and host paths."""
     cleaned = scrub_host_output(str(text or "")).replace("\r\n", "\n")
     cleaned = _HOST_PATH_RE.sub("<path>", _INTERNAL_REF_RE.sub("(internal ref)", cleaned))
-    paragraph = next(
+    return next(
         (
             block.strip()
             for block in re.split(r"\n\s*\n", cleaned)
@@ -189,9 +198,37 @@ def _pr_section(text: object) -> str:
         ),
         "",
     )
+
+
+def _pr_cut(paragraph: str) -> str:
+    """What the section limit leaves of a paragraph, cut between words so an issue number is never cut short."""
     if len(paragraph) <= PR_BODY_SECTION_CHARS:
         return paragraph
-    return paragraph[:PR_BODY_SECTION_CHARS].rstrip() + "\n\n… (truncated; the full text is on the card)"
+    kept = paragraph[:PR_BODY_SECTION_CHARS]
+    if not paragraph[PR_BODY_SECTION_CHARS].isspace():
+        kept = re.sub(r"\s\S*\Z", "", kept)
+    return kept.rstrip()
+
+
+def _pr_section(text: object) -> str:
+    """The first prose paragraph of a board text, scrubbed and bounded."""
+    paragraph = _pr_paragraph(text)
+    kept = _pr_cut(paragraph)
+    return kept if kept == paragraph else kept + "\n\n… (truncated; the full text is on the card)"
+
+
+def _closing_numbers(paragraph: str) -> list[int]:
+    """Issue numbers a paragraph closes in sentences of their own; quoted text and other prose never count."""
+    sentences = re.split(r"(?<=[.!?])\s+", _QUOTED_RE.sub("(quoted)", paragraph))
+    closing = [sentence for sentence in sentences if _CLOSING_SENTENCE_RE.fullmatch(sentence)]
+    return [int(number) for sentence in closing for number in re.findall(r"#(\d+)", sentence)]
+
+
+def _cut_fixes_lines(report: object) -> list[str]:
+    """`Fixes #N` for each issue the report's first paragraph closes only past the section limit."""
+    paragraph = _pr_paragraph(report)
+    kept = _closing_numbers(_pr_cut(paragraph))
+    return [f"Fixes #{number}" for number in _closing_numbers(paragraph) if number not in kept]
 
 
 def _pr_digest(title: str, body: str) -> str:
@@ -223,18 +260,19 @@ def _pr_body(
     closes: Sequence[GitHubIssueLink] = (),
     repository: str = "",
 ) -> str:
-    """The PR description: What, Why, How verified, the `Fixes` lines of `closes`, then the card ref.
+    """The PR description: What, Why, How verified, the `Fixes` lines, then the card ref.
 
     Deterministic, so `_refresh_pr` can compare its way to a no-op. Authorship is kept outside the
     pull request, in `record.gate_pr_authorship`, never marked in the text.
     """
     ref = safe_one_line(task.get("ref") or "", limit=80) or branch
     card_title = _pr_section(safe_one_line(task.get("title") or "", limit=180))
-    what = _pr_section(_last_marker_body(task, "report:done") or "") or card_title or ref
+    report = _last_marker_body(task, "report:done")
+    what = _pr_section(report) or card_title or ref
     why = _pr_section(task.get("description")) or card_title or "(the card carries no statement)"
     checks = ", ".join(f"`{safe_one_line(name, limit=120)}`" for name in required) or "every check of the `pull_request` workflow"
     verified = f"CI runs {checks} on `{sha[:12]}`; the merge waits for them to pass."
-    fixes = _fixes_lines(closes, repository)
+    fixes = list(dict.fromkeys([*_fixes_lines(closes, repository), *_cut_fixes_lines(report)]))
     return "\n".join([
         "## What", "", what, "", "## Why", "", why, "", "## How verified", "", verified, "",
         *([*fixes, ""] if fixes else []), f"Card: `{ref}`",
@@ -252,11 +290,12 @@ def _remember_pr(host, workspace: str, record, number: int, title: str, body: st
     """Persist ownership of a gate-authored PR after confirming its remote write.
 
 Ownership digest hashes GitHub's read-back title/body; sent digest hashes
-what the gate attempted to publish. If read-back fails, do not claim ownership.
+what the gate attempted to publish. A failed read-back raises and claims nothing.
     """
-    stored = _pr_view(host, workspace, number)
-    if stored is None:
-        return
+    try:
+        stored = _pr_view(host, workspace, number)
+    except _PrTextError as exc:
+        raise _PrTextError(f"{exc}; the gate cannot prove it wrote this text and will not rewrite it") from None
     host.commit_gate_pr_authorship(
         record,
         GatePrAuthorship(
@@ -279,28 +318,26 @@ text. Missing, different or stale ownership means leave human prose untouched.
     return entry.digest == _pr_digest(title, body)
 
 
-def _pr_view(host, workspace: str, number: int) -> dict | None:
-    """Current title and body of PR `number`, or None when the backend would not say.
-
-    None is deliberately not distinguished from "unreadable": a PR whose current text the gate
-    cannot read is one it leaves alone.
-    """
-    try:
-        completed = github_ci._backend_call(
-            host,
-            ["gh", "pr", "view", str(number), "--json", "title,body"],
-            "gate pr view",
-            cwd=Path(workspace),
-        )
-    except GateTransportError:
-        return None
-    if completed.returncode != 0:
-        return None
+def _pr_view(host, workspace: str, number: int) -> dict:
+    """Current title and body of PR `number`; an unreadable text raises, so the gate leaves it alone."""
+    completed = _pr_text_call(host, workspace, ["gh", "pr", "view", str(number), "--json", "title,body"], "gate pr view")
     try:
         data = json.loads((completed.stdout or "").strip() or "{}")
     except ValueError:
-        return None
-    return data if isinstance(data, dict) else None
+        data = None
+    if not isinstance(data, dict):
+        raise _PrTextError("gate pr view returned invalid JSON")
+    return data
+
+
+def _pr_text_call(host, workspace: str, args: list[str], label: str):
+    try:
+        completed = github_ci._backend_call(host, args, label, cwd=Path(workspace))
+    except GateTransportError as exc:
+        raise _PrTextError(str(exc)) from None
+    if completed.returncode != 0:
+        raise _PrTextError(f"{label} failed: {_tail(github_ci._answer(completed))}")
+    return completed
 
 
 def _refresh_pr(host, workspace: str, record, number: int, title: str, body: str) -> None:
@@ -308,37 +345,28 @@ def _refresh_pr(host, workspace: str, record, number: int, title: str, body: str
 
 Rewrite an owned PR whose remote text still matches the recorded digest; use
 the sent digest to avoid duplicate updates. In any other PR change only AI
-attribution lines, which are removed. A failed prose update does not
-invalidate already-green CI.
+attribution lines, which are removed. A failed read or edit raises and leaves
+the record as it is, so the next tick tries again.
     """
     entry = _pr_authorship(record)
     if entry is not None and entry.number == int(number) and _pr_digest(title, body) == entry.sent:
         return
     current = _pr_view(host, workspace, number)
-    if current is None:
-        return
     current_body = str(current.get("body") or "")
     if not _gate_owns_pr(record, number, str(current.get("title") or ""), current_body):
         cleaned = without_ai_attribution(current_body)
         if cleaned != current_body:
-            _edit_pr(host, workspace, number, ["--body", cleaned])
+            _edit_pr(host, workspace, number, {"body": cleaned})
         return
-    if _edit_pr(host, workspace, number, ["--title", title, "--body", body]):
-        _remember_pr(host, workspace, record, number, title, body)
+    _edit_pr(host, workspace, number, {"title": title, "body": body})
+    _remember_pr(host, workspace, record, number, title, body)
 
 
-def _edit_pr(host, workspace: str, number: int, fields: list[str]) -> bool:
-    """Whether GitHub accepted the edit; a refusal leaves the record as it is for the next tick."""
-    try:
-        completed = github_ci._backend_call(
-            host,
-            ["gh", "pr", "edit", str(number), *fields],
-            "gate pr edit",
-            cwd=Path(workspace),
-        )
-    except GateTransportError:
-        return False
-    return completed.returncode == 0
+def _edit_pr(host, workspace: str, number: int, fields: dict[str, str]) -> None:
+    """Write PR fields over REST: `gh pr edit` of the supported gh 2.45.0 queries the removed projectCards and fails."""
+    sent = [arg for name, value in fields.items() for arg in ("-f", f"{name}={value}")]
+    path = f"repos/{{owner}}/{{repo}}/pulls/{number}"
+    _pr_text_call(host, workspace, ["gh", "api", path, "--method", "PATCH", *sent], "gate pr edit")
 
 
 def _ensure_pr(
@@ -352,11 +380,12 @@ def _ensure_pr(
     required: list[str],
     closes: Sequence[GitHubIssueLink] = (),
     repository: str = "",
-) -> None:
+) -> str:
     """Ensure an open candidate PR into the project integration base.
 
 Its pull_request CI needs an open PR, not merely a feature-branch push.
-Never treat a failed creation as a successful validation launch.
+Never treat a failed creation as a successful validation launch. Returns why
+the PR text may not describe `sha`, or "": text is no condition on the code.
     """
     title = _pr_title(task, branch)
     body = _pr_body(task, branch, sha, required, closes, repository)
@@ -364,8 +393,11 @@ Never treat a failed creation as a successful validation launch.
     if open_pr is not None:
         number = int(open_pr["number"])
         _retarget_pr(host, workspace, number, str(open_pr["base"]), base)
-        _refresh_pr(host, workspace, record, number, title, body)
-        return
+        try:
+            _refresh_pr(host, workspace, record, number, title, body)
+        except _PrTextError as exc:
+            return f"PR #{number} @ `{sha[:12]}`: {exc}"
+        return ""
     created = github_ci._backend_call(
         host,
         ["gh", "pr", "create", "--base", base, "--head", branch, "--title", title, "--body", body],
@@ -373,14 +405,17 @@ Never treat a failed creation as a successful validation launch.
         cwd=Path(workspace),
     )
     if created.returncode == 0:
-        _remember_created_pr(host, workspace, record, branch, title, body)
-        return
+        try:
+            _remember_created_pr(host, workspace, record, branch, title, body)
+        except _PrTextError as exc:
+            return f"new PR of `{branch}` @ `{sha[:12]}`: {exc}"
+        return ""
     text = github_ci._answer(created)
     try:
         # gh refusing to duplicate a PR, or a concurrent tick that opened one first: the create
         # answered "no", and it is only tolerated when the backend also answers that a PR is open.
         if _open_pr_number(host, workspace, branch) is not None:
-            return
+            return ""
     except HostError as exc:
         if isinstance(exc, GateTransportError):
             raise
@@ -421,10 +456,10 @@ or deriving identity from the card.
     """
     try:
         number = _open_pr_number(host, workspace, branch)
-    except HostError:
-        return
+    except HostError as exc:
+        raise _PrTextError(f"its number is unknown, so the gate will not rewrite its text: {exc}") from None
     if number is None:
-        return
+        raise _PrTextError("its number is unknown, so the gate will not rewrite its text: no open PR is listed")
     _remember_pr(host, workspace, record, number, title, body)
 
 
