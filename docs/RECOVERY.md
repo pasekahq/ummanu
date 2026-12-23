@@ -431,7 +431,7 @@ recovery, `bootstrap` (checkpoint swimlanes) and `board.analytics.project_analyt
 first verifies the sealed manifest. All of them read the board through the one checkpoint reader
 (see [Board checkpoint layout](#board-checkpoint-layout)); `restore.py` reads the materialised local
 export, not the checkpoint. `status`
-and `doctor` read Git and the dispatcher's production-state telemetry for freshness only.
+and `doctor` read Git and the checkpoint service's `dispatcher/checkpoint-state.json` for freshness only.
 
 Live card, sprint, audit and command reads use the selected backend through `TaskReader`, `TaskAudit`
 and the web read layer. Dispatcher lifecycle state comes from `dispatcher/production-state.json` and

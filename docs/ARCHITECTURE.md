@@ -15,8 +15,8 @@ an uninstalled checkout by accident. Packaging, scripts, docs, examples and test
 
 - `src/ummanu` is the product package. Its flat root is closed: `tests/test_architecture.py`
   holds the list of existing flat modules, and a new module must go into a feature package. Current
-  packages: `automations`, `board`, `dispatch`, `infra`, `memory`, `po`, `projects`, `runtime`,
-  `schemas`, `web`, `webfront`, `webproto`.
+  packages: `automations`, `board`, `dispatch`, `infra`, `installation`, `kernel`, `memory`, `po`,
+  `projects`, `runtime`, `schemas`, `web`, `webfront`, `webproto`.
 - `ummanu.tasks` owns the public `TaskReader` and `TaskWriter`, comments, reports and
   transitions. `board/task_protocol/rows.py` owns shared task rows, event predicates,
   request keys and admission error identities; `creation.py` owns card creation (admission,
@@ -44,7 +44,7 @@ an uninstalled checkout by accident. Packaging, scripts, docs, examples and test
   sprint:1459 they ran as Orca automations; `upgrade` no longer creates, repoints or deletes any.
 - Resource health has one writer and one vocabulary: `ummanu.head_health` runs each registry
   resource's `probe` command, classifies it (`ready`, `unknown`, `probe_broken`, `unauthenticated`,
-  `exhausted`, `unavailable`) and caches it in `<data_dir>/dispatcher/resource_health.json` for
+  `exhausted`, `unavailable`, `timed_out`) and caches it in `<data_dir>/dispatcher/resource_health.json` for
   300 s. The card dispatcher and the background agents' head resolution read that one cache; a
   head is launchable only when its status is `ready` (docs/PROTOCOLS.md "Resource probe statuses"). The shipped registry's probes are `python3 -P -m ummanu.runtime.resource_probe --resource <id>` (`claude-sub`,
   `openai-sub`; the module also probes `openrouter` for a registry that declares it): one cheap provider call, exit 0 healthy, 1 failed with one scrubbed
@@ -162,13 +162,13 @@ writers and onboarding write files under their locks; any other config change is
 checked with `ummanu config check`. No card branch lands in the live root; a card whose project
 repository is the live root is refused at admission ([Recovery](RECOVERY.md#writers)).
 
-**Snapshot exporter.** The dispatcher tick runs `checkpoint.SnapshotExporter`, the only code that
+**Snapshot exporter.** `ummanu-checkpoint.service` runs `checkpoint.SnapshotExporter`, the only code that
 commits anything about the installation. Each changed window it cuts the live root's allowlisted
 files, the board and run exports and a `snapshot-manifest.json` into one commit of the bare snapshot
 repository, built with Git plumbing so the snapshot never has a work tree; the pusher publishes the
 branch to the instance remote, fast-forward only, every 30 minutes. That remote tip is the recovery
 checkpoint ([Recovery](RECOVERY.md#writers)). A live root that still has `.git` is an installation not
-yet cut over: the tick keeps the legacy commit into that work tree, and `doctor` reports it red
+yet cut over: the service keeps the legacy commit into that work tree, and `doctor` reports it red
 (`live_root.git_work_tree`).
 
 The data directory holds dispatcher state, the board and run exports, the head-registry pair,

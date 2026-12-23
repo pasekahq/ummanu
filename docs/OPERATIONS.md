@@ -243,10 +243,11 @@ inventory is kept.
 ## Checkpoint writer
 
 The snapshot exporter, its cadence and validation gate are in [Recovery](RECOVERY.md#writers).
-Operationally: card reconciliation runs every one-minute tick, while checkpoint export and the cut
-run at most once per five-minute window (a due push forces a fresh preparation). The gate is
+Operationally: `ummanu-checkpoint.timer` starts the writer every minute, outside the dispatcher tick,
+and checkpoint export and the cut run at most once per five-minute window (a due push forces a fresh
+preparation). The gate is
 fail-closed: pending task audit, an `export.json` counter mismatch or a detected secret blocks the
-commit, the reason goes into the dispatcher's checkpoint state, and the next tick retries.
+commit, the reason goes into `DATA_DIR/dispatcher/checkpoint-state.json`, and the next run retries.
 
 The shipped memory pack `packaging/memory/product-ummanu` is materialized into the memory canon
 during install and upgrade, with its ownership and digest record in
@@ -332,7 +333,7 @@ sandbox_read = ["/home/dev/.hermes/hermes-agent"]   # optional extra read-only r
 Each head of the profile then starts under `src/ummanu/runtime/head/sandbox.py`, which forks the
 `claude` command into a Landlock ruleset (Linux 5.13 or later; `cat /sys/kernel/security/lsm` must list
 `landlock`) and brokers its `connect()` calls through seccomp user notification. The head reads the
-system, `~/.local/bin`, `~/.local/share/claude`, `~/.rustup`, `~/.cargo`, the product checkout, the
+system, `~/.local/bin`, `~/.local/share/claude`, `~/.rustup`, `~/.cargo/bin` and the cargo config, the product checkout, the
 installation's configuration (`instance.yaml`, `board-store.env`, `heads`, `projects`, `skills`,
 `adapters`), the dispatcher's state directory and `DATA_DIR/data-manifest.json`, `~/.bashrc` and
 `~/.profile`, its project's git store, its profile's `claude_settings` file and the `sandbox_read`
@@ -344,8 +345,10 @@ caches, its own transcript directory, a private `/tmp/ummanu-sandbox-<uid>/<dige
 reviewer `UMMANU_HEAD_CARD`), adds only what that role's board commands write: a worker or reviewer
 reads its own card's `DATA_DIR/artifacts/prompts/<card>/` and writes its own card's
 `DATA_DIR/artifacts/bodies/<card>/` (both kept `0700`; other cards' prompts and bodies stay refused), and
-a worker, reviewer or observer writes `DATA_DIR/sprints/` (the reserved-project index and its locks, no
-secrets, which the sprint guard of `task move`/`task comment` and `sprint resume` refresh). Everything else in the home is refused by the kernel.
+a worker, reviewer or observer reads `DATA_DIR/sprints/` (the reserved-project index, no secrets) and
+writes only its `active-repositories.lock` and `admission.lock`, which the sprint guard of
+`task move`/`task comment` and `sprint resume` take; a confined head skips the index refresh. Everything else in
+the home is refused by the kernel.
 
 The board commands scrub secrets before they write, and the head can read neither the secret store
 nor `runtime.env`. The launcher marks its child `UMMANU_HEAD_SANDBOX=1`; in a marked process a secret
@@ -396,7 +399,7 @@ Every Codex head launched by the dispatcher, and the `openai-sub` resource probe
 `CODEX_HOME`, resolved at each launch in this order:
 
 1. the profile's `codex_home`;
-2. `TA_CODEX_HOME`;
+2. `UMMANU_CODEX_HOME`;
 3. `DATA_DIR/codex-home`, when it holds a login (a non-empty `auth.json`).
 
 With none of them the launch fails closed: no Codex head starts, and the refusal names the fix, "log
@@ -406,7 +409,7 @@ there". There is no fallback to the legacy Orca home (`~/.config/orca/...`).
 Rung 3 needs to know the data dir. It comes from `UMMANU_DATA_DIR`. The production dispatcher
 tick, the background agents and `ummanu shell` set that variable for their own run from the
 selected instance, and the web unit sets it in its unit file. A process with no data dir, no profile
-`codex_home` and no `TA_CODEX_HOME` is refused.
+`codex_home` and no `UMMANU_CODEX_HOME` is refused.
 
 Install and upgrade (the `codex-home` step) copy `AGENTS.md` and `config.toml` into
 `DATA_DIR/codex-home` if they are missing. It is the only CODEX_HOME the installation manages: the
@@ -444,7 +447,7 @@ ingested 468 of the 3217 rollouts there (`runtime/codex_home.py`, `_LEGACY_SESSI
 the curator's watermark names every one). No head is launched there. This covers the watchdog's
 activity signal, the delivery confirmation for service heads, the dispatcher's continuation recovery
 proof and the curator. Each reader counts a session only once. An explicit sessions override
-(`TA_CODEX_SESSIONS`, `UMMANU_CODEX_SESSIONS`, `TA_CODEX_SESSIONS_DIR`) is still the only root
+(`UMMANU_CODEX_SESSIONS`, `UMMANU_CODEX_SESSIONS_DIR` or their `TA_*` aliases) is still the only root
 while it is set.
 
 ### The PO workspace
@@ -593,7 +596,7 @@ request row or process. A replay of a send made before the close still answers i
 deleted and a closed session is not reopened; its feed and raw output stay. Check:
 
 ```bash
-psql "$UMMANU_DB_READ_URL" -c "SELECT session_id, state, closed_at, closed_by FROM po_sessions ORDER BY created_at DESC LIMIT 10"
+sudo docker exec ummanu-board-store-postgres-1 psql -U ummanu_read -d ummanu -c "SELECT session_id, state, closed_at, closed_by FROM po_sessions ORDER BY created_at DESC LIMIT 10"
 ```
 
 Raw output of a turn is in `DATA_DIR/po-runs/SESSION/turn-NNNN.{prompt,stdout,stderr,last-message}`,
@@ -808,7 +811,7 @@ journalctl -u ummanu-po.service | grep 'ummanu po'   # recovery, re-runs, set-as
 ls -l DATA_DIR/po-queue/ DATA_DIR/po-queue/refused/ DATA_DIR/po-service/
 jq . DATA_DIR/po-service/process-receipt.json                # compare .process.pid with MainPID
 cat DATA_DIR/po-queue/*.json                               # what waits, oldest first by name
-psql "$UMMANU_DB_READ_URL" -c "SELECT session_id, seq, state, reason FROM po_turns WHERE state <> 'completed' OR reason IS NOT NULL ORDER BY started_at DESC LIMIT 10"
+sudo docker exec ummanu-board-store-postgres-1 psql -U ummanu_read -d ummanu -c "SELECT session_id, seq, state, reason FROM po_turns WHERE state <> 'completed' OR reason IS NOT NULL ORDER BY started_at DESC LIMIT 10"
 ```
 
 ### The PO head in the dashboard
@@ -888,16 +891,16 @@ one, and says so beside the button. The lists are read on every request, so an e
 
 Observe an ordinary, already-authorized board transition; do not create a card change, invoke
 `production-tick`, change a timer or force a push for this check. Before and after the next scheduled
-tick:
+tick and checkpoint run:
 
 ```bash
 ummanu status --json --instance INSTANCE
 ummanu dispatcher production-observe --instance INSTANCE
 ummanu doctor --instance INSTANCE
-journalctl --user -u ummanu-dispatcher-production.service --since "TIME"
+journalctl -u ummanu-dispatcher-production.service -u ummanu-checkpoint.service --since "TIME"
 ```
 
-A changed normalized board or run export gives one local checkpoint commit at the end of that tick
+A changed normalized board or run export gives one local checkpoint commit in the next due checkpoint run
 (not an immediate push), visible under `checkpoint` in `status` and `production-observe`; `doctor`
 reports a blocked gate, push failure, lag or divergence.
 
@@ -1090,11 +1093,11 @@ install -D -m 0755 packaging/owner-inbox-relay/ummanu-inbox-relay ~/.local/bin/u
 On the ummanu host, a dedicated ssh key serves only this command (`ssh-keygen -t ed25519 -N '' -f
 ~/.ssh/ummanu-owner-inbox -C ummanu-owner-inbox`). Its public half goes into the inbox user's
 `~/.ssh/authorized_keys` on the inbox host as one line, with the socket and key paths of that host
-(for the secretary profile, `/run/user/UID/ulei/inbox.sock` and
-`~/.hermes/profiles/secretary/owner-inbox/producer.key`, with `~` written out):
+(the socket is `[inbox] socket` in that host's `~/.config/paseka/paseka.toml`; for the secretary profile,
+`/run/user/UID/paseka/inbox.sock` and `~/.hermes/profiles/secretary/owner-inbox/producer.key`, with `~` written out):
 
 ```text
-restrict,command="python3 /home/USER/.local/bin/ummanu-inbox-relay --socket /run/user/UID/ulei/inbox.sock --key-file /home/USER/.hermes/profiles/secretary/owner-inbox/producer.key" ssh-ed25519 AAAA... ummanu-owner-inbox
+restrict,command="python3 /home/USER/.local/bin/ummanu-inbox-relay --socket /run/user/UID/paseka/inbox.sock --key-file /home/USER/.hermes/profiles/secretary/owner-inbox/producer.key" ssh-ed25519 AAAA... ummanu-owner-inbox
 ```
 
 `restrict` turns off the pty and every forwarding; `command=` runs the relay whatever command the
@@ -2007,7 +2010,7 @@ onto a limit-one installation (`restored open sprints are not admissible on this
 2. Confirm `python3 -P -m ummanu sprint list --status open` shows exactly one.
 3. Set `open_sprint_limit: 1` in `instance.yaml` (or delete the key) and run `ummanu config check`.
 4. Verify the effective limit is `1` with the read-back command.
-5. Let one production tick write and push the checkpoint.
+5. Let `ummanu-checkpoint.service` write and push the checkpoint.
 
 If the limit must drop before the close, lower it first and close afterwards; until then new admissions
 and a restore of that window's archive are refused. Keep that window short.
@@ -2379,7 +2382,7 @@ origin`, then `git -C INSTANCE merge --no-edit FETCH_HEAD`).
 
 `dispatcher production-observe` (`checkpoint`) and `doctor` show last commit, last push, lag in commits
 and minutes (age of the oldest unpushed commit), blocked-gate reason and divergence. `doctor` raises a
-finding on divergence, a blocked gate, or lag above 60 minutes.
+finding on divergence, a blocked gate, or a change unpublished for more than 30 minutes.
 
 ### A checkpoint blocked by a Product/Issue transaction
 
@@ -2597,8 +2600,8 @@ For a resume of a freeze in that state, `restored` lists are `null`, not empty.
 - `not-running` — no head and not stopped by the pause: not reached yet, or a break
   ([Waiting watchdogs](#waiting-watchdogs)).
 
-A frozen tick answers `skipped` with the reason and a pause snapshot; the health probe answers ok. It
-keeps the checkpoint cadence and due-push coordination.
+A frozen tick answers `skipped` with the reason and a pause snapshot; the health probe answers ok. The
+independent checkpoint service keeps its cadence and pushes.
 
 ### A freeze that lifts itself
 
@@ -2710,7 +2713,7 @@ unavailable.
 
 - `scripts/ummanu-agent-gate.sh` runs every role through one environment and exit-code protocol
   (every role through `python3 -P -m ummanu automations`, which injects the board ports steward and retro need). It
-  resolves the checkout as `TA_RUNTIME_PYTHONPATH`, then `UMMANU_REPO`, then `$HOME/ummanu`, and
+  resolves the checkout as `UMMANU_RUNTIME_PYTHONPATH`, then `UMMANU_REPO`, then `$HOME/ummanu`, and
   uses only that checkout's `.venv/bin/python3`. A `configuration error` naming the checkout means its
   source tree or interpreter is missing, non-executable or another venv's; it fails before precheck.
   Inspect the rendered units or `ummanu doctor`, then repair as the owner from a healthy installed
@@ -2722,9 +2725,9 @@ unavailable.
 
   Do not use system-wide `pip`, copy site-packages or point `PYTHONPATH` at another checkout.
 
-- curator, steward and retro run logs live under `$TA_STATE/<agent>/`, or the data directory when unset.
+- curator, steward and retro run logs live under `$UMMANU_STATE/<agent>/`, by default `~/ummanu-data/automation-state/<agent>/`.
   Healthy is the last event whose result is neither `error` nor `board-unreachable`.
-- Curator harvest limits (`TA_CURATOR_MAX_TURNS`, `TA_CURATOR_MAX_INPUT_BYTES`, `TA_CURATOR_MAX_SOURCES`),
+- Curator harvest limits (`UMMANU_CURATOR_MAX_TURNS`, `UMMANU_CURATOR_MAX_INPUT_BYTES`, `UMMANU_CURATOR_MAX_SOURCES`),
   routing and pending-batch rules are in [Protocols](PROTOCOLS.md#memory). Precheck exit 102 is a
   successful deferred tick. A lock file never needs stale-PID repair. An unversioned, stale, foreign,
   corrupt or cursor-only pending file is refused and left untouched.
@@ -2771,11 +2774,11 @@ python3 -P -m ummanu web-serve --instance INSTANCE --heads-registry REGISTRY
 
 | flag | default | what it is |
 | --- | --- | --- |
-| `--instance` | required | instance directory or `instance.yaml` |
+| `--instance` | `UMMANU_INSTANCE`, else `~/ummanu-data/instance` | instance directory or `instance.yaml` |
 | `--data-dir` | the instance's own | override the data plane, or `UMMANU_DATA_DIR` |
 | `--host` | `127.0.0.1` | bind address; refused unless every resolved address is loopback |
 | `--port` | `8787` | bind port |
-| `--heads-registry` | the installation's own | where `--profile` values resolve, or `TA_HEADS_REGISTRY` |
+| `--heads-registry` | the installation's own | where `--profile` values resolve, or `UMMANU_HEADS_REGISTRY` |
 | `--offline` | off | collect installation health without inspecting the live host |
 
 **Stopping it** loses nothing: cursors belong to browsers. It does not stop heads its runs raised; a run
@@ -3612,7 +3615,7 @@ Each step prints `changed`, `unchanged`, `skipped` or `failed`; the first failur
 | `board-store-provision` | no-op before provisioning; otherwise verify/start the pinned `postgres:16` service and volume without rotating credentials |
 | `board-store` | connect as owner and apply Alembic to the shipped head |
 | `board-store-roles` | verify owner/app/read credentials, attributes and privilege boundaries |
-| `memory-clients` | reconcile the `po_memory` MCP entries (Claude, `~/.codex`, the legacy Codex home and an existing `DATA_DIR/codex-home`, seeding what it lacks) without touching provider login state |
+| `memory-clients` | reconcile the `po_memory` MCP entries (Claude, `~/.codex` and an existing `DATA_DIR/codex-home`, seeding what it lacks) without touching provider login state |
 | `codex-home` | seed `AGENTS.md` and `config.toml` copy-once into `DATA_DIR/codex-home`; never `auth.json`, never the legacy Orca home ([Codex home](#codex-home-codex_home)) |
 | `git-hooks` | point the runtime user's global `core.hooksPath` at the product's shipped hooks ([Host pre-push hook](#host-pre-push-hook)) |
 | `po-workspace` | materialize the PO head's working directory; its notes file is never rewritten |
@@ -3684,14 +3687,14 @@ No absolute product path is shipped. First hit wins:
 | the product checkout a head imports | `UMMANU_REPO`, else `$HOME/ummanu` |
 | the checkout an install or upgrade materializes | `--product-root`, else `UMMANU_REPO`, else `$HOME/ummanu` |
 | the product skill manifest | `--product-root`, else `UMMANU_ROLE_SKILLS_MANIFEST`, else the configured checkout's |
-| the checkout a launcher starts a role out of | `TA_RUNTIME_PYTHONPATH`, else `UMMANU_REPO`, else `$HOME/ummanu` |
+| the checkout a launcher starts a role out of | `UMMANU_RUNTIME_PYTHONPATH`, else `UMMANU_REPO`, else `$HOME/ummanu` |
 | the packaged units a plan or a doctor run compares against | the checkout named by the command, else the one `<data>/heads/source.yaml` recorded, else `UMMANU_REPO`, else `$HOME/ummanu` |
 | the account an upgrade materializes for | `--runtime-user`, else the owner of the instance directory |
 | a skill's shell root | the manifest's `root`, expanded against the installation owner's home |
 | a skill's command link | `UMMANU_BIN_DIR`, else `<owner home>/bin` |
-| a role worktree | `TA_WORKSPACES_ROOT`, else `<owner home>/orca/workspaces` |
+| a role worktree | `UMMANU_WORKSPACES_ROOT`, else `<owner home>/orca/workspaces` |
 | the role runtime env file | `UMMANU_RUNTIME_ENV_FILE`, else `TA_RUNTIME_ENV_FILE`, else `<instance>/runtime.env` |
-| the head registry a tick reads | `TA_HEADS_REGISTRY`, else the selected instance's `<data>/heads/heads.yaml` (a missing one is an error naming `ummanu upgrade`), else, with no instance selected, the running checkout's default |
+| the head registry a tick reads | `UMMANU_HEADS_REGISTRY`, else the selected instance's `<data>/heads/heads.yaml` (a missing one is an error naming `ummanu upgrade`), else, with no instance selected, the running checkout's default |
 
 `~` in a shipped manifest and `$HOME` in a shipped entry point mean the installation owner's home, resolved
 once per upgrade, so a repair run as root writes under the owner rather than `/root`. Skill sources resolve
@@ -3778,7 +3781,7 @@ different identity or selector fails closed.
 
 A role-workspace move is the one supported resolution of a foreign identity: run `ummanu automations curator rebind
 --dry-run`, read the plan, then `ummanu automations curator rebind` with the curator's identity (from the role
-workspace, or with `TA_CURATOR_WORKSPACE` set to it). Run it after a move of the curator's workspace and Claude
+workspace, or with `UMMANU_CURATOR_WORKSPACE` set to it). Run it after a move of the curator's workspace and Claude
 project directories, such as the sprint:1475 rename, and before the next tick, which otherwise refuses with
 `belongs to a different run identity` and names this verb. It follows only the known moves
 (`automations.agents.curator.move_paths.claude_move_paths`), never a string replace, and runs under the cursor-settlement lock:
