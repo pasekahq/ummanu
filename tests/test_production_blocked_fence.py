@@ -110,6 +110,24 @@ class ProductionBlockedFenceTests(TestCase):
                 claim.assert_called_once()
                 self.assertNotIn("skipped_ready", result)
 
+    def test_a_card_with_unsettled_heads_is_skipped_and_the_next_one_is_claimed(self):
+        ready = [{"ref": "alpha-1", "position": 1}, {"ref": "beta-1", "position": 2}]
+
+        def claim(runtime, task, *args, **kwargs):
+            if task["ref"] == "alpha-1":
+                raise TaskError("live_work", "previous cleanup is unsettled", 3)
+            return {"status": "ok", "ref": task["ref"]}
+
+        with (
+            mock.patch.object(production, "_production_tasks",
+                              side_effect=lambda _runtime, states: ready if states == {"ready"} else []),
+            mock.patch.object(production, "pending_wait_blockers", return_value=[]),
+            mock.patch.object(production, "claim_ready_task", side_effect=claim),
+        ):
+            result = production._production_claim_ready(SimpleNamespace(), {}, {})
+        self.assertEqual(result, {"status": "ok", "ref": "beta-1", "skipped_ready": [
+            {"ref": "alpha-1", "reason": "previous cleanup is unsettled"}]})
+
     def test_step_errors_still_accumulate_without_rewriting_outcomes(self):
         cards = [{"ref": "alpha-1"}, {"ref": "alpha-2"}, {"ref": "alpha-3"}]
         outcome = {"to": "blocked"}

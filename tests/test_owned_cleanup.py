@@ -126,7 +126,7 @@ class OwnedCleanupTests(unittest.TestCase):
     def stop(self, run, initiator):
         self.stops.append((run.run_id, run.scope_generation))
         return SimpleNamespace(ok=not self.stop_failure, reason="simulated stop failure",
-                               run=run.finishing(initiator).exited())
+                               run=run if run.settled else run.finishing(initiator).exited())
 
     def settle_claim(self, task, worker):
         self.assertEqual(task["claim"]["worker"], worker)
@@ -328,6 +328,46 @@ class OwnedCleanupTests(unittest.TestCase):
                 self.assertFalse(result["progress"]["heads_stopped"])
                 self.assertTrue(self.owner.journal.admission_refusal(self.task["ref"]))
         self.assertEqual((fenced, guarded, stopped), ([], [], []))
+
+    def blocked_card(self, *, dirty=False):
+        """An active card moved to Blocked, its heads stopped and its dispatcher record dropped."""
+        self.head()
+        if dirty:
+            (self.workspace / "file").write_text("work in progress\n")
+        self.task.update(state="blocked", claim={"worker": self.record.worker, "claimed_at": "old"})
+        result = self.owner.cleanup(self.task, self.record, "inactive")
+        self.assertTrue(result["progress"]["heads_stopped"], result["reason"])
+        self.state({})
+        [key] = self.owner.journal.read()["intents"]
+        return key
+
+    def test_a_ready_card_keeps_its_proven_admission_through_refused_retries(self):
+        key = self.blocked_card(dirty=True)
+        self.task.update(state="ready", claim={"worker": None, "claimed_at": None})
+        for _ in range(2):
+            [result] = self.owner.replay()
+            self.assertEqual((result["status"], result["reason"]),
+                             ("pending", "cleanup card is still admitted for work"))
+            self.assertEqual(self.owner.journal.admission_refusal(self.task["ref"]), "")
+        self.assertEqual(self.stops, [("run-worker", "generation-1")])
+        self.assertEqual((self.workspace / "file").read_text(), "work in progress\n")
+        # Back in Blocked the retry reads the heads again, and what it finds then decides.
+        self.task["state"] = "blocked"
+        self.stop_failure = True
+        self.assertFalse(self.owner.replay_one(key)["progress"]["heads_stopped"])
+        self.assertTrue(self.owner.journal.admission_refusal(self.task["ref"]))
+
+    def test_a_head_newer_than_the_proof_revokes_the_admission(self):
+        key = self.blocked_card(dirty=True)
+        run = replace(HeadRun.from_json(self.record.worker_head_run), run_id="run-newer")
+        for change in ({"worker_head_run": run.to_json()}, {"launch_intent": {"head_run": run.to_json()}}):
+            with self.subTest(field=next(iter(change))):
+                self.state({self.task["ref"]: {**self.record.to_json(), **change}})
+                result = self.owner.replay_one(key)
+                self.assertIn("newer", result["reason"])
+                self.assertTrue(self.owner.journal.admission_refusal(self.task["ref"]))
+                self.state({})
+                self.assertTrue(self.owner.replay_one(key)["progress"]["heads_stopped"])
 
     def test_replaced_card_does_not_hide_another_unsettled_obligation(self):
         key, _, _, _, _, _ = self.replaced_card()

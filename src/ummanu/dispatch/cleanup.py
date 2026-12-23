@@ -591,12 +591,12 @@ class CleanupOwner:
                     if head and not any(head.get("run_id") == raw.get("run_id") and
                                         head.get("scope_generation") == raw.get("scope_generation")
                                         for raw in intent["heads"]):
-                        raise HostError("cleanup target has a newer head")
+                        raise NewerHead("cleanup target has a newer head")
                 launch_head = (other.get("launch_intent") or {}).get("head_run")
                 if launch_head and not any(launch_head.get("run_id") == raw.get("run_id") and
                                            launch_head.get("scope_generation") == raw.get("scope_generation")
                                            for raw in intent["heads"]):
-                    raise HostError("cleanup target has a newer launch intent")
+                    raise NewerHead("cleanup target has a newer launch intent")
         return current
 
     def _card_successor(self, intent: dict[str, Any], card: dict[str, Any],
@@ -786,6 +786,7 @@ class CleanupOwner:
             intent["progress"][flag] = all(bool(other["progress"].get(flag)) for other in states)
         unsettled = [key for key, other in zip(owners, states) if other["status"] not in {"completed", "preserved"}]
         intent["progress"].pop("terminal", None)
+        intent["progress"].pop("heads_proven", None)
         if unsettled:
             intent["status"] = "pending"
             intent["reason"] = ("follows attempt owner " + ", ".join(unsettled) + ": "
@@ -1551,6 +1552,8 @@ class CleanupOwner:
         try:
             with self.admission(intent["task"], intent=intent) as current:
                 successor = current.get("successor", "")
+            # From here on only what this attempt finds counts.
+            intent["progress"].pop("heads_proven", None)
             self._scope_fence(intent, replaced=bool(successor))
             with self.admission(intent["task"], intent=intent) if successor else contextlib.nullcontext():
                 self._stop(intent, workspace_owned=not successor)
@@ -1620,6 +1623,8 @@ class CleanupOwner:
         except Exception as exc:  # noqa: BLE001 - a failed obligation is retained as pending evidence
             intent["status"] = "pending"
             intent["reason"] = str(exc)[:1000]
+            if intent["progress"].pop("heads_proven", False) and not isinstance(exc, NewerHead):
+                intent["progress"]["heads_stopped"] = True
             if successor:
                 intent["progress"]["heads_stopped"] = False
                 intent["progress"]["preservation_verified"] = False
@@ -2066,6 +2071,10 @@ def _manifest_entry(target: str, project: str, outcome: str, reason: str,
              "effects": effects, "inputs": inputs}
     entry["digest"] = hashlib.sha256(json.dumps(entry, sort_keys=True, default=str).encode()).hexdigest()
     return entry
+
+
+class NewerHead(HostError):
+    """The live record names a head this obligation never recorded, so no earlier stop proof covers it."""
 
 
 class Preserved(HostError):

@@ -109,11 +109,17 @@ def _never_launched(intent: dict[str, Any]) -> bool:
 
 
 def _begin_attempt(intent: dict[str, Any]) -> None:
-    """Current refusal revokes admission's settlement signal before any effect of an attempt."""
+    """Current refusal revokes admission's settlement signal before any effect of an attempt.
+
+    `heads_proven` keeps an earlier proof until the attempt looks at the heads itself: a refusal
+    before that says nothing about them and gives the signal back, after a crash too.
+    """
     intent["status"] = "pending"
     intent["reason"] = ""
     # Retained receipts survive, but current refusal must revoke admission's
     # settlement signal rather than exposing a prior successful observation.
+    if intent["progress"].get("heads_stopped"):
+        intent["progress"]["heads_proven"] = True
     intent["progress"]["heads_stopped"] = False
     intent["progress"]["preservation_verified"] = False
     intent["progress"].pop("awaits_cards", None)

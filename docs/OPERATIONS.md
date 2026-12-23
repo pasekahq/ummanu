@@ -2083,6 +2083,11 @@ are ignored `__pycache__` directories, ignored directories holding a `CACHEDIR.T
 `.ummanu-task-env/`. An automatic replay cut short by its allowance after it removed
 anything is due again on the next tick; one cut before removing anything waits out the hourly retry.
 
+A card starts no head while one of its obligations has not proven its recorded heads stopped; the claim
+pass names it under `skipped_ready` and goes on with the next card. A retry refused before it looked at
+the heads, as for a card back in Ready, keeps the earlier proof; one that finds a head it cannot
+settle, or a head the obligation never recorded, revokes it.
+
 1. Read the project's manifest. This step performs no effect and writes nothing, not even the journal
    or its replay cursor:
 

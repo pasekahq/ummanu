@@ -1587,7 +1587,7 @@ def _production_claim_ready(
         try:
             outcome = claim_ready_task(runtime, task, records, payload, attempt_id, fresh_attempt=True)
         except TaskError as exc:
-            if exc.code in {"capacity_reached", "claim_conflict", "predecessor_open"}:
+            if exc.code in {"capacity_reached", "claim_conflict", "live_work", "predecessor_open"}:
                 skipped.append({"ref": task["ref"], "reason": exc.message})
                 continue
             raise
