@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from ummanu import _proc
-from ummanu._fsutil import sha256_file
+from ummanu._fsutil import fsync_directory, sha256_file
 from ummanu.backup_policy import (
     ARCHIVE_ROOT,
     BACKUP_KINDS,
@@ -30,11 +30,8 @@ from ummanu.backup_retention import (
     apply_retention as _apply_retention,
     remove_path_quietly as _remove_path_quietly,
 )
-from ummanu.backup_verify import (
-    verify_backup,  # noqa: F401  # Public compatibility re-export.
-)
+from ummanu.backup_verify import is_forbidden_archive_entry, verify_backup
 from ummanu.board.backend import BOARD_STORE_KIND
-from ummanu.board.store import STORE_FILE
 from ummanu.config import ConfigError, DataDirError, instance_data_dir, load_config
 from ummanu.data import (
     DataExport,
@@ -142,6 +139,7 @@ def create_backups(
                 except PostgresRecoveryError as exc:
                     raise RuntimeError(str(exc)) from None
 
+            staged: list[Path] = []
             for kind, final_archive in zip(kinds, final_archives, strict=True):
                 staging = Path(tempfile.mkdtemp(prefix=".ummanu-backup-", suffix=".tmp", dir=backups_dir))
                 temp_paths.append(staging)
@@ -156,7 +154,7 @@ def create_backups(
                     exports=exports,
                     postgres_dump=postgres_metadata if kind == "full" else None,
                 )
-                _copy_instance_config(instance_file.parent, payload / "instance")
+                _copy_instance_config(instance_file.parent, payload / "instance", data_dir=data_dir)
                 _copy_data_snapshot(data_dir, payload / "ummanu-data", backup_kind=kind)
                 if kind == "full" and postgres_dump_path is not None:
                     engine_dump = payload / "engine" / "postgres.dump"
@@ -168,12 +166,19 @@ def create_backups(
 
                 plain_archive = staging / f"{kind}.tar"
                 _write_tar(plain_archive, payload)
-                temp_paths.append(plain_archive)
-
-                os.replace(plain_archive, final_archive)
+                verified = verify_backup(plain_archive, scratch=staging)
+                if verified.findings:
+                    raise RuntimeError(
+                        f"the new {kind} archive failed verification, older archives are kept: "
+                        + "; ".join(verified.findings)
+                    )
+                staged.append(plain_archive)
                 results.append(BackupResult(archive=final_archive, manifest=manifest))
-            _apply_retention(backups_dir, keep=set(final_archives), now=datetime.now(UTC))
+            for plain_archive, final_archive in zip(staged, final_archives, strict=True):
+                os.replace(plain_archive, final_archive)
+            fsync_directory(backups_dir)
             completed = True
+            _apply_retention(backups_dir, keep=set(final_archives), now=datetime.now(UTC))
         finally:
             try:
                 if paused_by_us:
@@ -380,15 +385,20 @@ def _pause_owned_by_backup(status: dict[str, Any]) -> bool:
 def _skip_instance_config_entry(relative: Path) -> bool:
     """Leave out host-local files; under `secrets/` only what the snapshot exports may leave the host."""
     return (
-        ".git" in relative.parts
-        or (relative.parts[0] == "secrets" and not is_exported(relative))
-        or relative.name in {"runtime.env", STORE_FILE}
-        or relative.name.startswith(".env")
+        (relative.parts[0] == "secrets" and not is_exported(relative))
+        or relative.name == "runtime.env"
+        or is_forbidden_archive_entry(f"{ARCHIVE_ROOT}/instance/{relative.as_posix()}")
     )
 
 
-def _copy_instance_config(source: Path, destination: Path) -> None:
-    _copy_tree_filtered(source, destination, skip=_skip_instance_config_entry)
+def _copy_instance_config(source: Path, destination: Path, *, data_dir: Path) -> None:
+    """Copy the live root; a data directory inside it is archived as `ummanu-data/`, not twice."""
+    source = source.resolve()
+
+    def skip(relative: Path) -> bool:
+        return _skip_instance_config_entry(relative) or (source / relative).is_relative_to(data_dir)
+
+    _copy_tree_filtered(source, destination, skip=skip)
 
 
 def _copy_data_snapshot(data_dir: Path, destination: Path, *, backup_kind: BackupKind) -> None:
@@ -427,11 +437,14 @@ def _json_text(payload: Any) -> str:
 
 
 def _write_tar(destination: Path, source: Path) -> None:
-    """Write the archive readable by its owner only, whatever the umask."""
+    """Write and flush the archive, readable by its owner only whatever the umask."""
     try:
         descriptor = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(descriptor, "wb") as handle, tarfile.open(fileobj=handle, mode="w") as archive:
-            archive.add(source, arcname=ARCHIVE_ROOT, recursive=True)
+        with os.fdopen(descriptor, "wb") as handle:
+            with tarfile.open(fileobj=handle, mode="w") as archive:
+                archive.add(source, arcname=ARCHIVE_ROOT, recursive=True)
+            handle.flush()
+            os.fsync(handle.fileno())
     except (tarfile.TarError, OSError) as exc:
         raise RuntimeError(f"could not write backup tar: {exc}") from None
 

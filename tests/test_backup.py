@@ -224,6 +224,26 @@ class BackupTests(unittest.TestCase):
             self.assertNotIn(b"synthetic-raw-key", bodies)
             self.assertEqual(verify_backup(result.archive).warnings, [])
 
+    def test_notes_named_like_generated_files_are_archived_and_verify(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            instance = root / "instance"
+            data_dir = root / "ummanu-data"
+            _write_instance(instance, data_dir)
+            _write_export_surface(data_dir)
+            notes = ("state/knowledge/backups/plan.md", "state/knowledge/units/example.service")
+            for relative in (*notes, "leftover/example.timer"):
+                (instance / relative).parent.mkdir(parents=True, exist_ok=True)
+                (instance / relative).write_text("text\n", encoding="utf-8")
+
+            result = self._create_full(instance, data_dir)
+
+            with tarfile.open(result.archive, "r") as archive:
+                names = set(archive.getnames())
+            self.assertLessEqual({f"ummanu-backup/instance/{relative}" for relative in notes}, names)
+            self.assertNotIn("ummanu-backup/instance/leftover/example.timer", names)
+            self.assertEqual(verify_backup(result.archive).findings, [])
+
     def test_the_archive_is_readable_by_its_owner_only(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
@@ -958,6 +978,35 @@ class BackupTests(unittest.TestCase):
             self.assertFalse(old_core.exists())
             self.assertFalse(old_full.exists())
             self.assertTrue(recent_full.exists())
+
+    def test_an_archive_that_fails_verification_is_not_published_and_prunes_nothing(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            instance = root / "instance"
+            data_dir = root / "ummanu-data"
+            _write_instance(instance, data_dir)
+            backups = data_dir / "backups"
+            backups.mkdir(parents=True)
+            old_core = backups / "ummanu-backup-core-20260708T000000Z.tar"
+            old_core.write_bytes(b"old")
+
+            def exports(data_dir_arg, _instance_dir, **_kwargs):
+                result = _fake_exports(data_dir_arg)
+                (data_dir_arg / "board" / "cards.ndjson").write_text("", encoding="utf-8")
+                return result
+
+            with (
+                mock.patch("ummanu.backup._pipeline_status", return_value={"paused": False}),
+                mock.patch("ummanu.backup._pipeline_action", return_value=None) as pipeline_action,
+                mock.patch("ummanu.backup.export_all", side_effect=exports),
+                self.assertRaisesRegex(RuntimeError, "older archives are kept.*parity mismatch"),
+            ):
+                create_backup(instance, backup_kind="core")
+
+            self.assertEqual([call.args[0] for call in pipeline_action.call_args_list], ["pause", "resume"])
+            self.assertEqual(
+                sorted(path.name for path in backups.iterdir()), [".create.lock", "old.tar", old_core.name]
+            )
 
     def test_verify_reports_missing_runs_state_sidecars(self):
         with tempfile.TemporaryDirectory() as tmpdir:
