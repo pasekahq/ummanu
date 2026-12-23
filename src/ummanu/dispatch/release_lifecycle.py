@@ -32,6 +32,7 @@ from ummanu.dispatch.gate_receipt import (
     ReconcileRefusal,
     ReviewOutcome,
 )
+from ummanu.dispatch.gate_types import _fingerprint
 from ummanu.dispatch.helpers import scrub_host_output
 from ummanu.dispatch.production_checkout import ProductionActivationRefused
 from ummanu.dispatch.state import DispatcherRecord, attempt_request_id as _attempt_request_id
@@ -117,6 +118,27 @@ def rework_reason(outcome: ReviewOutcome) -> str:
     )
 
 
+def comment_pr_text_failure(
+    runtime: Any, task: dict[str, Any], record: DispatcherRecord, result: GateResult, attempt_id: str
+) -> None:
+    """Name on the card, once per distinct failure, a pull request text the gate could not refresh."""
+    if not result.pr_text_failure:
+        return
+    failure = scrub_host_output(result.pr_text_failure)
+    runtime.writer.comment(
+        role="dispatcher",
+        actor=runtime.owner,
+        reference=task["ref"],
+        body=(
+            f"The pull request text was not brought up to date: {failure}. It may describe an earlier "
+            "candidate; the gate's verdict does not depend on it."
+        ),
+        request_id=_attempt_request_id(
+            record.attempt_id or attempt_id, "gate-pr-text", task["ref"], _fingerprint(failure)
+        ),
+    )
+
+
 def merge_readiness(
     runtime: Any, task: dict[str, Any], record: DispatcherRecord
 ) -> tuple[str, GateResult | None, str]:
@@ -136,6 +158,7 @@ def merge_readiness(
         return "transport", None, str(exc)
     except HostError as exc:
         return "failed", None, scrub_host_output(str(exc))
+    comment_pr_text_failure(runtime, task, record, result, "")
     if result.status == "green":
         outcome = review_outcome(runtime, task, record, result.attestation)
         if outcome is not None and outcome.kind == "rework":

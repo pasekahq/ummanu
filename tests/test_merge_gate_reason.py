@@ -50,6 +50,23 @@ class MergeGateReasonTests(unittest.TestCase):
                 self.assertEqual(self.events[-3:], ["stop", "terminal", ()])
         self.runtime.host.complete_green.assert_not_called()
 
+    def test_a_stale_pull_request_text_is_named_on_the_card_and_leaves_the_verdict_alone(self):
+        self.runtime.host.gate_check.side_effect = None
+        self.runtime.host.gate_check.return_value = GateResult(
+            "pending", "CI pending", pr_text_failure="PR #42 edit refused"
+        )
+        waiting = {"action": "gate-pending"}
+        self.enterContext(mock.patch.object(gate_lifecycle, "gate_answered"))
+        self.enterContext(mock.patch.object(gate_lifecycle, "gate_pending", return_value=waiting))
+
+        validate = gate_lifecycle.run_gate(self.runtime, self.task, self.record, self.records, {}, "tick-attempt")
+        release = release_lifecycle.merge_readiness(self.runtime, self.task, self.record)
+
+        self.assertEqual((validate, release[0]), (waiting, "pending"))
+        first, second = (call.kwargs for call in self.runtime.writer.comment.call_args_list)
+        self.assertIn("PR #42 edit refused", first["body"])
+        self.assertEqual(first, second, "a repeat of the failure replays the comment, not adds one")
+
     def test_release_red_is_gate_and_drift_remains_implementation(self):
         for kind, cause in (("red", "gate"), ("drift", "implementation")):
             with self.subTest(kind=kind), mock.patch.object(

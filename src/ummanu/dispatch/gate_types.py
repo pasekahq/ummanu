@@ -40,6 +40,8 @@ class GateResult:
     suite_evidence: list[dict[str, str]] = field(default_factory=list)
     # Reusable green evidence names the exact tree and terminal checks.
     attestation: dict[str, object] | None = None
+    # Why the pull request text may not describe this candidate; never part of the verdict.
+    pr_text_failure: str = ""
 
 
 def _fingerprint(*parts: str) -> str:

@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+from itertools import pairwise
 from pathlib import Path
 from typing import ClassVar
 from unittest import mock
@@ -62,9 +63,18 @@ class GateHost(CommandHostRuntime):
         )
 
 
+PR_PATCH_PATH = "repos/{owner}/{repo}/pulls/42"
+
+
 class GithubGateHost(CommandHostRuntime):
     """Runs the real gate over a real git workspace but fakes every `gh` shell-out: repo view,
     the PR list/create idempotency probes, and the check-runs/status CI poll."""
+
+    # What gh 2.45.0 answers to any `gh pr edit`: its query always asks for the removed projectCards.
+    GH_PROJECT_CARDS = (
+        "GraphQL: Projects (classic) is being deprecated in favor of the new Projects experience. "
+        "(repository.pullRequest.projectCards)"
+    )
 
     def __init__(
         self,
@@ -141,10 +151,7 @@ class GithubGateHost(CommandHostRuntime):
             if "--base" in args:
                 self.pr_base = args[args.index("--base") + 1]
                 return done("https://github.com/example-org/sample/pull/42\n")
-            if "--title" in args:
-                self.pr_title = args[args.index("--title") + 1]
-            self.pr_body = args[args.index("--body") + 1]
-            return done("https://github.com/example-org/sample/pull/42\n")
+            return subprocess.CompletedProcess(args, 1, "", self.GH_PROJECT_CARDS)
         if args[1:3] in (["pr", "close"], ["pr", "reopen"]):
             self.pr_closed_reopened += 1
             return done()
@@ -161,6 +168,11 @@ class GithubGateHost(CommandHostRuntime):
             if self._api_error:
                 return subprocess.CompletedProcess(args, 1, "", self._api_error)
             path = args[2]
+            if path == PR_PATCH_PATH:
+                sent = dict(field.split("=", 1) for flag, field in pairwise(args) if flag == "-f")
+                self.pr_title = sent.get("title", self.pr_title)
+                self.pr_body = sent.get("body", self.pr_body)
+                return done("{}")
             if path.endswith("/check-runs"):
                 return done(json.dumps({"total_count": len(self._check_runs), "check_runs": self._check_runs}))
             if path.endswith("/status"):
@@ -815,6 +827,8 @@ class DispatcherGateTests(unittest.TestCase):
         return {"validation": {"ci": "github"}}
 
     def _pr_calls(self, host: GithubGateHost, verb: str) -> list:
+        if verb == "edit":
+            return [c for c in host.gh if c[1:3] == ["api", PR_PATCH_PATH]]
         return [c for c in host.gh if c[1:3] == ["pr", verb]]
 
     def test_github_gate_opens_pr_when_absent_then_green(self) -> None:
@@ -1237,7 +1251,7 @@ class DispatcherGateTests(unittest.TestCase):
         self.assertEqual(result.status, "green")
         edits = self._pr_calls(host, "edit")
         self.assertEqual(len(edits), 1)
-        self.assertEqual(self._pr_argument(edits[0], "--title"), host.pr_title)
+        self.assertIn(f"title={host.pr_title}", edits[0])
         self.assertIn("Переписал `_ensure_pr`", host.pr_body)
         self.assertEqual(len(self._pr_calls(host, "create")), 1, "an open PR is edited, not reopened")
         self.assertEqual(
@@ -1245,13 +1259,35 @@ class DispatcherGateTests(unittest.TestCase):
             {
                 "number": 42,
                 "digest": _pr_digest(host.pr_title, host.pr_body),
-                "sent": _pr_digest(
-                    self._pr_argument(edits[0], "--title"), self._pr_argument(edits[0], "--body")
-                ),
+                "sent": _pr_digest(host.pr_title, host.pr_body),
             },
             "the record follows the write it describes",
         )
         self.assertNotEqual(record.gate_pr_authorship, first)
+
+    def test_a_second_done_report_on_a_new_sha_rewrites_what_and_how_verified(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = _build_gated_workspace(Path(tmp), "main", "pipeline/ummanu-633")
+            host = GithubGateHost(
+                Path(tmp),
+                self._github_adapter(),
+                pr_open=False,
+                check_runs=[{"status": "COMPLETED", "conclusion": "SUCCESS"}],
+            )
+            record = self._record(ws)
+            task = self._described_task()
+            task["comments"] = [{"marker": "report:done", "body": "[report:done]\nFirst report."}]
+            host.gate_check(task, record)
+            first = git(ws, "rev-parse", "HEAD")
+            self._commit_with(ws, "rework.txt", "Rework\n")
+            task["comments"].append({"marker": "report:done", "body": "[report:done]\nAccepted report."})
+            result = host.gate_check(task, record)
+            merged = git(ws, "rev-parse", "HEAD")
+        self.assertEqual((result.status, result.pr_text_failure), ("green", ""))
+        self.assertIn("## What\n\nAccepted report.\n", host.pr_body)
+        self.assertNotIn("First report.", host.pr_body)
+        self.assertIn(f"on `{merged[:12]}`", host.pr_body)
+        self.assertNotIn(first[:12], host.pr_body)
 
     def test_a_repeat_tick_on_the_same_data_makes_no_edit_call(self) -> None:
         """Idempotence: the body is a pure function of the card, so an unchanged card reaches the
@@ -1543,7 +1579,7 @@ class DispatcherGateTests(unittest.TestCase):
                         self._github_adapter(),
                         pr_open=True,
                         check_runs=[{"status": "COMPLETED", "conclusion": "SUCCESS"}],
-                        gh_errors={"pr edit": failure},
+                        gh_errors={f"api {PR_PATCH_PATH}": failure},
                     )
                     record = self._record(ws, wrote=host)
                     before = dict(record.gate_pr_authorship)
@@ -1551,6 +1587,8 @@ class DispatcherGateTests(unittest.TestCase):
                     self.assertEqual(len(self._pr_calls(host, "edit")), 1, "it was attempted once")
                     host.gate_check(self._described_task(), record)
                 self.assertEqual(result.status, "green")
+                self.assertIn("PR #42", result.pr_text_failure)
+                self.assertIn(failure.splitlines()[0], result.pr_text_failure)
                 self.assertEqual(len(self._pr_calls(host, "edit")), 2, "and again on the next tick")
                 self.assertEqual(record.gate_pr_authorship, before, "a refused write is not a write")
 

@@ -1195,15 +1195,22 @@ of the card statement), `## How verified` (the required checks CI runs on the ca
 and a final `Card: <ref>` line. Each paragraph is bounded by `UMMANU_PR_BODY_SECTION_CHARS` (800),
 redacted like other board excerpts, and stripped of board references (`issue:`, `sprint:`, `task:`,
 `research:`) and host paths. The paragraphs keep the language they were written in. Every later gate
-run, and the one before merge, brings an already-open PR up to the best description it can build.
+run, and the one before merge, brings an already-open PR up to the latest `report:done` and the SHA it
+checks. A text GitHub does not serve or accept leaves the verdict alone and is named in a card comment,
+once per distinct failure.
 
 Between `## How verified` and `Card:` the body carries one `Fixes` line per distinct GitHub issue
 linked by an Issue the card closes (`task create --closes-issue`), ordered by repository and number:
 `Fixes #N` when the link's `owner/repo` is the pull request's repository (compared
 case-insensitively), `Fixes owner/repo#N` otherwise, so GitHub closes the issue when the pull request
-merges. A card with no closing Issue, or whose closing Issues carry no link, gets neither these lines
-nor any other closing keyword. The gate reads those Issues on every run that writes the body, and a
+merges. The gate reads those Issues on every run that writes the body, and a
 failed read fails the tick.
+
+The section limit does not drop a closing reference of the worker's own: a `Closes #N` (or another
+GitHub closing keyword) that the limit cuts from the `## What` paragraph gets a `Fixes #N` line there
+too, unless the line is already present. Only a sentence made of nothing but such references counts.
+Quoted or code text, a keyword inside other prose, `owner/repo#N`, the card statement and later
+paragraphs of the report add no line.
 
 On every tick an open PR is checked against the card's integration base and retargeted when it
 points elsewhere. The candidate, card state and worker are untouched. Because `pull_request`
