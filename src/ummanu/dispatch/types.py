@@ -157,6 +157,14 @@ class MergeLanding:
     branch: str = ""
 
 
+class ReleaseLandedError(HostError):
+    """The merge landed, then the production runtime was refused; `landing` is what the watch follows."""
+
+    def __init__(self, message: str, landing: MergeLanding) -> None:
+        super().__init__(message)
+        self.landing = landing
+
+
 def review_pane_label(reference: str) -> str:
     """Stable human-readable label for the reviewer pane.
 

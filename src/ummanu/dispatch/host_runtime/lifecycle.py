@@ -226,6 +226,14 @@ class HeadLifecycleMixin:
         if self.commit_state is not None:
             self.commit_state()
 
+    def commit_release_merge_intent(self, record: DispatcherRecord, sha: str) -> None:
+        """Persist that the pull request merge of `sha` is about to be asked for, once more."""
+        asked = record.release_merge_intent
+        attempts = int(asked["attempts"]) if asked.get("sha") == sha else 0
+        record.release_merge_intent = {"sha": sha, "attempts": attempts + 1}
+        if self.commit_state is not None:
+            self.commit_state()
+
     def worker_lifecycle_run(self, record: DispatcherRecord) -> head_ops.HeadRun:
         """This card's worker as the head operations see it."""
         stored = record.worker_head_run if isinstance(record.worker_head_run, dict) else {}

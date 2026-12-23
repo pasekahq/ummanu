@@ -239,9 +239,11 @@ class DispatcherRuntimeIsolationTests(unittest.TestCase):
                     host, "_merge_github_pr", side_effect=lambda *args: host.effects.append("merge")
                 ),
             ):
+                record = _record(str(Path(tmp) / "task"))
+                record.review_commit = "a" * 40
                 host.complete_green(
                     {"ref": "ummanu-1", "project": "ummanu", "workspace": {}},
-                    _record(str(Path(tmp) / "task")),
+                    record,
                 )
         self.assertEqual(runtime.calls, 2)
         self.assertEqual(host.effects, ["merge"])

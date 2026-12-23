@@ -286,7 +286,9 @@ class ReleaseFixture:
         return _ReleaseHost(_Catalog(production, instance, ci), self.root, workspace, product_root=production)
 
     def release(self, host: _ReleaseHost, workspace: Path) -> Any:
-        return host.complete_green({"ref": "ummanu-510", "project": "ummanu"}, SimpleNamespace(workspace=str(workspace)))
+        reviewed = git(workspace, "rev-parse", "HEAD")
+        record = SimpleNamespace(workspace=str(workspace), review_commit=reviewed, release_merge_intent={})
+        return host.complete_green({"ref": "ummanu-510", "project": "ummanu"}, record)
 
 
 class MigrationRunnerCleanupTests(ReleaseFixture, unittest.TestCase):
@@ -383,7 +385,6 @@ class ReleaseAppliesTheTargetSchemaFirstTests(ReleaseFixture, unittest.TestCase)
                 "post-merge entrypoint guard",
                 "post-merge fast-forward",
                 "post-merge checkout head",
-                "post-merge landed commit",
             ],
         )
         self.assertEqual(

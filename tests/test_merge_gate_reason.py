@@ -77,6 +77,25 @@ class MergeGateReasonTests(unittest.TestCase):
                 self.assertEqual(self.terminal.call_args.kwargs["request_id"],
                                  f"dispatcher-attempt-fixture-release-{kind}-blocked-ummanu-252")
 
+    def test_an_infrastructure_red_at_release_reruns_ci_up_to_the_ceiling(self):
+        self.runtime.host.gate_check.side_effect = None
+        self.runtime.host.gate_check.return_value = red = GateResult(
+            "red", "CI red", failure_class="infrastructure", failure_reason="runner-unavailable",
+            failed_run_id="7", failed_run_repo="org/repo",
+        )
+        self.runtime.host.head_commit.return_value = "a" * 40
+        self.enterContext(mock.patch.object(gate_lifecycle, "_validation_ci", return_value="github"))
+        for count in range(1, gate_lifecycle.GATE_INFRASTRUCTURE_RERUN_MAX_ATTEMPTS + 1):
+            self.assertEqual(self.read_release()[0]["action"], "gate-infrastructure-rerun")
+            self.assertEqual(self.record.gate_infrastructure_reruns, count)
+        self.runtime.host.rerun_failed_ci.assert_called_with(self.task, self.record, red)
+        self.terminal.assert_not_called()
+        self.runtime.host.stop.assert_not_called()
+
+        outcome, _ = self.read_release()
+        self.assertEqual(outcome["action"], "gate-infrastructure-reruns-exhausted")
+        self.assertEqual(self.terminal.call_args.kwargs["blocked_reason"], "gate")
+
     def test_missing_result_is_gate_for_each_consumer_and_state(self):
         for consumer in (review_verdict.read_merge_gate, release_lifecycle.read_release_gate):
             for kind in ("pending", "red", "green"):
