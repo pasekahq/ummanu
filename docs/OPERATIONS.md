@@ -2589,7 +2589,9 @@ through the next tick's reconciliation.
 
 If the host refused to stop an observer during a freeze, the `pause` response warns with the sprints and
 the record stays `pause-stop-pending`; the frozen tick retries and goes degraded if the host refuses
-again.
+again. A worker or reviewer it refused to stop is warned about the same way, with the card, the role and
+the host's reason, and retried by every frozen tick; until then its head line stays `running`. A head
+stopped on a retry comes back with the resume like the others.
 
 Switching mode requires `resume` first; a repeat in the same mode is a `noop`. The flag is
 `<data_dir>/dispatcher/pause.json`; background roles read a legacy mirror that `resume` removes only if

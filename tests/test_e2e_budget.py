@@ -413,6 +413,13 @@ class SprintBudgetStageTests(BudgetStageFixture, unittest.TestCase):
             body=DECISION_BODY.format("The owner said no: no more e2e runs for sprint:1031 this month."),
             request_id="po-complete",
         )
+        self.host.fail_stop_workspace_reason = "supervisor did not answer"
+
+        refused = self.tick()
+
+        self.assertEqual(refused["action"], "head-stop-unconfirmed", refused)
+        self.assertEqual(e2e_state(self.card()).budget_wait.decision, decision)
+        self.host.fail_stop_workspace_reason = ""
 
         blocked = self.tick()
 

@@ -64,6 +64,7 @@ class PauseState(TypedDict, total=False):
     stopped_reviewer: list[str]
     stopped_observer: list[str]
     excluded_worker: list[str]
+    pending_stops: list[str]
     legacy_mirror: LegacyPauseMirror
     corrupt: bool
 
@@ -237,6 +238,7 @@ def pause_payload(
     excluded_worker: list[str],
     legacy_mirror: LegacyPauseMirror,
     stopped_observer: list[str] | None = None,
+    pending_stops: list[str] | None = None,
 ) -> PauseState:
     return {
         "version": 1,
@@ -248,6 +250,7 @@ def pause_payload(
         "stopped_reviewer": sorted(stopped_reviewer),
         "stopped_observer": sorted(stopped_observer or []),
         "excluded_worker": sorted(excluded_worker),
+        "pending_stops": sorted(pending_stops or []),
         "legacy_mirror": legacy_mirror,
     }
 

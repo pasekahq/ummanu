@@ -1428,6 +1428,50 @@ class ProductionPauseTests(unittest.TestCase):
         self.assertEqual(record.review_handle, "")
         self.assertGreater(record.paused_reviewer_at, 0)
 
+    def test_a_refused_freeze_stop_is_reported_and_retried_by_the_frozen_tick(self) -> None:
+        self.runtime.production_tick()
+        run = str(self.record().worker_head_run["run_id"])
+        self.host.fail_stop_head_reason = "supervisor did not answer"
+
+        status = self.pause("freeze")
+
+        self.assertEqual(status["stopped_worker"], [])
+        [warning] = [text for text in status["warnings"] if self.ref in text]
+        self.assertIn("worker: supervisor did not answer", warning)
+
+        refused = self.runtime.production_tick()
+
+        self.assertEqual(refused["status"], "degraded")
+        self.assertEqual(
+            [(row["ref"], row["action"], row["reason"]) for row in refused["actions"]],
+            [(self.ref, "head-stop-failed", "worker: supervisor did not answer")],
+        )
+        self.assertNotEqual(self.record().handle, "")
+
+        self.host.fail_stop_head_reason = ""
+        stopped = self.runtime.production_tick()
+
+        self.assertEqual([row["action"] for row in stopped["actions"]], ["head-stopped-by-pause"])
+        self.assertEqual(self.record().handle, "")
+        [change] = head_changes(task_audit_for(self.board).events(self.ref, kind=HEAD_CHANGED_KIND))
+        self.assertEqual((change["cause"], change["before"]["run_id"]), ("operator_stop", run))
+        self.assertNotIn("actions", self.runtime.production_tick())
+
+        resumed = self.runtime.resume_pipeline(actor="operator")
+
+        self.assertEqual(resumed["relaunched"], [f"{self.ref}:worker"])
+
+    def test_a_frozen_tick_never_retries_an_excluded_workspace(self) -> None:
+        self.runtime.production_tick()
+        self.runtime.pause_pipeline(
+            mode="freeze", actor="operator", reason="host maintenance",
+            exclude_workspaces=[self.record().workspace],
+        )
+
+        self.assertNotIn("actions", self.runtime.production_tick())
+
+        self.assertNotIn("stop_head:worker", self.host.calls)
+
     def test_freeze_advances_nothing(self) -> None:
         self.runtime.production_tick()
         self.report_done()

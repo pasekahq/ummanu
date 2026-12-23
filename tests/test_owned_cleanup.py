@@ -1676,7 +1676,7 @@ class OwnedCleanupTests(unittest.TestCase):
         with mock.patch.object(self.owner, "cleanup") as cleanup:
             outcome = _reconcile_production(self.runtime, records, {}, set())
         cleanup.assert_not_called()
-        self.assertEqual(host.calls, ["stop_workspace", "stop"])
+        self.assertEqual(host.calls, ["stop_workspace"])
         self.assertEqual(outcome[0]["action"], "record-removed")
         self.assertEqual(records, {})
         self.assertTrue(self.workspace.is_dir())

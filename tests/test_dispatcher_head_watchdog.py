@@ -119,7 +119,7 @@ class DispatcherHeadWatchdogTests(DispatcherRuntimeCase, unittest.TestCase):
         record = self._record_of()
         self.assertEqual((record.review_handle, record.review_leaf, record.review_pid_file), identity)
         self.assertEqual(self.host.calls.count("stop_review"), 2)
-        self.assertNotIn("stop", self.host.calls)
+        self.assertNotIn("stop_workspace", self.host.calls)
 
         self.host.fail_stop_review_reason = ""
         blocked = self.tick()
@@ -642,7 +642,6 @@ class DispatcherHeadWatchdogTests(DispatcherRuntimeCase, unittest.TestCase):
         self.assertEqual(self.host.prepared, ["ummanu-510", "ummanu-510"])
         self.assertEqual(self.host.calls.count("stop_head:worker"), 2)
         self.assertNotIn("stop_workspace", self.host.calls)
-        self.assertNotIn("stop", self.host.calls)
 
         self.host.fail_stop_head_reason = ""
         blocked = self.tick()
