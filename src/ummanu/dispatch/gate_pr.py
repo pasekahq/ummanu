@@ -128,7 +128,8 @@ def _publish_branch(host, record, workspace: str, branch: str, sha: str, project
     """Publish a candidate branch under the last recorded object-id lease.
 
 A rebased worker may rewrite only history previously published by this
-dispatcher. Seed a missing lease from a remote read; a remote already
+dispatcher. A record without a lease takes the remote's object id when HEAD
+contains it or an attempt of this card published it. A remote already
 contained in HEAD may be re-leased once. Reject unrelated remote movement
 instead of overwriting another writer.
     """
@@ -137,6 +138,12 @@ instead of overwriting another writer.
     leased = bool(expected)
     if not leased:
         expected = _remote_branch_sha(host, workspace, branch, project)
+        if (
+            expected
+            and not _contained_in_candidate(host, workspace, expected, sha)
+            and expected not in host.published_shas(branch)
+        ):
+            return _publication_unowned(branch, sha, expected)
     push = _push_leased(host, workspace, branch, expected, project)
     if push.returncode != 0:
         text = _tail(github_ci._answer(push))
@@ -169,6 +176,20 @@ This is a lease/publication refusal before CI, not a failed build.
         f"observed origin/{branch} = {observed or '(absent)'}\n"
         f"candidate HEAD = {sha or '(unavailable)'}",
         fingerprint=_fingerprint("publish-lease", branch, expected, observed),
+        failure_class="publication",
+        failure_reason="remote-branch-moved",
+    )
+
+
+def _publication_unowned(branch: str, sha: str, observed: str) -> GateResult:
+    """The same refusal for a record without a lease: no attempt of this card published `observed`."""
+    return GateResult(
+        "red",
+        f"branch `{branch}` was not published: `origin/{branch}` is at `{observed[:12]}`, which this "
+        "dispatcher has no record of publishing and the candidate does not contain, so the candidate "
+        f"`{sha[:12]}` was not written over it; merge that commit into the candidate to publish it",
+        f"observed origin/{branch} = {observed}\ncandidate HEAD = {sha or '(unavailable)'}",
+        fingerprint=_fingerprint("publish-lease", branch, "", observed),
         failure_class="publication",
         failure_reason="remote-branch-moved",
     )

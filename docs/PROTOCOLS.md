@@ -1243,15 +1243,17 @@ The gate publishes the worker's branch itself. A worker held between rounds reba
 routinely not a fast-forward of the remote.
 
 The push carries a lease on the object id this dispatcher last published to that branch, recorded on
-the card's dispatcher record when a publication succeeds (not a read taken just before the push). A
-branch never published seeds the lease from a read of the remote, and the push still fences that
-read: a remote that moves in between is refused. This push alone sets the host pre-push hook's opt-out
-(`UMMANU_ALLOW_REMOTE_REWRITE`, see [Operations](OPERATIONS.md#host-pre-push-hook)); the lease is its
-fence.
+the card's dispatcher record when a publication succeeds (not a read taken just before the push). The
+record of a new attempt starts without one and seeds the lease from a read of the remote, but only
+when the branch is absent, the candidate contains its commit, or an earlier attempt published that
+commit (the cleanup journal keeps each attempt's last publication). Any other commit is refused, and
+the push still fences the read: a remote that moves in between is refused too. This push alone sets
+the host pre-push hook's opt-out (`UMMANU_ALLOW_REMOTE_REWRITE`, see
+[Operations](OPERATIONS.md#host-pre-push-hook)); the lease is its fence.
 
 A lease refusal is its own red gate class, `publication`, on the gate result and the record. Nothing
-was published, no check ran, and the card carries both object ids (expected and observed). It is not
-`infrastructure` and is not rerun by the dispatcher. A lease refusal is git's push report from the
+was published, no check ran, and the card carries the observed object id and the expected one, if any.
+It is not `infrastructure` and is not rerun by the dispatcher. A lease refusal is git's push report from the
 server, so it is never mistaken for a silent backend, and a transport failure is never mistaken for a
 refusal.
 
@@ -1261,7 +1263,7 @@ and happens at most once per gate run.
 
 Repeated refusals are ended by the ordinary stale-done bound: the refusal returns the card to its
 worker, an unchanged done report on the same rejected SHA is bounced once, and the next one moves the
-card to Blocked. The gate never force-pushes past a refusal.
+card to Blocked. The gate never force-pushes past a refusal, in this attempt or a later one.
 
 ## A rollup nothing can fill
 

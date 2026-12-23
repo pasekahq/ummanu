@@ -16,6 +16,7 @@ from tests.fakes.dispatcher import _commit_file, _configure_git_user, dispatcher
 from tests.integration_setup import require_disposable_board_fixture
 from tests.observer_identity import bind_observer
 from tests.sql_backend_fixtures import PostgresBoard, card_store
+from ummanu.dispatch.cleanup_journal import CleanupJournal
 from ummanu.dispatch.gate import GateResult
 from ummanu.dispatch.gate_pr import PR_BODY_SECTION_CHARS, _pr_digest
 from ummanu.dispatch.github_ci import _backend_call
@@ -978,6 +979,68 @@ class DispatcherGateTests(unittest.TestCase):
             self.assertEqual(self._remote_sha(ws, branch), foreign, "the foreign commit stands")
             self.assertEqual(host.gh, [], "no CI was polled: nothing was published")
             self.assertEqual(record.gate_published_ref["sha"], published, "the lease is unchanged")
+
+    def _green_host(self, root: Path) -> GithubGateHost:
+        return GithubGateHost(
+            root,
+            self._github_adapter(),
+            pr_open=True,
+            check_runs=[{"status": "COMPLETED", "conclusion": "SUCCESS"}],
+        )
+
+    def _published_attempt(self, root: Path, ws: Path, attempt_id: str) -> str:
+        """One attempt whose publication went through the dispatcher's own record flush."""
+        record = DispatcherRecord(
+            worker="w", workspace=str(ws), handle="", head="h", review_head="", attempt_id=attempt_id,
+            comment_baseline=0, review_baseline=0, state="ci", claimed_at=1.0,
+        )
+        host = self._green_host(root)
+        journal = CleanupJournal(root)
+        with host.committing(lambda: journal.remember({"id": 1, **self._task()}, record.to_json())):
+            self.assertEqual(host.gate_check(self._task(), record).status, "green")
+        return git(ws, "rev-parse", "HEAD")
+
+    def test_a_new_attempt_does_not_overwrite_a_foreign_commit(self) -> None:
+        branch = "pipeline/ummanu-633"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ws = _build_gated_workspace(root, "main", branch)
+            self._published_attempt(root, ws, "first")
+            foreign = self._foreign_push(root, branch, "theirs")
+            git(ws, "commit", "--allow-empty", "-m", "more work")
+            host, record = self._green_host(root), self._record(ws)
+
+            result = host.gate_check(self._task(), record)
+
+            self.assertEqual((result.status, result.failure_class), ("red", "publication"))
+            self.assertIn(foreign, result.log)
+            self.assertEqual(self._remote_sha(ws, branch), foreign, "the foreign commit stands")
+            self.assertEqual(host.gh, [], "nothing was published")
+
+            git(ws, "fetch", "--quiet", "origin", branch)
+            git(ws, "merge", "--quiet", "--no-edit", "FETCH_HEAD")
+            merged = host.gate_check(self._task(), record)
+            self.assertEqual(merged.status, "green", merged.summary)
+            self.assertEqual(self._remote_sha(ws, branch), git(ws, "rev-parse", "HEAD"))
+
+    def test_a_new_attempt_rewrites_what_an_earlier_attempt_published(self) -> None:
+        branch = "pipeline/ummanu-633"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ws = _build_gated_workspace(root, "main", branch)
+            published = self._published_attempt(root, ws, "first")
+            # The state file was lost: the attempt is adopted with a record that knows no publication.
+            CleanupJournal(root).remember(
+                {"id": 1, **self._task()}, {"attempt_id": "first", "worker": "w", "workspace": str(ws)}
+            )
+            git(ws, "commit", "--amend", "-m", "work, rewritten")
+            rewritten = git(ws, "rev-parse", "HEAD")
+            self.assertEqual(self._remote_sha(ws, branch), published)
+
+            result = self._green_host(root).gate_check(self._task(), self._record(ws))
+
+            self.assertEqual(result.status, "green", result.summary)
+            self.assertEqual(self._remote_sha(ws, branch), rewritten)
 
     def test_the_remote_moving_between_the_lease_read_and_the_push_is_refused(self) -> None:
         """The race the fence exists for. With no recorded publication the lease is seeded from a

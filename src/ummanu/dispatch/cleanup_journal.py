@@ -136,9 +136,10 @@ _FANOUT_EVENTS_KEPT = 8
 _HEAD_RUN_FIELDS = ("head_run", "worker_head_run", "review_head_run")
 # The dispatcher record fields CleanupOwner, admission, stop and settlement read: attempt and
 # workspace ownership, every head field that proves a head may have run, the launch intent's run
-# and the observer generation/launch order. Everything else in a record is its own telemetry.
+# and the observer generation/launch order. `gate_published_ref` proves to a later attempt which
+# commit of the card's remote branch is the gate's own. Everything else in a record is its own telemetry.
 _RECORD_KEPT = ("attempt_id", "worker", "workspace", "sprint", "generation", "launches", "launched_at",
-                "head_possible", "launch_intent", *_HEAD_FIELDS)
+                "head_possible", "launch_intent", "gate_published_ref", *_HEAD_FIELDS)
 
 
 def _compact_run(raw: Any) -> Any:
@@ -669,6 +670,10 @@ class CleanupJournal:
                 previous["identity"] = identity
                 return key, True
             return key, False
+        published = previous["record"].get("gate_published_ref") if previous else None
+        if published and not record.get("gate_published_ref"):
+            # A record rebuilt after its state was lost does not know what the attempt published.
+            record["gate_published_ref"] = copy.deepcopy(published)
         # Each save fsyncs this intent's file: report a change only when this intent differs.
         before = copy.deepcopy(previous)
         intent = previous or {"task": copy.deepcopy(task), "record": copy.deepcopy(record),
