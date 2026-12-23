@@ -607,7 +607,13 @@ class CausalBoundaryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no readable session-total boundary"):
             self.boundary([self.occurrence(2, None)])
 
-    def test_a_phase_slot_owned_by_another_attempt_fails_closed(self) -> None:
+    def test_the_same_slot_of_another_attempt_on_its_own_session_leaves_no_boundary(self) -> None:
+        rerun = self.occurrence(3, 999, session_id="session-2", attempt_id="attempt-before-the-re-claim")
+
+        self.assertIsNone(self.boundary([rerun]))
+        self.assertEqual(self.boundary([self.occurrence(2, 450), rerun]), TokenTotals(input=450))
+
+    def test_one_session_in_the_same_slot_of_two_attempts_fails_closed(self) -> None:
         """Selecting the predecessor is causal-identity validation, and it reads no token count at
         all — which is why the seam can run it before the provider journal is opened."""
         with self.assertRaisesRegex(ValueError, "conflicting attempt id"):
@@ -1571,7 +1577,7 @@ class DispatcherAttemptUsageTests(DispatcherRuntimeFixture, unittest.TestCase):
         self.assertTrue(usage["detail"])
 
     def test_causal_identity_is_validated_before_the_provider_is_read_at_all(self) -> None:
-        """Ordering, not arithmetic: whether this phase slot already belongs to another attempt does
+        """Ordering, not arithmetic: whether another attempt already accounts this session here does
         not depend on what a provider journal says, so it is settled first and fails closed even
         when the read that follows would have been degraded and carried no counts to check."""
         self.start_dispatcher()
@@ -1581,7 +1587,7 @@ class DispatcherAttemptUsageTests(DispatcherRuntimeFixture, unittest.TestCase):
             attempt=1,
             report_generation=1,
             attempt_id="somebody-elses-attempt",
-            session_id="some-other-session",
+            session_id=self.runtime.production_state.load()["records"][CARD_REF]["worker_run"]["session_id"],
         )
         self.writer.board_host.canon.commit("foreign-occurrence", foreign)
         self._report_done()
