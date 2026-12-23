@@ -1241,7 +1241,7 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         project = task["project"]
         with tick_stage("release_merge"):
             self._remote_git_checked(
-                project, record.workspace, ["push", "origin", f"{branch}:{base}"], "merge push"
+                project, record.workspace, ["push", "origin", f"{sha}:refs/heads/{base}"], "merge push"
             )
         try:
             with tick_stage("release_refresh"):
@@ -1249,9 +1249,7 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
                 self._advance_checkout(repo, f"origin/{base}")
         except ProductionActivationRefused as exc:
             # The push landed; only the production activation was refused.
-            exc.landing = MergeLanding(
-                sha=self._pushed_branch_head(record, branch), base=base, path="push", ci=ci, branch=branch
-            )
+            exc.landing = MergeLanding(sha=sha, base=base, path="push", ci=ci, branch=branch)
             raise
         except HostError:
             # The push already landed. Only the production checkout's refresh activates the merged
@@ -1260,7 +1258,7 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
                 raise
         with tick_stage("release_runtime"):
             self._require_production_runtime("release-after")
-        return MergeLanding(sha=self._pushed_branch_head(record, branch), base=base, path="push", ci=ci, branch=branch)
+        return MergeLanding(sha=sha, base=base, path="push", ci=ci, branch=branch)
 
     def _release_commit(self, record: DispatcherRecord) -> str:
         """The one commit this release may land: the reviewed one, else the one its green gate attested.
@@ -1288,8 +1286,7 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         return self.mode != "noop" and _same_repo(repo, Path(self.production_runtime.product_root))
 
     def _pushed_branch_head(self, record: DispatcherRecord, branch: str) -> str:
-        """The commit a `branch:base` push just landed. A non-fast-forward push is rejected, so after
-        a successful one the base is exactly this branch head."""
+        """The landed commit of a push release whose stored watch names none: its branch head."""
         with tick_stage("release_landed"):
             try:
                 return self._run(

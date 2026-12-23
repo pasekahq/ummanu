@@ -384,7 +384,6 @@ class ReleaseAppliesTheTargetSchemaFirstTests(ReleaseFixture, unittest.TestCase)
                 "post-merge entrypoint guard",
                 "post-merge fast-forward",
                 "post-merge checkout head",
-                "post-merge landed commit",
             ],
         )
         self.assertEqual(

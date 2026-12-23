@@ -797,7 +797,7 @@ class NonGithubPublishTests(unittest.TestCase):
         commands = self._publish(_PushCatalog(), {})
 
         self.assertTrue(
-            any(command.endswith("push origin pipeline/ummanu-770:main") for command in commands), commands
+            any(command.endswith(f"push origin {REVIEWED_SHA}:refs/heads/main") for command in commands), commands
         )
         self.assertTrue(
             any(command.endswith("merge --ff-only origin/main") for command in commands), commands
@@ -807,13 +807,13 @@ class NonGithubPublishTests(unittest.TestCase):
         commands = self._publish(_PushCatalog(integration_bases=["develop"]), {"base_branch": "develop"})
 
         self.assertTrue(
-            any(command.endswith("push origin pipeline/ummanu-770:develop") for command in commands),
+            any(command.endswith(f"push origin {REVIEWED_SHA}:refs/heads/develop") for command in commands),
             commands,
         )
         self.assertTrue(
             any(command.endswith("merge --ff-only origin/develop") for command in commands), commands
         )
-        self.assertFalse(any(command.endswith(":main") for command in commands), commands)
+        self.assertFalse(any(command.endswith(":refs/heads/main") for command in commands), commands)
         self.assertFalse(any("origin/main" in command for command in commands), commands)
 
 

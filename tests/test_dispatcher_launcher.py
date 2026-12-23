@@ -1103,7 +1103,7 @@ class DispatcherLauncherTests(unittest.TestCase):
             record = SimpleNamespace(workspace=str(Path(tmp) / "ws"), review_commit=REVIEWED_SHA)
             host.complete_green({"ref": "ummanu-510", "project": "ummanu"}, record)
         cmds = [" ".join(run) for run in host.runs]
-        self.assertTrue(any("push origin pipeline/ummanu-510:main" in c for c in cmds), cmds)
+        self.assertTrue(any(f"push origin {REVIEWED_SHA}:refs/heads/main" in c for c in cmds), cmds)
         self.assertTrue(
             any(c.endswith("git -C /home/user/ummanu merge --ff-only origin/main") for c in cmds), cmds
         )
@@ -1127,8 +1127,8 @@ class DispatcherLauncherTests(unittest.TestCase):
             host.complete_green({"ref": "ummanu-510", "project": "codegen_orchestrator"}, record)
         cmds = [" ".join(run) for run in host.runs]
         self.assertTrue(any("gh pr merge pipeline/ummanu-510 --merge" in c for c in cmds), cmds)
-        # never a local force-land of the branch onto main for a PR-merged project
-        self.assertFalse(any("push origin pipeline/ummanu-510:main" in c for c in cmds), cmds)
+        # never a local push onto main for a PR-merged project
+        self.assertFalse(any(f"push origin {REVIEWED_SHA}:refs/heads/main" in c for c in cmds), cmds)
         self.assertTrue(any(c.endswith("merge --ff-only origin/main") for c in cmds), cmds)
 
     def test_complete_green_marks_a_draft_pr_ready_before_merging_it(self) -> None:

@@ -280,5 +280,17 @@ class PinnedMergeTests(ReleaseMerge):
         self.assertEqual(self.remote_main(), before)
 
 
+class LocalPushTests(ReleaseMerge):
+    CI = "local"
+
+    def test_the_validated_head_lands_when_the_worker_left_its_card_branch(self) -> None:
+        git(self.workspace, "checkout", "-q", "-b", "fix")
+        git(self.workspace, "branch", "-qf", BRANCH, "main")
+        outcome = self.release()
+        self.assertEqual(outcome["to"], "post_merge_ci")
+        self.assertEqual(self.remote_main(), self.reviewed)
+        self.assertEqual(post_merge.watches(self.payload)[REF]["merge_sha"], self.reviewed)
+
+
 if __name__ == "__main__":
     unittest.main()
