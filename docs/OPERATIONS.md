@@ -1469,6 +1469,12 @@ A clearing rewrites only the binding (disabled) and the draft (gate block failed
 `not-run`); the older passed result file stays on disk and the printed stale object may still show
 passed checks. A result file describes its run, not current freshness.
 
+`provision-apply` and `project gate` restore every touched file on an I/O error. After a crash or kill,
+rerun the same command: the draft (for `provision-apply`) and the binding (for an enable) are written
+last, so an unfinished transition enables nothing, and a gate that finds its own passed result without
+the enable runs all checks again. Only a pass withdrawn by a clearing answers "passed result is
+superseded".
+
 ### What this lifecycle does not prove
 
 The gate does not check forge configuration. Without an explicit validation command it runs `git diff

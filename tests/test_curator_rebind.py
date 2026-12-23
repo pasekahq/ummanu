@@ -11,6 +11,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
+from tests.support.crash import kill_after
 from ummanu.automations.agents.curator import cli, harvest, move_paths, rebind
 from ummanu.runtime.state import PRECHECK_SKIP, AgentState
 
@@ -269,6 +270,21 @@ class CuratorRebindTests(unittest.TestCase):
         self.assertEqual(journal[2]["state_digest"], journal[0]["state_digest"])
         self.assertEqual(journal[2]["state_digest"], self._published_digest())
         harvest.read_pending(self.state, harvest.current_identity())
+
+    def test_a_rebind_killed_after_either_file_is_completed_by_a_retry(self) -> None:
+        for step in ("watermark_file", "pending_file"):
+            with self.subTest(killed_after=step):
+                self._fixture()
+                (self.state.dir / "runs.jsonl").unlink(missing_ok=True)
+                kill_after(getattr(self.state, step), self._run)
+                [event] = self._journal()
+                # The write-ahead line names the state the killed run was publishing.
+                self.assertEqual(event["state_digest"] == self._published_digest(), step == "pending_file")
+
+                self.assertEqual(self._run()[0], 0)
+
+                self.assertEqual(event["state_digest"], self._published_digest())
+                harvest.read_pending(self.state, harvest.current_identity())
 
     def test_concurrent_appends_survive_the_rebind(self) -> None:
         self._fixture()

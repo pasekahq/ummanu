@@ -463,6 +463,16 @@ def harvest(st, identity=None, limits=None, project=None):
     return batch
 
 
+def pending_settled(mark: dict, record: dict) -> bool:
+    """Whether the watermark already holds every cursor of `record`.
+
+    A settlement moves the watermark, one file, and then removes the pending record; this is what a
+    kill in between leaves. Nothing of the batch is owed any more, only the removal.
+    """
+    pending = record["batch"]["pending"]
+    return pending != record["base"] and all(mark.get(source) == cursor for source, cursor in pending.items())
+
+
 def advance(st, record, identity=None, project=None):
     identity = identity or current_identity()
     if not isinstance(record, dict) or record.get("version") != PENDING_VERSION:
@@ -730,6 +740,8 @@ def baseline_pending(st, identity: dict, project: str, batch_id: str) -> dict:
     mark, pending, base = _baseline_watermark(st), record["batch"]["pending"], record["base"]
     if record["batch"].get("project") != selector(project) or not pending or set(base) != set(pending):
         raise PendingError("curator baseline pending batch is malformed")
+    if pending_settled(mark, record):
+        base = pending
     sources = _baseline_sources(project)
     for key, cursor in pending.items():
         descriptor = sources.get(key)
@@ -740,7 +752,7 @@ def baseline_pending(st, identity: dict, project: str, batch_id: str) -> dict:
     for entry in [*record["batch"].get("sessions", []), *record["batch"].get("memory", [])]:
         if not isinstance(entry, dict) or entry.get("route") != project:
             raise PendingError("curator baseline pending batch has a project mismatch")
-    return {"project": project, "base": base, "pending": copy.deepcopy(pending), "batch_id": batch_id}
+    return {"project": project, "base": copy.deepcopy(base), "pending": copy.deepcopy(pending), "batch_id": batch_id}
 
 
 def _timestamp(value) -> str | None:

@@ -387,6 +387,7 @@ def materialize_pipeline_state(
             if not existing.get(relative)
         ]
         if writes:
+            # Journals are independent of each other: a retry restores the ones that are missing.
             publish_state_atomic(writes)
     except (OSError, RuntimeError) as exc:
         raise InstallError(f"could not materialize live pipeline state: {exc}") from None

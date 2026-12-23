@@ -32,7 +32,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
-from ummanu._fsutil import ndjson_line, ndjson_lines
+from ummanu._fsutil import ndjson_line, ndjson_lines, publish_state_atomic
 from ummanu.runtime.paths import MissingDefaultInstance, add_instance_argument, resolve_instance_argument
 from ummanu.runtime.redact import looks_like_credential, scrub_secrets
 from ummanu.runtime.state import (
@@ -40,7 +40,6 @@ from ummanu.runtime.state import (
     PRECHECK_SKIP,
     AgentState,
     append_line_durable,
-    publish_state_atomic,
 )
 
 from . import discover, harvest, rebind
@@ -222,7 +221,8 @@ def baseline_settlement(
         # Write-ahead audit: the record is appended, never rewritten, before the watermark moves, so
         # no settled cursor lacks an audit record.  If the process dies or the publication fails in
         # between, the cursors are unchanged and the same evidence is still valid; its retry finds
-        # the earlier record and publishes without appending a duplicate.
+        # the earlier record and publishes without appending a duplicate.  The same retry finishes a
+        # settlement killed between the watermark and the pending record (`harvest.pending_settled`).
         if not _baseline_audit_settles(project, audit["evidence"]):
             append_line_durable(_baseline_audit_file(), ndjson_line(audit).removesuffix("\n"))
         publish_state_atomic(
@@ -269,12 +269,15 @@ def _prepare_batch(*, nonblocking: bool = False, project: str | None = None) -> 
         identity = harvest.current_identity()
         if STATE.pending_file.is_file():
             record = harvest.read_pending(STATE, identity, project)
-            # A stale record must win over new discovery, but cannot be replayed or
-            # advanced as though it belonged to the current watermark.
-            for source, expected in record["base"].items():
-                if STATE.load_watermark().get(source) != expected:
-                    raise harvest.PendingError(f"curator pending record is stale for {source}")
-            return {**record["batch"], "batch_id": record["batch_id"]}
+            if harvest.pending_settled(STATE.load_watermark(), record):
+                STATE.pending_file.unlink()
+            else:
+                # A stale record must win over new discovery, but cannot be replayed or
+                # advanced as though it belonged to the current watermark.
+                for source, expected in record["base"].items():
+                    if STATE.load_watermark().get(source) != expected:
+                        raise harvest.PendingError(f"curator pending record is stale for {source}")
+                return {**record["batch"], "batch_id": record["batch_id"]}
 
         batch = harvest.harvest(STATE, identity, project=project)
         if batch["sessions"] or batch["memory"]:
@@ -310,7 +313,8 @@ def cmd_advance(project: str | None = None) -> int:
                 raise harvest.PendingError("nothing to advance (run harvest first)")
             identity = harvest.current_identity()
             pending = harvest.read_pending(STATE, identity, project)
-            harvest.advance(STATE, pending, identity, project)
+            if not harvest.pending_settled(STATE.load_watermark(), pending):
+                harvest.advance(STATE, pending, identity, project)
             STATE.pending_file.unlink()
     except harvest.PendingError as exc:
         print(f"curator: {exc}", file=sys.stderr)
