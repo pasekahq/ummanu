@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -173,6 +174,40 @@ class StageResumeTests(DispatcherRuntimeFixture, unittest.TestCase):
         self.assertEqual(len(self.host.gate_calls), gates)
         self.assertEqual(len(self.host.reviews), reviews)
         self.assertEqual(self._worker_launches(), workers)
+
+    def _review_accounts(self) -> list[dict]:
+        return [
+            occurrence.event.data
+            for occurrence in self.writer.board_host.canon.attempt_usage_occurrences(ref=CARD_REF)
+            if occurrence.event.data["phase"] == "review"
+        ]
+
+    def test_a_second_review_of_a_held_candidate_has_its_verdict_processed(self) -> None:
+        self._run_worker_to_validate()
+        self.assertEqual(self.tick()["action"], "review-started")
+        self.writer.verdict(
+            role="reviewer", actor="reviewer", reference=CARD_REF, kind="green", body="the change is right",
+            request_id=self._review_verdict_request_id("green"),
+        )
+        self.assertEqual(self.tick()["to"], "assessment")
+        self._decide("accept")
+        self.host.gate_results = [HostError("gate backend failed")]
+        self.assertEqual(self.tick()["reason"], "release failed")
+        self._return_to_ready("return-refused-release")
+        self.assertEqual(self.tick()["action"], "stage-resumed")
+        self.assertEqual(self.tick()["action"], "review-started")
+        self._review_red(self._review_verdict_request_id("red"))
+
+        decided = self.tick()
+
+        self.assertEqual(decided["to"], "assessment", decided)
+        self.assertEqual(self.reader.show(CARD_REF)["state"], "assessment")
+        first, second = self._review_accounts()
+        for shared in ("attempt", "report_generation"):
+            self.assertEqual(first[shared], second[shared])
+        self.assertNotEqual(first["attempt_id"], second["attempt_id"])
+        self.assertNotEqual(first["session_id"], second["session_id"])
+        self.assertNotIn("audit_unavailable", json.dumps(self.runtime.production_tick(), default=str))
 
     def _observer_rework(self, decision: str) -> None:
         self.writer.decide(
