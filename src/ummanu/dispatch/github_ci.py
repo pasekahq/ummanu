@@ -355,8 +355,10 @@ def _poll_ci(
     ]
     items = without_superseded(items, runs)
     items.extend(_gh_api_pages(host, f"repos/{repo}/commits/{sha}/status", "statuses"))
-    settled = bool(runs) and all(run.get("status") == "completed" for run in runs)
-    rollup, failed = _rollup(items, required, runs_settled=settled)
+    unfinished = any(run.get("status") != "completed" for run in runs)
+    rollup, failed = _rollup(
+        items, required, runs_settled=bool(runs) and not unfinished, runs_unfinished=unfinished
+    )
     return rollup, failed, _selected_checks(items, required or [])
 
 
@@ -522,13 +524,19 @@ def _check_name(item: dict) -> str:
 
 
 def _rollup(
-    items: list[dict], required: list[str] | None = None, *, runs_settled: bool = False
+    items: list[dict],
+    required: list[str] | None = None,
+    *,
+    runs_settled: bool = False,
+    runs_unfinished: bool = False,
 ) -> tuple[str, dict | None]:
     """Combine CI checks into an overall status.
 
 PENDING while any selected check runs. Once every posted check is terminal a failure is FAILURE
 even if a required check was never posted; a required check still absent is PENDING, or a
 FAILURE with conclusion MISSING_CONCLUSION when `runs_settled` says every workflow run completed.
+Without `required`, passed checks are PENDING while `runs_unfinished`: GitHub creates a job's check
+only once the jobs it needs are done, so the posted checks may not be all of them.
     """
     missing: list[str] = []
     if required:
@@ -556,6 +564,8 @@ FAILURE with conclusion MISSING_CONCLUSION when `runs_settled` says every workfl
     if missing:
         if runs_settled:
             return "FAILURE", {"name": missing[0], "status": "completed", "conclusion": MISSING_CONCLUSION}
+        return "PENDING", None
+    if runs_unfinished and not required:
         return "PENDING", None
     return "SUCCESS", None
 

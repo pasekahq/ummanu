@@ -235,6 +235,18 @@ class GithubCiReaderTests(unittest.TestCase):
         self.assertEqual((rollup, failed["name"], failed["conclusion"]),
                          ("FAILURE", "matrix", github_ci.MISSING_CONCLUSION))
 
+    def test_without_a_required_list_an_unfinished_run_holds_the_green_but_not_a_failure(self):
+        running = {"id": 12, "event": "pull_request", "status": "in_progress", "conclusion": None}
+        green = [_run_check("CI selection", "success")]
+        for runs in ([running], [DONE_PR_RUN, running], [{**running, "status": "queued"}]):
+            with self.subTest(runs=runs):
+                self.assertEqual(self._poll(CiAnswers(green, runs)), ("PENDING", None))
+        self.assertEqual(self._poll(CiAnswers(green, [DONE_PR_RUN])), ("SUCCESS", None))
+        self.assertEqual(self._poll(CiAnswers(green, [running]), ["CI selection"]), ("SUCCESS", None))
+        self.assertEqual(self._poll(CiAnswers([_run_check("lint", "failure")], [running]))[0], "FAILURE")
+        external = [{"context": "external-ci", "state": "success"}]
+        self.assertEqual(self._poll(CiAnswers(statuses=external)), ("SUCCESS", None))
+
     def test_gate_names_a_required_check_that_was_never_posted(self):
         host, task, record, _sha = github_fixture()
         with mock.patch.object(gate_receipt, "datetime") as clock:

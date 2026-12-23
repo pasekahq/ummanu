@@ -1275,6 +1275,28 @@ class ResolutionTests(unittest.TestCase):
         # A failure of a run created after the runs were listed is not judged until it is listed.
         self.assertEqual(result([run(7, "success")], green, _check("bot", conclusion="failure", run="9")), "pending")
 
+    def test_without_a_required_list_an_unfinished_run_holds_the_green(self) -> None:
+        def run(run_id: int, status: str, event: str = "push") -> dict:
+            return {"id": run_id, "event": event, "status": status,
+                    "conclusion": "success" if status == "completed" else None}
+
+        done, table = run(501, "completed"), []
+        table.append(("a later stage is not posted yet", [run(501, "in_progress")], None, None))
+        table.append(("another run is queued", [done, run(502, "queued")], None, None))
+        table.append(("a dynamic run is not CI", [done, run(777, "in_progress", "dynamic")], None, "green"))
+        table.append(("the declared check decides", [run(501, "in_progress")], ["selection"], "green"))
+        table.append(("every run finished", [done], None, "green"))
+        for label, runs, required, expected in table:
+            with self.subTest(label):
+                host = _GhHost(check_runs=[_check("selection")], workflow_runs=runs, required=required)
+                watch = _watch({}, workspace=_workspace(self.root, PUSH_MAIN))
+                answer = post_merge.resolve(_runtime(host), watch, now=1001.0)
+                self.assertEqual(answer and answer["result"], expected)
+        asked = [call[2] for call in host.calls if call[:2] == ["gh", "api"]]
+        self.assertLess(next(i for i, path in enumerate(asked) if "/actions/runs" in path),
+                        next(i for i, path in enumerate(asked) if "/check-runs" in path),
+                        "a run read as finished must have all its checks in the later answer")
+
     def test_check_runs_are_judged_only_across_every_page(self) -> None:
         """Page 1 is all green; a later page holds a pending and then a failed check. Partial pages
         are pending, the complete set is red, and nothing is ever green."""

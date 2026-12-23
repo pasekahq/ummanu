@@ -428,7 +428,8 @@ def read_merge_ci(
 
     If any one of these fails the whole reading is pending, whatever the other answer says. Only
     then is the gate's `_rollup` asked, and only here: `SUCCESS` is green, `FAILURE` red (a terminal
-    failure decides even while a required check is not posted), anything else pending.
+    failure decides even while a required check is not posted), anything else pending. Without `required`,
+    an unfinished workflow run that is not `dynamic` holds a green.
     """
 
     def pending(reason: str, seen: list[dict[str, Any]] | None = None) -> CiReading:
@@ -477,7 +478,10 @@ def read_merge_ci(
         ):
             return pending("a commit status has no context or state", runs)
     checks = runs + statuses
-    rollup, _first = _rollup(checks, required)
+    unfinished = any(
+        run.get("status") != "completed" for run in workflow_runs if str(run["id"]) not in managed
+    )
+    rollup, _first = _rollup(checks, required, runs_unfinished=unfinished)
     selected = _selected_checks(checks, required)
     if rollup == "SUCCESS":
         return CiReading("green", "", tuple(selected))

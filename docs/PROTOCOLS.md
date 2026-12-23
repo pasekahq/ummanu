@@ -2846,7 +2846,8 @@ and exact: every answer a well-formed JSON object of the expected shape, every c
 naming the full merge commit, the check runs read across all pages adding up to `total_count`, every
 check run that has not passed belonging to a listed workflow run, and every required check present. The watch resolves to exactly one of:
 
-- `green` — every selected check finished successfully;
+- `green` — every selected check finished successfully and, without `validation.required_checks`, every
+  workflow run on the commit except `dynamic` ones has completed;
 - `red` — at least one failed; the result carries the run ids, the failed check names and the gate's
   classification (`infrastructure` only when every failed run read is infrastructure, else `product`);
 - `absent` — the project validates without GitHub CI, or no workflow triggers on a push to the base
