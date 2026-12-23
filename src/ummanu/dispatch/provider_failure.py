@@ -175,7 +175,11 @@ def _screen_failure(run: HeadRun, local_pty_root: Path | None, why: str) -> dict
         if not after_turn:
             return no_turn
         return _unavailable(str(screen.get("reason") or "the head's screen could not be read"))
-    failure = screen_turn_failure(screen.get("lines") or [])
+    failure = screen_turn_failure(
+        screen.get("lines") or [],
+        # The screen carries no time of its own: the journal's end of the turn dates its refusal.
+        at=_number(reading.get("turn_since")) if after_turn else None,
+    )
     if after_turn:
         return _failed(run, failure) if failure is not None else _none()
     if failure is not None and failure.kind == KIND_AUTH and screen.get("settled") is True:
@@ -281,7 +285,9 @@ def _fall_back(
     }
     now = time.time()
     status = failure_status(str(error.get("kind") or ""))
-    until = failure_until(str(error.get("kind") or ""), _number(error.get("reset_at")), now)
+    until = failure_until(
+        str(error.get("kind") or ""), _number(error.get("reset_at")), now, at=_number(error.get("at"))
+    )
     evidence["resource_status"] = status
     evidence["resource_until"] = until
 

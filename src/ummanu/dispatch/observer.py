@@ -874,7 +874,7 @@ def _replace_observer_for_provider_failure(
     summary = " ".join(str(error.get("summary") or kind or "provider error").split())[:200]
     resource = str(reading.get("resource") or "")
     now = time.time()
-    until = failure_until(kind, float(error.get("reset_at") or 0.0), now)
+    until = failure_until(kind, float(error.get("reset_at") or 0.0), now, at=float(error.get("at") or 0.0))
     if resource:
         try:
             runtime.head_health.record(

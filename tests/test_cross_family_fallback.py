@@ -22,6 +22,7 @@ from ummanu.dispatch.observer import ObserverRecord
 from ummanu.head_health import (
     HELD_VERDICT_REPROBE_SECONDS,
     PROBE_TTL_SECONDS,
+    PROVIDER_FAILURE_BACKOFF_SECONDS,
     QUOTA_BACKOFF_SECONDS,
     HeadHealth,
     failure_status,
@@ -113,6 +114,27 @@ class ClassifierTests(unittest.TestCase):
         self.assertEqual(
             reset_time("resets Oct 7, 1am (UTC)", now=utc_now), datetime(2026, 10, 7, 1, 0, tzinfo=UTC).timestamp()
         )
+
+    def test_a_date_without_a_year_is_the_nearest_one(self) -> None:
+        cases = (
+            ("resets Dec 25, 1am (UTC)", datetime(2026, 12, 25, 3, tzinfo=UTC), datetime(2026, 12, 25, 1, tzinfo=UTC)),
+            ("resets Jan 2, 1am (UTC)", datetime(2026, 12, 30, tzinfo=UTC), datetime(2027, 1, 2, 1, tzinfo=UTC)),
+            ("resets Dec 31, 1am (UTC)", datetime(2027, 1, 1, tzinfo=UTC), datetime(2026, 12, 31, 1, tzinfo=UTC)),
+        )
+        for text, now, expected in cases:
+            with self.subTest(text=text):
+                self.assertEqual(reset_time(text, now=now.timestamp()), expected.timestamp())
+
+    def test_a_recorded_refusal_is_dated_by_its_record_even_where_the_summary_drops_the_reset(self) -> None:
+        text = "You've hit your weekly limit\nresets 1am (UTC)"
+        record = {
+            "type": "assistant", "timestamp": "2026-10-06T15:00:00Z", "isApiErrorMessage": True,
+            "message": {"content": [{"type": "text", "text": text}]},
+        }
+        with mock.patch("time.time", return_value=datetime(2026, 10, 9, tzinfo=UTC).timestamp()):
+            found = claude_turn_failure([record])
+        assert found is not None
+        self.assertEqual(found.reset_at, datetime(2026, 10, 7, 1, tzinfo=UTC).timestamp())
 
     def test_the_typed_codex_error_info_alone_names_the_quota(self) -> None:
         rollout = [
@@ -299,6 +321,15 @@ class ExpiryTests(unittest.TestCase):
         self.assertLess(failure_until(KIND_AUTH, 0.0, NOW), NOW + QUOTA_BACKOFF_SECONDS)
         self.assertEqual(failure_until(KIND_PLAN, 0.0, NOW), NOW + QUOTA_BACKOFF_SECONDS)
         self.assertEqual((failure_status(KIND_QUOTA), failure_status(KIND_AUTH)), ("exhausted", "unauthenticated"))
+
+    def test_a_reset_that_passed_or_cannot_be_dated_is_a_short_hold(self) -> None:
+        refused = NOW - 7200
+        self.assertEqual(
+            failure_until(KIND_QUOTA, NOW - 3600, NOW, at=refused), NOW + PROVIDER_FAILURE_BACKOFF_SECONDS
+        )
+        self.assertEqual(failure_until(KIND_QUOTA, NOW + 86400, NOW, at=refused), NOW + 86400)
+        self.assertEqual(failure_until(KIND_QUOTA, NOW + 86400, NOW, at=0.0), NOW + QUOTA_BACKOFF_SECONDS)
+        self.assertEqual(failure_until(KIND_QUOTA, NOW + 60, NOW, at=0.0), NOW + 60)
 
     def test_red_resources_lists_a_held_unknown_verdict(self) -> None:
         self.health.record("openai-sub", "unknown", "unclassified", now=NOW, until=NOW + 60)

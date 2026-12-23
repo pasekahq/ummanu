@@ -144,10 +144,22 @@ def failure_status(kind: str) -> str:
     return "unauthenticated" if kind == KIND_AUTH else "unavailable"
 
 
-def failure_until(kind: str, reset_at: float, now: float) -> float:
-    """When a resource a head's turn found red comes back: the provider's reset, else a backoff."""
+def reset_passed(reset_at: float, now: float, *, at: float) -> bool:
+    """Whether a refusal of the moment `at` (0.0 = unknown) named a reset that has come since."""
+    return 0.0 < at < reset_at <= now
+
+
+def failure_until(kind: str, reset_at: float, now: float, *, at: float | None = None) -> float:
+    """When a resource a head's turn found red comes back: the provider's reset, else a backoff.
+
+    `at` is when the refusal happened: `now` by default, 0.0 when unknown. An undated refusal's reset
+    may be a past one read as the next, so it holds no longer than the backoff; one whose reset has
+    come since holds only the short backoff.
+    """
     if reset_at > now:
-        return reset_at
+        return min(reset_at, now + QUOTA_BACKOFF_SECONDS) if at == 0.0 else reset_at
+    if at is not None and reset_passed(reset_at, now, at=at):
+        return now + PROVIDER_FAILURE_BACKOFF_SECONDS
     long_hold = kind in (KIND_QUOTA, KIND_PLAN)
     return now + (QUOTA_BACKOFF_SECONDS if long_hold else PROVIDER_FAILURE_BACKOFF_SECONDS)
 
