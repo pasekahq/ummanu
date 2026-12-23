@@ -7,7 +7,11 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from typing import ClassVar
@@ -45,6 +49,60 @@ class HeadHealthTests(unittest.TestCase):
         self.assertFalse(first.launch_allowed)
         self.assertTrue(second.cached)
         run.assert_called_once()
+
+    def _probe_while(self, meanwhile: Callable[[HeadHealth], object], *, returncode: int = 0):
+        """`check` whose probe runs `meanwhile` in another thread, as another process would."""
+        other = HeadHealth(None, Path(self.tmpdir.name))
+
+        def probe(*_args, **_kwargs):
+            writer = threading.Thread(target=meanwhile, args=(other,), daemon=True)
+            writer.start()
+            writer.join(10)
+            self.assertFalse(writer.is_alive(), "a writer waited for the probe")
+            return subprocess.CompletedProcess("probe", returncode, "", "status=exhausted" if returncode else "")
+
+        with mock.patch("ummanu.head_health._proc.run_isolated", side_effect=probe):
+            return self.health.check("openai-sub")
+
+    def test_a_probe_keeps_the_verdicts_written_while_it_ran(self) -> None:
+        until = time.time() + 86400
+
+        def refuse(other: HeadHealth) -> None:
+            other.record("claude-sub", "exhausted", "weekly limit", until=until)
+            other.record("openai-sub", "exhausted", "usage limit", until=until)
+
+        verdict = self._probe_while(refuse)
+
+        self.assertEqual((verdict.status, verdict.until), ("exhausted", until))
+        self.assertEqual(set(self.health.red_resources()), {"claude-sub", "openai-sub"})
+
+    def test_a_recovery_recorded_during_a_failing_probe_stands(self) -> None:
+        self.health.record("openai-sub", "exhausted", "spent", now=time.time() - 7200, until=time.time() + 86400)
+
+        verdict = self._probe_while(lambda other: other.record("openai-sub", "ready", "probe succeeded"), returncode=1)
+
+        self.assertTrue(verdict.launch_allowed)
+        self.assertEqual(self.health.red_resources(), {})
+
+    def test_a_manual_reprobe_keeps_a_refusal_recorded_while_it_ran(self) -> None:
+        other = HeadHealth(None, Path(self.tmpdir.name))
+
+        def probe(*_args, **_kwargs):
+            other.record("openai-sub", "exhausted", "usage limit", until=time.time() + 86400)
+            return subprocess.CompletedProcess("probe", 0, "", "")
+
+        with mock.patch("ummanu.head_health._proc.run_isolated", side_effect=probe):
+            self.assertEqual(self.health.reprobe("openai-sub").status, "exhausted")
+        self.assertEqual(list(self.health.red_resources()), ["openai-sub"])
+
+    def test_concurrent_writers_lose_no_verdict(self) -> None:
+        def write(name: str) -> None:
+            HeadHealth(None, Path(self.tmpdir.name)).record(name, "exhausted", "spent", until=time.time() + 600)
+
+        names = [f"resource-{number}" for number in range(24)]
+        with ThreadPoolExecutor(8) as pool:
+            list(pool.map(write, names))
+        self.assertEqual(sorted(self.health.red_resources()), sorted(names))
 
     def test_provider_failure_is_unavailable(self) -> None:
         failed = subprocess.CompletedProcess("probe", 1, "", "503 biscuit_baker_service_me_circuit_open")

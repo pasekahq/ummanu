@@ -1379,7 +1379,8 @@ with no batch; a standing automation at the start of its next tick.
    (`HeadHealth.record`): `exhausted` for a spent quota, `unauthenticated` for a 401/403, `unavailable`
    otherwise, with `until` = the
    reset the provider named, else a bounded backoff (`QUOTA_BACKOFF_SECONDS`, 1 h;
-   `PROVIDER_FAILURE_BACKOFF_SECONDS`, 15 min). Until then no probe runs over it: a cheap `ping` is no
+   `PROVIDER_FAILURE_BACKOFF_SECONDS`, 15 min). Writers lock the cache for the write alone,
+   and a probe does not replace a verdict recorded while it ran. Until then no probe runs over it: a cheap `ping` is no
    proof there is quota for real work. Past it, a fresh probe decides. The `openai-sub` and `claude-sub`
    probes read a spent quota as `status=exhausted` with its reset, too. An `unauthenticated` record
    raises the owner's `provider_red` notice ([Owner events](#owner-events-and-the-bell)).
