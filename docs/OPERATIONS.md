@@ -1492,7 +1492,9 @@ The mechanical gate reads `validation.required_checks` from the adapter:
 - set: only those names (Actions check-run name or legacy status context) colour the card; missing
   or unfinished leaves it pending for the pending watchdog, a failed one makes it red, all successful
   make it green. Other checks do not matter;
-- unset: every check on the SHA counts and any failure makes it red.
+- unset: every check on the SHA counts and any failure makes it red; green also waits until every
+  workflow run on the SHA has completed, because GitHub posts a job only after the jobs it needs. A run
+  waiting for a manual approval therefore holds the card pending: declare the checks to avoid it.
 
 ## Changing installation config
 

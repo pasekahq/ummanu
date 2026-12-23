@@ -14,6 +14,9 @@ GATE_LOG_FRAGMENT_LINES = int(os.environ.get("UMMANU_GATE_LOG_FRAGMENT_LINES", "
 # Consecutive backend silence is bounded before human escalation.
 GATE_TRANSPORT_MAX_ATTEMPTS = max(1, int(os.environ.get("UMMANU_GATE_TRANSPORT_MAX_ATTEMPTS", "5")))
 
+# A rate limit is waited out by time, not attempts: GitHub's primary limit resets within an hour.
+GATE_RATE_LIMIT_CEILING_SECONDS = max(1, int(os.environ.get("UMMANU_GATE_RATE_LIMIT_CEILING_SECONDS", "7200")))
+
 # Enumerated CI-service failures rerun per SHA with a bounded cap.
 GATE_INFRASTRUCTURE_RERUN_MAX_ATTEMPTS = max(
     1, int(os.environ.get("UMMANU_GATE_INFRASTRUCTURE_RERUN_MAX_ATTEMPTS", "2"))

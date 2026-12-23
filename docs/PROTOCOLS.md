@@ -1293,6 +1293,16 @@ ambiguous local part alone is not evidence. A trailer with no address is compare
 agents' exact full names. Anything unreadable — missing workspace, unresolvable base, unreadable
 message — fails closed and stops the card.
 
+### Cancelled runs of the same SHA
+
+A cancelled check is red, except where a cancelled run left it behind and a later run of the same
+workflow, event and branch covers it (`github_ci.without_superseded`; the gate and the post-merge watch
+share it). While a later run is unfinished the check is pending; once they have completed it is dropped
+if one of them posted a success under the same name, and stays red otherwise. A check that failed by
+itself before the cancel is never dropped. The aggregate `test`, which runs and fails even in a cancelled
+run, counts as cancelled only over cancelled suites and with no other failure in its run. A cancelled
+`workflow_dispatch` run is auxiliary and needs no later run.
+
 ### Gate transport failures
 
 A gate that could not reach its backend gave no verdict. A timeout, TLS or DNS failure, dropped
@@ -1301,17 +1311,20 @@ verdict or decision spent — and the question is asked again next tick. Each re
 `gate-transport-retry` action carrying the attempt number and error. Retries are bounded by
 `UMMANU_GATE_TRANSPORT_MAX_ATTEMPTS` (default 5) and count consecutive silence only; any answer
 (green, red, pending) resets the budget. When spent, the card moves to Blocked with a reason naming
-the transport and last error. This applies to the pre-review gate, the pre-merge re-check and the
-release re-check of a parked decision. An answer that did arrive decides as usual.
+the transport and last error. A GitHub rate limit (429, a 403 or a GraphQL error naming it) is also no
+answer, but is bounded by time: each tick reports `gate-rate-limited` with the time waited, the attempt
+count is not spent, and after `UMMANU_GATE_RATE_LIMIT_CEILING_SECONDS` (default 7200) without any answer
+the card moves to Blocked naming the rate limit. This applies to the pre-review gate, the pre-merge
+re-check and the release re-check of a parked decision. An answer that did arrive decides as usual.
 
 "No answer" is decided where the question is asked. Every remote gate call — base fetch, remote
 branch read, branch publish, open-PR probe, PR create and retarget, repository name, check rollup,
 failed-job log — goes through one helper, and only that helper raises the transport failure. A local
 validation command that hangs past its ceiling is a determinate answer and blocks the card
 immediately. A probe never turns silence into a fact (an unanswered open-PR probe is not "no PR").
-Inside the helper, an answer is recognised positively: an HTTP status the tool quotes (except a 5xx),
-a GraphQL error or parsed response body, or git's push report from the remote. Anything else is
-silence and the card waits.
+Inside the helper, an answer is recognised positively: an HTTP status the tool quotes (except a 5xx
+or a rate limit), a GraphQL error or parsed response body, or git's push report from the remote. Anything
+else is silence and the card waits.
 
 ### Review infrastructure retries
 
@@ -2857,14 +2870,15 @@ merge, teardown or use of the old marker. The same round retries an unreadable l
 merging twice. A watch without this identity can still settle its committed Done release, but
 cannot authorize a new candidate.
 
-Each tick reads the base's CI for that exact commit (every check-runs page and the combined status) and
-judges it in one place, `post_merge.read_merge_ci`, with the gate's rollup narrowed to
+Each tick reads the base's CI for that exact commit (its workflow runs, every check-runs page and the
+combined status) and judges it in one place, `post_merge.read_merge_ci`, with the gate's rollup narrowed to
 `validation.required_checks` when declared. The result is terminal only for a reading that is complete
 and exact: every answer a well-formed JSON object of the expected shape, every check run and the status
-naming the full merge commit, the check runs read across all pages adding up to `total_count`, and
-every required check present. The watch resolves to exactly one of:
+naming the full merge commit, the check runs read across all pages adding up to `total_count`, every
+check run that has not passed belonging to a listed workflow run, and every required check present. The watch resolves to exactly one of:
 
-- `green` — every selected check finished successfully;
+- `green` — every selected check finished successfully and, without `validation.required_checks`, every
+  workflow run on the commit except `dynamic` ones has completed;
 - `red` — at least one failed; the result carries the run ids, the failed check names and the gate's
   classification (`infrastructure` only when every failed run read is infrastructure, else `product`);
 - `absent` — the project validates without GitHub CI, or no workflow triggers on a push to the base
@@ -3396,7 +3410,9 @@ failure — action-download HTTP 5xx, unavailable image registry or Buildx regis
 unavailable runner during `Set up job`. Classification reads only the `gh run view --log-failed`
 fragment: action download needs its runner notice adjacent to a failed-download 5xx entry; registry
 failures need a container/Buildx step and either a named registry outage or a Docker daemon HTTP 5xx;
-runner failures need a runner-service diagnostic. A setup-step name, card comment or manual flag never
+runner failures need a runner-service diagnostic. The closing step of the aggregate `test` job only
+repeats other jobs' results: its red is infrastructure only when every other failed job of the run has a
+log that classifies so, and a failed or cancelled job without one keeps it substantive. A setup-step name, card comment or manual flag never
 classifies; a pytest assertion mentioning a registry or 503, or a broken workflow setup, stays
 substantive. The SHA stays in its CI, Review or Assessment stage for an automatic retry with no worker round, no `gate-red`
 transition and no `red_ci` budget event: the gate asks GitHub to rerun the failed run and treats the

@@ -784,6 +784,9 @@ class DispatcherRecord:
     # Both reset the moment any answer — green, red or pending — comes back.
     gate_transport_failures: int = 0
     gate_transport_error: str = ""
+    # When GitHub began declining the gate's questions with a rate limit; the wait is bounded by time
+    # and leaves the count above alone. Reset with it.
+    gate_rate_limited_since: float = 0.0
     # The rerun is a second backend operation after an answered red result.  It has the same
     # transport ceiling, but keeps its own consecutive count so that rereading the red result does
     # not erase an unanswered rerun POST on the following tick.
@@ -1030,6 +1033,7 @@ class DispatcherRecord:
             "gate_attestation_failure": dict(self.gate_attestation_failure),
             "gate_transport_failures": self.gate_transport_failures,
             "gate_transport_error": self.gate_transport_error,
+            "gate_rate_limited_since": self.gate_rate_limited_since,
             "gate_rerun_transport_failures": self.gate_rerun_transport_failures,
             "gate_rerun_transport_error": self.gate_rerun_transport_error,
             "gate_infrastructure_reruns_sha": self.gate_infrastructure_reruns_sha,
@@ -1201,6 +1205,7 @@ class DispatcherRecord:
             gate_attestation_failure=dict(payload.get("gate_attestation_failure") or {}),
             gate_transport_failures=int(payload.get("gate_transport_failures") or 0),
             gate_transport_error=str(payload.get("gate_transport_error") or ""),
+            gate_rate_limited_since=float(payload.get("gate_rate_limited_since") or 0.0),
             gate_rerun_transport_failures=int(payload.get("gate_rerun_transport_failures") or 0),
             gate_rerun_transport_error=str(payload.get("gate_rerun_transport_error") or ""),
             gate_infrastructure_reruns_sha=str(payload.get("gate_infrastructure_reruns_sha") or ""),

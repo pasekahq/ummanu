@@ -11,6 +11,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -177,15 +178,18 @@ class _GhHost:
     `check_runs` as a list is served the way GitHub serves it: in pages of the requested size, each
     carrying the list's length as `total_count`. As a callable it answers each page number itself;
     anything else is the raw answer for every page. `status` as a list is a well-formed combined
-    status for the merge commit; anything else is its raw answer. `dynamic_runs` as a list holds the
-    ids of the commit's `dynamic` workflow runs; anything else is their raw answer.
+    status for the merge commit; anything else is its raw answer. `workflow_runs` as a list is the
+    commit's workflow runs, anything else their raw answer; None lists every run a check names, as a
+    completed push run or, for the ids in `dynamic_runs`, a `dynamic` one.
     """
 
     def __init__(self, *, check_runs: Any = (), status: Any = (), logs: dict[str, str] | None = None,
-                 required: list[str] | None = None, merge_commit: str = SHA, dynamic_runs: Any = ()) -> None:
+                 required: list[str] | None = None, merge_commit: str = SHA, dynamic_runs: Any = (),
+                 workflow_runs: Any = None) -> None:
         self.check_runs = check_runs
         self.status = status
         self.dynamic_runs = dynamic_runs
+        self.workflow_runs = workflow_runs
         self.logs = logs or {}
         self.merge_commit = merge_commit
         self.calls: list[list[str]] = []
@@ -215,6 +219,12 @@ class _GhHost:
             return {"total_count": len(items), "check_runs": items[(page - 1) * size : page * size]}
         return self.check_runs
 
+    def _named_runs(self) -> list[dict]:
+        pages = [self._check_runs_page({"page": str(page), "per_page": "100"}) for page in (1, 2)]
+        named = {int(run) for run in re.findall(r"/actions/runs/(\d+)", json.dumps(pages, default=str))}
+        return [{"id": run, "event": "dynamic" if run in self.dynamic_runs else "push", "status": "completed",
+                 "conclusion": "success"} for run in sorted(named)]
+
     def run_capture(self, args, label, *, cwd=None):
         self.calls.append(list(args))
         if args[:3] == ["gh", "repo", "view"]:
@@ -228,11 +238,11 @@ class _GhHost:
                 if isinstance(self.status, (list, tuple)):
                     return self._answer({"sha": SHA, "total_count": len(self.status), "statuses": list(self.status)})
                 return self._answer(self.status)
-            if path.endswith("/actions/runs") and query.get("event") == "dynamic" and query.get("head_sha") == SHA:
-                if isinstance(self.dynamic_runs, (list, tuple)):
-                    runs = [{"id": run_id, "event": "dynamic"} for run_id in self.dynamic_runs]
-                    return self._answer({"total_count": len(runs), "workflow_runs": runs})
-                return self._answer(self.dynamic_runs)
+            if path.endswith("/actions/runs") and query.get("head_sha") == SHA:
+                runs = self._named_runs() if self.workflow_runs is None else self.workflow_runs
+                if isinstance(runs, (list, tuple)):
+                    return self._answer({"total_count": len(runs), "workflow_runs": list(runs)})
+                return self._answer(runs)
         if args[:3] == ["gh", "run", "view"] and "--log-failed" in args:
             return _completed(self.logs.get(args[3], ""))
         raise AssertionError(f"unexpected gh call {args}")
@@ -1227,7 +1237,7 @@ class ResolutionTests(unittest.TestCase):
 
     def test_a_dynamic_workflow_run_is_not_a_check_of_the_merge(self) -> None:
         """A failed Dependabot Updates job beside a green push CI is green; an unreadable list of the
-        dynamic runs holds the reading."""
+        workflow runs holds the reading."""
         checks = [_check("unit"), _check("Dependabot", conclusion="failure", run="777")]
         runtime = _runtime(_GhHost(check_runs=checks, dynamic_runs=[777]))
         payload: dict = {}
@@ -1236,7 +1246,56 @@ class ResolutionTests(unittest.TestCase):
         self.assertEqual([outcome["result"] for outcome in outcomes], ["green"])
         self.assertEqual([run["id"] for run in runtime.writer.events[0]["payload"]["post_merge_ci"]["runs"]], ["501"])
 
-        self._never_green_until_timeout(_GhHost(check_runs=checks, dynamic_runs=HostError("gh: connection reset")))
+        self._never_green_until_timeout(_GhHost(check_runs=checks, workflow_runs=HostError("gh: connection reset")))
+
+    def test_a_cancelled_run_is_superseded_by_a_newer_green_run_only(self) -> None:
+        def run(run_id: int, conclusion: str | None, event: str = "push") -> dict:
+            return {"id": run_id, "workflow_id": 1, "event": event, "head_branch": "main", "conclusion": conclusion,
+                    "status": "completed" if conclusion else "in_progress"}
+
+        def result(runs: list[dict], *checks: dict) -> str:
+            host = _GhHost(check_runs=list(checks), workflow_runs=runs)
+            watch = _watch({}, workspace=_workspace(self.root, PUSH_MAIN))
+            answer = post_merge.resolve(_runtime(host), watch, now=1001.0)
+            return answer["result"] if answer else "pending"
+
+        cancelled, green = _check("unit", conclusion="cancelled", run="6"), _check("unit", run="7")
+        self.assertEqual(result([run(7, "success"), run(6, "cancelled")], cancelled, green), "green")
+        self.assertEqual(result([run(7, None), run(6, "cancelled")], cancelled), "pending")
+        self.assertEqual(result([run(6, "cancelled")], cancelled), "red")
+        self.assertEqual(
+            result([run(7, "failure"), run(6, "cancelled")], cancelled, _check("unit", conclusion="failure", run="7")), "red")
+        # A cancelled manual run is auxiliary, but a job that failed in it by itself is not.
+        dispatch = run(8, "cancelled", "workflow_dispatch")
+        stopped = _check("unit", conclusion="cancelled", run="8")
+        self.assertEqual(result([dispatch, run(7, "success")], stopped, green), "green")
+        self.assertEqual(result([dispatch], stopped), "pending")
+        self.assertEqual(
+            result([dispatch, run(7, "success")], _check("unit", conclusion="failure", run="8"), green), "red")
+        # A failure of a run created after the runs were listed is not judged until it is listed.
+        self.assertEqual(result([run(7, "success")], green, _check("bot", conclusion="failure", run="9")), "pending")
+
+    def test_without_a_required_list_an_unfinished_run_holds_the_green(self) -> None:
+        def run(run_id: int, status: str, event: str = "push") -> dict:
+            return {"id": run_id, "event": event, "status": status,
+                    "conclusion": "success" if status == "completed" else None}
+
+        done, table = run(501, "completed"), []
+        table.append(("a later stage is not posted yet", [run(501, "in_progress")], None, None))
+        table.append(("another run is queued", [done, run(502, "queued")], None, None))
+        table.append(("a dynamic run is not CI", [done, run(777, "in_progress", "dynamic")], None, "green"))
+        table.append(("the declared check decides", [run(501, "in_progress")], ["selection"], "green"))
+        table.append(("every run finished", [done], None, "green"))
+        for label, runs, required, expected in table:
+            with self.subTest(label):
+                host = _GhHost(check_runs=[_check("selection")], workflow_runs=runs, required=required)
+                watch = _watch({}, workspace=_workspace(self.root, PUSH_MAIN))
+                answer = post_merge.resolve(_runtime(host), watch, now=1001.0)
+                self.assertEqual(answer and answer["result"], expected)
+        asked = [call[2] for call in host.calls if call[:2] == ["gh", "api"]]
+        self.assertLess(next(i for i, path in enumerate(asked) if "/actions/runs" in path),
+                        next(i for i, path in enumerate(asked) if "/check-runs" in path),
+                        "a run read as finished must have all its checks in the later answer")
 
     def test_check_runs_are_judged_only_across_every_page(self) -> None:
         """Page 1 is all green; a later page holds a pending and then a failed check. Partial pages

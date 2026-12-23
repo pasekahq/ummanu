@@ -23,7 +23,8 @@ from ummanu.dispatch.gate import (
     validation_ci as _validation_ci,
 )
 from ummanu.dispatch.gate_receipt import AcceptedGreenGate, InvalidAttestation, ReviewOutcome
-from ummanu.dispatch.gate_types import _fingerprint as _gate_fingerprint
+from ummanu.dispatch.gate_types import GATE_RATE_LIMIT_CEILING_SECONDS, _fingerprint as _gate_fingerprint
+from ummanu.dispatch.github_ci import rate_limited
 from ummanu.dispatch.head_vitality import status_has_vitality_observation
 from ummanu.dispatch.head_vitality_episode import VitalityVerdict
 from ummanu.dispatch.helpers import _gate_red_repeat_count, scrub_host_output
@@ -643,6 +644,7 @@ def gate_answered(
         return
     record.gate_transport_failures = 0
     record.gate_transport_error = ""
+    record.gate_rate_limited_since = 0.0
     records[ref] = record
     runtime.save_records(payload, records)
 
@@ -662,9 +664,11 @@ def gate_transport_retry(
 
     Returns the tick outcome of a deferred retry, or None once the attempts are spent and the
     caller must block the card. Nothing about the card moves here: no board move, no head stopped,
-    no verdict or decision spent.
+    no verdict or decision spent. A rate limit is bounded by its duration instead of the count.
     """
     ref = task["ref"]
+    if rate_limited(str(exc)):
+        return _gate_rate_limit_wait(runtime, ref, record, records, payload, attempt_id, exc, step=step)
     record.gate_transport_failures += 1
     record.gate_transport_error = scrub_host_output(str(exc))
     attempts = record.gate_transport_failures
@@ -685,6 +689,42 @@ def gate_transport_retry(
             f"(attempt {attempts}/{GATE_TRANSPORT_MAX_ATTEMPTS}): "
             f"{record.gate_transport_error}; the card is unchanged and the gate is asked "
             f"again on the next tick"
+        ),
+    }
+
+
+def _gate_rate_limit_wait(
+    runtime: Any,
+    ref: str,
+    record: DispatcherRecord,
+    records: dict[str, DispatcherRecord],
+    payload: dict[str, Any],
+    attempt_id: str,
+    exc: GateTransportError,
+    *,
+    step: str,
+) -> dict[str, Any] | None:
+    """Keep the card as it is while GitHub rate limits the gate; None once the ceiling has passed."""
+    now = time.time()
+    record.gate_rate_limited_since = record.gate_rate_limited_since or now
+    record.gate_transport_error = scrub_host_output(str(exc))
+    waited = max(0, int(now - record.gate_rate_limited_since))
+    records[ref] = record
+    runtime.save_records(payload, records)
+    if waited >= GATE_RATE_LIMIT_CEILING_SECONDS:
+        return None
+    return {
+        "status": "degraded",
+        "step": step,
+        "pilot_ref": ref,
+        "attempt_id": attempt_id,
+        "action": "gate-rate-limited",
+        "waited_seconds": waited,
+        "ceiling_seconds": GATE_RATE_LIMIT_CEILING_SECONDS,
+        "reason": (
+            f"GitHub is rate limiting the mechanical gate ({waited}s of at most "
+            f"{GATE_RATE_LIMIT_CEILING_SECONDS}s): {record.gate_transport_error}; the card is unchanged "
+            "and the gate is asked again on the next tick"
         ),
     }
 
@@ -746,8 +786,11 @@ def block_gate_transport(
     """The gate backend stayed unreachable for the whole retry budget: Blocked, saying so."""
     attempts = record.gate_transport_failures or GATE_TRANSPORT_MAX_ATTEMPTS
     last = record.gate_transport_error or "(no error text)"
+    spent = f"could not reach its backend on {attempts} consecutive attempts"
+    if record.gate_rate_limited_since and record.gate_transport_failures < GATE_TRANSPORT_MAX_ATTEMPTS:
+        spent = f"was rate limited by GitHub for {int(time.time() - record.gate_rate_limited_since)}s"
     reason = (
-        f"the mechanical gate could not reach its backend on {attempts} consecutive attempts, "
+        f"the mechanical gate {spent}, "
         f"so it never returned a verdict; this is a transport failure, not a red gate. "
         f"Last transport error: {last}"
     )
