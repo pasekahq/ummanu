@@ -527,6 +527,8 @@ class CleanupOwner:
                     pass  # Stop the exact head, but preserve unproven Git placement.
         disposition = "observer-close" if sprint["status"] == "closed" else "observer-stop"
         key = self.journal.remember(task, raw, identity=identity, disposition=disposition)
+        if disposition == "observer-stop":
+            self.journal.release_handoff(key)
         return self.replay_one(key)
 
     def _close_committed(self, intent: dict[str, Any], current: dict[str, Any]) -> bool:
@@ -591,12 +593,12 @@ class CleanupOwner:
                     if head and not any(head.get("run_id") == raw.get("run_id") and
                                         head.get("scope_generation") == raw.get("scope_generation")
                                         for raw in intent["heads"]):
-                        raise HostError("cleanup target has a newer head")
+                        raise NewerHead("cleanup target has a newer head")
                 launch_head = (other.get("launch_intent") or {}).get("head_run")
                 if launch_head and not any(launch_head.get("run_id") == raw.get("run_id") and
                                            launch_head.get("scope_generation") == raw.get("scope_generation")
                                            for raw in intent["heads"]):
-                    raise HostError("cleanup target has a newer launch intent")
+                    raise NewerHead("cleanup target has a newer launch intent")
         return current
 
     def _card_successor(self, intent: dict[str, Any], card: dict[str, Any],
@@ -636,14 +638,17 @@ class CleanupOwner:
         identity, replacement = intent.get("identity"), other.get("identity")
         fields = ("repo", "common", "workspace", "branch", "device", "inode", "admin", "gitfile",
                   "admin_device", "admin_inode", "admin_gitdir", "admin_commondir", "admin_head")
+        # A recorded removal proves that the directory at this path was cut again for the successor.
+        shared = (("repo", "common", "workspace", "branch")
+                  if intent["progress"].get("workspace_removed") else fields)
         expected = self.data_dir / "workspaces" / task["project"] / record["worker"]
         binding = self.runtime.catalog.binding(task["project"])
         if (not isinstance(identity, dict) or not isinstance(replacement, dict)
-                or any(field not in identity or field not in replacement
-                       or identity[field] != replacement[field] for field in fields)
-                or any(not isinstance(identity[field], str) or not identity[field]
+                or any(field not in owned for owned in (identity, replacement) for field in fields)
+                or any(identity[field] != replacement[field] for field in shared)
+                or any(not isinstance(owned[field], str) or not owned[field] for owned in (identity, replacement)
                        for field in fields if field not in {"device", "inode", "admin_device", "admin_inode"})
-                or any(type(identity[field]) is not int or identity[field] < 0
+                or any(type(owned[field]) is not int or owned[field] < 0 for owned in (identity, replacement)
                        for field in ("device", "inode", "admin_device", "admin_inode"))
                 or identity.get("workspace") != str(expected.absolute())
                 or identity.get("workspace") != record["workspace"]
@@ -786,6 +791,7 @@ class CleanupOwner:
             intent["progress"][flag] = all(bool(other["progress"].get(flag)) for other in states)
         unsettled = [key for key, other in zip(owners, states) if other["status"] not in {"completed", "preserved"}]
         intent["progress"].pop("terminal", None)
+        intent["progress"].pop("heads_proven", None)
         if unsettled:
             intent["status"] = "pending"
             intent["reason"] = ("follows attempt owner " + ", ".join(unsettled) + ": "
@@ -1551,6 +1557,8 @@ class CleanupOwner:
         try:
             with self.admission(intent["task"], intent=intent) as current:
                 successor = current.get("successor", "")
+            # From here on only what this attempt finds counts.
+            intent["progress"].pop("heads_proven", None)
             self._scope_fence(intent, replaced=bool(successor))
             with self.admission(intent["task"], intent=intent) if successor else contextlib.nullcontext():
                 self._stop(intent, workspace_owned=not successor)
@@ -1620,6 +1628,8 @@ class CleanupOwner:
         except Exception as exc:  # noqa: BLE001 - a failed obligation is retained as pending evidence
             intent["status"] = "pending"
             intent["reason"] = str(exc)[:1000]
+            if intent["progress"].pop("heads_proven", False) and not isinstance(exc, NewerHead):
+                intent["progress"]["heads_stopped"] = True
             if successor:
                 intent["progress"]["heads_stopped"] = False
                 intent["progress"]["preservation_verified"] = False
@@ -2066,6 +2076,10 @@ def _manifest_entry(target: str, project: str, outcome: str, reason: str,
              "effects": effects, "inputs": inputs}
     entry["digest"] = hashlib.sha256(json.dumps(entry, sort_keys=True, default=str).encode()).hexdigest()
     return entry
+
+
+class NewerHead(HostError):
+    """The live record names a head this obligation never recorded, so no earlier stop proof covers it."""
 
 
 class Preserved(HostError):

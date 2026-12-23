@@ -773,7 +773,8 @@ class SqlSprintAtomicityTests(SprintFixture):
                 )
                 self.assertEqual(client._query("SELECT status FROM sprints WHERE ref=%s", (ref,)), [("open",)])
 
-    def test_a_reopened_sprint_settles_the_observer_its_close_handed_off(self) -> None:
+    def observed_sprint(self) -> tuple[str, ObserverRecord, CleanupOwner, list[str]]:
+        """An open sprint with a live observer, its cleanup owner and the run ids that owner stops."""
         ref = self._create()["sprint"]["ref"]
         run = HeadRun(run_id="observer-run", spec=HeadSpec(
             profile_id="codex-observer", adapter="codex", runtime=LOCAL_PTY_RUNTIME),
@@ -783,7 +784,7 @@ class SqlSprintAtomicityTests(SprintFixture):
         state = Path(self.tmp.name) / "dispatcher" / "production-state.json"
         state.parent.mkdir(parents=True, exist_ok=True)
         state.write_text(json.dumps({"records": {}, "observers": {ref: record.to_json()}}))
-        stops = []
+        stops: list[str] = []
 
         def stop(run, initiator):
             stops.append(run.run_id)
@@ -792,7 +793,12 @@ class SqlSprintAtomicityTests(SprintFixture):
         owner = CleanupOwner(SimpleNamespace(
             data_dir=self.tmp.name, sprints=SprintReader(self.client, data_dir=self.tmp.name),
             audit=task_audit_for(self.client),
-            host=SimpleNamespace(head_runtime_for=lambda run: SimpleNamespace(stop=stop))))
+            host=SimpleNamespace(head_runtime_for=lambda run: SimpleNamespace(stop=stop),
+                                 observer_workspace=lambda ref: run.workspace)))
+        return ref, record, owner, stops
+
+    def test_a_reopened_sprint_settles_the_observer_its_close_handed_off(self) -> None:
+        ref, _, owner, stops = self.observed_sprint()
         # A handoff whose close never committed leaves the head of the open sprint alone.
         owner.journal.observer_handoff(self.writer.reader.show(ref, include_cards=False))
         owner.replay()
@@ -803,6 +809,18 @@ class SqlSprintAtomicityTests(SprintFixture):
                            observer=head_choice("codex-observer"), request_id="reopen-handoff")
         self.assertTrue(owner.journal.admission_refusal(ref))
         owner.replay()
+        self.assertEqual(stops, ["observer-run"])
+        self.assertEqual(owner.journal.admission_refusal(ref), "")
+
+    def test_a_close_that_fails_after_the_handoff_leaves_the_observer_replaceable(self) -> None:
+        ref, record, owner, stops = self.observed_sprint()
+        with mock.patch.object(self.writer, "_write_closeout", side_effect=RuntimeError("closeout")), \
+                self.assertRaises(TaskError):
+            self.writer.close(role="po", actor="operator", reference=ref,
+                              decisions=close_decisions(self.writer, ref), request_id="failed-close")
+        self.assertEqual(self.writer.reader.show(ref, include_cards=False)["status"], "open")
+        self.assertTrue(owner.journal.admission_refusal(ref))
+        owner.cleanup_observer(record)
         self.assertEqual(stops, ["observer-run"])
         self.assertEqual(owner.journal.admission_refusal(ref), "")
 

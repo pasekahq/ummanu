@@ -109,11 +109,17 @@ def _never_launched(intent: dict[str, Any]) -> bool:
 
 
 def _begin_attempt(intent: dict[str, Any]) -> None:
-    """Current refusal revokes admission's settlement signal before any effect of an attempt."""
+    """Current refusal revokes admission's settlement signal before any effect of an attempt.
+
+    `heads_proven` keeps an earlier proof until the attempt looks at the heads itself: a refusal
+    before that says nothing about them and gives the signal back, after a crash too.
+    """
     intent["status"] = "pending"
     intent["reason"] = ""
     # Retained receipts survive, but current refusal must revoke admission's
     # settlement signal rather than exposing a prior successful observation.
+    if intent["progress"].get("heads_stopped"):
+        intent["progress"]["heads_proven"] = True
     intent["progress"]["heads_stopped"] = False
     intent["progress"]["preservation_verified"] = False
     intent["progress"].pop("awaits_cards", None)
@@ -843,6 +849,16 @@ class CleanupJournal:
         task = {"id": sprint["id"], "ref": sprint["ref"], "sprint": sprint["ref"],
                 "project": "observers", "kind": "observer", "claim": {}}
         return self.remember(task, raw, disposition="observer-close")
+
+    @journal_mutation
+    def release_handoff(self, key: str) -> None:
+        """The dispatcher stops this launch while its sprint is open, so the stop no longer waits for
+        the close that staged it. A rolled back close leaves its handoff here, outside its transaction.
+        """
+        intent = self.intent(key)
+        if intent["disposition"] == "observer-close" and intent["status"] in {"pending", "preserved"}:
+            intent["disposition"] = "observer-stop"
+            self._write_intent(key, intent)
 
     def summary(self, *, sprint: str = "", project: str = "") -> list[dict[str, Any]]:
         return [{"id": key, "ref": intent["task"]["ref"], "status": intent["status"],
