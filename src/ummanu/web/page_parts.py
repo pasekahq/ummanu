@@ -93,19 +93,6 @@ def _when(value: Any, now: datetime) -> str:
     return f'<time datetime="{escape(text)}" title="{escape(text)}">{escape(said)}</time>'
 
 
-def _mid(value: Any) -> str:
-    """A path or id cut in the middle when it does not fit: the last segment stays, the whole is the title."""
-    text = str(value or "")
-    if not text:
-        return "—"
-    cut = text.rstrip("/").rfind("/") + 1 if "/" in text.rstrip("/") else max(len(text) - 8, 0)
-    head, tail = text[:cut], text[cut:]
-    return (
-        f'<span class="mid" title="{escape(text)}"><span class="mid-a">{escape(head)}</span>'
-        f'<span class="mid-b">{escape(tail)}</span></span>'
-    )
-
-
 def _props(rows: list[list[str]], *, title: str = "") -> str:
     """Label/value facts as a definition list; values are already markup."""
     heading = f'<h3 class="props-title">{escape(title)}</h3>' if title else ""
@@ -114,15 +101,12 @@ def _props(rows: list[list[str]], *, title: str = "") -> str:
 
 
 def _age(seconds: Any) -> str:
+    """A past span: seconds under a minute, then :func:`_duration`, so a longer span never reads as shorter."""
     try:
         value = float(seconds)
     except (TypeError, ValueError):
         return "an unknown time"
-    if value < 90:
-        return f"{int(value)}s"
-    if value < 5400:
-        return f"{int(value // 60)}m"
-    return f"{int(value // 3600)}h"
+    return f"{int(value)}s" if value < 60 else _duration(value)
 
 
 #: Said in place of a countdown with no readable reset moment: nothing is not zero.
@@ -155,7 +139,7 @@ def _time_left(seconds: float) -> str:
 
 
 def _duration(seconds: float) -> str:
-    """A future span in this module's one countdown spelling; under a minute is "less than a minute"."""
+    """A span in this module's one spelling, rounded down; under a minute is "less than a minute"."""
     total = int(seconds)
     if total < 60:
         return "less than a minute"

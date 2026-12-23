@@ -857,7 +857,7 @@ class SprintPageTests(SprintTransportFixture):
             )
         )
         self.assertIn('title="2026-09-05T21:30:00Z"', markup)
-        self.assertIn("2h in this state", markup)
+        self.assertIn("2h 30m in this state", markup)
         self.assertIn(">validate<", markup)
 
     def test_the_page_never_shows_an_age_for_a_card_no_transition_dates(self) -> None:

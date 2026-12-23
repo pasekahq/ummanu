@@ -24,7 +24,6 @@ from ummanu.web.page_parts import (
     _js,
     _link,
     _long,
-    _mid,
     _move_form,
     _or_dash,
     _panel,
@@ -641,7 +640,7 @@ def _attempt(attempt: dict[str, Any]) -> str:
                     ),
                 ],
                 ["gate", _or_dash(value.get("gate_state"))],
-                ["workspace", _mid(value.get("workspace"))],
+                ["workspace", f'<span class="ref">{_or_dash(value.get("workspace"))}</span>'],
                 [
                     "paused",
                     f"worker {'yes' if paused.get('worker') else 'no'}, reviewer {'yes' if paused.get('reviewer') else 'no'}",
