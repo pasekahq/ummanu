@@ -123,7 +123,7 @@ class PostgresRecoveryIntegrationTests(unittest.TestCase):
         compose = instance / "postgres-compose.yml"
         project = f"ummanu-recovery-{name}-{uuid.uuid4().hex}"
         self.projects.append((instance, project, False))
-        provision.provision(instance, compose_path=compose, project=project,
+        provision.provision(instance, allow_create=True, compose_path=compose, project=project,
                             test_owner_pid=os.getpid())
         self.projects[-1] = (instance, project, True)
         migrate.migrate_instance(instance)

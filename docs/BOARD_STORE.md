@@ -929,6 +929,9 @@ volumes:
   `compose up`; drift is refused, not repaired by recreating the container.
 - An existing volume without `board-store.env` is refused: the image environment initializes only
   an empty volume.
+- `board-store.env` without its volume is a lost store. Only bootstrap (`allow_create`) may create an
+  empty volume for it, on a first install, its rerun or the first step of a recovery; `upgrade` and
+  the materializer steps of `install` and `recover` refuse and name the recovery commands.
 
 ### 5.3 Port publication
 

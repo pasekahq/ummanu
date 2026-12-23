@@ -511,6 +511,33 @@ class CheckpointResult:
         }
 
 
+#: What the published commit is listed for by the emptied-state guard.
+GUARDED_PATHS = ("state/board", "state/memory/facts")
+
+
+def _kinds_held(listing: str) -> frozenset[str]:
+    """Which of cards, sprints and memory facts a commit holds, from `git ls-tree -r -l -z GUARDED_PATHS`."""
+    held = set()
+    for entry in filter(None, listing.split("\0")):
+        meta, _, path = entry.partition("\t")
+        if meta.split()[-1] == "0":
+            continue
+        for kind in ("cards", "sprints"):
+            if path == f"state/board/{kind}.ndjson" or path.startswith(f"state/board/{kind}/"):
+                held.add(kind)
+        fact = path.removeprefix("state/memory/facts/")
+        if fact != path and fact.endswith(".md") and _is_own_fact(fact):
+            held.add("memory facts")
+    return frozenset(held)
+
+
+def _is_own_fact(fact: str) -> bool:
+    """Whether a fact is this installation's: `upgrade` writes the product pack's again after any loss."""
+    from ummanu.memory.pack import PACK_FACT_DIRECTORY
+
+    return not fact.startswith(f"{PACK_FACT_DIRECTORY}/")
+
+
 class CheckpointWriter:
     """Regenerate, validate and commit the normalized `state/` snapshot."""
 
@@ -569,7 +596,9 @@ class CheckpointWriter:
 
     def _write(self) -> CheckpointResult:
         self._collect_abandoned_staging()
-        board, runs, secret_values = self._open_window(self.instance_dir / "state" / "runs" / "runs.ndjson")
+        board, runs, secret_values = self._open_window(
+            self.instance_dir / "state" / "runs" / "runs.ndjson", self._committed_kinds
+        )
         self._scan_live_paths(secret_values)
         self._publish(
             "board",
@@ -589,12 +618,16 @@ class CheckpointWriter:
         )
         return self._commit(board_cards=board, run_records=runs)
 
-    def _open_window(self, canonical_runs: Path | None) -> tuple[int, int, tuple[str, ...]]:
+    def _open_window(
+        self, canonical_runs: Path | None, published: Callable[[], frozenset[str]]
+    ) -> tuple[int, int, tuple[str, ...]]:
         """The gate every cut passes before anything is staged: settled audit, fresh exports, intact
-        run history; returns the card and run counts and this installation's redaction values.
+        run history, no emptied board or memory; returns the card and run counts and this
+        installation's redaction values.
 
         `canonical_runs` is the run journal last published, which the live export may only extend;
-        None when nothing was published yet.
+        None when nothing was published yet. `published` reads which kinds of record the last commit
+        holds; it is asked only after the audit gate, whose refusal is named first.
         """
         _, audit_owner = self._audit_owner()
         try:
@@ -613,6 +646,10 @@ class CheckpointWriter:
         board, runs = self._regenerate()
         if canonical_runs is not None:
             self._prevent_run_history_loss(canonical_runs)
+        try:
+            self._prevent_emptied_state(published())
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise CheckpointBlocked(f"could not compare the live state with the published one: {exc}") from None
         from ummanu.secret_store import SecretStoreError, redaction_values
 
         try:
@@ -691,6 +728,47 @@ class CheckpointWriter:
                     "refusing to truncate or rewrite non-empty canonical run history "
                     f"for {source} from the live export"
                 )
+
+    def _committed_kinds(self) -> frozenset[str]:
+        """What the live root's own last commit holds; nothing before its first commit."""
+        try:
+            head = state_repo.run_git(
+                self.instance_dir, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], label="checkpoint tip"
+            )
+        except state_repo.StateRepoError as exc:
+            raise CheckpointBlocked(str(exc)) from None
+        if head.returncode == 1 and not head.stdout.strip():
+            return frozenset()
+        if head.returncode != 0:
+            raise CheckpointBlocked(f"checkpoint tip failed: {state_repo.git_failure_detail(head)}")
+        listing = self._git(
+            ["ls-tree", "-r", "-l", "-z", "--full-tree", head.stdout.strip(), "--", *GUARDED_PATHS],
+            "checkpoint tip records",
+        )
+        return _kinds_held(listing.stdout)
+
+    def _prevent_emptied_state(self, published: frozenset[str]) -> None:
+        """Never replace published cards, sprints or memory facts with none.
+
+        No command removes the last one, so an empty live side is a lost store, not a change.
+        """
+        from ummanu.memory.canon import fact_files
+
+        board = open_checkpoint_board(self.data_dir / "board")
+        live = {
+            kind
+            for kind in ("cards", "sprints")
+            if board.has(f"{kind}.ndjson") and board.read_bytes(f"{kind}.ndjson").strip()
+        }
+        facts = fact_files(self.instance_dir / "state" / "memory" / "facts")
+        if any(_is_own_fact(fact) for fact, _path in facts):
+            live.add("memory facts")
+        lost = sorted(published - live)
+        if lost:
+            raise CheckpointBlocked(
+                f"refusing to replace the published {', '.join(lost)} with none; a lost board store or "
+                "memory is restored from the last checkpoint by `ummanu bootstrap` and then `ummanu recover`"
+            )
 
     def _publish(
         self,
@@ -1024,7 +1102,9 @@ class SnapshotExporter(CheckpointWriter):
             raise CheckpointBlocked(f"could not stage snapshot cut: {exc}") from None
         try:
             self._hand_to_git_child(work, repo)
-            board, runs, secret_values = self._open_window(self._published_runs(repo, tip, work))
+            board, runs, secret_values = self._open_window(
+                self._published_runs(repo, tip, work), lambda: self._published_kinds(repo, tip)
+            )
             cut = work / "cut"
             modes = self._stage_state(cut, work, repo, tip)
             modes.update(self._copy_allowlist(cut))
@@ -1088,6 +1168,17 @@ class SnapshotExporter(CheckpointWriter):
         canonical = work / "published-runs.ndjson"
         _write_text_atomic(canonical, self._repo_git(repo, ["cat-file", "blob", spec], "snapshot runs"))
         return canonical
+
+    def _published_kinds(self, repo: Path, tip: str) -> frozenset[str]:
+        if not tip:
+            return frozenset()
+        return _kinds_held(
+            self._repo_git(
+                repo,
+                ["ls-tree", "-r", "-l", "-z", "--full-tree", tip, "--", *GUARDED_PATHS],
+                "snapshot records",
+            )
+        )
 
     def _commit_cut(self, repo: Path, tree: str, tip: str, *, board_cards: int, run_records: int) -> str:
         message = f"{SNAPSHOT_SUBJECT_PREFIX}{board_cards} card(s), {run_records} run record(s)"

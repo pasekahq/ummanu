@@ -59,6 +59,7 @@ from ummanu.infra.export_allowlist import is_exported
 from ummanu.installation.materialize import materialize_checkpoint
 from ummanu.installation.models import InstallError
 from ummanu.knowledge_write import write_knowledge_document
+from ummanu.memory.pack import PACK_FACT_DIRECTORY
 from ummanu.memory_write import commit_memory_proposal, propose_memory_fact
 from ummanu.restore import import_normalized_board
 from ummanu.secret_store import initialize_store, remove_secret, set_secret
@@ -927,6 +928,73 @@ class SnapshotCutTests(SnapshotCase):
         self.assertEqual(result.status, "blocked")
         self.assertIn("refusing to truncate", result.reason)
 
+    def test_an_empty_live_board_may_not_replace_the_published_cards(self):
+        self.assertEqual(self.exporter().write().status, "committed")
+        tip = self.tip()
+        self.seed_board([])
+
+        result = self.exporter().write()
+
+        self.assertEqual(result.status, "blocked")
+        self.assertRegex(result.reason, "published cards with none.*ummanu recover")
+        self.assertEqual(self.tip(), tip)
+
+    def test_an_empty_live_board_may_not_replace_the_published_sprints(self):
+        board = self.data_dir / "board"
+        (board / "sprints.ndjson").write_text(json.dumps({"ref": "sprint:1"}) + "\n", encoding="utf-8")
+        (board / "export.json").write_text(
+            json.dumps({"version": 1, "card_count": 1, "sprint_count": 1}), encoding="utf-8"
+        )
+        first = self.exporter().write()
+        self.assertEqual(first.status, "committed", first.reason)
+        self.seed_board([CARD])
+
+        result = self.exporter().write()
+
+        self.assertEqual(result.status, "blocked")
+        self.assertIn("published sprints with none", result.reason)
+
+    def test_a_flat_published_board_is_guarded_like_a_split_one(self):
+        source = self.root / "legacy"
+        board = source / "state" / "board"
+        board.mkdir(parents=True)
+        (board / "cards.ndjson").write_text(json.dumps(CARD) + "\n", encoding="utf-8")
+        (board / "sprints.ndjson").write_text("", encoding="utf-8")
+        git(source, "init", "--quiet", "--initial-branch", "main")
+        git(source, "add", "-A")
+        git(source, "-c", "user.name=o", "-c", "user.email=o@example.invalid", "commit", "--quiet", "-m", "flat")
+        self.assertEqual(self.exporter().seed(source)["status"], "seeded")
+        self.seed_board([])
+
+        blocked = self.exporter().write()
+        self.seed_board([CARD])
+        restored = self.exporter().write()
+
+        self.assertEqual(blocked.status, "blocked")
+        self.assertIn("published cards", blocked.reason)
+        self.assertEqual(restored.status, "committed", restored.reason)
+
+    def test_a_board_that_never_held_a_card_is_published_and_republished(self):
+        self.seed_board([])
+        self.assertEqual(self.exporter().write().status, "committed")
+        self.seed_board([], audit='{"line": 1}\n')
+
+        self.assertEqual(self.exporter().write().status, "committed")
+
+    def test_lost_memory_facts_may_not_leave_the_snapshot_even_after_the_product_pack_returns(self):
+        self.assertEqual(self.exporter().write().status, "committed")
+        tip = self.tip()
+        shutil.rmtree(self.live / "state" / "memory")
+        pack_fact = self.live / "state" / "memory" / "facts" / PACK_FACT_DIRECTORY / "one.md"
+        pack_fact.parent.mkdir(parents=True)
+        pack_fact.write_text("a shipped fact\n", encoding="utf-8")
+
+        result = self.exporter().write()
+
+        self.assertEqual(result.status, "blocked")
+        self.assertIn("published memory facts with none", result.reason)
+        self.assertEqual(self.tip(), tip)
+
     def test_the_board_gate_still_refuses_a_miscounted_export(self):
         self.seed_board([CARD])
         (self.data_dir / "board" / "export.json").write_text(json.dumps({"card_count": 4, "sprint_count": 0}), "utf-8")
@@ -1369,6 +1437,23 @@ class MemoryWriterTickTests(SnapshotCase):
 
         self.assertEqual(result.status, "committed", result.reason)
         self.assertEqual(git(self.live, "ls-files", "--", "state/memory"), "")
+
+    def test_a_legacy_tick_keeps_the_committed_board_and_memory_when_the_live_ones_are_empty(self):
+        self.make_work_tree()
+        self.assertEqual(tick_checkpoint_writer(self.data_dir, self.live).write().status, "committed")
+        head = git(self.live, "rev-parse", "HEAD").strip()
+
+        self.seed_board([])
+        lost_board = tick_checkpoint_writer(self.data_dir, self.live).write()
+        self.seed_board([CARD])
+        shutil.rmtree(self.live / "state" / "memory")
+        lost_memory = tick_checkpoint_writer(self.data_dir, self.live).write()
+
+        self.assertEqual((lost_board.status, lost_memory.status), ("blocked", "blocked"))
+        self.assertIn("published cards", lost_board.reason)
+        self.assertIn("published memory facts", lost_memory.reason)
+        self.assertEqual(git(self.live, "rev-parse", "HEAD").strip(), head)
+        self.assertEqual(git(self.live, "diff", "--cached", "--name-only"), "")
 
     def test_a_secret_pasted_into_a_fact_file_blocks_the_legacy_tick_by_path(self):
         self.make_work_tree()
