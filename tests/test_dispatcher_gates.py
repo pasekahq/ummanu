@@ -2088,6 +2088,10 @@ class DispatcherGateTests(unittest.TestCase):
             self.GO_EOF,
             "gh: Server Error (HTTP 502)",
             "gh: Service Unavailable (HTTP 503)",
+            "gh: API rate limit exceeded for user ID 1. (HTTP 403)",
+            "HTTP 403: You have exceeded a secondary rate limit. (https://api.github.com/graphql)",
+            "gh: Too Many Requests (HTTP 429)",
+            "GraphQL: API rate limit already exceeded for user ID 1.",
             "fatal: unable to access 'https://x/y/': Could not resolve host: nonexistent.invalid",
             (
                 "fatal: unable to access 'http://127.0.0.1:1/x/y/': Failed to connect to 127.0.0.1 "
@@ -2111,6 +2115,7 @@ class DispatcherGateTests(unittest.TestCase):
                 "(https://api.github.com/repos/x/y/actions/runs/1?exclude_pull_requests=true)"
             ),
             "GraphQL: Could not resolve to a Repository with the name 'x/y'. (repository)",
+            "remote: policy: rate limit your pushes\n ! [remote rejected] main -> main (pre-receive hook declined)",
             "pull request create failed: GraphQL: A pull request already exists for x:y.",
             (
                 "To ../bare.git\n ! [rejected]        main -> main (fetch first)\n"

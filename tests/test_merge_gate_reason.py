@@ -84,6 +84,35 @@ class MergeGateReasonTests(unittest.TestCase):
         self.assertEqual(self.terminal.call_args.kwargs["blocked_reason"], "gate")
         self.runtime.host.complete_green.assert_not_called()
 
+    def test_a_rate_limit_is_waited_out_by_time_and_blocks_past_its_ceiling(self):
+        self.runtime.host.gate_check.side_effect = GateTransportError(
+            "gate gh api got no answer: gh: API rate limit exceeded for user ID 1. (HTTP 403)"
+        )
+        ceiling = gate_lifecycle.GATE_RATE_LIMIT_CEILING_SECONDS
+        with mock.patch.object(gate_lifecycle.time, "time", return_value=100.0) as clock:
+            for tick in range(3 * gate_lifecycle.GATE_TRANSPORT_MAX_ATTEMPTS):
+                clock.return_value = 100.0 + tick
+                outcome, result = self.read_release()
+                self.assertIsNone(result)
+                self.assertEqual((outcome["action"], outcome["waited_seconds"]), ("gate-rate-limited", tick))
+                self.assertIn("rate limit", outcome["reason"])
+            self.assertEqual(self.record.gate_transport_failures, 0)
+            clock.return_value = 100.0 + ceiling - 1
+            self.assertEqual(self.read_release()[0]["action"], "gate-rate-limited")
+            self.terminal.assert_not_called()
+            clock.return_value = 100.0 + ceiling
+            self.assertEqual(self.read_release()[0]["reason"], "gate transport unavailable")
+        self.assertIn(f"rate limited by GitHub for {ceiling}s", self.terminal.call_args.kwargs["reason"])
+        self.runtime.host.complete_green.assert_not_called()
+
+    def test_an_answer_ends_the_rate_limit_wait(self):
+        self.record.gate_rate_limited_since = 100.0
+        self.record.gate_transport_error = "rate limit"
+        self.runtime.host.gate_check.side_effect = None
+        self.runtime.host.gate_check.return_value = GateResult("pending", "CI running")
+        self.read_release()
+        self.assertEqual((self.record.gate_rate_limited_since, self.record.gate_transport_error), (0.0, ""))
+
     def test_pending_waits_for_existing_ceiling(self):
         self.runtime.host.gate_check.side_effect = None
         self.runtime.host.gate_check.return_value = GateResult("pending", "CI running")

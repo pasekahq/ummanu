@@ -1294,17 +1294,20 @@ verdict or decision spent — and the question is asked again next tick. Each re
 `gate-transport-retry` action carrying the attempt number and error. Retries are bounded by
 `UMMANU_GATE_TRANSPORT_MAX_ATTEMPTS` (default 5) and count consecutive silence only; any answer
 (green, red, pending) resets the budget. When spent, the card moves to Blocked with a reason naming
-the transport and last error. This applies to the pre-review gate, the pre-merge re-check and the
-release re-check of a parked decision. An answer that did arrive decides as usual.
+the transport and last error. A GitHub rate limit (429, a 403 or a GraphQL error naming it) is also no
+answer, but is bounded by time: each tick reports `gate-rate-limited` with the time waited, the attempt
+count is not spent, and after `UMMANU_GATE_RATE_LIMIT_CEILING_SECONDS` (default 7200) without any answer
+the card moves to Blocked naming the rate limit. This applies to the pre-review gate, the pre-merge
+re-check and the release re-check of a parked decision. An answer that did arrive decides as usual.
 
 "No answer" is decided where the question is asked. Every remote gate call — base fetch, remote
 branch read, branch publish, open-PR probe, PR create and retarget, repository name, check rollup,
 failed-job log — goes through one helper, and only that helper raises the transport failure. A local
 validation command that hangs past its ceiling is a determinate answer and blocks the card
 immediately. A probe never turns silence into a fact (an unanswered open-PR probe is not "no PR").
-Inside the helper, an answer is recognised positively: an HTTP status the tool quotes (except a 5xx),
-a GraphQL error or parsed response body, or git's push report from the remote. Anything else is
-silence and the card waits.
+Inside the helper, an answer is recognised positively: an HTTP status the tool quotes (except a 5xx
+or a rate limit), a GraphQL error or parsed response body, or git's push report from the remote. Anything
+else is silence and the card waits.
 
 ### Review infrastructure retries
 

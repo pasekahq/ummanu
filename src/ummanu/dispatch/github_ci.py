@@ -64,8 +64,8 @@ _RUNNER_UNAVAILABLE_RE = re.compile(
 # Blocked on a moment of bad network. The shapes were taken from the binaries this gate runs
 # (gh 2.45.0, git 2.43.0); the captures are in the tests next to them.
 #
-# 1. An HTTP status the tool quotes — only the backend can produce one. A 5xx is the exception:
-#    the backend failed to serve an answer, and that counts as transport.
+# 1. An HTTP status the tool quotes: only the backend can produce one. A 5xx and a rate limit are
+#    the exceptions: the backend did not serve an answer, and that counts as transport.
 #      gh api        -> gh: Not Found (HTTP 404)
 #      git over HTTPS-> fatal: unable to access '...': The requested URL returned error: 503
 _HTTP_STATUS_RE = re.compile(r"(?i)\bhttp(?:/\d(?:\.\d)?)?[ /](\d{3})\b|returned error:\s*(\d{3})\b")
@@ -86,18 +86,39 @@ _ANSWERED_RE = re.compile(
 _GIT_FETCH_MISSING_REF_RE = re.compile(r"(?im)^fatal: couldn't find remote ref [^\r\n]+$")
 
 
+# GitHub reports a rate limit as 429, as a 403 that names it, or as a GraphQL error with no status.
+_RATE_LIMIT_BODY_RE = re.compile(r'(?i)(?:\bgraphql:|"message"\s*:)[^\n]*\brate limit')
+
+
+def _http_status(text: str) -> str:
+    status = _HTTP_STATUS_RE.search(text)
+    return (status.group(1) or status.group(2)) if status else ""
+
+
+def rate_limited(text: str) -> bool:
+    """Whether a failed GitHub command's text says GitHub declined to answer for now.
+
+    Any other 403 is a refusal of access, and stays an answer.
+    """
+    code = _http_status(text)
+    if code == "403":
+        return "rate limit" in text.lower()
+    return code == "429" or (not code and bool(_RATE_LIMIT_BODY_RE.search(text)))
+
+
 def _backend_answered(text: str, args: list[str]) -> bool:
     """Whether the remote backend answered a failed command.
 
-A 5xx HTTP answer may still signal transport failure; a determinate backend
+A rate limit or a 5xx HTTP answer may still signal transport failure; a determinate backend
 rejection must remain distinct from an unanswered request.
     """
     text = (text or "").strip()
     if not text:
         return False
-    status = _HTTP_STATUS_RE.search(text)
-    if status:
-        code = status.group(1) or status.group(2)
+    if rate_limited(text):
+        return False
+    code = _http_status(text)
+    if code:
         return not code.startswith("5")
     if args[:1] == ["git"] and "fetch" in args and _GIT_FETCH_MISSING_REF_RE.search(text):
         return True

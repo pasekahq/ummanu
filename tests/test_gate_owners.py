@@ -80,6 +80,7 @@ class GateOwnerTests(unittest.TestCase):
         source = (ROOT / "src/ummanu/dispatch/gate_types.py").read_text()
         names = [node.targets[0].id for node in ast.parse(source).body if isinstance(node, ast.Assign)]
         self.assertEqual(names, ["GATE_PENDING_STALL_SECONDS", "GATE_LOG_FRAGMENT_LINES", "GATE_TRANSPORT_MAX_ATTEMPTS",
+                                 "GATE_RATE_LIMIT_CEILING_SECONDS",
                                  "GATE_INFRASTRUCTURE_RERUN_MAX_ATTEMPTS", "PR_BODY_SECTION_CHARS"])
         self.assertEqual(github_ci._failed_log.__defaults__, (gate_types.GATE_LOG_FRAGMENT_LINES,))
         self.assertEqual(gate_workflows._workflow_triggers_base.__defaults__, (gate_workflows._PR_EVENTS,))

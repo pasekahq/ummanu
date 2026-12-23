@@ -209,6 +209,7 @@ def handle_worker_report(
         record.gate_pending_since = 0.0
         record.gate_transport_failures = 0
         record.gate_transport_error = ""
+        record.gate_rate_limited_since = 0.0
         _reset_infrastructure_reruns(record)
         _reset_wait(record, "worker")
         _reset_wait(record, "review")
@@ -431,6 +432,7 @@ def _accept_stale_infrastructure_done(
     record.gate_pending_since = 0.0
     record.gate_transport_failures = 0
     record.gate_transport_error = ""
+    record.gate_rate_limited_since = 0.0
     _reset_infrastructure_reruns(record)
     _reset_wait(record, "worker")
     _reset_wait(record, "review")

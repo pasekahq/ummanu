@@ -284,6 +284,7 @@ def complete_red_transition(
     record.gate_attestation = PersistedGateReceipt()
     record.gate_transport_failures = 0
     record.gate_transport_error = ""
+    record.gate_rate_limited_since = 0.0
     _reset_infrastructure_reruns(record)
     # The judged round ends here: a stale review pin would refuse the rework's merge.
     record.review_commit = ""
