@@ -553,6 +553,10 @@ def read_release_gate(
         ), None
     if kind == "unanswered":
         return reconcile_retry(task, attempt_id, detail, step="assessment"), None
+    if kind == "red" and result is not None and result.failure_class == "infrastructure":
+        return gate_lifecycle.retry_infrastructure_gate(
+            runtime, task, record, records, payload, attempt_id, result, phase="release"
+        ), None
     if kind != "green":
         summary = (
             f"the merge gate could not be read: {detail}" if kind == "failed"

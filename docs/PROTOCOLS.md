@@ -1699,7 +1699,8 @@ a second merge. While GitHub does not say, the card stays in Assessment and the 
 refused right after the merge keeps the watch, and the release goes on with the next tick.
 
 A release the dispatcher cannot carry out (merge rejected, or pre-merge re-check red while parked)
-takes the card to Blocked with the failure. Deciding again on a partly failed release is a separate
+takes the card to Blocked with the failure; an infrastructure red of that re-check is
+[rerun](#rejected-shas-and-gate-infrastructure-reruns) first. Deciding again on a partly failed release is a separate
 card.
 
 `ummanu task move` is the one transition writer. Steward report cards, steward signals and retro
@@ -3387,7 +3388,7 @@ fragment: action download needs its runner notice adjacent to a failed-download 
 failures need a container/Buildx step and either a named registry outage or a Docker daemon HTTP 5xx;
 runner failures need a runner-service diagnostic. A setup-step name, card comment or manual flag never
 classifies; a pytest assertion mentioning a registry or 503, or a broken workflow setup, stays
-substantive. The SHA stays in its CI or Review stage for an automatic retry with no worker round, no `gate-red`
+substantive. The SHA stays in its CI, Review or Assessment stage for an automatic retry with no worker round, no `gate-red`
 transition and no `red_ci` budget event: the gate asks GitHub to rerun the failed run and treats the
 rollup as pending until that run reaches a new terminal state. Reruns are SHA-scoped and bounded by
 `UMMANU_GATE_INFRASTRUCTURE_RERUN_MAX_ATTEMPTS` (default 2); the rerun request uses the
@@ -3403,7 +3404,8 @@ infrastructure class `local-gate-timeout`: the SHA stays in its stage with no wo
 budget event, and the gate runs again on a later tick, bounded per SHA by the same
 `UMMANU_GATE_INFRASTRUCTURE_RERUN_MAX_ATTEMPTS`. The exhausted ceiling moves the card to Blocked with
 `blocked_reason: infrastructure`, which the sprint budget does not charge. A timeout without that
-evidence Blocks at once as a charged gate failure. This applies to the pre-review and pre-merge gates.
+evidence Blocks at once as a charged gate failure. This applies to the pre-review and pre-merge gates
+and the release re-check.
 
 At most one heavy local check runs per installation: a local gate run, or a full `ummanu check broad`
 of a registered project, holds an exclusive `flock` on `<data_dir>/dispatcher/heavy-check.lock` while

@@ -325,7 +325,7 @@ def gate_red_to_worker(
             outcome="gate ci topology",
         )
     if result.failure_class == "infrastructure":
-        return _retry_infrastructure_gate(runtime, 
+        return retry_infrastructure_gate(runtime, 
             task,
             record,
             records,
@@ -397,7 +397,7 @@ def gate_red_to_worker(
     )
 
 
-def _retry_infrastructure_gate(
+def retry_infrastructure_gate(
     runtime: Any,
     task: dict[str, Any],
     record: DispatcherRecord,
@@ -499,7 +499,7 @@ def _retry_infrastructure_gate(
     body = (
         "The mechanical validation gate is red from an infrastructure failure "
         f"({result.failure_reason or 'enumerated CI-service signature'}): {detail}. "
-        f"{rerun}{GATE_INFRASTRUCTURE_RERUN_MAX_ATTEMPTS}) and the exact SHA stays in Validate until its "
+        f"{rerun}{GATE_INFRASTRUCTURE_RERUN_MAX_ATTEMPTS}) and the exact SHA keeps its column until its "
         "new terminal result; no worker rework round or red_ci budget event was opened."
     )
     if log:
