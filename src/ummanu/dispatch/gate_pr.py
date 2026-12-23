@@ -201,7 +201,7 @@ def _pr_paragraph(text: object) -> str:
 
 
 def _pr_cut(paragraph: str) -> str:
-    """What the section limit leaves of a paragraph, cut between words so `#890` never becomes `#89`."""
+    """What the section limit leaves of a paragraph, cut between words so an issue number is never cut short."""
     if len(paragraph) <= PR_BODY_SECTION_CHARS:
         return paragraph
     kept = paragraph[:PR_BODY_SECTION_CHARS]
