@@ -51,7 +51,7 @@ class SupervisorClockTests(unittest.TestCase):
         self.addCleanup(self.supervisor._selector.close)
         self.kinds: list[str] = []
         self.supervisor._journal = SimpleNamespace(  # type: ignore[assignment]
-            append=lambda kind, **fields: self.kinds.append(kind) or {"kind": kind, **fields}
+            keep=lambda kind, **fields: self.kinds.append(kind) or {"kind": kind, **fields}, error=""
         )
 
     def _open_turn_with_output(self) -> None:
