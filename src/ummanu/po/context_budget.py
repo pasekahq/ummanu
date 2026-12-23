@@ -27,7 +27,7 @@ def conversation_bytes(feed: Iterable[Any]) -> int:
 
 
 def rollover_request_id(sprint_ref: str, predecessor: str) -> str:
-    identity = f"{sprint_ref}\n{predecessor}".encode("utf-8")
+    identity = f"{sprint_ref}\n{predecessor}".encode()
     return "po-context-rollover:" + hashlib.sha256(identity).hexdigest()
 
 
