@@ -93,6 +93,7 @@ from ummanu.dispatch.gate_receipt import ReconcileRefusal, is_exact_sha
 from ummanu.dispatch.gate_types import GateResult, _fingerprint as _gate_fingerprint
 from ummanu.dispatch.github_ci import _name_with_owner
 from ummanu.dispatch.helpers import _legacy_worker_branch, safe_one_line, scrub_host_output
+from ummanu.dispatch.launch import stop_card_heads
 from ummanu.dispatch.state import DispatcherRecord, attempt_request_id as _attempt_request_id, request_token
 from ummanu.dispatch.types import HostError
 from ummanu.kernel.errors import TaskError
@@ -730,7 +731,9 @@ def _block(
     The cap (`other`) and an unreadable declaration (`gate`) are not the e2e infrastructure failing.
     """
     ref = task["ref"]
-    runtime.host.stop(record)
+    unconfirmed = stop_card_heads(runtime, record, ref, step=step, attempt_id=record.attempt_id)
+    if unconfirmed is not None:
+        return unconfirmed
     verdict = record.worker_continuation.verdict_outcome
     attempt_accounting.terminal_effect(
         runtime,
@@ -1142,6 +1145,10 @@ def _budget_recheck(
     if decision is not None and decision.get("state") != "done":
         return _budget_waiting(task, state, attempt_id, step=step, sha="")
     said = _decision_text(runtime, waiting.decision) if decision is not None else ""
+    # The wait is what brings the next tick back here, so it is spent only once the block can land.
+    unconfirmed = stop_card_heads(runtime, record, ref, step=step, attempt_id=attempt_id)
+    if unconfirmed is not None:
+        return unconfirmed
     state.budget_wait = None
     _persist(runtime, ref, state)
     return _block(

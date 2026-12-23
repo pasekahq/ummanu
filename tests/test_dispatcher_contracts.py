@@ -380,8 +380,8 @@ class HostBehaviourContractTests(unittest.TestCase):
         self.assertIsNone(self.fake.verify_worker_result(task, record))
         self.assertIsNone(self.real.complete_green(task, record))
         self.assertIsNone(self.fake.complete_green(task, record))
-        self.assertIsNone(self.real.stop(record))
-        self.assertIsNone(self.fake.stop(record))
+        self.assertIsNone(self.real.stop_workspace(record))
+        self.assertIsNone(self.fake.stop_workspace(record))
         self.assertIsNone(self.real.teardown(record))
         self.assertIsNone(self.fake.teardown(record))
 
@@ -1748,7 +1748,6 @@ class WorkspaceCleanupChoosesTheBackendTheHeadIsHeldByTests(unittest.TestCase):
                         LegacyDispatcherRecord, "head run run-(w|r) is a legacy record"
                     ):
                         verb(record)
-                self.assertIsNone(self.host.stop(record), "the best-effort stop still absorbs it")
 
         self.assertEqual(self.supervised.calls, [])
         self.assertEqual(self.removed, [])

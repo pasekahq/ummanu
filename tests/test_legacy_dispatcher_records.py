@@ -157,12 +157,6 @@ class HostRefusesLegacyRecordsTests(unittest.TestCase):
         )
         self.assertTrue(self.orca_workspace.is_dir(), "an Orca worktree is never torn down")
 
-    def test_the_best_effort_stop_absorbs_the_refusal_and_stops_nothing(self) -> None:
-        for shape, (record, _named) in self.fixtures().items():
-            with self.subTest(record=shape):
-                self.assertIsNone(self.host.stop(record))
-        self.assertEqual((self.children, self.backend.stops), ([], []))
-
     def test_a_record_that_is_not_legacy_is_driven(self) -> None:
         """The control: the same verbs on a supervised record in its git worktree reach the backend."""
         record = self._record(

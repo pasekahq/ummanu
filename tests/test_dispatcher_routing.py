@@ -365,7 +365,6 @@ class DispatcherRoutingTests(DispatcherRuntimeCase, unittest.TestCase):
         self.assertEqual((record.handle, record.worker_leaf, record.worker_pid_file), identity)
         self.assertEqual(self.host.calls.count("stop_head:worker"), 1)
         self.assertNotIn("stop_workspace", self.host.calls)
-        self.assertNotIn("stop", self.host.calls)
         self.assertEqual(self.host.prepared, ["ummanu-510"])
 
         self.host.fail_stop_head_reason = ""

@@ -33,6 +33,7 @@ from ummanu.dispatch.gate_receipt import (
     ReviewOutcome,
 )
 from ummanu.dispatch.helpers import scrub_host_output
+from ummanu.dispatch.launch import stop_card_heads
 from ummanu.dispatch.production_checkout import ProductionActivationRefused
 from ummanu.dispatch.state import DispatcherRecord, attempt_request_id as _attempt_request_id
 from ummanu.dispatch.targeted_review import open_targeted_review
@@ -170,7 +171,9 @@ def block_merge_path(
     """A merge path that cannot finish leaves the card Blocked with its heads down."""
     ref = task["ref"]
     with tick_stage("release_teardown"):
-        runtime.host.stop(record)
+        unconfirmed = stop_card_heads(runtime, record, ref, step=step, attempt_id=attempt_id)
+    if unconfirmed is not None:
+        return unconfirmed
     with tick_stage("release_terminal"):
         attempt_accounting.terminal_effect(runtime, 
             task,

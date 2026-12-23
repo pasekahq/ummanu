@@ -27,6 +27,7 @@ from ummanu.dispatch.gate_types import _fingerprint as _gate_fingerprint
 from ummanu.dispatch.head_vitality import status_has_vitality_observation
 from ummanu.dispatch.head_vitality_episode import VitalityVerdict
 from ummanu.dispatch.helpers import _gate_red_repeat_count, scrub_host_output
+from ummanu.dispatch.launch import stop_card_heads
 from ummanu.dispatch.state import (
     DispatcherRecord,
     PersistedGateReceipt,
@@ -99,7 +100,9 @@ def run_gate(
             action="gate-transport-blocked",
         )
     except HostError as exc:
-        runtime.host.stop(record)
+        unconfirmed = stop_card_heads(runtime, record, ref, step="gate", attempt_id=attempt_id)
+        if unconfirmed is not None:
+            return unconfirmed
         attempt_accounting.terminal_effect(runtime, 
             task,
             record,
@@ -267,7 +270,9 @@ def _block_missing_gate_receipt(
     fail closed if the SHA/base/check receipt cannot be materialized.
     """
     ref = task["ref"]
-    runtime.host.stop(record)
+    unconfirmed = stop_card_heads(runtime, record, ref, step="gate", attempt_id=attempt_id)
+    if unconfirmed is not None:
+        return unconfirmed
     attempt_accounting.terminal_effect(runtime, 
         task,
         record,
@@ -546,7 +551,9 @@ def _block_infrastructure_reruns_exhausted(
     local: bool,
 ) -> dict[str, Any]:
     ref = task["ref"]
-    runtime.host.stop(record)
+    unconfirmed = stop_card_heads(runtime, record, ref, step=phase, attempt_id=attempt_id)
+    if unconfirmed is not None:
+        return unconfirmed
     reruns = "local gate rerun(s)" if local else "Actions rerun(s)"
     reason = (
         "Mechanical gate remains red from infrastructure failure "
@@ -597,7 +604,9 @@ def _block_infrastructure_rerun_unavailable(
     phase: str,
 ) -> dict[str, Any]:
     ref = task["ref"]
-    runtime.host.stop(record)
+    unconfirmed = stop_card_heads(runtime, record, ref, step=phase, attempt_id=attempt_id)
+    if unconfirmed is not None:
+        return unconfirmed
     reason = (
         "Mechanical gate is red from infrastructure failure "
         f"({result.failure_reason or 'enumerated CI-service signature'}), but its failed Actions "
@@ -850,7 +859,9 @@ def gate_pending(
                 return outcome
     if now - record.gate_pending_since <= GATE_PENDING_STALL_SECONDS:
         return waiting
-    runtime.host.stop(record)
+    unconfirmed = stop_card_heads(runtime, record, ref, step=step, attempt_id=attempt_id)
+    if unconfirmed is not None:
+        return unconfirmed
     attempt_accounting.terminal_effect(runtime, 
         task,
         record,

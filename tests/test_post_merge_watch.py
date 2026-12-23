@@ -481,7 +481,7 @@ class _ReleaseFixture:
         runtime.host.teardown = mock.Mock(return_value={"status": "ok"})
         runtime.host.mode = "real"
         runtime.host.head_commit = mock.Mock(return_value=SHA)
-        runtime.host.stop = mock.Mock()
+        runtime.host.stop_workspace = mock.Mock()
         record = DispatcherRecord.from_json({
             "worker": "worker", "head": "worker", "review_head": "reviewer" if reviewed else "", "state": "assessment",
             "attempt_id": "release-round", "workspace": _workspace(root, PUSH_MAIN), "gate_state": "green",

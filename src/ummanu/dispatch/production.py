@@ -805,7 +805,6 @@ class _ProbeHost:
         "rerun_failed_ci",
         "complete_green",
         "teardown",
-        "stop",
     )
 
     def __init__(self, inner: Any) -> None:

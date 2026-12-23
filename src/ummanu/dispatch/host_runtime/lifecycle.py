@@ -42,14 +42,6 @@ def _conversation_addressable(handle: str, run: Any) -> bool:
 
 class HeadLifecycleMixin:
 
-    def stop(self, record: DispatcherRecord) -> None:
-        if self.mode == "noop" or not record.workspace:
-            return
-        try:
-            self.stop_workspace(record)
-        except HostError:
-            pass
-
     def stop_workspace(self, record: DispatcherRecord) -> None:
         """Stop every head of this workspace and let a refusal reach the caller.
 

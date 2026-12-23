@@ -379,7 +379,7 @@ class GitWorkspaceManagerTests(unittest.TestCase):
         workspace = self._prepare(_task())
         self.host.argvs.clear()
 
-        self.host.stop(_record(str(workspace)))
+        self.host.stop_workspace(_record(str(workspace)))
         record = _record(str(workspace))
         self.host.cleanup_owner._state = lambda: {"records": {REF: record.to_json()}}
         receipt = self.host.teardown(record)

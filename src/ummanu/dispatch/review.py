@@ -42,6 +42,7 @@ from ummanu.dispatch.launch import (
     launch_left_a_head,
     mark_launch_aborted,
     pane_state_label,
+    stop_card_heads,
     stop_undeliverable_launch,
     undelivered_launch_delivery,
     write_launch_intent,
@@ -1180,6 +1181,9 @@ def start_review(
     )
     if failure is not None:
         if failure.startswith("codex-fanout-policy:"):
+            unconfirmed = stop_card_heads(runtime, record, ref, step="review", attempt_id=attempt_id)
+            if unconfirmed is not None:
+                return unconfirmed
             attempt_accounting.terminal_effect(runtime, 
                 task,
                 record,
@@ -1267,6 +1271,9 @@ def start_review(
                 outcome_reason="host review failed",
                 exc=exc,
             )
+        unconfirmed = stop_card_heads(runtime, record, ref, step="review", attempt_id=attempt_id)
+        if unconfirmed is not None:
+            return unconfirmed
         # No green candidate to hold. The classification is the same call the worker path makes,
         # so the card's reason, transition class and tick outcome are one statement.
         failure = classify_bring_up_failure(
