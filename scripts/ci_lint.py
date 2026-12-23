@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the pinned Ruff check on non-deleted Python paths in the candidate diff."""
+"""Run the pinned Ruff check on the whole tree of the exact candidate commit."""
 
 from __future__ import annotations
 
@@ -14,8 +14,8 @@ def git(root: Path, *arguments: str) -> bytes:
     return subprocess.check_output(["git", "-C", str(root), *arguments], stderr=subprocess.PIPE)
 
 
-def require_candidate(root: Path, base: str, head: str) -> None:
-    for sha in (base, head):
+def require_candidate(root: Path, head: str, *bases: str) -> None:
+    for sha in (head, *bases):
         if not re.fullmatch(r"[0-9a-f]{40}", sha):
             raise ValueError("lint revisions must be full commit SHAs")
     if git(root, "rev-parse", "HEAD").decode().strip() != head:
@@ -32,33 +32,14 @@ def candidate_base(root: Path, base: str, candidate: str) -> str:
     )
 
 
-def changed_python(root: Path, base: str, head: str) -> list[str]:
-    require_candidate(root, base, head)
-    paths = git(root, "diff", "--name-only", "-z", "--diff-filter=ACMRT", base, head, "--", "*.py")
-    return sorted(path.decode() for path in paths.split(b"\0") if path)
-
-
-def config_changed(root: Path, base: str, head: str) -> bool:
-    return bool(git(root, "diff", "--name-only", base, head, "--", "pyproject.toml"))
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--base-sha", default="")
     parser.add_argument("--candidate-sha", required=True)
     args = parser.parse_args(argv)
     root = Path(__file__).resolve().parents[1]
     try:
-        base = candidate_base(root, args.base_sha, args.candidate_sha)
-        paths = changed_python(root, base, args.candidate_sha)
-        if not paths and config_changed(root, base, args.candidate_sha):
-            # Ruff reads its configuration only when it has a path to check.
-            paths = ["scripts/ci_lint.py"]
-        if not paths:
-            print("No changed Python files; Ruff has no applicable paths.")
-            return 0
-        print(f"Ruff checks {len(paths)} changed Python files.", flush=True)
-        return subprocess.call([sys.executable, "-m", "ruff", "check", "--", *paths], cwd=root)
+        require_candidate(root, args.candidate_sha)
+        return subprocess.call([sys.executable, "-m", "ruff", "check", "."], cwd=root)
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         print(f"Cannot run candidate lint: {exc}", file=sys.stderr)
         return 1

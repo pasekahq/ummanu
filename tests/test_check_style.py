@@ -3,6 +3,7 @@
 import contextlib
 import io
 import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -115,6 +116,10 @@ class StyleCheckTests(unittest.TestCase):
                 ),
             ],
         )
+
+    def test_a_missing_base_fails_closed(self):
+        with self.assertRaises(subprocess.CalledProcessError):
+            check(self.root, "a" * 40, self.base)
 
     def test_moved_prose_and_a_base_that_moved_on_are_not_added_lines(self):
         git(self.root, "checkout", "-b", "candidate")

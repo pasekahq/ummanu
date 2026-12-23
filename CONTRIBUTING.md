@@ -27,8 +27,8 @@ Keep the package installed in editable mode: tests and runtime commands resolve 
 from the checkout. Use `.venv/bin/python` for the commands below, or activate `.venv` first.
 
 The `dev` extra is the pinned `ruff`; `required-version` in `pyproject.toml` makes any other version
-refuse to run. Lint only changed and untracked Python paths with the command in
-[Testing](docs/TESTING.md#changed-python-lint), never the whole repository.
+refuse to run. `ruff check .` must pass on the whole repository; format only the files you changed
+([Testing](docs/TESTING.md#python-lint)).
 
 The unit suite is hermetic: it needs no Docker, board store, network or configured instance,
 because a board client is built only from an explicit instance's `board-store.env`. See [tests/README.md](tests/README.md). A live canary

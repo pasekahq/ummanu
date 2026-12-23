@@ -33,8 +33,8 @@ non-editable (snapshot) install as drift and reinstalls. The shipped units run
 materializing the host. Run root commands by the absolute `PRODUCT_ROOT/.venv/bin/ummanu` path and
 name `--product-root PRODUCT_ROOT` for install/recover; shell activation does not preserve a venv's
 PATH through `sudo`. `ruff`
-is pinned in `pyproject.toml` and any other version refuses to run; run it only on changed Python paths
-with the command in [Testing](TESTING.md#changed-python-lint). Host bootstrap supports Ubuntu 24.04,
+is pinned in `pyproject.toml` and any other version refuses to run; how to run it is in
+[Testing](TESTING.md#python-lint). Host bootstrap supports Ubuntu 24.04,
 installs Docker and Compose from the distribution and provisions the board store; `ummanu install` or
 `ummanu recover` then applies the instance ([Recovery](RECOVERY.md)).
 
