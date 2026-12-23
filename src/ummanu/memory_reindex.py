@@ -52,7 +52,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     try:
         print(json.dumps(rebuild(**vars(parse_args(argv))), ensure_ascii=False))
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001 - the command reports every failure as a JSON document
         print(json.dumps({"ok": False, "error": str(error)}, ensure_ascii=False))
         return 1
     return 0
