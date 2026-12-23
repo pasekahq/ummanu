@@ -67,6 +67,24 @@ class SupervisorClockTests(unittest.TestCase):
         self.assertTrue(self.supervisor._turn_open)
         self.assertNotIn(TURN_FINISHED, self.kinds)
 
+    def test_output_that_waited_out_a_supervisor_stall_keeps_the_turn_open(self) -> None:
+        master, slave = os.openpty()
+        self.addCleanup(os.close, slave)
+        self.addCleanup(os.close, master)
+        os.set_blocking(master, False)
+        self.supervisor._master = master
+        self._open_turn_with_output()
+
+        os.write(slave, b"still working\r\n")
+        self.mono.now += TURN_QUIET_SECONDS + 0.1
+        self.supervisor._tick()
+        self.assertTrue(self.supervisor._turn_open)
+        self.assertNotIn(TURN_FINISHED, self.kinds)
+
+        self.mono.now += TURN_QUIET_SECONDS + 0.1
+        self.supervisor._tick()
+        self.assertIn(TURN_FINISHED, self.kinds)
+
     def test_monotonic_quiet_still_closes_the_turn(self) -> None:
         self._open_turn_with_output()
 
