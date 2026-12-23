@@ -300,7 +300,7 @@ def _is_forbidden_archive_entry(name: str) -> bool:
         or any(part.startswith(".env") or part == "board-store.env" for part in parts)
         or "index.sqlite" in parts
         or "backups" in parts
-        or any(part.endswith(".service") or part.endswith(".timer") for part in parts)
+        or any(part.endswith((".service", ".timer")) for part in parts)
         or (len(parts) >= 3 and parts[1:3] == ("ummanu-data", "worktrees"))
     )
 
