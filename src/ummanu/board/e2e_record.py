@@ -120,6 +120,8 @@ class E2eRun:
     wait_ref: str = ""
     # {outcome, conclusion, summary, evidence, key}: the wait card's frozen result, copied once.
     result: dict[str, str] | None = None
+    # The gate's class of a `failure`: `infrastructure` when the CI service failed, not the candidate.
+    failure_class: str = ""
     # The request id of the Blocked move this run's result (or its dispatch) ended in, and its reason,
     # written before the move so a repeat after a crash moves with the same id and the same words.
     closing: str = ""
@@ -159,6 +161,11 @@ class E2eRun:
             and (self.conclusion == SUCCESS)
         )
 
+    @property
+    def infrastructure_failure(self) -> bool:
+        """The run concluded `failure` on the CI service, not on the candidate's code."""
+        return self.conclusion == FAILURE and self.failure_class == "infrastructure"
+
     def status(self) -> str:
         """One word for `task show`."""
         if self.dispatch == REFUSED:
@@ -191,6 +198,7 @@ class E2eRun:
                 "identified_by",
                 "recovery_rule",
                 "wait_ref",
+                "failure_class",
                 "closing",
                 "closing_reason",
                 "placement",

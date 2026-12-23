@@ -18,7 +18,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest import mock
 
-from tests.e2e_stage_fixtures import REPO, E2eGitHubHost, E2eStageFixture, SimulatedCrash
+from tests.e2e_stage_fixtures import REPO, RUNNER_LOST_LOG, E2eGitHubHost, E2eStageFixture, SimulatedCrash
 from tests.integration_setup import require_disposable_board_fixture
 from tests.sql_backend_fixtures import PostgresBoard
 from ummanu._fsutil import file_lock
@@ -1173,6 +1173,21 @@ class OutcomeTests(AfterMergeFixture, unittest.TestCase):
         self.assertTrue(is_significant_card_event(created, linked_refs={hotfix["ref"]}))
         self.assertEqual(self.bells(), [])
         self.assertEqual(self.pending(), [], "a red run does not requeue its cards")
+
+    def test_an_infrastructure_failure_cuts_no_hotfix_and_waits_on_the_po(self) -> None:
+        self.host.failed_log = RUNNER_LOST_LOG
+
+        cards, run = self.run_to("failure")
+        self.am_tick()
+
+        self.assertEqual(self.hotfixes(), [])
+        operation = self.reader.show(run.disposition)
+        self.assertEqual(operation["type"], "operation")
+        self.assertIn("runner-unavailable", operation["description"])
+        for card in cards:
+            self.assertEqual(self.mark(card)["waiting_on"], operation["ref"])
+        self.assertEqual(self.pending(), [])
+        self.assertEqual(len(self.host.dispatches), 1, "no paid run follows without the PO")
 
     def test_a_failure_outside_a_sprint_goes_to_the_newest_card_s_po_origin(self) -> None:
         def cards() -> list[str]:

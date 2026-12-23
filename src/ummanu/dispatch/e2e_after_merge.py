@@ -54,10 +54,11 @@ Outcomes:
   merge SHA: in the carrier's sprint when it is open (a `hotfix` budget event, and the sprint observer
   wakes on it as on a Blocked card); otherwise outside every sprint with the carrier's PO origin; with
   neither, created and Blocked at once, with a per-run PO operation owning return-route assignment;
-- anything else (another conclusion, a wait outcome other than `target_reached`, a refused dispatch, a
-  run never identified, several candidates, a run on another SHA): no hotfix, a comment on every
-  covered card. Planned cancellation/time-limit outcomes requeue through budget
-  admission; unconfirmed dispatch/SHA/source evidence gets one PO operation before any further paid run.
+- anything else (a `failure` the gate's log classification reads as `infrastructure`, another
+  conclusion, a wait outcome other than `target_reached`, a refused dispatch, a run never identified,
+  several candidates, a run on another SHA): no hotfix, a comment on every covered card. Planned
+  cancellation/time-limit outcomes requeue through budget admission; an infrastructure failure and
+  unconfirmed dispatch/SHA/source evidence get one PO operation before any further paid run.
 """
 
 from __future__ import annotations
@@ -1066,10 +1067,14 @@ def _act(
         elif result.get("outcome") == wait_card.TARGET_REACHED and run.conclusion == SUCCESS:
             run.resolution = AM_GREEN
         elif result.get("outcome") == wait_card.TARGET_REACHED and run.conclusion == FAILURE:
-            run.resolution = AM_RED
             summary, log, _fingerprint = _red_evidence(runtime, run)
-            # The evidence is frozen on the run, so a replayed hotfix create carries the same words.
-            run.closing_reason = _hotfix_description(run, summary, log)
+            # The evidence is frozen on the run, so a replayed create carries the same words.
+            if run.infrastructure_failure:
+                run.resolution = AM_REQUEUED
+                run.closing_reason = f"{summary}.\n\n```\n{log}\n```"
+            else:
+                run.resolution = AM_RED
+                run.closing_reason = _hotfix_description(run, summary, log)
         else:
             run.resolution = AM_REQUEUED
         _persist_run(runtime, carrier_ref, state, run)
@@ -1317,7 +1322,9 @@ def _requeue(
     elif result.get("outcome") == wait_card.TARGET_REACHED:
         what = (
             f"The after-merge e2e run {run.run_url} on `main` @ `{run.sha[:12]}` concluded "
-            f"{run.conclusion or 'with no conclusion'}."
+            f"{run.conclusion or 'with no conclusion'}"
+            + (" on an e2e infrastructure failure" if run.infrastructure_failure else "")
+            + "."
         )
     else:
         what = (

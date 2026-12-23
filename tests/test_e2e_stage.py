@@ -25,6 +25,7 @@ from tests.e2e_stage_fixtures import (
     FIRST_RUN,
     REPO,
     RUN_URL,
+    RUNNER_LOST_LOG,
     SECOND_SHA,
     SHA,
     E2eStageFixture,
@@ -472,6 +473,30 @@ class E2eStageTests(E2eStageFixture, unittest.TestCase):
         self.assertEqual(self._pilot_record()["rejected_sha"], SHA)
         self.assertEqual(self.card()["e2e"]["runs"][0]["state"], "failure")
         self.assertEqual(len(self.host.dispatches), 1)
+
+    def test_an_infrastructure_failure_blocks_the_card_without_a_worker_round(self) -> None:
+        self.to_waiting()
+        self.host.jobs = [{"name": "mega", "conclusion": "failure", "html_url": RUN_URL, "steps": ["Set up job"]}]
+        self.host.failed_log = RUNNER_LOST_LOG
+        self.conclude("failure")
+
+        blocked = self.tick()
+
+        self.assertBlockedAsInfrastructure(blocked, "runner-unavailable", RUN_URL, "hosted runner failed to start")
+        self.assertEqual(len(self.host.dispatches), 1)
+
+    def test_one_failed_job_of_the_candidate_s_own_keeps_the_run_a_rework(self) -> None:
+        self.host.fail_resume_worker_reason = ""
+        self.to_waiting()
+        self.host.jobs = [
+            {"name": name, "conclusion": "failure", "html_url": RUN_URL, "steps": []} for name in ("mega", "suite")
+        ]
+        self.host.failed_log = RUNNER_LOST_LOG + "suite\tRun e2e suite\t##[error]stand 2 is unhealthy\n"
+        self.conclude("failure")
+
+        reworked = self.tick()
+
+        self.assertEqual(self.card()["state"], "in_progress", reworked)
 
     def test_a_cancelled_run_blocks_the_card_as_infrastructure(self) -> None:
         self.to_waiting()

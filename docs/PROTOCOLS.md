@@ -1916,6 +1916,10 @@ copying it into the entry.
   run URL, the conclusion, each failed job with its failed steps, and the gate's bounded
   `gh run view --log-failed` fragment of the first failed job. In the release audit, where no rework
   round is open, the same evidence Blocks the card instead (`blocked_reason: gate`);
+- a conclusion `failure` whose every failed job the gate's log classification reads as `infrastructure`
+  (at most 10 jobs are read; an unreadable log or job list counts as the candidate's): Blocked with the
+  same evidence, `blocked_reason: infrastructure`, in the release audit too. No worker round is opened or
+  charged;
 - any other conclusion (`cancelled`, `timed_out`, `action_required`, ...) and every other wait outcome
   (`deadline_passed`, `source_unreachable`, `cancelled`): Blocked with the outcome, the run link and
   the wait card, `blocked_reason: infrastructure`. No worker round is opened or charged.
@@ -2190,6 +2194,9 @@ charged sprint while it is open (else in none), returning to `card:<carrier>`, c
   Every covered card gets one `## E2E after merge — red` comment naming the hotfix, and its mark says
   `red -> <hotfix card>`. The cards do not go back to the pending set: the hotfix, once merged, is covered
   by the next run.
+- Conclusion `failure` classified as `infrastructure`, as in the stage above: the run is `requeued` with no
+  hotfix, and one PO operation holding the evidence decides on any further paid run; the covered cards are
+  marked `blocked` on it.
 - Anything else: another conclusion (`cancelled`, `timed_out`, ...), a wait outcome other than
   `target_reached` (`deadline_passed`, `source_unreachable`, `cancelled`), a refused dispatch or branch,
   a run never identified, several candidates, or a run on another SHA (the run's state is `blocked`: it
