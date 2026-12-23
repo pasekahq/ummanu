@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from ummanu import _proc
-from ummanu._fsutil import write_json
+from ummanu._fsutil import directory_lock, write_json
 from ummanu.dispatch.types import HostError
 from ummanu.runtime.provider_errors import (
     KIND_AUTH,
@@ -144,10 +144,22 @@ def failure_status(kind: str) -> str:
     return "unauthenticated" if kind == KIND_AUTH else "unavailable"
 
 
-def failure_until(kind: str, reset_at: float, now: float) -> float:
-    """When a resource a head's turn found red comes back: the provider's reset, else a backoff."""
+def reset_passed(reset_at: float, now: float, *, at: float) -> bool:
+    """Whether a refusal of the moment `at` (0.0 = unknown) named a reset that has come since."""
+    return 0.0 < at < reset_at <= now
+
+
+def failure_until(kind: str, reset_at: float, now: float, *, at: float | None = None) -> float:
+    """When a resource a head's turn found red comes back: the provider's reset, else a backoff.
+
+    `at` is when the refusal happened: `now` by default, 0.0 when unknown. An undated refusal's reset
+    may be a past one read as the next, so it holds no longer than the backoff; one whose reset has
+    come since holds only the short backoff.
+    """
     if reset_at > now:
-        return reset_at
+        return min(reset_at, now + QUOTA_BACKOFF_SECONDS) if at == 0.0 else reset_at
+    if at is not None and reset_passed(reset_at, now, at=at):
+        return now + PROVIDER_FAILURE_BACKOFF_SECONDS
     long_hold = kind in (KIND_QUOTA, KIND_PLAN)
     return now + (QUOTA_BACKOFF_SECONDS if long_hold else PROVIDER_FAILURE_BACKOFF_SECONDS)
 
@@ -418,6 +430,9 @@ class HeadHealth:
     provider error is a fresher verdict on its resource than any probe (secretary-1799), so it
     replaces the cached entry and holds for the same TTL.
 
+    Several processes write the cache, so each write is one locked read-modify-write of its own
+    resource. The lock is never held while a probe runs.
+
     Every written ``unauthenticated`` verdict raises the owner's ``provider_red`` notice in
     ``owner_events`` (`record_provider_red`); a writer given none raises none.
     """
@@ -438,9 +453,8 @@ class HeadHealth:
             return HeadReadiness(
                 "", "unknown", f"head health configuration unavailable: {type(exc).__name__}", time.time()
             )
-        cache = self._load()
-        entry = cache.get(resource)
         now = time.time()
+        entry = self._load().get(resource)
         # A fresh recorded verdict answers before the probe command is even looked at: it may have
         # come from a head's own provider error rather than from a probe (`record`), and it holds
         # for its TTL on a resource with no probe as much as on one with a probe. A verdict with an
@@ -455,14 +469,7 @@ class HeadHealth:
                     resource, str(entry.get("status") or "unknown"), str(entry.get("reason") or ""), now, until=until
                 )
             if fresh:
-                return HeadReadiness(
-                    resource,
-                    str(entry.get("status") or "unknown"),
-                    str(entry.get("reason") or ""),
-                    _float(entry.get("checked_at")),
-                    True,
-                    until,
-                )
+                return _cached_readiness(resource, entry)
         try:
             probe = str(self.catalog.resource(resource).get("probe") or "")
         except (AttributeError, HostError, KeyError, TypeError, ValueError) as exc:
@@ -475,15 +482,12 @@ class HeadHealth:
         verdict = self._run(resource, probe, now)
         if held is not None and verdict.status != "ready":
             verdict = held
-        cache[resource] = _cache_entry(cache.get(resource), verdict)
         try:
-            self._save(cache)
-        except RuntimeError:
+            return self._store_probed(verdict, entry)
+        except (OSError, RuntimeError):
             # The preflight still has a useful verdict when its observability cache cannot be
             # written.  A later dispatcher write will surface a broader data-dir failure.
             return verdict
-        self._notify(verdict)
-        return verdict
 
     def record(
         self, resource: str, status: str, reason: str, *, now: float | None = None, until: float = 0.0
@@ -497,22 +501,41 @@ class HeadHealth:
         the verdict having landed.
         """
         verdict = HeadReadiness(resource, status, reason, time.time() if now is None else now, until=until)
-        cache = self._load()
-        cache[resource] = _cache_entry(cache.get(resource), verdict)
-        self._save(cache)
+        with directory_lock(self.path.parent):
+            self._put(self._load(), verdict)
         self._notify(verdict)
         return verdict
 
+    def _store_probed(self, verdict: HeadReadiness, before: Any) -> HeadReadiness:
+        """Write a probe's verdict, unless a newer one landed while the probe ran: then that one stands.
+
+        `before` is the resource's entry read before the probe, whose start is `verdict.checked_at`.
+        """
+        with directory_lock(self.path.parent):
+            cache = self._load()
+            entry = cache.get(verdict.resource)
+            replaced = isinstance(entry, dict) and entry != before
+            if replaced and _float(entry.get("checked_at")) >= verdict.checked_at:
+                return _cached_readiness(verdict.resource, entry)
+            self._put(cache, verdict)
+        self._notify(verdict)
+        return verdict
+
+    def _put(self, cache: dict[str, Any], verdict: HeadReadiness) -> None:
+        cache[verdict.resource] = _cache_entry(cache.get(verdict.resource), verdict)
+        write_json(self.path, cache)
+
     def reprobe(self, resource: str) -> HeadReadiness:
-        """Probe `resource` now and record the answer, replacing any held verdict, red or green.
+        """Probe `resource` now and record the answer, replacing any verdict held before the probe.
 
         Raises `HostError` for a resource the catalog names no probe for.
         """
         probe = str(self.catalog.resource(resource).get("probe") or "")
         if not probe:
             raise HostError(f"resource {resource} has no probe command")
-        verdict = self._run(resource, probe, time.time())
-        return self.record(resource, verdict.status, verdict.reason, now=verdict.checked_at, until=verdict.until)
+        now = time.time()
+        before = self._load().get(resource)
+        return self._store_probed(self._run(resource, probe, now), before)
 
     def snapshot(self) -> dict[str, Any]:
         return self._load()
@@ -534,10 +557,7 @@ class HeadHealth:
             until = _float(entry.get("until"))
             status = str(entry.get("status") or "unknown")
             if until > moment and status not in LAUNCH_ALLOWED_STATUSES:
-                held[str(resource)] = HeadReadiness(
-                    str(resource), status, str(entry.get("reason") or ""),
-                    _float(entry.get("checked_at")), True, until,
-                )
+                held[str(resource)] = _cached_readiness(str(resource), entry)
         return held
 
     def _load(self) -> dict[str, Any]:
@@ -547,8 +567,12 @@ class HeadHealth:
             return {}
         return value if isinstance(value, dict) else {}
 
-    def _save(self, cache: dict[str, Any]) -> None:
-        write_json(self.path, cache)
+
+def _cached_readiness(resource: str, entry: dict[str, Any]) -> HeadReadiness:
+    return HeadReadiness(
+        resource, str(entry.get("status") or "unknown"), str(entry.get("reason") or ""),
+        _float(entry.get("checked_at")), True, _float(entry.get("until")),
+    )
 
 
 def _cache_entry(previous: Any, verdict: HeadReadiness) -> dict[str, Any]:

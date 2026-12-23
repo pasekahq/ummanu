@@ -1361,7 +1361,8 @@ client gave up on after its own retries ("Reconnecting... 5/5", "exceeded retry 
 disconnected before completion"). A turn that ends on anything else (a context window, a tool failure,
 a refusal) keeps its old path. Classification is `ummanu.runtime.provider_errors`; a spent quota is kind
 `quota` and carries the reset time the provider named (`reset_time`), in the zone it named or this
-host's.
+host's, counted from the moment of the refusal: the record's timestamp, or for a screen the end of the
+turn in the supervisor journal, never the moment it is read. A date without a year is the nearest one.
 
 Sources, read from the role's exact HeadRun, never from the workspace at large:
 
@@ -1379,7 +1380,8 @@ Sources, read from the role's exact HeadRun, never from the workspace at large:
   your 5-hour usage limit", "Heads up, you have less than 10% of your weekly limit left"), agent prose or
   tool output that mentions a limit is never a refusal. A head held on its login screen since launch
   has no turn in its journal: its screen counts on an auth marker alone, once the supervisor's status
-  reports no open turn and no output for its own quiet window (`quiet_seconds`).
+  reports no open turn and no output for its own quiet window (`quiet_seconds`). A message wrapped over
+  several rows is read as one.
 - PO turns: the CLI's own output (`po.runner.po_provider_error`): Claude's `is_error` result object,
   Codex's `error`/`turn.failed` events, then the stderr tail.
 
@@ -1399,7 +1401,10 @@ with no batch; a standing automation at the start of its next tick.
    (`HeadHealth.record`): `exhausted` for a spent quota, `unauthenticated` for a 401/403, `unavailable`
    otherwise, with `until` = the
    reset the provider named, else a bounded backoff (`QUOTA_BACKOFF_SECONDS`, 1 h;
-   `PROVIDER_FAILURE_BACKOFF_SECONDS`, 15 min). Until then no probe runs over it: a cheap `ping` is no
+   `PROVIDER_FAILURE_BACKOFF_SECONDS`, 15 min). A refusal read after its reset came holds only those
+   15 min, and a standing automation then records nothing and lets the probe decide; one whose moment is
+   unknown holds at most 1 h. Writers lock the cache for the write alone, and a probe does not replace a
+   verdict recorded while it ran. Until then no probe runs over it: a cheap `ping` is no
    proof there is quota for real work. Past it, a fresh probe decides. The `openai-sub` and `claude-sub`
    probes read a spent quota as `status=exhausted` with its reset, too. An `unauthenticated` record
    raises the owner's `provider_red` notice ([Owner events](#owner-events-and-the-bell)).

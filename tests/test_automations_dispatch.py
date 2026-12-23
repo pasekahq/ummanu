@@ -12,6 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 from ummanu.automations.runtime import dispatch
+from ummanu.head_health import HeadHealth
 from ummanu.runtime import codex_preflight, state as runtime_state
 from ummanu.runtime.head import HeadSpec
 from ummanu.runtime.head_runtimes import LOCAL_PTY_RUNTIME
@@ -577,6 +578,33 @@ class UnconfirmedStopTests(unittest.TestCase):
         self.assertEqual(runtime.starts, [record["run_id"], record["run_id"]])
         actions = [json.loads(line).get("action") for line in (state.dir / "runs.jsonl").read_text().splitlines()]
         self.assertEqual(actions, ["supervised-start-failed", "supervised-busy-skip"])
+
+
+class RefusedHeadTests(unittest.TestCase):
+    """What the tick records for the resource of a standing head its provider refused."""
+
+    def _red_after(self, *, refused_ago: float, reset_in: float) -> dict:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        now = time.time()
+        error = {"kind": "quota", "summary": "weekly limit", "at": now - refused_ago, "reset_at": now + reset_in}
+        reading = {"state": "failed", "head": "claude-opus", "resource": "claude-sub", "error": error}
+        state = runtime_state.AgentState("retro", state_dir=root / "state")
+        state.save_head_run({"run_id": "standing"})
+        with (
+            mock.patch.object(dispatch, "_installation_data_dir", return_value=root / "data"),
+            mock.patch.object(dispatch, "_local_pty_runtime", return_value=_UnstoppableRuntime()),
+            mock.patch("ummanu.dispatch.provider_failure.provider_failure_for_persisted_run", return_value=reading),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            dispatch._retire_refused_head("retro", None, state, "dispatch", mock.Mock())
+        return HeadHealth(None, root / "data").red_resources()
+
+    def test_a_refusal_whose_reset_passed_leaves_the_resource_to_its_probe(self) -> None:
+        self.assertEqual(self._red_after(refused_ago=7200, reset_in=-3600), {})
+
+    def test_a_refusal_still_in_force_holds_the_resource_to_its_reset(self) -> None:
+        held = self._red_after(refused_ago=7200, reset_in=86400)
+        self.assertAlmostEqual(held["claude-sub"].until, time.time() + 86400, delta=60)
 
 
 class _DeadAtLaunchRuntime(RecordingRuntime):

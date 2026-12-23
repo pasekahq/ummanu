@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import subprocess
 import tempfile
+import textwrap
 import unittest
 from datetime import UTC, datetime
 from pathlib import Path
@@ -22,6 +23,7 @@ from ummanu.dispatch.observer import ObserverRecord
 from ummanu.head_health import (
     HELD_VERDICT_REPROBE_SECONDS,
     PROBE_TTL_SECONDS,
+    PROVIDER_FAILURE_BACKOFF_SECONDS,
     QUOTA_BACKOFF_SECONDS,
     HeadHealth,
     failure_status,
@@ -29,6 +31,7 @@ from ummanu.head_health import (
     resolve_head_chain,
 )
 from ummanu.infra.fallback import fallback_errors
+from ummanu.runtime.head.local_pty.screen import ScreenModel
 from ummanu.runtime.heads import cross_family_gaps
 from ummanu.runtime.provider_errors import (
     KIND_AUTH,
@@ -113,6 +116,27 @@ class ClassifierTests(unittest.TestCase):
         self.assertEqual(
             reset_time("resets Oct 7, 1am (UTC)", now=utc_now), datetime(2026, 10, 7, 1, 0, tzinfo=UTC).timestamp()
         )
+
+    def test_a_date_without_a_year_is_the_nearest_one(self) -> None:
+        cases = (
+            ("resets Dec 25, 1am (UTC)", datetime(2026, 12, 25, 3, tzinfo=UTC), datetime(2026, 12, 25, 1, tzinfo=UTC)),
+            ("resets Jan 2, 1am (UTC)", datetime(2026, 12, 30, tzinfo=UTC), datetime(2027, 1, 2, 1, tzinfo=UTC)),
+            ("resets Dec 31, 1am (UTC)", datetime(2027, 1, 1, tzinfo=UTC), datetime(2026, 12, 31, 1, tzinfo=UTC)),
+        )
+        for text, now, expected in cases:
+            with self.subTest(text=text):
+                self.assertEqual(reset_time(text, now=now.timestamp()), expected.timestamp())
+
+    def test_a_recorded_refusal_is_dated_by_its_record_even_where_the_summary_drops_the_reset(self) -> None:
+        text = "You've hit your weekly limit\nresets 1am (UTC)"
+        record = {
+            "type": "assistant", "timestamp": "2026-10-06T15:00:00Z", "isApiErrorMessage": True,
+            "message": {"content": [{"type": "text", "text": text}]},
+        }
+        with mock.patch("time.time", return_value=datetime(2026, 10, 9, tzinfo=UTC).timestamp()):
+            found = claude_turn_failure([record])
+        assert found is not None
+        self.assertEqual(found.reset_at, datetime(2026, 10, 7, 1, tzinfo=UTC).timestamp())
 
     def test_the_typed_codex_error_info_alone_names_the_quota(self) -> None:
         rollout = [
@@ -200,6 +224,29 @@ class MidTurnTests(unittest.TestCase):
         found = screen_turn_failure(lines)
         assert found is not None
         self.assertEqual(found.kind, KIND_QUOTA)
+
+    def test_a_usage_limit_wrapped_by_the_terminal_width_is_read(self) -> None:
+        reset = datetime(2026, 10, 9, 21, 11).timestamp()
+        for cols in (40, 60, 72, 80, 100, 120):
+            for indent in ("", "  "):
+                rows = textwrap.wrap("■ " + CODEX_USAGE_LIMIT, cols, subsequent_indent=indent)
+                for name, shown in (("by words", rows), ("by cells", ["■ " + CODEX_USAGE_LIMIT])):
+                    with self.subTest(cols=cols, indent=indent, wrap=name):
+                        screen = ScreenModel(24, cols)
+                        screen.feed("\r\n".join([*shown, "", "› Implement {feature}", ""]).encode())
+                        found = screen_turn_failure(screen.lines())
+                        assert found is not None
+                        self.assertEqual((found.kind, found.reset_at), (KIND_QUOTA, reset))
+
+    def test_wrapped_prose_that_quotes_the_limit_is_no_refusal(self) -> None:
+        for name, lines in {
+            "bulleted": ["• Codex answered with", "  You’ve hit your usage limit. Visit the page to purchase more",
+                         "  credits or try again at Oct 9th, 2026 9:11 PM.", "", "› "],
+            "separate paragraphs": ["■ You’ve hit your usage limit.", "", "Then try again at Oct 9th, 2026 9:11 PM.",
+                                    "", "› "],
+        }.items():
+            with self.subTest(name):
+                self.assertIsNone(screen_turn_failure(lines))
 
 
 class Catalog:
@@ -299,6 +346,15 @@ class ExpiryTests(unittest.TestCase):
         self.assertLess(failure_until(KIND_AUTH, 0.0, NOW), NOW + QUOTA_BACKOFF_SECONDS)
         self.assertEqual(failure_until(KIND_PLAN, 0.0, NOW), NOW + QUOTA_BACKOFF_SECONDS)
         self.assertEqual((failure_status(KIND_QUOTA), failure_status(KIND_AUTH)), ("exhausted", "unauthenticated"))
+
+    def test_a_reset_that_passed_or_cannot_be_dated_is_a_short_hold(self) -> None:
+        refused = NOW - 7200
+        self.assertEqual(
+            failure_until(KIND_QUOTA, NOW - 3600, NOW, at=refused), NOW + PROVIDER_FAILURE_BACKOFF_SECONDS
+        )
+        self.assertEqual(failure_until(KIND_QUOTA, NOW + 86400, NOW, at=refused), NOW + 86400)
+        self.assertEqual(failure_until(KIND_QUOTA, NOW + 86400, NOW, at=0.0), NOW + QUOTA_BACKOFF_SECONDS)
+        self.assertEqual(failure_until(KIND_QUOTA, NOW + 60, NOW, at=0.0), NOW + 60)
 
     def test_red_resources_lists_a_held_unknown_verdict(self) -> None:
         self.health.record("openai-sub", "unknown", "unclassified", now=NOW, until=NOW + 60)

@@ -22,7 +22,14 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
-from ummanu.head_health import HeadHealth, failure_status, failure_until, resolve_head_chain, until_text
+from ummanu.head_health import (
+    HeadHealth,
+    failure_status,
+    failure_until,
+    reset_passed,
+    resolve_head_chain,
+    until_text,
+)
 from ummanu.runtime import claude_env
 from ummanu.runtime.codex_preflight import (
     CodexPreflightError,
@@ -703,8 +710,9 @@ def _retire_refused_head(
 ) -> None:
     """Retire a provider-refused head and mark its resource red before resolving a replacement.
 
-    Use its reset or bounded backoff; the next head resumes durable state. Unreadable evidence
-    changes nothing.
+    Use its reset or bounded backoff; a refusal whose reset has come since records nothing and the
+    resource's own probe decides. The next head resumes durable state. Unreadable evidence changes
+    nothing.
     """
     from ummanu.dispatch.provider_failure import provider_failure_for_persisted_run
 
@@ -722,8 +730,11 @@ def _retire_refused_head(
     summary = " ".join(str(error.get("summary") or kind or "provider error").split())[:200]
     resource = str(reading.get("resource") or "")
     now = time.time()
-    until = failure_until(kind, float(error.get("reset_at") or 0.0), now)
-    if resource:
+    refused_at, reset_at = float(error.get("at") or 0.0), float(error.get("reset_at") or 0.0)
+    passed = reset_passed(reset_at, now, at=refused_at)
+    until = failure_until(kind, reset_at, now, at=refused_at)
+    hold = f"its reset {until_text(reset_at)} has passed" if passed else f"red until {until_text(until)}"
+    if resource and not passed:
         try:
             _head_health(registry).record(
                 resource,
@@ -749,9 +760,9 @@ def _retire_refused_head(
         event,
         action=SUPERVISED_PROVIDER_FAILURE,
         reference=run.run_id,
-        error=f"{resource or '(unnamed resource)'} refused the turn: {summary}; red until {until_text(until)}",
+        error=f"{resource or '(unnamed resource)'} refused the turn: {summary}; {hold}",
     )
-    print(f"dispatch[{agent}]: {resource} refused head {run.run_id} ({summary}); red until {until_text(until)}")
+    print(f"dispatch[{agent}]: {resource} refused head {run.run_id} ({summary}); {hold}")
     _move_report(
         state,
         event,
