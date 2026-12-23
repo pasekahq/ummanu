@@ -1208,9 +1208,10 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         branch = _legacy_worker_branch(task["ref"])
         base = self.catalog.integration_base(task["project"], task.get("workspace", {}).get("base_branch"))
         ci = _validation_ci(self, task)
+        sha = self._release_commit(record)
         if ci == "github":
             try:
-                self._merge_github_pr(task, record, branch, base)
+                self._merge_github_pr(task, record, branch, base, sha)
             except ProductionActivationRefused as exc:
                 # The pull request is merged; only the production activation was refused.
                 exc.landing = MergeLanding(
@@ -1260,6 +1261,20 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         with tick_stage("release_runtime"):
             self._require_production_runtime("release-after")
         return MergeLanding(sha=self._pushed_branch_head(record, branch), base=base, path="push", ci=ci, branch=branch)
+
+    def _release_commit(self, record: DispatcherRecord) -> str:
+        """The one commit this release may land: the reviewed one, else the one its green gate attested.
+
+        HEAD answers only for a record with neither, whose gate mode runs no check.
+        """
+        sha = (
+            record.review_commit
+            or str(record.gate_attestation.get("validated_sha") or "")
+            or self.head_commit(record)
+        )
+        if not _is_exact_sha(sha):
+            raise HostError(f"nothing was merged: the release names no exact commit ({sha!r})")
+        return sha
 
     def _advance_checkout(self, repo: Path, ref: str) -> None:
         """Fast-forward a project checkout to `ref` after a merge."""
@@ -1321,16 +1336,21 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
             self._run(["gh", "pr", "ready", branch], "merge pr ready", cwd=workspace)
 
     def _merge_github_pr(
-        self, task: dict[str, Any], record: DispatcherRecord, branch: str, base: str
+        self, task: dict[str, Any], record: DispatcherRecord, branch: str, base: str, sha: str
     ) -> None:
         """Land a github-CI project through its PR, then fast-forward the project's own checkout so the next
         worktree bases on the merged tree.
 
-        Verify PR base before merge; local refresh is best-effort except production activation refusal.
+        Verify PR base before merge; GitHub refuses the merge unless the PR head is still `sha`.
+        Local refresh is best-effort except production activation refusal.
         """
         with tick_stage("release_merge"):
             self._prepare_pr_merge(record, branch, base)
-            self._run(["gh", "pr", "merge", branch, "--merge"], "merge pr", cwd=Path(record.workspace))
+            self._run(
+                ["gh", "pr", "merge", branch, "--merge", "--match-head-commit", sha],
+                "merge pr",
+                cwd=Path(record.workspace),
+            )
         repo = Path(str(self.catalog.binding(task["project"])["repo"])).expanduser()
         default_branch = self.catalog.project_default_branch(task["project"])
         # `gh pr merge` is the irreversible delivery boundary. Refreshing this checkout afterwards is

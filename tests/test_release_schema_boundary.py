@@ -286,7 +286,8 @@ class ReleaseFixture:
         return _ReleaseHost(_Catalog(production, instance, ci), self.root, workspace, product_root=production)
 
     def release(self, host: _ReleaseHost, workspace: Path) -> Any:
-        return host.complete_green({"ref": "ummanu-510", "project": "ummanu"}, SimpleNamespace(workspace=str(workspace)))
+        record = SimpleNamespace(workspace=str(workspace), review_commit=git(workspace, "rev-parse", "HEAD"))
+        return host.complete_green({"ref": "ummanu-510", "project": "ummanu"}, record)
 
 
 class MigrationRunnerCleanupTests(ReleaseFixture, unittest.TestCase):

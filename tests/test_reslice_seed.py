@@ -41,6 +41,8 @@ from ummanu.projects.integration_base import (
 )
 from ummanu.tasks import TaskError, TaskReader, TaskWriter
 
+REVIEWED_SHA = "a" * 40
+
 
 def git(cwd: Path, *args: str) -> str:
     result = subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True)
@@ -527,7 +529,7 @@ class MergeBaseTests(unittest.TestCase):
                 "supersedes": "codegen-orchestrator-1235",
             },
         }
-        self.record = SimpleNamespace(workspace=str(self.root / "ws"))
+        self.record = SimpleNamespace(workspace=str(self.root / "ws"), review_commit=REVIEWED_SHA)
 
     def test_a_seeded_card_merges_on_the_default_branch(self) -> None:
         host = _MergeHost(self.root, pr_base="main")
@@ -535,7 +537,7 @@ class MergeBaseTests(unittest.TestCase):
         host.complete_green(self.task, self.record)
 
         merged = [" ".join(run) for run in host.runs if run[:3] == ["gh", "pr", "merge"]]
-        self.assertEqual(merged, ["gh pr merge pipeline/codegen-orchestrator-1236 --merge"])
+        self.assertEqual(merged, [f"gh pr merge pipeline/codegen-orchestrator-1236 --merge --match-head-commit {REVIEWED_SHA}"])
         refreshed = [" ".join(run) for run in host.runs if "--ff-only" in run]
         self.assertEqual(refreshed[-1].split()[-1], "origin/main")
 
@@ -782,7 +784,7 @@ class NonGithubPublishTests(unittest.TestCase):
         self.tmpdir = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmpdir.cleanup)
         self.root = Path(self.tmpdir.name)
-        self.record = SimpleNamespace(workspace=str(self.root / "ws"))
+        self.record = SimpleNamespace(workspace=str(self.root / "ws"), review_commit=REVIEWED_SHA)
 
     def _publish(self, catalog, workspace: dict) -> list[str]:
         host = _PushHost(catalog, self.root)

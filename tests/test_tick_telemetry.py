@@ -873,6 +873,9 @@ class _ReleaseHost(CommandHostRuntime):
     def gate_check(self, task, record):
         return self.leaf("gate", GateResult("green", "all checks passed"))
 
+    def head_commit(self, record):
+        return RELEASE_SHA
+
     def teardown(self, record):
         return self.leaf("teardown", {"workspace": "removed"})
 

@@ -1460,7 +1460,7 @@ class MergePathLandingTests(unittest.TestCase):
                 (root / "instance").mkdir()
                 (root / "project").mkdir()
                 host = _MergeHost(root, ci=ci, instance_repo=instance)
-                record = SimpleNamespace(workspace=str(root / "ws"))
+                record = SimpleNamespace(workspace=str(root / "ws"), review_commit=OTHER_SHA)
                 landing = host.complete_green({"ref": REF, "project": "sample", "workspace": {}}, record)
                 self.assertEqual(landing, expected)
 
@@ -1481,7 +1481,7 @@ class MergePathLandingTests(unittest.TestCase):
                 root = Path(tmp)
                 (root / "instance").mkdir()
                 host = _MergeHost(root, ci=ci, instance_repo=True)
-                record = SimpleNamespace(workspace=str(root / "ws"))
+                record = SimpleNamespace(workspace=str(root / "ws"), review_commit=OTHER_SHA)
                 with self.assertRaisesRegex(HostError, "nothing was merged: .*names the live root"):
                     host.complete_green({"ref": REF, "project": "sample", "workspace": {}}, record)
                 self.assertEqual(host.runs, [])

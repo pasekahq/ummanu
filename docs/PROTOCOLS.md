@@ -1685,6 +1685,10 @@ after a base-only move.
 The observer takes no exit out of Assessment at all, even with a matching decision; its authority is
 `task decide`.
 
+A release lands one exact commit: the reviewed SHA, or the SHA the gate attested when no reviewer
+ran. A pull request is merged with `--match-head-commit`, so a commit pushed to its branch after the
+last gate read makes GitHub refuse the merge.
+
 A release the dispatcher cannot carry out (merge rejected, or pre-merge re-check red while parked)
 takes the card to Blocked with the failure. Deciding again on a partly failed release is a separate
 card.
