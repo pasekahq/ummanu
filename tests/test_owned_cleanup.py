@@ -369,6 +369,48 @@ class OwnedCleanupTests(unittest.TestCase):
                 self.state({})
                 self.assertTrue(self.owner.replay_one(key)["progress"]["heads_stopped"])
 
+    def recut_workspace(self):
+        """Attempt 2 of the blocked card, live in a workspace cut again at the same path."""
+        git(self.repo, "worktree", "add", "-b", "pipeline/sample-1", str(self.workspace), "main")
+        (self.workspace / "file").write_text("successor work\n")
+        self.task.update(state="in_progress", claim={"worker": self.record.worker, "claimed_at": "current"})
+        successor = DispatcherRecord.from_json(self.record.to_json())
+        successor.attempt_id, successor.state = "attempt-2", "claimed"
+        successor.worker_head_run = replace(self.head(), run_id="run-2", scope_generation="generation-2").to_json()
+        self.owner.remember(self.task, successor)
+        self.state({self.task["ref"]: successor.to_json()})
+
+    def test_a_predecessor_whose_workspace_cleanup_removed_hands_off_to_the_live_attempt(self):
+        key = self.blocked_card()
+        self.assertFalse(self.workspace.exists())
+        self.recut_workspace()
+        # What a refused retry stored before the card was taken again.
+        stored = self.owner.journal.load_intent(key)
+        stored["progress"]["heads_stopped"] = False
+        self.owner.journal.save({"intents": {key: stored}})
+        with self.assertRaisesRegex(HostError, "has not verified head settlement"), \
+                self.owner.admission(self.task, launch=True):
+            pass
+        result = self.owner.replay_one(key)
+        self.assertEqual(result["status"], "preserved", result["reason"])
+        self.assertEqual(result["progress"]["terminal"]["kind"], "attempt-replaced")
+        with self.owner.admission(self.task, launch=True):
+            pass
+        self.assertEqual({run for run, _ in self.stops}, {"run-worker"})
+        self.assertEqual((self.workspace / "file").read_text(), "successor work\n")
+        self.assertEqual(git(self.repo, "rev-parse", "refs/heads/pipeline/sample-1"), self.base)
+
+    def test_a_replaced_directory_without_recorded_removal_is_no_handoff(self):
+        key = self.blocked_card()
+        self.recut_workspace()
+        stored = self.owner.journal.load_intent(key)
+        del stored["progress"]["workspace_removed"]
+        self.owner.journal.save({"intents": {key: stored}})
+        result = self.owner.replay_one(key)
+        self.assertEqual((result["status"], result["reason"]),
+                         ("pending", "cleanup replacement workspace identity is unproven"))
+        self.assertNotIn("terminal", result["progress"])
+
     def test_replaced_card_does_not_hide_another_unsettled_obligation(self):
         key, _, _, _, _, _ = self.replaced_card()
         unresolved = self.owner.journal.load_intent(key)

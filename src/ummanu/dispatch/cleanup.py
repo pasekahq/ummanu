@@ -636,14 +636,17 @@ class CleanupOwner:
         identity, replacement = intent.get("identity"), other.get("identity")
         fields = ("repo", "common", "workspace", "branch", "device", "inode", "admin", "gitfile",
                   "admin_device", "admin_inode", "admin_gitdir", "admin_commondir", "admin_head")
+        # A recorded removal proves that the directory at this path was cut again for the successor.
+        shared = (("repo", "common", "workspace", "branch")
+                  if intent["progress"].get("workspace_removed") else fields)
         expected = self.data_dir / "workspaces" / task["project"] / record["worker"]
         binding = self.runtime.catalog.binding(task["project"])
         if (not isinstance(identity, dict) or not isinstance(replacement, dict)
-                or any(field not in identity or field not in replacement
-                       or identity[field] != replacement[field] for field in fields)
-                or any(not isinstance(identity[field], str) or not identity[field]
+                or any(field not in owned for owned in (identity, replacement) for field in fields)
+                or any(identity[field] != replacement[field] for field in shared)
+                or any(not isinstance(owned[field], str) or not owned[field] for owned in (identity, replacement)
                        for field in fields if field not in {"device", "inode", "admin_device", "admin_inode"})
-                or any(type(identity[field]) is not int or identity[field] < 0
+                or any(type(owned[field]) is not int or owned[field] < 0 for owned in (identity, replacement)
                        for field in ("device", "inode", "admin_device", "admin_inode"))
                 or identity.get("workspace") != str(expected.absolute())
                 or identity.get("workspace") != record["workspace"]
