@@ -70,6 +70,9 @@ E2E_RECOVERY_SETTLE_SECONDS = max(
 )
 #: How long after its intent a dispatched run may stay unidentified before the card is Blocked.
 E2E_IDENTIFY_SECONDS = max(60, int(os.environ.get("UMMANU_E2E_IDENTIFY_SECONDS", str(15 * 60))))
+#: How long after its intent an after-merge run's unanswered branch create is repeated: longer than
+#: GitHub's hourly rate limit window.
+E2E_REF_RETRY_SECONDS = 75 * 60
 
 _KEYS = frozenset({"workflow", "inputs", "deadline", "candidate_input", "dispatch_id_input", "placement"})
 #: The prefix of the branch an after-merge run is dispatched on: `pipeline-e2e/<dispatch id>`.
@@ -454,6 +457,7 @@ __all__ = [
     "E2E_CLOCK_MARGIN_SECONDS",
     "E2E_IDENTIFY_SECONDS",
     "E2E_RECOVERY_SETTLE_SECONDS",
+    "E2E_REF_RETRY_SECONDS",
     "REF_ABSENT",
     "REF_DELETED",
     "AdapterE2eDeclarationError",

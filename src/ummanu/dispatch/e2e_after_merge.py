@@ -27,10 +27,11 @@ the dispatcher creates a branch it owns, `pipeline-e2e/<dispatch id>` (codegen's
 to `main` only, so the branch triggers nothing), pointed at the target, and dispatches on it. The run's
 `head_sha` is checked against the target; a run on anything else is never attached. The branch is
 deleted once the run's result was acted on, and a branch whose delete got no answer stays in the
-project's `cleanup` list until it is gone. The dispatch is sent only in the tick that wrote the intent:
-a dispatcher that died between the intent (or the branch) and the dispatch finds the run by the
-recovery rule of the before-merge stage (event, branch, SHA, creation time, the settle and the
-ambiguity rules), and never dispatches it a second time.
+project's `cleanup` list until it is gone. The dispatch is sent only in the tick that wrote the intent,
+unless the branch create got no answer: that is recorded, and each pass repeats the create, then
+dispatches once, for up to `e2e.E2E_REF_RETRY_SECONDS`. A dispatcher that died between the intent (or
+the branch) and the dispatch finds the run by the recovery rule of the before-merge stage (event, branch,
+SHA, creation time, the settle and the ambiguity rules), and never dispatches it a second time.
 
 Budget. The run is charged at the intent, exactly as a before-merge run: to the carrier's sprint when
 that sprint is open, otherwise to every covered card's own cap, all together or none. When nothing is
@@ -89,6 +90,7 @@ from ummanu.board.e2e_record import (
     AM_RED,
     AM_REQUEUED,
     FAILURE,
+    REF_UNANSWERED,
     REFUSED,
     SENT,
     SUCCESS,
@@ -103,6 +105,7 @@ from ummanu.dispatch.e2e import (
     E2E_CLOCK_MARGIN_SECONDS,
     E2E_IDENTIFY_SECONDS,
     E2E_RECOVERY_SETTLE_SECONDS,
+    E2E_REF_RETRY_SECONDS,
     DispatchRefused,
     E2eDeclaration,
     create_ref,
@@ -118,13 +121,14 @@ from ummanu.dispatch.e2e_stage import (
     IDENTIFIED_BY_RECOVERY,
     _decision_card,
     _red_evidence,
+    _standing_refusal,
     stage_request_id,
     utcnow,
 )
 from ummanu.dispatch.github_ci import _name_with_owner
 from ummanu.dispatch.helpers import safe_one_line, scrub_host_output
 from ummanu.dispatch.state import request_token
-from ummanu.dispatch.types import HostError
+from ummanu.dispatch.types import GateTransportError, HostError
 from ummanu.kernel.errors import TaskError
 
 #: The dispatcher production-state key of every project's after-merge queue.
@@ -690,6 +694,8 @@ def _start(
     queue["pending"] = [entry for entry in queue["pending"] if entry not in covered]
     runtime.save_records(payload, records)
     _push_and_dispatch(runtime, carrier_ref, carrier_state, run, declaration)
+    if run.git_ref_state == REF_UNANSWERED:
+        return _ref_retry_outcome(project, carrier_ref, run, run.dispatch_detail)
     settled, _done = _settle(runtime, payload, records, project, queue)
     return settled or _outcome(project, "e2e-after-merge-dispatching", ref=carrier_ref, sha=sha)
 
@@ -697,12 +703,20 @@ def _start(
 def _push_and_dispatch(
     runtime: Any, carrier_ref: str, state: E2eState, run: E2eRun, declaration: E2eDeclaration
 ) -> None:
-    """Point the dispatcher-owned branch at the target, then dispatch on it: once, in the intent's tick."""
+    """Point the dispatcher-owned branch at the target, then dispatch on it once.
+
+    A create that got no answer leaves the run `REF_UNANSWERED` for :func:`_retry_ref`. The recorded
+    `created` precedes the dispatch, so a run without it was never dispatched.
+    """
     try:
         create_ref(runtime.host, run.repo, run.git_ref, run.sha)
     except HostError as exc:
-        run.dispatch = REFUSED
         run.dispatch_detail = safe_one_line(scrub_host_output(str(exc)), limit=1000)
+        if isinstance(exc, GateTransportError) and not _ref_retry_over(run):
+            run.git_ref_state = REF_UNANSWERED
+            _persist_run(runtime, carrier_ref, state, run)
+            return
+        run.dispatch = REFUSED
         _close(
             run,
             f"The branch `{run.git_ref}` could not be pointed at `{run.sha[:12]}`: {run.dispatch_detail}. "
@@ -711,6 +725,8 @@ def _push_and_dispatch(
         _persist_run(runtime, carrier_ref, state, run)
         return
     run.git_ref_state = "created"
+    run.git_ref_at = wait_card.utc_text(utcnow())
+    run.dispatch_detail = ""
     _persist_run(runtime, carrier_ref, state, run)
     try:
         dispatched = dispatch_workflow(
@@ -734,6 +750,51 @@ def _push_and_dispatch(
             run.run_url = f"https://github.com/{run.repo}/actions/runs/{dispatched.run_id}"
             run.identified_by = IDENTIFIED_BY_ANSWER
     _persist_run(runtime, carrier_ref, state, run)
+
+
+def _ref_retry_over(run: E2eRun) -> bool:
+    intent = wait_card.parse_utc(run.intent_at, "intent_at")
+    return utcnow() >= intent + timedelta(seconds=E2E_REF_RETRY_SECONDS)
+
+
+def _ref_retry_outcome(project: str, carrier_ref: str, run: E2eRun, reason: str) -> dict[str, Any]:
+    return _outcome(
+        project,
+        "e2e-after-merge-ref-retry",
+        ref=carrier_ref,
+        status="degraded",
+        sha=run.sha,
+        dispatch_id=run.dispatch_id,
+        reason=f"branch {run.git_ref} not created yet, nothing dispatched: {reason}",
+    )
+
+
+def _retry_ref(
+    runtime: Any, project: str, carrier_ref: str, state: E2eState, run: E2eRun
+) -> dict[str, Any] | None:
+    """Repeat an unanswered branch create and dispatch on it; the tick's outcome while it is still
+    unanswered, None once the run was dispatched or closed."""
+    refusal = _standing_refusal(runtime, run.charged_to if run.charged_to != "cards" else "")
+    try:
+        declaration = declared_e2e(runtime.host, project)
+    except HostError as exc:
+        reason = safe_one_line(scrub_host_output(str(exc)), limit=1000)
+        if not _ref_retry_over(run):
+            return _ref_retry_outcome(project, carrier_ref, run, reason)
+        stop = f"the project's e2e declaration cannot be read: {reason}"
+    else:
+        if refusal is not None:
+            stop = owner_decisions.refusal_text(run.charged_to, refusal)
+        elif declaration is None or not declaration.after_merge or declaration.workflow != run.workflow:
+            stop = f"the project's adapter no longer declares `{run.workflow}` as its after-merge e2e"
+        else:
+            _push_and_dispatch(runtime, carrier_ref, state, run, declaration)
+            if run.git_ref_state == REF_UNANSWERED and not run.closing:
+                return _ref_retry_outcome(project, carrier_ref, run, run.dispatch_detail)
+            return None
+    _close(run, f"The branch `{run.git_ref}` was not created and nothing was dispatched: {stop}")
+    _persist_run(runtime, carrier_ref, state, run)
+    return None
 
 
 def _close(run: E2eRun, reason: str) -> None:
@@ -762,6 +823,10 @@ def _settle(
         runtime.save_records(payload, records)
         return None, True
     if not run.acted:
+        if run.git_ref_state == REF_UNANSWERED and not run.closing:
+            pending = _retry_ref(runtime, project, carrier_ref, state, run)
+            if pending is not None:
+                return pending, False
         if not run.closing and run.result is None:
             if not run.run_id or not run.head_sha:
                 pending = _identify(runtime, project, carrier_ref, state, run)
@@ -839,7 +904,7 @@ def _identify(
 ) -> dict[str, Any] | None:
     """Name the run and check its SHA, by the before-merge stage's rules; None once both are on record
     (or the run is closed), else the tick's outcome."""
-    intent = wait_card.parse_utc(run.intent_at, "intent_at")
+    intent = wait_card.parse_utc(run.git_ref_at or run.intent_at, "intent_at")
     error = ""
     head_sha = ""
     try:
@@ -874,8 +939,8 @@ def _identify(
                 )
                 _close(
                     run,
-                    f"The after-merge e2e run dispatched at {run.intent_at} on `{run.git_ref}` cannot be told "
-                    f"apart: {len(found)} `{run.workflow}` workflow_dispatch runs at `{run.sha[:12]}` were "
+                    f"The after-merge e2e run dispatched at {wait_card.utc_text(intent)} on `{run.git_ref}` cannot "
+                    f"be told apart: {len(found)} `{run.workflow}` workflow_dispatch runs at `{run.sha[:12]}` were "
                     f"created since: {listed}. None is taken as its result, and nothing is dispatched again.",
                 )
                 _persist_run(runtime, carrier_ref, state, run)
@@ -923,8 +988,8 @@ def _identify(
         )
         _close(
             run,
-            f"The after-merge e2e run dispatched at {run.intent_at} for `{run.sha[:12]}` (dispatch id "
-            f"`{run.dispatch_id}`) could not be identified: {what} within {E2E_IDENTIFY_SECONDS // 60} minutes"
+            f"The after-merge e2e run dispatched at {wait_card.utc_text(intent)} for `{run.sha[:12]}` "
+            f"(dispatch id `{run.dispatch_id}`) could not be identified: {what} within {E2E_IDENTIFY_SECONDS // 60} minutes"
             + (f" ({run.dispatch_detail})" if run.dispatch_detail else "")
             + (f"; last error: {error}" if error else "")
             + ". Nothing was dispatched a second time.",

@@ -2127,10 +2127,16 @@ acted on the dispatcher deletes it (`DELETE .../git/refs/heads/<branch>`). The b
 only when GitHub answers the delete with success, or answers it 422 or 404 and a follow-up `GET
 git/ref/heads/<branch>` answers 404: GitHub also answers 422 for a delete it refused (validation, a
 protected branch, spam limiting). Any other answer, a 422 whose read still finds the branch or whose read
-fails included, keeps it in the queue's `cleanup` list, asked again each pass until it is gone. The
-dispatch is sent only in the tick that wrote the intent: a dispatcher that died after the intent, the
-branch or the POST looks the run up and never dispatches it again; none found within the identification
-window is an outcome like any other non-verdict (below).
+fails included, keeps it in the queue's `cleanup` list, asked again each pass until it is gone.
+
+The dispatch is sent only in the tick that wrote the intent, with one exception. A branch create that
+got no answer or was rate limited is recorded as `ref_state: unanswered`: nothing was dispatched, so each
+pass repeats the create (`e2e-after-merge-ref-retry`) and dispatches once it succeeds, on the same intent
+and charge. The retries end 75 minutes after the intent, on a refusal by GitHub, on the sprint's standing
+e2e refusal, or when the adapter no longer declares that workflow; the run is then `blocked` (below).
+Otherwise a dispatcher that died after the intent, the branch or the POST looks the run up and never
+dispatches it again; none found within the identification window is an outcome like any other non-verdict
+(below).
 
 **Budget.** The run is charged at the intent, atomically, exactly as a run of the stage above:
 
@@ -2200,7 +2206,7 @@ the run is marked acted on only after all of them.
 `declined`), `merge_sha`, `run` (the link), `covered_by` (the dispatch id), `carrier`, `hotfix`,
 `decision` and `note` (the last outcome that sent it back, or why it was declined), and `mark` with
 `waiting_on` while it waits on a budget decision. The carrier also lists `after_merge_runs`: per run the
-dispatch id, SHA, workflow, `ref` (the branch) and `ref_state` (`created`, `deleted`), `covered`,
+dispatch id, SHA, workflow, `ref` (the branch) and `ref_state` (`unanswered`, `created`, `deleted`), `covered`,
 `charged_to` (the sprint, or `cards`), `state` (the resolution once acted on), `run`, `wait_card`,
 `hotfix`, `reason` and `result`.
 
