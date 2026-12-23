@@ -508,11 +508,16 @@ def claude_turn_failure(records: Iterable[Any]) -> ProviderError | None:
 
 #: How many bottom screen lines may hold the error line the turn ended on (error, blank, prompt box).
 SCREEN_ERROR_WINDOW = 12
+#: How many screen rows one refusal may wrap over: Codex's usage limit takes five at 40 columns.
+SCREEN_REFUSAL_ROWS = 6
 
 # What may stand before a refusal on its own line: whitespace and the glyph the CLI draws an error
 # under (Claude's `⎿`, Codex's `■`), nothing else. Agent prose is drawn under `●`/`•`, tool output and
 # a grep hit start with anything at all; none of them is the CLI refusing.
 _SCREEN_ERROR_LEAD_RE = re.compile(r"^[\s⎿■✗✘×⚠│]*")
+_SCREEN_GLYPH_RE = re.compile(r"^\s*[⎿■✗✘×⚠]")
+# How a wrapped message's next row starts; a prompt, a frame or a bullet starts with none of these.
+_SCREEN_CONTINUATION_RE = re.compile(r"^\s*[\w(/|·∙]")
 # The refusals themselves, anchored at the start of that line. A spent quota counts only in the
 # CLIs' refusal wording, with the reset they name: Codex's "You've hit your usage limit ... try again
 # at/in ...", Claude's "You've hit your <window> limit · resets ..." / "<window> limit reached ∙
@@ -538,21 +543,50 @@ def screen_refusal_text(line: str) -> str:
     return text if any(pattern.search(text) for pattern in _SCREEN_REFUSALS) else ""
 
 
-def screen_turn_failure(lines: Iterable[str], *, at: float | None = None) -> ProviderError | None:
+def _wrapped_messages(rows: list[str], start: int, cols: int) -> Iterable[str]:
+    """The readings of the message that starts on `rows[start]`, its continuation rows joined back.
+
+    A row is continued only from the head of a paragraph or under the CLI's error glyph, so wrapped
+    prose that quotes a refusal is not one. A break after a full row may fall inside a word
+    (the terminal wrapped it) or between two (the CLI did), so both readings are given.
+    """
+    first = _ANSI_RE.sub("", rows[start]).rstrip()
+    texts = [first]
+    if start and rows[start - 1].strip() and not _SCREEN_GLYPH_RE.match(first):
+        return texts
+    previous = first
+    for raw in rows[start + 1 : start + SCREEN_REFUSAL_ROWS]:
+        row = _ANSI_RE.sub("", raw).rstrip()
+        if not _SCREEN_CONTINUATION_RE.match(row):
+            break
+        joins = ("", " ") if len(previous) >= cols and not row[0].isspace() else (" ",)
+        texts = [text + join + row.lstrip() for text in texts for join in joins]
+        previous = row
+    return texts
+
+
+def screen_turn_failure(
+    lines: Iterable[str], *, cols: int = 0, at: float | None = None
+) -> ProviderError | None:
     """The provider error the bottom of an idle head's screen shows, or None.
 
-    Last resort when no session record is readable. Only a line in one of the CLIs' own refusal
+    Last resort when no session record is readable. Only a message in one of the CLIs' own refusal
     shapes counts (`screen_refusal_text`), so a warning, the agent's prose or tool output that merely
     mentions a limit is never read as a refusal, and earlier output is not mistaken for the turn's end.
-    `at` is when the turn ended, the current time by default.
+    `cols` is the screen's width, its longest row by default; `at` is when the turn ended, the current
+    time by default.
     """
+    rows = [line.rstrip() for line in lines]
+    width = cols or max(map(len, rows), default=0)
     moment = time.time() if at is None else at
-    visible = [line.strip() for line in lines if line.strip()]
-    for line in reversed(visible[-SCREEN_ERROR_WINDOW:]):
-        text = screen_refusal_text(line)
-        if not text:
-            continue
-        found = classify_provider_error(text, now=moment or None)
-        if found is not None:
-            return found.stamped(moment, "pty-screen")
+    visible = [index for index, row in enumerate(rows) if row]
+    for index in reversed(visible[-SCREEN_ERROR_WINDOW:]):
+        readings = [
+            found
+            for text in map(screen_refusal_text, _wrapped_messages(rows, index, width))
+            if text and (found := classify_provider_error(text, now=moment or None)) is not None
+        ]
+        if readings:
+            # The reading that kept the reset whole is the right join.
+            return next((found for found in readings if found.reset_at), readings[0]).stamped(moment, "pty-screen")
     return None

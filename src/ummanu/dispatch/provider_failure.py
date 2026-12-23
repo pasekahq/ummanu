@@ -177,6 +177,7 @@ def _screen_failure(run: HeadRun, local_pty_root: Path | None, why: str) -> dict
         return _unavailable(str(screen.get("reason") or "the head's screen could not be read"))
     failure = screen_turn_failure(
         screen.get("lines") or [],
+        cols=int(screen.get("cols") or 0),
         # The screen carries no time of its own: the journal's end of the turn dates its refusal.
         at=_number(reading.get("turn_since")) if after_turn else None,
     )

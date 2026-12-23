@@ -1360,7 +1360,8 @@ Sources, read from the role's exact HeadRun, never from the workspace at large:
   your 5-hour usage limit", "Heads up, you have less than 10% of your weekly limit left"), agent prose or
   tool output that mentions a limit is never a refusal. A head held on its login screen since launch
   has no turn in its journal: its screen counts on an auth marker alone, once the supervisor's status
-  reports no open turn and no output for its own quiet window (`quiet_seconds`).
+  reports no open turn and no output for its own quiet window (`quiet_seconds`). A message wrapped over
+  several rows is read as one.
 - PO turns: the CLI's own output (`po.runner.po_provider_error`): Claude's `is_error` result object,
   Codex's `error`/`turn.failed` events, then the stderr tail.
 

@@ -188,7 +188,13 @@ def head_run_screen_lines(
         and not isinstance(quiet, bool)
         and idle >= quiet > 0
     )
-    return {"state": "observed", "run_id": run_id, "lines": screen.lines(), "settled": settled}
+    return {
+        "state": "observed",
+        "run_id": run_id,
+        "lines": screen.lines(),
+        "cols": screen.cols,
+        "settled": settled,
+    }
 
 
 def _turn_reading(path: Path, run_id: str, max_bytes: int) -> dict[str, Any]:

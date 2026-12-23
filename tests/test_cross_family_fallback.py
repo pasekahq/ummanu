@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import subprocess
 import tempfile
+import textwrap
 import unittest
 from datetime import UTC, datetime
 from pathlib import Path
@@ -30,6 +31,7 @@ from ummanu.head_health import (
     resolve_head_chain,
 )
 from ummanu.infra.fallback import fallback_errors
+from ummanu.runtime.head.local_pty.screen import ScreenModel
 from ummanu.runtime.heads import cross_family_gaps
 from ummanu.runtime.provider_errors import (
     KIND_AUTH,
@@ -222,6 +224,29 @@ class MidTurnTests(unittest.TestCase):
         found = screen_turn_failure(lines)
         assert found is not None
         self.assertEqual(found.kind, KIND_QUOTA)
+
+    def test_a_usage_limit_wrapped_by_the_terminal_width_is_read(self) -> None:
+        reset = datetime(2026, 10, 9, 21, 11).timestamp()
+        for cols in (40, 60, 72, 80, 100, 120):
+            for indent in ("", "  "):
+                rows = textwrap.wrap("■ " + CODEX_USAGE_LIMIT, cols, subsequent_indent=indent)
+                for name, shown in (("by words", rows), ("by cells", ["■ " + CODEX_USAGE_LIMIT])):
+                    with self.subTest(cols=cols, indent=indent, wrap=name):
+                        screen = ScreenModel(24, cols)
+                        screen.feed("\r\n".join([*shown, "", "› Implement {feature}", ""]).encode())
+                        found = screen_turn_failure(screen.lines())
+                        assert found is not None
+                        self.assertEqual((found.kind, found.reset_at), (KIND_QUOTA, reset))
+
+    def test_wrapped_prose_that_quotes_the_limit_is_no_refusal(self) -> None:
+        for name, lines in {
+            "bulleted": ["• Codex answered with", "  You’ve hit your usage limit. Visit the page to purchase more",
+                         "  credits or try again at Oct 9th, 2026 9:11 PM.", "", "› "],
+            "separate paragraphs": ["■ You’ve hit your usage limit.", "", "Then try again at Oct 9th, 2026 9:11 PM.",
+                                    "", "› "],
+        }.items():
+            with self.subTest(name):
+                self.assertIsNone(screen_turn_failure(lines))
 
 
 class Catalog:
