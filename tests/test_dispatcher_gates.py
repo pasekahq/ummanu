@@ -1042,6 +1042,28 @@ class DispatcherGateTests(unittest.TestCase):
             self.assertEqual(result.status, "green", result.summary)
             self.assertEqual(self._remote_sha(ws, branch), rewritten)
 
+    def test_a_fork_s_pull_request_of_the_same_branch_name_is_not_the_card_s(self) -> None:
+        fork = {"number": 9, "baseRefName": "main", "isCrossRepository": True}
+        own = {"number": 42, "baseRefName": "main", "isCrossRepository": False}
+        for listed, created in (([fork], 1), ([fork, own], 0)):
+            with self.subTest(listed=len(listed)), tempfile.TemporaryDirectory() as tmp:
+                ws = _build_gated_workspace(Path(tmp), "main", "pipeline/ummanu-633")
+                host = self._green_host(Path(tmp))
+                real = host._fake_gh
+
+                def answer(args, real=real, host=host, listed=listed):
+                    if args[1:3] != ["pr", "list"]:
+                        return real(args)
+                    rows = [*listed, own] if self._pr_calls(host, "create") else listed
+                    return subprocess.CompletedProcess(args, 0, json.dumps(rows), "")
+
+                with mock.patch.object(host, "_fake_gh", answer):
+                    result = host.gate_check(self._task(), self._record(ws))
+
+                self.assertEqual(result.status, "green", result.summary)
+                self.assertEqual(len(self._pr_calls(host, "create")), created)
+                self.assertFalse([call for call in host.gh if "9" in call], "the fork's PR is never addressed")
+
     def test_the_remote_moving_between_the_lease_read_and_the_push_is_refused(self) -> None:
         """The race the fence exists for. With no recorded publication the lease is seeded from a
         read, and the remote moves after that read and before the push lands. The lease carries

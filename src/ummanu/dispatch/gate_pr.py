@@ -485,14 +485,15 @@ or deriving identity from the card.
 
 
 def _open_pr(host, workspace: str, branch: str) -> dict | None:
-    """Find an open PR by candidate branch; return its number and base.
+    """Find the repository's own open PR of the candidate branch; return its number and base.
 
-Read both from one PR listing without inspecting its prose. Empty results
+GitHub lists a fork's PR under the same branch name; that one is never the card's.
+Read all from one PR listing without inspecting its prose. Empty results
 mean no PR; a failed backend call must not be mistaken for an empty result.
     """
     completed = github_ci._backend_call(
         host,
-        ["gh", "pr", "list", "--head", branch, "--state", "open", "--json", "number,baseRefName"],
+        ["gh", "pr", "list", "--head", branch, "--state", "open", "--json", "number,baseRefName,isCrossRepository"],
         "gate pr list",
         cwd=Path(workspace),
     )
@@ -505,13 +506,16 @@ mean no PR; a failed backend call must not be mistaken for an empty result.
         rows = json.loads(text)
     except ValueError:
         raise HostError("gate pr list returned invalid JSON") from None
-    if not isinstance(rows, list) or not rows or not isinstance(rows[0], dict):
+    if not isinstance(rows, list):
+        return None
+    own = next((row for row in rows if isinstance(row, dict) and not row.get("isCrossRepository")), None)
+    if own is None:
         return None
     try:
-        number = int(rows[0].get("number"))
+        number = int(own.get("number"))
     except (TypeError, ValueError):
         return None
-    return {"number": number, "base": str(rows[0].get("baseRefName") or "")}
+    return {"number": number, "base": str(own.get("baseRefName") or "")}
 
 
 def _open_pr_number(host, workspace: str, branch: str) -> int | None:

@@ -1265,6 +1265,9 @@ Repeated refusals are ended by the ordinary stale-done bound: the refusal return
 worker, an unchanged done report on the same rejected SHA is bounced once, and the next one moves the
 card to Blocked. The gate never force-pushes past a refusal, in this attempt or a later one.
 
+The card's pull request is the open one whose head is `pipeline/<ref>` of the project's own repository.
+GitHub lists a fork's pull request under the same branch name; the gate passes over it.
+
 ## A rollup nothing can fill
 
 When the check rollup is empty, the gate reads the candidate's `.github/workflows` and asks whether
