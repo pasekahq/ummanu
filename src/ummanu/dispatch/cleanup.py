@@ -25,6 +25,7 @@ from typing import Any, Self
 
 from ummanu import _proc
 from ummanu.board.completion_evidence import RESEARCH_REPORT_DIR
+from ummanu.board.sprint_protocol.shared import SPRINT_CLOSED
 from ummanu.dispatch.cleanup_journal import (
     _FANOUT_EVENTS_KEPT as _FANOUT_EVENTS_KEPT,
     _FANOUT_KEPT as _FANOUT_KEPT,
@@ -34,6 +35,7 @@ from ummanu.dispatch.cleanup_journal import (
     _LAYOUT_VERSION as _LAYOUT_VERSION,
     _MAX_GENERATED_DEPTH as _MAX_GENERATED_DEPTH,
     _RECORD_KEPT as _RECORD_KEPT,
+    CLOSE_UNFINISHED,
     INTENT_FILE_LIMIT as INTENT_FILE_LIMIT,
     RETRY_COOLDOWN as RETRY_COOLDOWN,
     TERMINAL_KINDS as TERMINAL_KINDS,
@@ -527,16 +529,31 @@ class CleanupOwner:
         key = self.journal.remember(task, raw, identity=identity, disposition=disposition)
         return self.replay_one(key)
 
-    def _validate_owner(self, intent: dict[str, Any],
-                        current: dict[str, Any] | None = None) -> dict[str, Any]:
+    def _close_committed(self, intent: dict[str, Any], current: dict[str, Any]) -> bool:
+        """Whether the close that staged this observer closeout committed; True for any other intent.
+
+        An open sprint is still closing, maybe by this very observer, or reopened: only a committed
+        close left an event naming the handoff.
+        """
+        if (intent["task"].get("kind") != "observer" or intent["disposition"] != "observer-close"
+                or current["status"] == "closed"):
+            return True
+        key = _intent_key(intent["task"]["ref"], str(intent["record"].get("attempt_id") or ""))
+        return any((event.get("payload") or {}).get("observer_cleanup") == key
+                   for event in self.runtime.audit.events(intent["task"]["ref"], kind=SPRINT_CLOSED))
+
+    def _validate_owner(self, intent: dict[str, Any], current: dict[str, Any] | None = None, *,
+                        close_committed: bool = False) -> dict[str, Any]:
+        """The live owner; a caller passing `current` passes its `_close_committed` answer too."""
         task = intent["task"]
         if task.get("kind") == "observer":
             if current is None:
                 current = self.runtime.sprints.show(task["ref"], include_cards=False)
+                close_committed = self._close_committed(intent, current)
             if current["id"] != task["id"]:
                 raise HostError("cleanup observer sprint identity changed")
-            if intent["disposition"] == "observer-close" and current["status"] != "closed":
-                raise HostError("observer closeout has no completed close handoff")
+            if not close_committed:
+                raise HostError(CLOSE_UNFINISHED)
             # A replaced generation may settle only its own recorded runs; the
             # workspace belongs to its successor from now on.
             return {**current, "claim": {}, "successor": self._observer_successor(intent)}
@@ -692,6 +709,7 @@ class CleanupOwner:
         # check. Network reads and row contention precede the flock.
         current = (reader.show(task["ref"], include_cards=False)
                    if task.get("kind") == "observer" else reader.show(task["ref"]))
+        close_committed = intent is None or self._close_committed(intent, current)
         with ownership_lock(self.data_dir):
             if launch:
                 if (current["id"] != task["id"] or current.get("closed")
@@ -712,7 +730,7 @@ class CleanupOwner:
                     if fresh is None or any(fresh.get(field) != intent.get(field)
                                             for field in ("identity", "record", "disposition")):
                         raise HostError("cleanup intent changed since admission; workspace retained")
-                current = self._validate_owner(intent, current=current)
+                current = self._validate_owner(intent, current=current, close_committed=close_committed)
                 observed = {field: copy.deepcopy(current.get(field))
                             for field in ("id", "state", "status", "closed", "claim", "successor")}
                 if self._admitted is not None and self._admitted != observed:
@@ -1549,8 +1567,9 @@ class CleanupOwner:
             # Each stop receipt is already durable (`_stop`). The flag is published with the first
             # checkpoint that follows: before any workspace or ref effect, or with the outcome.
             intent["progress"]["heads_stopped"] = True
-            if intent["disposition"] == "observer-close":
+            if intent["disposition"] == "observer-close" and current["status"] == "closed":
                 # The head is down; only workspace removal and completion wait for the cards.
+                # A reopened sprint's cards are live work and hold nothing.
                 waiting = self._unsettled_cards(intent["task"]["ref"])
                 if waiting:
                     intent["progress"]["awaits_cards"] = waiting
