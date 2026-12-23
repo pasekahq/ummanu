@@ -516,6 +516,10 @@ records the blocking reason in status and retries on its next timer activation:
 - `cards.ndjson` and `sprints.ndjson` are regenerated from the live backend, both counters in
   `export.json` match the line counts, the generated `cards.json`/`cards.ndjson` pair is identical and
   card references are unique, all before local export or canonical files are replaced;
+- the published cards, sprints and memory facts are not replaced with none: when the last commit holds
+  some of a kind and the live side holds none, the store was lost, not changed, and the checkpoint is
+  blocked naming the kind until it is [restored](#fresh-install-and-recovery). The product pack's
+  facts do not count, because `upgrade` writes them again;
 - memory staging is empty;
 - the secret scan is clean over every file of the cut, the manifest included (on a live root not yet
   cut over: over `state/` and every file the legacy writer commits beside board and runs). The memory
