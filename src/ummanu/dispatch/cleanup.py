@@ -35,7 +35,7 @@ from ummanu.dispatch.cleanup_journal import (
     _LAYOUT_VERSION as _LAYOUT_VERSION,
     _MAX_GENERATED_DEPTH as _MAX_GENERATED_DEPTH,
     _RECORD_KEPT as _RECORD_KEPT,
-    CLOSE_UNFINISHED as CLOSE_UNFINISHED,
+    CLOSE_UNFINISHED,
     INTENT_FILE_LIMIT as INTENT_FILE_LIMIT,
     RETRY_COOLDOWN as RETRY_COOLDOWN,
     TERMINAL_KINDS as TERMINAL_KINDS,
@@ -532,9 +532,8 @@ class CleanupOwner:
     def _close_committed(self, intent: dict[str, Any], current: dict[str, Any]) -> bool:
         """Whether the close that staged this observer closeout committed; True for any other intent.
 
-        A close stages its handoff before it commits, so an open sprint is either still closing (its
-        observer may be the one closing it) or reopened. The committed close event names the handoff
-        it staged, which tells the two apart.
+        An open sprint is still closing, maybe by this very observer, or reopened: only a committed
+        close left an event naming the handoff.
         """
         if (intent["task"].get("kind") != "observer" or intent["disposition"] != "observer-close"
                 or current["status"] == "closed"):
@@ -545,8 +544,7 @@ class CleanupOwner:
 
     def _validate_owner(self, intent: dict[str, Any], current: dict[str, Any] | None = None, *,
                         close_committed: bool = False) -> dict[str, Any]:
-        """The live owner this intent may act for. A caller passing `current` for an observer passes
-        its `_close_committed` answer too."""
+        """The live owner; a caller passing `current` passes its `_close_committed` answer too."""
         task = intent["task"]
         if task.get("kind") == "observer":
             if current is None:
@@ -1570,8 +1568,8 @@ class CleanupOwner:
             # checkpoint that follows: before any workspace or ref effect, or with the outcome.
             intent["progress"]["heads_stopped"] = True
             if intent["disposition"] == "observer-close" and current["status"] == "closed":
-                # The head is down; only workspace removal and completion wait for the cards. A
-                # reopened sprint's cards are live work, so its old observer waits for none of them.
+                # The head is down; only workspace removal and completion wait for the cards.
+                # A reopened sprint's cards are live work and hold nothing.
                 waiting = self._unsettled_cards(intent["task"]["ref"])
                 if waiting:
                     intent["progress"]["awaits_cards"] = waiting
