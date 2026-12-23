@@ -28,7 +28,7 @@ The result-must-not-depend-on-the-host rule covers the live pipeline's pause fla
 `agents/pipeline/pause.py` binds `PAUSE_FILE` off it, so the file every
 triggered-dispatch test runs against is fixed before any test body executes. At its
 default that file is the live `<workspaces>/ummanu/pipeline/state/pipeline/pause.json`
-of the machine running the suite: an operator holding `ummanu pause --mode freeze`
+of the machine running the suite: an operator holding `ummanu pause freeze`
 while the suite runs makes `runtime/dispatch._pipeline_paused()` true, and every dispatch
 test takes the "pipeline paused — no dispatch" branch instead of the lifecycle branch it
 asserts about, and the suite appends its own `runs.jsonl` records into that live directory.

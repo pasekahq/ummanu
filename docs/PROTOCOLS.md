@@ -1443,8 +1443,8 @@ stays `unauthenticated`. Reasons carry no secret.
 
 Timeouts are per resource. The inner probe (`ummanu.runtime.resource_probe.probe_timeout_s`) waits 75 s
 for `openai-sub`, whose client reconnects about ten times before it prints a refusal, and 20 s for the
-others. `TA_PROBE_TIMEOUT_S` moves the default and `TA_PROBE_TIMEOUT_S_<RESOURCE>` (id upper-cased, `-`
-as `_`, e.g. `TA_PROBE_TIMEOUT_S_OPENAI_SUB`) sets one resource. The outer timeout around the probe
+others. `UMMANU_PROBE_TIMEOUT_S` moves the default and `UMMANU_PROBE_TIMEOUT_S_<RESOURCE>` (id upper-cased, `-`
+as `_`, e.g. `UMMANU_PROBE_TIMEOUT_S_OPENAI_SUB`) sets one resource. The outer timeout around the probe
 command (`head_health.probe_timeout_seconds`) is the inner one plus 10 s, so the inner classifier always
 answers first. `ummanu doctor` shows `timed_out` like the other non-ready statuses: a
 `resource_readiness` finding.
@@ -1592,7 +1592,7 @@ contracts keep the production wrapper reachable but infer no inner runtime from 
 
 Observer, steward, retro and curator shells run the product's own CLI, so they run with the product's
 managed `<product root>/.venv/bin` first, where the product root is the checkout the role imports
-from (`TA_RUNTIME_PYTHONPATH`, else `UMMANU_REPO`). `role_env exec` refuses to start one of
+from (`UMMANU_RUNTIME_PYTHONPATH`, else `UMMANU_REPO`). `role_env exec` refuses to start one of
 those heads when that `python3` is missing or not executable, naming the path and
 `ummanu upgrade --no-pull --product-root <root>` as the repair, as the agent gate does.
 
@@ -4237,10 +4237,10 @@ a mirror flag written and cleared by the same command. During a freeze `--exclud
 the operator's own workspace (used by the manual archive command to freeze from inside a worker).
 
 A freeze set by an automation on the configured allowlist expires after a TTL
-(`TA_HARD_PAUSE_AUTO_RESUME_TTL_S`, default 45 minutes): the tick checks this before skipping on freeze
+(`UMMANU_HARD_PAUSE_AUTO_RESUME_TTL_S`, default 45 minutes): the tick checks this before skipping on freeze
 and lifts the pause through the ordinary `resume` under the same tick lock. A freeze set by a person
-holds until an explicit `resume`. A frozen tick moves no cards but keeps the checkpoint cadence and
-due-push coordination. Runbooks: [Operations](OPERATIONS.md#pause-or-breakage).
+holds until an explicit `resume`. A frozen tick moves no cards; the independent
+checkpoint service keeps its cadence and pushes. Runbooks: [Operations](OPERATIONS.md#pause-or-breakage).
 
 ### The pause as protocol operations
 
@@ -4808,7 +4808,7 @@ of `product_run`, `product_review` or `product_runs` (the listing), and `observe
 
 `--profile` is required, with no default. The profile comes from the head registry and must declare the
 `local-pty` runtime; a profile naming any other runtime is refused. `--heads-registry` (or
-`TA_HEADS_REGISTRY`) points one run at another registry.
+`UMMANU_HEADS_REGISTRY`) points one run at another registry.
 
 **`run_start(ref, request_id, profile)`** cuts a workspace, raises a worker head into it and points it at
 a task document. **`run_review(request_id, profile, worker_run)`** settles the worker run first and
@@ -5765,7 +5765,7 @@ python3 -P -m ummanu knowledge list --instance INSTANCE
 
 Path segments are ASCII letters, digits, `.`, `_` and `-`; an imported non-ASCII filename is renamed.
 `write` replaces a document wholesale under the shared writer lock and starts no Git child; the next
-checkpoint (the legacy tick's commit or the exporter's cut) carries it out (no manual `git commit`).
+checkpoint (the legacy live-root commit or the exporter's cut) carries it out (no manual `git commit`).
 A document containing a secret is rejected with code 2 and nothing reaches disk. Rewriting identical
 content reports `changed: false` and writes nothing. The answer's `commit` is the content revision
 of what was written (`sha256:...`), not a Git commit ([Recovery](RECOVERY.md#writers)).

@@ -118,7 +118,7 @@ turn, so the Progress half is real progress, not spinner redraws.
   cannot be read; no record of this run; a torn last line; any record the strict validator refuses
   (below); `run.exited` (the heartbeat decides that one); no `turn.started` yet (bring-up, waiting for
   the prompt).
-- **Strict validator** (`local_pty_head._strict_record`), applied to every line of the window before
+- **Strict validator** (`local_pty_journal._strict_record`), applied to every line of the window before
   the replay, never coercing. The source reads the raw window (`local_pty.tail_window`), not
   `read_tail`'s records: `read_tail` coerces `seq` with `int()` for the admission reader, so a damaged
   `"12"` or `1e300` would reach the replay as an ordered integer. A line must be UTF-8 JSON with
