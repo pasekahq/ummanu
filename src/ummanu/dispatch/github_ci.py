@@ -117,13 +117,14 @@ def _backend_call(
     cwd: Path | None = None,
     project: str = "",
     extra_env: dict[str, str] | None = None,
+    timeout: float | None = None,
 ):
     """Invoke the gate backend and classify unanswered remote calls.
 
 Keep a determinate non-zero response as a response. Raise GateTransportError
 only for failures to reach the backend. Project Git access refusals propagate
 as ProjectGitAccessError rather than retryable silence. `extra_env` reaches only
-a project remote Git child.
+a project remote Git child; `timeout` bounds only a command that is not one.
     """
     try:
         if project:
@@ -133,7 +134,8 @@ a project remote Git child.
         elif extra_env:
             raise HostError(f"{label}: an environment overlay needs a project remote Git operation")
         else:
-            completed = host.run_capture(args, label, cwd=cwd)
+            bound = {} if timeout is None else {"timeout": timeout}
+            completed = host.run_capture(args, label, cwd=cwd, **bound)
     except ProjectGitAccessError:
         raise
     except HostError as exc:

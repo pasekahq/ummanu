@@ -1756,17 +1756,27 @@ every lock wait, board statement and journal write:
    one `cancelled` audit event carrying the actor, the role, the reason, the column the card left, the
    claim and the runs stopped;
 4. it requests workspace disposal through the cleanup journal's `archive` intent, as `archive` does;
-5. it removes the card's dispatcher record.
+5. it removes the card's dispatcher record;
+6. with both locks released and outside the allowance, it closes the card's own pull request.
+
+Step 6 closes, unmerged and with a comment naming the cancel or the successor and the reason, each pull
+request the gate recorded as its own for this card (`dispatch/card_pull_request.py`), after checking that
+its head is still `pipeline/<ref>` of the same repository. The branch is kept. The result lists each one
+under `pull_requests` with its `number`, `branch` and `state`: `closed`, `merged`, or `not_closed` with a
+`reason`. Step 6 never fails the cancel: GitHub that does not answer within 20 s a command or refuses
+gives `not_closed`, and so does an open pull request of the branch the gate has no record of opening; a
+null `number` means the branch could not be checked. A repeat of the request id tries again and leaves a
+closed pull request as it is.
 
 An archived card is never claimed or adopted again. A refusal before step 3 archives nothing. An
 allowance spent on a held lock, in any step, is `card_busy` and names the lock file and the processes
 `/proc/locks` lists as holding it; before step 3 it also says whether heads were asked to stop. A head
 stop the runtime does not confirm is `head_stop_unconfirmed` and names the run and the runtime's
 reason; the record and the cleanup intent keep the heads. After step 3 has committed, a held lock or a
-failure answers that the card is archived and that steps 4 and 5 are still pending (`card_busy` with
+failure answers that the card is archived and that steps 4 to 6 are still pending (`card_busy` with
 the holder, `cancel_pending` with the failure). An allowance spent while step 3's transaction is being
 written is `card_busy` saying that the outcome is unknown, since its commit may have landed. A repeat of
-the request id replays the committed cancel and finishes steps 4 and 5, or settles an unknown outcome.
+the request id replays the committed cancel and finishes steps 4 to 6, or settles an unknown outcome.
 A wait card that still waits keeps its
 `cancelled` delivery instead ([Wait cards](#wait-cards)).
 

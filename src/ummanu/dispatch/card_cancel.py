@@ -2,7 +2,8 @@
 
 Under one allowance the operation takes the dispatcher tick lock and the card's effect lock, stops
 the card's heads through the reconcile stop, archives the card with a `cancelled` audit event,
-requests workspace disposal and drops the dispatcher record. A wait card that still waits records
+requests workspace disposal and drops the dispatcher record. With the locks released it closes the
+card's own pull request; one it could not close is named in the result. A wait card that still waits records
 its cancel instead, and the dispatcher delivers `cancelled` to its return addresses. A supersede is
 that cancel with a successor: the archive transaction also moves every open dependent's
 `blocked_by` to the successor and records the supersession, under a `superseded` audit event.
@@ -38,6 +39,7 @@ from ummanu.board.task_protocol.rows import (
     project_card_by_reference,
 )
 from ummanu.board.terminal_taxonomy import normalize_terminal_taxonomy
+from ummanu.dispatch.card_pull_request import close_card_pull_requests
 from ummanu.dispatch.launch import REVIEW_ROLE, WORKER_ROLE, launch_intent
 from ummanu.dispatch.ownership import _ALLOWANCE, Allowance, Deferred, _path_lock, reference_lock
 from ummanu.dispatch.production import ProductionState, _stop_record_heads
@@ -167,18 +169,20 @@ def _bounded(
     replay: bool,
     successor: str,
 ) -> dict[str, Any]:
-    """The archive path of both verbs under one allowance, with the tick lock and the card's lock held."""
+    """The archive path of both verbs under one allowance, with the tick lock and the card's lock held,
+    then the card's pull requests with both released."""
     state = ProductionState(Path(writer.data_dir))
     allowance = Allowance(CANCEL_ALLOWANCE)
     token = _ALLOWANCE.set(allowance)
     progress = _Progress()
+    result: dict[str, Any]
     try:
         with contextlib.ExitStack() as held:
             if isinstance(writer.client, SqlCardClient):
                 held.enter_context(writer.client.within(allowance.remaining, allowance.defer))
             held.enter_context(_path_lock(state.tick_lock))
             held.enter_context(reference_lock(writer.data_dir, reference))
-            return _cancel_held(
+            result = _cancel_held(
                 writer, state, role, actor, reference, reason, request_id, runtime,
                 replay=replay, allowance=allowance, progress=progress, successor=successor,
             )
@@ -186,6 +190,10 @@ def _bounded(
         raise _busy(reference, allowance, progress) from None
     finally:
         _ALLOWANCE.reset(token)
+    pull_requests = close_card_pull_requests(
+        Path(writer.data_dir), result["task"], runtime, successor=successor, reason=reason
+    )
+    return {**result, "pull_requests": pull_requests}
 
 
 def _cancel_held(
@@ -450,7 +458,9 @@ def _named_runs(record: DispatcherRecord) -> list[str]:
     return names
 
 
-_PENDING = "removing its dispatcher record and requesting its workspace disposal are still pending"
+_PENDING = (
+    "removing its dispatcher record, requesting its workspace disposal and closing its pull request are still pending"
+)
 _FINISH = "repeat the same request id to finish them"
 
 

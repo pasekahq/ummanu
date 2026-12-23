@@ -136,9 +136,10 @@ _FANOUT_EVENTS_KEPT = 8
 _HEAD_RUN_FIELDS = ("head_run", "worker_head_run", "review_head_run")
 # The dispatcher record fields CleanupOwner, admission, stop and settlement read: attempt and
 # workspace ownership, every head field that proves a head may have run, the launch intent's run
-# and the observer generation/launch order. Everything else in a record is its own telemetry.
+# and the observer generation/launch order. `gate_pr_authorship` names the card's pull request to a
+# cancel that comes after the record is gone. Everything else in a record is its own telemetry.
 _RECORD_KEPT = ("attempt_id", "worker", "workspace", "sprint", "generation", "launches", "launched_at",
-                "head_possible", "launch_intent", *_HEAD_FIELDS)
+                "head_possible", "launch_intent", "gate_pr_authorship", *_HEAD_FIELDS)
 
 
 def _compact_run(raw: Any) -> Any:
