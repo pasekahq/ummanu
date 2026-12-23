@@ -1934,6 +1934,132 @@ class OwnedCleanupTests(unittest.TestCase):
         self.assertTrue(path.is_dir())
         self.assertEqual(self.owner.journal.read()["intents"][handoff]["status"], "pending")
 
+    # A sprint closed and reopened before its closeout is replayed.
+
+    def staged_closeout(self, record):
+        """A close staged `record`'s handoff; `self.sprint` and `self.closed_events` are the board."""
+        self.sprint = {"id": "sprint-1", "ref": "sprint:1", "status": "open"}
+        self.closed_events = []
+        self.runtime.sprints = SimpleNamespace(show=lambda *a, **k: dict(self.sprint))
+        self.runtime.audit = SimpleNamespace(events=lambda ref, *, kind: list(self.closed_events))
+        self.runtime.cleanup_clock = ManualClock()
+        self.owner = CleanupOwner(self.runtime)
+        self.observers_state(record)
+        return self.owner.journal.observer_handoff(self.sprint)
+
+    def observers_state(self, *records):
+        path = self.data / "dispatcher" / "production-state.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"records": {}, "observers": {r.sprint: r.to_json() for r in records}}))
+
+    def commit_close(self, key):
+        self.closed_events.append({"kind": "closed", "ref": "sprint:1", "payload": {"observer_cleanup": key}})
+
+    def launch_refusal(self):
+        try:
+            with self.owner.admission({**self.sprint, "kind": "observer"}, launch=True):
+                return ""
+        except HostError as exc:
+            return str(exc)
+
+    def test_a_never_launched_closeout_does_not_block_the_observer_of_a_reopened_sprint(self):
+        key = self.staged_closeout(ObserverRecord(sprint="sprint:1", generation="old", head="codex"))
+        self.commit_close(key)
+        self.observers_state(ObserverRecord(sprint="sprint:1", generation="new", head="claude"))
+        self.assertEqual(self.launch_refusal(), "")
+        [result] = self.owner.replay()
+        self.assertEqual(result["status"], "preserved", result["reason"])
+        self.assertTrue(result["progress"]["heads_stopped"])
+        self.assertEqual(self.stops, [])
+
+    def test_an_unknown_launch_history_still_blocks_the_new_observer(self):
+        key = self.staged_closeout(ObserverRecord(sprint="sprint:1", generation="old"))
+        path = self.owner.journal._intent_path(key)
+        stored = json.loads(path.read_text())
+        for change in ({"launches": 1}, {"launches": None}, {"head_possible": True}, {"head_possible": None},
+                       {"handle": "run:1"}, {"pid_file": "/run/observer.pid"}):
+            with self.subTest(change=change):
+                path.write_text(json.dumps({**stored, "record": {**stored["record"], **change}}))
+                self.assertIn("has not verified head settlement", self.launch_refusal())
+
+    def test_a_reopened_sprint_stops_its_recorded_head_before_a_new_one_may_start(self):
+        _, path, record = self.observer()
+        record.launches = 1
+        # The cards of the reopened sprint are unsettled and must not hold the old head's settlement.
+        self.owner.remember(self.task, self.record)
+        key = self.staged_closeout(record)
+        self.commit_close(key)
+        self.stop_failure = True
+        [refused] = self.owner.replay()
+        self.assertEqual(refused["status"], "pending")
+        self.assertIn("has not verified head settlement", self.launch_refusal())
+        self.stop_failure = False
+        self.owner.clock.now += RETRY_COOLDOWN
+        # A new owner is the dispatcher restarted between the reopen and the settlement.
+        self.owner = CleanupOwner(self.runtime)
+        self.owner.replay()
+        self.assertEqual(self.stops, [("observer-run", "")] * 2)
+        self.assertEqual(self.launch_refusal(), "")
+        self.assertTrue(path.is_dir())
+
+    def test_a_closeout_already_refused_by_an_open_sprint_heals_on_the_next_replay(self):
+        _, _, record = self.observer()
+        record.launches = 1
+        key = self.staged_closeout(record)
+        # Still closing: the head may be the one running `sprint close`.
+        [refused] = self.owner.replay()
+        self.assertEqual((refused["status"], refused["reason"]),
+                         ("pending", "observer closeout has no completed close handoff"))
+        self.assertGreater(refused["retry"]["next_attempt_at"], self.owner.clock())
+        self.assertEqual(self.stops, [])
+        self.assertTrue(self.launch_refusal())
+        self.commit_close(key)
+        self.owner = CleanupOwner(self.runtime)
+        self.owner.replay()
+        self.assertEqual(self.stops, [("observer-run", "")])
+        self.assertEqual(self.launch_refusal(), "")
+
+    def test_a_second_close_after_a_reopen_settles_the_new_launch(self):
+        _, path, first = self.observer()
+        first.launches, first.launched_at = 1, 100.0
+        key = self.staged_closeout(first)
+        self.commit_close(key)
+        run = replace(HeadRun.from_json(first.head_run), run_id="observer-run-2")
+        second = ObserverRecord(sprint="sprint:1", generation="new", launches=1, launched_at=200.0,
+                                workspace=str(path), head_possible=True, head_run=run.to_json())
+        self.observers_state(second)
+        again = self.owner.journal.observer_handoff(self.sprint)
+        self.assertNotEqual(again, key)
+        self.owner.replay()
+        self.assertEqual(self.stops, [("observer-run", "")], "the second close has not committed")
+        self.commit_close(again)
+        self.sprint["status"] = "closed"
+        self.assertEqual(self.owner.cleanup_observer(second)["status"], "completed")
+        self.assertEqual(self.stops, [("observer-run", ""), ("observer-run-2", "")])
+        self.sprint["status"] = "open"
+        self.observers_state()
+        self.assertEqual(self.launch_refusal(), "")
+
+    def test_a_head_aborted_under_a_settled_launch_count_is_still_stopped(self):
+        _, path, aborted = self.observer()
+        idle = ObserverRecord(sprint="sprint:1", generation="observer-gen")
+        key = self.staged_closeout(idle)
+        self.commit_close(key)
+        self.owner.replay()
+        self.assertEqual(self.launch_refusal(), "")
+        # The bring-up that followed aborted with its head up, which leaves `launches` at zero.
+        self.observers_state(aborted)
+        self.stop_failure = True
+        self.assertEqual(self.owner.cleanup_observer(aborted)["status"], "pending")
+        self.assertIn("has not verified head settlement", self.launch_refusal())
+        self.stop_failure = False
+        self.owner.clock.now += RETRY_COOLDOWN
+        result = self.owner.cleanup_observer(aborted)
+        self.assertEqual(result["status"], "completed", result["reason"])
+        self.assertEqual(self.stops, [("observer-run", "")] * 2)
+        self.assertFalse(path.exists())
+        self.assertEqual(self.launch_refusal(), "")
+
     def test_heads_list_is_bounded_over_replays_and_remembers(self):
         from dataclasses import replace
         self.head()

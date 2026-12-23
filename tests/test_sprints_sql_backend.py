@@ -12,6 +12,7 @@ import json
 import re
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from tests.fakes.sprints import SprintFixture
@@ -24,11 +25,15 @@ from ummanu.board.close_checkpoint import CloseCheckpointError, require_close_se
 from ummanu.board.sql_cards import SqlCardClient
 from ummanu.board.sql_sprints import sprint_key
 from ummanu.data import export_board, init_layout
+from ummanu.dispatch.cleanup import CleanupOwner
+from ummanu.dispatch.observer import ObserverRecord
 from ummanu.product_issues import ProductIssueStore
 from ummanu.restore import RestoreError, import_normalized_board
+from ummanu.runtime.head import HEAD_OK, HeadRun, HeadSpec, StopReceipt, TaskRef
+from ummanu.runtime.head_runtimes import LOCAL_PTY_RUNTIME
 from ummanu.sprint_observer import head_choice, none_choice
 from ummanu.sprints import SprintReader, SprintWriter
-from ummanu.tasks import TaskError, TaskReader, TaskWriter
+from ummanu.tasks import TaskError, TaskReader, TaskWriter, task_audit_for
 
 
 class SqlSprintAtomicityTests(SprintFixture):
@@ -767,6 +772,39 @@ class SqlSprintAtomicityTests(SprintFixture):
                     observer=head_choice("codex-observer"), request_id=request_id,
                 )
                 self.assertEqual(client._query("SELECT status FROM sprints WHERE ref=%s", (ref,)), [("open",)])
+
+    def test_a_reopened_sprint_settles_the_observer_its_close_handed_off(self) -> None:
+        ref = self._create()["sprint"]["ref"]
+        run = HeadRun(run_id="observer-run", spec=HeadSpec(
+            profile_id="codex-observer", adapter="codex", runtime=LOCAL_PTY_RUNTIME),
+            workspace="/workspaces/observer", task_ref=TaskRef.sprint(ref), role="observer")
+        record = ObserverRecord(sprint=ref, head="codex-observer", launches=1, head_possible=True,
+                                workspace=run.workspace, head_run=run.to_json())
+        state = Path(self.tmp.name) / "dispatcher" / "production-state.json"
+        state.parent.mkdir(parents=True, exist_ok=True)
+        state.write_text(json.dumps({"records": {}, "observers": {ref: record.to_json()}}))
+        stops = []
+
+        def stop(run, initiator):
+            stops.append(run.run_id)
+            return StopReceipt(status=HEAD_OK, run=run.finishing(initiator).exited())
+
+        owner = CleanupOwner(SimpleNamespace(
+            data_dir=self.tmp.name, sprints=SprintReader(self.client, data_dir=self.tmp.name),
+            audit=task_audit_for(self.client),
+            host=SimpleNamespace(head_runtime_for=lambda run: SimpleNamespace(stop=stop))))
+        # A handoff whose close never committed leaves the head of the open sprint alone.
+        owner.journal.observer_handoff(self.writer.reader.show(ref, include_cards=False))
+        owner.replay()
+        self.assertEqual(stops, [])
+        self.writer.close(role="po", actor="operator", reference=ref,
+                          decisions=close_decisions(self.writer, ref), request_id="close-handoff")
+        self.writer.reopen(role="po", actor="operator", reference=ref,
+                           observer=head_choice("codex-observer"), request_id="reopen-handoff")
+        self.assertTrue(owner.journal.admission_refusal(ref))
+        owner.replay()
+        self.assertEqual(stops, ["observer-run"])
+        self.assertEqual(owner.journal.admission_refusal(ref), "")
 
 
 class SqlTransportNamespaceTests(SprintFixture):

@@ -6126,6 +6126,45 @@ class RealHostObserverTeardownTests(unittest.TestCase):
         self.assertFalse(Path(record.workspace).exists())
         self.assertEqual(self.runtime.cleanup.journal.summary()[0]["status"], "completed")
 
+    def reopen_on_another_profile(self, record: ObserverRecord) -> None:
+        """A close staged and committed `record`'s handoff and a reopen followed, all between two ticks."""
+        record.head = "another-profile"
+        payload = self.runtime.production_state.load()
+        put_observers(payload, {"sprint:1": record})
+        self.runtime.production_state.save(payload)
+        handoff = self.runtime.cleanup.journal.observer_handoff(
+            self.runtime.sprints.show("sprint:1", include_cards=False))
+        self.audit.append("close-sprint-1", {
+            "event_id": "evt_close_sprint_1", "request_id": "close-sprint-1", "ref": "sprint:1",
+            "kind": "closed", "outcome": "success", "actor": {"role": "po", "id": "operator"},
+            "payload": {"observer_cleanup": handoff}, "occurred_at": _now(),
+        })
+
+    def test_a_reopened_sprint_launches_its_observer_when_the_old_one_never_started(self) -> None:
+        self.open_sprint()
+        self.reopen_on_another_profile(ObserverRecord(sprint="sprint:1"))
+
+        self.assertEqual(self.actions(self.runtime.production_tick()), ["observer-stopped"])
+        self.assertEqual(self.actions(self.runtime.production_tick()), ["observer-launched"])
+        self.assertEqual(self.backend.stops, [])
+
+    def test_a_reopened_sprint_launches_its_observer_only_after_the_old_head_is_stopped(self) -> None:
+        self.open_sprint()
+        self.assertEqual(self.actions(self.runtime.production_tick()), ["observer-launched"])
+        old = self.observers()["sprint:1"]
+        self.reopen_on_another_profile(old)
+        self.backend.stop_refusal = "the head's process outlived the stop it was sent"
+
+        self.assertEqual(self.actions(self.runtime.production_tick()), ["observer-stop-failed"])
+        self.assertEqual(len(self.backend.starts), 1)
+
+        self.backend.stop_refusal = ""
+        self.runtime.cleanup.clock = lambda: time.time() + RETRY_COOLDOWN
+        self.assertEqual(self.actions(self.runtime.production_tick()), ["observer-stopped"])
+        self.assertEqual({run_id for run_id, _ in self.backend.stops}, {old.head_run["run_id"]})
+        self.assertEqual(self.actions(self.runtime.production_tick()), ["observer-launched"])
+        self.assertEqual(len(self.backend.starts), 2)
+
     def test_a_bring_up_that_never_cut_a_workspace_leaves_nothing_to_remove(self) -> None:
         """An unmaterialized launch intent is settled without deleting an unproven path."""
         self.open_sprint()

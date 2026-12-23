@@ -65,8 +65,15 @@ def _terminal(intent: dict[str, Any]) -> dict[str, Any] | None:
     return None
 
 
+#: The refusal of a closeout whose close has not committed. It precedes every effect, and what it waits
+#: for is another command's commit, so it buys no cooldown. Stored in journals: never reword it.
+CLOSE_UNFINISHED = "observer closeout has no completed close handoff"
+
+
 def _next_attempt(intent: dict[str, Any]) -> float | None:
-    """The stored due time, or None when there is none this clock could have written."""
+    """The stored due time, or None when there is none this clock could have written or none applies."""
+    if intent.get("reason") == CLOSE_UNFINISHED:
+        return None
     retry = intent.get("retry")
     due = retry.get("next_attempt_at") if isinstance(retry, dict) else None
     if isinstance(due, bool) or not isinstance(due, (int, float)):
@@ -92,6 +99,18 @@ def _attempt_due(intent: dict[str, Any], now: float) -> bool:
         return False
     due = _next_attempt(intent)
     return due is None or due <= now or due > now + RETRY_COOLDOWN
+
+
+def _never_launched(intent: dict[str, Any]) -> bool:
+    """An observer obligation whose record states that no launch was ever attempted.
+
+    A record that omits `launches` or `head_possible` is unknown, not a proof; a workspace alone names
+    no head.
+    """
+    record = intent["record"]
+    return (intent["task"].get("kind") == "observer" and not intent["heads"]
+            and record.get("launches") == 0 and record.get("head_possible") is False
+            and not any(record.get(field) for field in ("handle", "leaf", "pid_file", "head_run", "launch_intent")))
 
 
 def _begin_attempt(intent: dict[str, Any]) -> None:
@@ -404,6 +423,7 @@ class CleanupJournal:
                 if not _valid_intent(intent):
                     raise HostError("cleanup evidence has an unsupported shape: " + key + ".json")
                 cached = (state, {"status": intent["status"], "retry": intent.get("retry"),
+                                  "reason": intent.get("reason"),
                                   "progress": {"terminal": intent["progress"].get("terminal")}})
                 self._due[key] = cached
             read.append(key)
@@ -665,6 +685,17 @@ class CleanupJournal:
         record = cleanup_record(record)
         previous = value["intents"].get(key)
         if previous and previous.get("disposition") != "owned":
+            run = record.get("head_run")
+            if (task.get("kind") == "observer" and isinstance(run, dict) and run.get("run_id")
+                    and all(run["run_id"] != head.get("run_id") for head in previous["heads"])):
+                # An aborted bring-up keeps its launch count, so its head arrives under a key that may
+                # already be settled. That settlement says nothing about this run.
+                _merge_head(previous["heads"], run)
+                previous.update(record=copy.deepcopy(record), identity=identity, disposition=disposition,
+                                status="pending", reason="", progress={})
+                previous.pop("retry", None)
+                previous.pop("commit_proof", None)
+                return key, True
             if not previous.get("identity") and identity and not previous["progress"].get("removal_started"):
                 previous["identity"] = identity
                 return key, True
@@ -832,9 +863,10 @@ class CleanupJournal:
                 and (not project or _project_intent(intent, project))]
 
     def admission_refusal(self, reference: str) -> str:
+        """Why no head may start for `reference`: an open obligation whose heads may still be alive."""
         for intent in self.read()["intents"].values():
             if (intent["task"]["ref"] == reference and intent["status"] in {"pending", "preserved"}
-                    and not intent["progress"].get("heads_stopped")):
+                    and not intent["progress"].get("heads_stopped") and not _never_launched(intent)):
                 return "previous cleanup has not verified head settlement for " + reference
         return ""
 

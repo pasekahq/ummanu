@@ -2143,7 +2143,15 @@ as preservation in the same inventory. Pending Git removal, registration, ref or
 blocks observer stop, including after exact card heads are stopped. Preservation permits handoff
 only when the owner verified the retained disposition, or ended it terminally, and settled heads
 and claims; missing ownership reported as preservation cannot stand in for that proof.
-A failed handoff or stop remains pending after board closure. Neither the closing observer nor
+A failed handoff or stop remains pending after board closure.
+
+A sprint may be reopened before its closeout is replayed. The committed close event names the handoff
+it staged, so the replay tells a reopened sprint from one still closing and settles the old launch
+without waiting for card cleanup: it stops every head that launch recorded and verifies the stop, also
+when the sprint was reopened with the same profile. Until then no new observer starts. Only a handoff
+whose record shows no launch attempt at all (zero launches, no head, handle or pid file) does not block
+the new observer. A closeout refused because its close has not committed is due again on the next tick.
+Neither the closing observer nor
 a code worker cleans live residue. Installation and final residue proof belong to the subsequent
 authorized PO operation.
 
