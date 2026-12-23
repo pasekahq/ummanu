@@ -3750,13 +3750,16 @@ provider `session_id`, through its own boundary. The predecessor is selected by 
 with no matching prior occurrence starts at zero. A matching predecessor whose degraded occurrence
 carries no `session_totals` at all is an audit failure (no zero baseline is invented); a predecessor that
 recorded some dimensions is handled per dimension by the lattice. An unreadable or conflicting
-projection is an audit failure.
+projection is an audit failure. A held candidate reviewed again after a re-claim repeats the attempt
+number and report generation under a new attempt id: each attempt id owns its own phase slot and accounts
+its own session. One session in the same slot of two attempt ids has no causal order and is an audit
+failure.
 
-**Order and failure precedence.** First projection integrity and causal identity (a phase slot owned by
-a conflicting attempt id fails closed regardless of the read); second the provider read (a whole-session
-total only); third attribution and cross-account validation, in one place; fourth immutable staging; last
-publication recovery. A degraded provider read needs no interval arithmetic, does not consult the
-predecessor, writes its named outcome and proceeds.
+**Order and failure precedence.** First projection integrity and causal identity (a session
+already accounted in this slot by another attempt id fails closed regardless of the read); second the
+provider read (a whole-session total only); third attribution and cross-account validation, in one place;
+fourth immutable staging; last publication recovery. A degraded provider read needs no interval
+arithmetic, does not consult the predecessor, writes its named outcome and proceeds.
 
 **Codex aggregation.** Codex writes cumulative `token_count` snapshots, and a new user turn can reset
 `total_token_usage` within the same session and rollout file. A decrease in any raw counter starts a new
