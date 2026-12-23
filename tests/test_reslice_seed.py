@@ -529,7 +529,7 @@ class MergeBaseTests(unittest.TestCase):
                 "supersedes": "codegen-orchestrator-1235",
             },
         }
-        self.record = SimpleNamespace(workspace=str(self.root / "ws"), review_commit=REVIEWED_SHA)
+        self.record = SimpleNamespace(workspace=str(self.root / "ws"), review_commit=REVIEWED_SHA, release_merge_intent={})
 
     def test_a_seeded_card_merges_on_the_default_branch(self) -> None:
         host = _MergeHost(self.root, pr_base="main")
@@ -784,7 +784,7 @@ class NonGithubPublishTests(unittest.TestCase):
         self.tmpdir = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmpdir.cleanup)
         self.root = Path(self.tmpdir.name)
-        self.record = SimpleNamespace(workspace=str(self.root / "ws"), review_commit=REVIEWED_SHA)
+        self.record = SimpleNamespace(workspace=str(self.root / "ws"), review_commit=REVIEWED_SHA, release_merge_intent={})
 
     def _publish(self, catalog, workspace: dict) -> list[str]:
         host = _PushHost(catalog, self.root)

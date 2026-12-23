@@ -98,12 +98,14 @@ from ummanu.dispatch.tui import (
 )
 from ummanu.dispatch.types import (
     STOPPED_BY_DISPATCHER,
+    GateTransportError,
     HeadLaunchAborted,
     HostCommandTimeout,
     HostError,
     LegacyDispatcherRecord,
     MergeLanding,
     ProjectGitAccessError,
+    ReleaseLandedError,
     ReviewLaunch,
     review_pane_label,
 )
@@ -184,6 +186,10 @@ def _blocked_actions_and_their_infrastructure_twins(*actions: str) -> tuple[str,
         seen.setdefault(action, None)
         seen.setdefault(_infrastructure_action(action), None)
     return tuple(seen)
+
+
+_SERVER_ERROR_RE = re.compile(r"\bHTTP 5\d\d\b")
+"""A backend that failed to answer `gh`, which leaves the effect of the request unknown."""
 
 
 class _GitUnanswered(Exception):
@@ -1210,27 +1216,9 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         ci = _validation_ci(self, task)
         sha = self._release_commit(record)
         if ci == "github":
-            try:
-                self._merge_github_pr(task, record, branch, base, sha)
-            except ProductionActivationRefused as exc:
-                # The pull request is merged; only the production activation was refused.
-                exc.landing = MergeLanding(
-                    sha=self._landed_pr_commit(record, branch),
-                    base=base,
-                    path="github-pr",
-                    ci=ci,
-                    branch=branch,
-                )
-                raise
-            with tick_stage("release_runtime"):
-                self._require_production_runtime("release-after")
-            return MergeLanding(
-                sha=self._landed_pr_commit(record, branch),
-                base=base,
-                path="github-pr",
-                ci=ci,
-                branch=branch,
-            )
+            landing = self._merge_github_pr(task, record, branch, base, sha)
+            self._require_runtime_after(landing)
+            return landing
         repo = Path(str(self.catalog.binding(task["project"])["repo"])).expanduser()
         # Publish onto the card's integration base (a non-fast-forward push is rejected, never
         # force-landed), then fast-forward the checkout: that is how a merged self-modification
@@ -1239,6 +1227,7 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         # (secretary-1541), and pushing a card that declared one onto `main` anyway would land an
         # increment on a branch it was never validated against.
         project = task["project"]
+        landing = MergeLanding(sha=sha, base=base, path="push", ci=ci, branch=branch)
         with tick_stage("release_merge"):
             self._remote_git_checked(
                 project, record.workspace, ["push", "origin", f"{sha}:refs/heads/{base}"], "merge push"
@@ -1249,16 +1238,23 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
                 self._advance_checkout(repo, f"origin/{base}")
         except ProductionActivationRefused as exc:
             # The push landed; only the production activation was refused.
-            exc.landing = MergeLanding(sha=sha, base=base, path="push", ci=ci, branch=branch)
+            exc.landing = landing
             raise
         except HostError:
             # The push already landed. Only the production checkout's refresh activates the merged
             # code, so only its failure stays a release failure for the next tick to replay.
             if self._is_production_checkout(repo):
                 raise
+        self._require_runtime_after(landing)
+        return landing
+
+    def _require_runtime_after(self, landing: MergeLanding) -> None:
+        """The runtime fence after a merge; its refusal carries the landing, which nothing can undo."""
         with tick_stage("release_runtime"):
-            self._require_production_runtime("release-after")
-        return MergeLanding(sha=sha, base=base, path="push", ci=ci, branch=branch)
+            try:
+                self._require_production_runtime("release-after")
+            except HostError as exc:
+                raise ReleaseLandedError(str(exc), landing) from exc
 
     def _release_commit(self, record: DispatcherRecord) -> str:
         """The one commit this release may land: the reviewed one, else the one its green gate attested.
@@ -1332,9 +1328,61 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         if draft:
             self._run(["gh", "pr", "ready", branch], "merge pr ready", cwd=workspace)
 
+    def release_landed(self, task: dict[str, Any], record: DispatcherRecord) -> bool:
+        """Whether the merge an earlier tick asked GitHub for has landed.
+
+        GateTransportError when GitHub does not say.
+        """
+        sha = self._release_commit(record)
+        if record.release_merge_intent.get("sha") != sha:
+            return False
+        base = self.catalog.integration_base(task["project"], task.get("workspace", {}).get("base_branch"))
+        return self._merged_pr_commit(record, _legacy_worker_branch(task["ref"]), base, sha) is not None
+
+    def _merged_pr_commit(self, record: DispatcherRecord, branch: str, base: str, sha: str) -> str | None:
+        """The merge commit of the pull request that merged exactly `sha` into `base`, "" while GitHub
+        does not name it, None when no such pull request is merged."""
+        args = ["gh", "pr", "list", "--head", branch, "--state", "merged",
+                "--json", "headRefOid,baseRefName,mergeCommit"]
+        try:
+            answer = self._run(args, "merge pr landed", cwd=Path(record.workspace)).stdout
+            for row in json.loads(answer or "[]"):
+                if row["headRefOid"] == sha and row["baseRefName"] == base:
+                    commit = str((row["mergeCommit"] or {}).get("oid") or "")
+                    return commit if _is_exact_sha(commit) else ""
+        except (HostError, ValueError, TypeError, KeyError) as exc:
+            raise GateTransportError(f"GitHub did not say whether {sha[:12]} was merged: {exc}") from exc
+        return None
+
+    def _land_pr(self, record: DispatcherRecord, branch: str, base: str, sha: str) -> str:
+        """Merge the pull request at `sha`, or find that merge already done; its commit, "" when unread.
+
+        GateTransportError when GitHub did not say whether the merge landed.
+        """
+        if record.release_merge_intent.get("sha") == sha:
+            landed = self._merged_pr_commit(record, branch, base, sha)
+            if landed is not None:
+                return landed
+        self._prepare_pr_merge(record, branch, base)
+        self.commit_release_merge_intent(record, sha)
+        try:
+            self._run(
+                ["gh", "pr", "merge", branch, "--merge", "--match-head-commit", sha],
+                "merge pr",
+                cwd=Path(record.workspace),
+            )
+        except HostError as exc:
+            landed = self._merged_pr_commit(record, branch, base, sha)
+            if landed is None and (isinstance(exc, HostCommandTimeout) or _SERVER_ERROR_RE.search(str(exc))):
+                raise GateTransportError(str(exc)) from exc
+            if landed is None:
+                raise
+            return landed
+        return ""
+
     def _merge_github_pr(
         self, task: dict[str, Any], record: DispatcherRecord, branch: str, base: str, sha: str
-    ) -> None:
+    ) -> MergeLanding:
         """Land a github-CI project through its PR, then fast-forward the project's own checkout so the next
         worktree bases on the merged tree.
 
@@ -1342,12 +1390,7 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         Local refresh is best-effort except production activation refusal.
         """
         with tick_stage("release_merge"):
-            self._prepare_pr_merge(record, branch, base)
-            self._run(
-                ["gh", "pr", "merge", branch, "--merge", "--match-head-commit", sha],
-                "merge pr",
-                cwd=Path(record.workspace),
-            )
+            merged = self._land_pr(record, branch, base, sha)
         repo = Path(str(self.catalog.binding(task["project"])["repo"])).expanduser()
         default_branch = self.catalog.project_default_branch(task["project"])
         # `gh pr merge` is the irreversible delivery boundary. Refreshing this checkout afterwards is
@@ -1360,10 +1403,17 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
                     task["project"], repo, ["fetch", "origin", refresh_branch], "post-merge fetch"
                 )
                 self._advance_checkout(repo, f"origin/{refresh_branch}")
-        except ProductionActivationRefused:
+        except ProductionActivationRefused as exc:
+            # The pull request is merged; only the production activation was refused.
+            exc.landing = self._pr_landing(record, branch, base, merged)
             raise
         except HostError:
             pass
+        return self._pr_landing(record, branch, base, merged)
+
+    def _pr_landing(self, record: DispatcherRecord, branch: str, base: str, merged: str) -> MergeLanding:
+        sha = merged or self._landed_pr_commit(record, branch)
+        return MergeLanding(sha=sha, base=base, path="github-pr", ci="github", branch=branch)
 
     def teardown(self, record: DispatcherRecord) -> dict[str, Any] | None:
         """Request owned Done cleanup and return its actual durable disposition.
@@ -2375,7 +2425,9 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
     ) -> subprocess.CompletedProcess[str]:
         try:
             completed = _run_bounded(args, cwd)
-        except (OSError, subprocess.TimeoutExpired) as exc:
+        except subprocess.TimeoutExpired as exc:
+            raise HostCommandTimeout(f"{label} failed: {exc}", seconds=exc.timeout) from None
+        except OSError as exc:
             raise HostError(f"{label} failed: {exc}") from None
         if completed.returncode != 0:
             text = (completed.stderr or completed.stdout or "").strip()

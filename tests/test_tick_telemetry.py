@@ -972,7 +972,7 @@ class ReleaseStageTests(unittest.TestCase):
         self.assertEqual(outcome["to"], "post_merge_ci")
         self.assertEqual(self.host.calls, [
             "gate", "runtime:release-before", "merge pr base", "merge pr", "post-merge fetch",
-            "post-merge fast-forward", "runtime:release-after", "post-merge commit", "teardown",
+            "post-merge fast-forward", "post-merge commit", "runtime:release-after", "teardown",
         ])
         self.assertEqual(card["ms"], 15354.0)
         # Before these stages the same release read flush 0, flush_lock 0, flush_write 100 and
@@ -1043,7 +1043,7 @@ class ReleaseStageTests(unittest.TestCase):
         self.assertEqual(self.runtime.writer.create.call_count, 1)
         self.assertEqual(card["stages"], {
             "flush": 0.0, "flush_lock": 0.0, "flush_write": 100.0,
-            "assessment": 450.0, "release_e2e": 0.0, "release_gate": 3400.0,
+            "assessment": 450.0,
             "release_teardown": 300.0, "release_terminal": 1000.0, "unclassified": 3.0,
         })
 

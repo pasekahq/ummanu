@@ -11,7 +11,8 @@ from unittest import mock
 
 from tests.production_runtime_fixtures import registered_production_runtime
 from tests.support.git import git
-from ummanu.dispatch import post_merge, release_lifecycle
+from ummanu.dispatch import gate, post_merge, release_lifecycle
+from ummanu.dispatch.gate_types import GATE_TRANSPORT_MAX_ATTEMPTS
 from ummanu.dispatch.host import CommandHostRuntime
 from ummanu.dispatch.state import DispatcherRecord
 from ummanu.dispatch.types import HostError
@@ -290,6 +291,64 @@ class LocalPushTests(ReleaseMerge):
         self.assertEqual(outcome["to"], "post_merge_ci")
         self.assertEqual(self.remote_main(), self.reviewed)
         self.assertEqual(post_merge.watches(self.payload)[REF]["merge_sha"], self.reviewed)
+
+
+class MergeReplayTests(ReleaseMerge):
+    def crash_after_the_merge(self) -> None:
+        with (
+            mock.patch.object(self.host, "_advance_checkout", side_effect=KeyboardInterrupt),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            self.release()
+        self.restart()
+
+    def test_a_crash_after_the_merge_resumes_into_the_post_merge_watch(self) -> None:
+        self.crash_after_the_merge()
+        self.assert_landed_once(self.release())
+        self.assertEqual(self.head(), self.reviewed)
+
+    def test_a_lost_merge_answer_is_settled_by_the_pull_request_itself(self) -> None:
+        self.github.merge_error = "HTTP 502: Bad Gateway (https://api.github.com/graphql)"
+        self.assert_landed_once(self.release())
+
+    def test_an_unknown_merge_outcome_waits_for_github_to_answer(self) -> None:
+        self.github.merge_error = "HTTP 502: Bad Gateway (https://api.github.com/graphql)"
+        self.github.before_merge = lambda: self.github.unanswered.add("pr list")
+        self.assertEqual(self.release()["status"], "degraded")
+        self.assertEqual(self.release()["status"], "degraded")
+        self.terminal.assert_not_called()
+        self.github.unanswered.clear()
+        self.restart()
+        self.assert_landed_once(self.release())
+
+    def test_a_silent_github_blocks_the_card_after_the_transport_ceiling(self) -> None:
+        self.crash_after_the_merge()
+        self.github.unanswered.add("pr list")
+        outcomes = [self.release()["status"] for _ in range(GATE_TRANSPORT_MAX_ATTEMPTS)]
+        self.assertEqual(outcomes, ["degraded"] * (GATE_TRANSPORT_MAX_ATTEMPTS - 1) + ["blocked"])
+
+    def test_a_merge_that_never_answers_nor_lands_is_bounded(self) -> None:
+        self.github.merge_error, self.github.merge_lands = "HTTP 502: Bad Gateway", False
+        outcomes = [self.release()["status"] for _ in range(GATE_TRANSPORT_MAX_ATTEMPTS)]
+        self.assertEqual(outcomes, ["degraded"] * (GATE_TRANSPORT_MAX_ATTEMPTS - 1) + ["blocked"])
+
+    def test_only_the_reviewed_sha_merged_into_the_expected_base_counts(self) -> None:
+        self.github.merge_error = "GraphQL: Pull Request is not mergeable (mergePullRequest)"
+        self.github.merge_lands = False
+        self.github.row("d" * 40, "main", "e" * 40)
+        self.github.row(self.reviewed, "release", "f" * 40)
+        self.github.tip = lambda: self.reviewed
+        with mock.patch.object(gate.gate_pr, "_open_pr", return_value={"number": 42, "base": "main"}):
+            outcome = self.release()
+        self.assertEqual((outcome["status"], outcome["reason"]), ("blocked", "merge failed"))
+        self.assertEqual(post_merge.watches(self.payload), {})
+
+    def test_a_runtime_refusal_after_the_merge_keeps_the_watch_and_finishes_next_tick(self) -> None:
+        self.host.refused_boundaries = ["release-after"]
+        self.assertEqual(self.release()["status"], "degraded")
+        self.assertIn(REF, post_merge.watches(self.payload))
+        self.restart()
+        self.assert_landed_once(self.release())
 
 
 if __name__ == "__main__":

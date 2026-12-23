@@ -1690,6 +1690,14 @@ ran. A pull request is merged with `--match-head-commit`, so a commit pushed to 
 last gate read makes GitHub refuse the merge. A project without GitHub CI has that SHA itself pushed
 to the integration base, whatever branch the worker left checked out.
 
+A pull request merge survives a crash or a lost answer. The dispatcher records the SHA it is about to
+merge (`release_merge_intent`) before it asks GitHub. A merge command that failed, and every later
+release tick of that SHA, first asks whether a pull request of the card branch merged exactly that SHA
+into the integration base: if so the release goes on to its post-merge watch without a new gate run or
+a second merge. While GitHub does not say, the card stays in Assessment and the question is repeated;
+`UMMANU_GATE_TRANSPORT_MAX_ATTEMPTS` unanswered attempts move it to Blocked. A production runtime
+refused right after the merge keeps the watch, and the release goes on with the next tick.
+
 A release the dispatcher cannot carry out (merge rejected, or pre-merge re-check red while parked)
 takes the card to Blocked with the failure. Deciding again on a partly failed release is a separate
 card.

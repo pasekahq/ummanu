@@ -1100,7 +1100,7 @@ class DispatcherLauncherTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             host = _RecordingMergeHost(Path(tmp))
-            record = SimpleNamespace(workspace=str(Path(tmp) / "ws"), review_commit=REVIEWED_SHA)
+            record = SimpleNamespace(workspace=str(Path(tmp) / "ws"), review_commit=REVIEWED_SHA, release_merge_intent={})
             host.complete_green({"ref": "ummanu-510", "project": "ummanu"}, record)
         cmds = [" ".join(run) for run in host.runs]
         self.assertTrue(any(f"push origin {REVIEWED_SHA}:refs/heads/main" in c for c in cmds), cmds)
@@ -1123,7 +1123,7 @@ class DispatcherLauncherTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             host = _RecordingMergeHost(Path(tmp), {"validation": {"ci": "github"}})
-            record = SimpleNamespace(workspace=str(Path(tmp) / "ws"), review_commit=REVIEWED_SHA)
+            record = SimpleNamespace(workspace=str(Path(tmp) / "ws"), review_commit=REVIEWED_SHA, release_merge_intent={})
             host.complete_green({"ref": "ummanu-510", "project": "codegen_orchestrator"}, record)
         cmds = [" ".join(run) for run in host.runs]
         self.assertTrue(any("gh pr merge pipeline/ummanu-510 --merge" in c for c in cmds), cmds)
@@ -1136,7 +1136,7 @@ class DispatcherLauncherTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             host = _RecordingMergeHost(Path(tmp), {"validation": {"ci": "github"}}, pr_draft=True)
-            record = SimpleNamespace(workspace=str(Path(tmp) / "ws"), review_commit=REVIEWED_SHA)
+            record = SimpleNamespace(workspace=str(Path(tmp) / "ws"), review_commit=REVIEWED_SHA, release_merge_intent={})
             host.complete_green({"ref": "ummanu-510", "project": "codegen_orchestrator"}, record)
         cmds = [" ".join(run) for run in host.runs]
         ready = cmds.index("gh pr ready pipeline/ummanu-510")
@@ -1158,7 +1158,7 @@ class DispatcherLauncherTests(unittest.TestCase):
             with mock.patch.object(host, "_run", side_effect=fail_fast_forward):
                 host.complete_green(
                     {"ref": "ummanu-510", "project": "ummanu"},
-                    SimpleNamespace(workspace=str(Path(tmp) / "ws"), review_commit=REVIEWED_SHA),
+                    SimpleNamespace(workspace=str(Path(tmp) / "ws"), review_commit=REVIEWED_SHA, release_merge_intent={}),
                 )
 
         cmds = [" ".join(run) for run in host.runs]
@@ -1180,7 +1180,7 @@ class DispatcherLauncherTests(unittest.TestCase):
             with mock.patch.object(host, "_run", side_effect=fail_fast_forward):
                 landing = host.complete_green(
                     {"ref": "ummanu-510", "project": "ummanu"},
-                    SimpleNamespace(workspace=str(Path(tmp) / "ws"), review_commit=REVIEWED_SHA),
+                    SimpleNamespace(workspace=str(Path(tmp) / "ws"), review_commit=REVIEWED_SHA, release_merge_intent={}),
                 )
 
         self.assertEqual((landing.path, landing.base), ("push", "main"))
@@ -1204,7 +1204,7 @@ class DispatcherLauncherTests(unittest.TestCase):
             with mock.patch.object(host, "_run", side_effect=fail_fetch):
                 host.complete_green(
                     {"ref": "ummanu-510", "project": "ummanu"},
-                    SimpleNamespace(workspace=str(Path(tmp) / "ws"), review_commit=REVIEWED_SHA),
+                    SimpleNamespace(workspace=str(Path(tmp) / "ws"), review_commit=REVIEWED_SHA, release_merge_intent={}),
                 )
 
         cmds = [" ".join(run) for run in host.runs]
@@ -1216,7 +1216,7 @@ class DispatcherLauncherTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             host = _RecordingMergeHost(Path(tmp), {"validation": {"ci": "github"}})
-            record = SimpleNamespace(workspace=str(Path(tmp) / "ws"), review_commit=REVIEWED_SHA)
+            record = SimpleNamespace(workspace=str(Path(tmp) / "ws"), review_commit=REVIEWED_SHA, release_merge_intent={})
             host.complete_green(
                 {
                     "ref": "ummanu-510",
@@ -1278,7 +1278,7 @@ class DispatcherLauncherTests(unittest.TestCase):
                     "project": "ummanu",
                     "workspace": {"seed_ref": "pipeline/ummanu-890", "supersedes": "ummanu-890"},
                 },
-                SimpleNamespace(workspace=str(workspace), review_commit=git(workspace, "rev-parse", "HEAD")),
+                SimpleNamespace(workspace=str(workspace), review_commit=git(workspace, "rev-parse", "HEAD"), release_merge_intent={}),
             )
 
             self.assertEqual(git(repo, "rev-parse", "--abbrev-ref", "HEAD"), "main")
