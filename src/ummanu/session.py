@@ -24,8 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ummanu.memory import access as memory_access
-from ummanu.runtime import heads as head_registry
-from ummanu.runtime import interactive_workspace
+from ummanu.runtime import heads as head_registry, interactive_workspace
 from ummanu.runtime.codex_home import DATA_DIR_ENV, INSTANCE_ENV
 from ummanu.runtime.head import (
     HeadCommandError,

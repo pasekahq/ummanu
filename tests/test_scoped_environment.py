@@ -13,14 +13,14 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from ummanu.po.runner import turn_environment
+from tests.scoped_environment_fixtures import deployed_scope_argv
 from ummanu.po import PO_REQUEST_ENV, PO_SESSION_ENV
+from ummanu.po.runner import turn_environment
 from ummanu.runtime.head.command import with_pid_heartbeat
 from ummanu.runtime.head.local_pty import scope_bootstrap, scope_environment, scope_launcher
 from ummanu.runtime.head.local_pty.client import LocalPtySpawnError, _supervisor_environment, spawn_head
 from ummanu.runtime.head.local_pty.scoped_lifecycle import ScopedHeadLifecycle
 from ummanu.runtime.head.memory import OOM_STREAM_ENV, scope_argv, scope_unit
-from tests.scoped_environment_fixtures import deployed_scope_argv
 
 
 class ScopedEnvironmentTests(unittest.TestCase):

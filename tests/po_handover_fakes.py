@@ -110,7 +110,7 @@ class HandedOverFixture(DispatcherFixture):
              "payload": {"marker": "owner", "body_sha256": hashlib.sha256(text.encode()).hexdigest()}}
         )
         # Model the current writer's atomic owner-comment settlement and durable delivery record.
-        from ummanu.board.owner_handover import OWNER_ANSWER, MARK_KEYS, waiting_owner, current_handover
+        from ummanu.board.owner_handover import MARK_KEYS, OWNER_ANSWER, current_handover, waiting_owner
         mark = waiting_owner(self.cards.card)
         if mark is not None:
             handover = current_handover(self.cards.log)

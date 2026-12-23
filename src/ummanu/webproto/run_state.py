@@ -30,6 +30,9 @@ from ummanu.dispatch.watchdog import (
 )
 from ummanu.runtime.head.identity import task_binding
 from ummanu.runtime.head.task_ref import TASK_CARD
+
+# The substrate's own names for the exit record and its file, so this reader and that writer agree.
+from ummanu.runtime.local_pty_head import RUN_EXITED, head_run_journal
 from ummanu.webproto import sources
 from ummanu.webproto.agents import (
     FINISHED,
@@ -39,12 +42,6 @@ from ummanu.webproto.agents import (
     UNKNOWN,
 )
 from ummanu.webproto.runs import CLAIMED, UNRESOLVED, ProductRun
-
-# Re-exported for the operation layer, which records the journal's path on every run it starts.
-from ummanu.runtime.local_pty_head import JOURNAL_NAME as JOURNAL_NAME
-
-# The substrate's own names for the exit record and its file, so this reader and that writer agree.
-from ummanu.runtime.local_pty_head import RUN_EXITED, head_run_journal
 
 #: The three values that name an ending. A run that is over while the evidence says `running` or
 #: `unknown` is recorded `source_unavailable` by :meth:`ummanu.webproto.lifecycle.RunLifecycle._ending`.

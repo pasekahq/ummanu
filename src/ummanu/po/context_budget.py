@@ -1,8 +1,8 @@
 """A deterministic budget proxy shared by both PO CLIs, not provider window usage."""
 
-from collections.abc import Mapping, Iterable
-from typing import Any
 import hashlib
+from collections.abc import Iterable, Mapping
+from typing import Any
 
 DEFAULT_CONTEXT_BUDGET_BYTES = 262144
 CONTEXT_METRIC = "UTF-8 bytes of stored conversation"
