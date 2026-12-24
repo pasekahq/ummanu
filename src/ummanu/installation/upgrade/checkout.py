@@ -158,7 +158,9 @@ def step_pull(context: UpgradeContext) -> StepResult:
     try:
         dirty = _git(context.product_root, ["status", "--porcelain"])
         if dirty:
-            return StepResult("pull", "failed", f"product checkout has uncommitted changes: {_dirty_paths(dirty)}")
+            return StepResult(
+                "pull", "failed", f"product checkout has uncommitted changes: {_dirty_paths(dirty)}"
+            )
         if context.dry_run:
             # Plan against the target revision and write nothing: `fetch` and `diff` read, and the
             # checkout is left exactly where it was. This is what makes every later step's

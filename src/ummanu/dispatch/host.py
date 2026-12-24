@@ -481,9 +481,7 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         self._require_workspace_environment(workspace)
         self._install_workspace_test_guards(Path(workspace), project=project)
         self._clear_report_bodies(task["ref"])
-        snapshot = local_run_snapshot or self.local_run_snapshot_for_round(
-            task, WORKER_ROLE, generation, {}
-        )
+        snapshot = local_run_snapshot or self.local_run_snapshot_for_round(task, WORKER_ROLE, generation, {})
         local_run_policy = self._frozen_local_run_policy(task, WORKER_ROLE, generation, snapshot)
         self._write_prompt(
             Path(workspace) / "TASK.md",
@@ -543,7 +541,9 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         self._require_workspace_environment(str(workspace))
         base = self.catalog.integration_base(task["project"], task.get("workspace", {}).get("base_branch"))
         base_sync = (
-            {} if self.mode == "noop" else self._sync_worker_base(workspace, base, project=str(task["project"]))
+            {}
+            if self.mode == "noop"
+            else self._sync_worker_base(workspace, base, project=str(task["project"]))
         )
         self._clear_report_bodies(task["ref"])
         local_run_policy = self._frozen_local_run_policy(
@@ -809,7 +809,8 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
             _review_launch_handoff(intent) if self.head_handoffs() and _takes_handoffs(backend) else None
         )
         if handoff is not None and (
-            record.worker_continuation.retained or not launch_delivery(intent).get(LAUNCH_DELIVERY_WORKER_FENCED)
+            record.worker_continuation.retained
+            or not launch_delivery(intent).get(LAUNCH_DELIVERY_WORKER_FENCED)
         ):
             try:
                 self._fence_worker_for_reviewer(record)
@@ -881,7 +882,9 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         if self.mode == "noop" or not record.workspace:
             return WorkspaceReading(unknown="no workspace to read")
         try:
-            base = self.catalog.integration_base(task["project"], task.get("workspace", {}).get("base_branch"))
+            base = self.catalog.integration_base(
+                task["project"], task.get("workspace", {}).get("base_branch")
+            )
         except HostError as exc:
             return WorkspaceReading(unknown=str(exc))
         return read_round_workspace(self._run, record.workspace, f"origin/{base}")
@@ -891,7 +894,9 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         if self.mode == "noop" or not record.workspace:
             return ""
         try:
-            base = self.catalog.integration_base(task["project"], task.get("workspace", {}).get("base_branch"))
+            base = self.catalog.integration_base(
+                task["project"], task.get("workspace", {}).get("base_branch")
+            )
             completed = self._run(
                 ["git", "-C", record.workspace, "rev-parse", "--verify", f"origin/{base}^{{commit}}"],
                 "review outcome base",
@@ -916,9 +921,7 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
             raise HostError("review reconciliation needs a real host and a workspace checkout")
         workspace = record.workspace
 
-        def git(
-            label: str, *args: str, answers: tuple[int, ...] = (0,)
-        ) -> subprocess.CompletedProcess[str]:
+        def git(label: str, *args: str, answers: tuple[int, ...] = (0,)) -> subprocess.CompletedProcess[str]:
             try:
                 completed = self.run_capture(["git", "-C", workspace, *args], label)
             except (HostError, UnicodeError) as exc:
@@ -942,12 +945,18 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
                 )
             except HostError as exc:
                 raise _GitUnanswered("review reconciliation base", str(exc)) from None
-            base_sha = exact("review reconciliation base", git(
-                "review reconciliation base", "rev-parse", "--verify", f"origin/{base}^{{commit}}"
-            ).stdout.strip())
+            base_sha = exact(
+                "review reconciliation base",
+                git(
+                    "review reconciliation base", "rev-parse", "--verify", f"origin/{base}^{{commit}}"
+                ).stdout.strip(),
+            )
             ancestry = git(
                 "review reconciliation ancestry",
-                "merge-base", "--is-ancestor", reviewed_commit, current_commit,
+                "merge-base",
+                "--is-ancestor",
+                reviewed_commit,
+                current_commit,
                 answers=(0, 1),
             )
             if ancestry.returncode == 1:
@@ -967,7 +976,11 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
             for merge in git("review reconciliation merges", "rev-list", "--merges", *span).stdout.split():
                 clean = git(
                     "review reconciliation merge replay",
-                    "merge-tree", "--write-tree", "--allow-unrelated-histories", f"{merge}^1", f"{merge}^2",
+                    "merge-tree",
+                    "--write-tree",
+                    "--allow-unrelated-histories",
+                    f"{merge}^1",
+                    f"{merge}^2",
                     answers=(0, 1),
                 )
                 replayed = clean.stdout.split("\n", 1)[0].strip()
@@ -979,12 +992,18 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
                         f"merge_not_clean:{merge}",
                         "its tree is not the conflict-free automatic merge of its first two parents",
                     )
-            fork = exact("review reconciliation fork", git(
-                "review reconciliation fork", "merge-base", reviewed_commit, base_sha
-            ).stdout.strip())
+            fork = exact(
+                "review reconciliation fork",
+                git("review reconciliation fork", "merge-base", reviewed_commit, base_sha).stdout.strip(),
+            )
             changed = git(
                 "review reconciliation reviewed paths",
-                "diff", "--name-only", "-z", "--no-renames", fork, reviewed_commit,
+                "diff",
+                "--name-only",
+                "-z",
+                "--no-renames",
+                fork,
+                reviewed_commit,
             ).stdout
             if changed and not changed.endswith("\0"):
                 raise _GitUnanswered("review reconciliation reviewed paths", "unterminated path list")
@@ -992,7 +1011,14 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
             if paths:
                 differing = git(
                     "review reconciliation path contents",
-                    "diff", "--name-only", "-z", "--no-renames", reviewed_commit, current_commit, "--", *paths,
+                    "diff",
+                    "--name-only",
+                    "-z",
+                    "--no-renames",
+                    reviewed_commit,
+                    current_commit,
+                    "--",
+                    *paths,
                 ).stdout.split("\0")[:-1]
                 if differing:
                     named = ", ".join(f"`{path}`" for path in differing[:5])
@@ -1051,7 +1077,9 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
             if evidence is not None:
                 accepted = self.worker_admission(task, record)
                 if accepted is None:
-                    raise HostError("accepted report has no worker admission evidence; drain pre-policy reports before activation")
+                    raise HostError(
+                        "accepted report has no worker admission evidence; drain pre-policy reports before activation"
+                    )
                 if accepted["snapshot_digest"] != evidence["snapshot_digest"]:
                     raise HostError("candidate/receipt differs from the immutable accepted report")
         except (BroadCheckError, ConfigError) as exc:
@@ -1061,10 +1089,13 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         """This round's admitted green worker broad receipt, or None when the round admitted none."""
         from ummanu.broad_check import admitted_check
 
-        return admitted_check(_round_worker_check(
-            self._card_audit(), task["ref"],
-            _round_report_ids(record.workspace, record.attempt_id, task["ref"], record.report_generation),
-        ))
+        return admitted_check(
+            _round_worker_check(
+                self._card_audit(),
+                task["ref"],
+                _round_report_ids(record.workspace, record.attempt_id, task["ref"], record.report_generation),
+            )
+        )
 
     def _require_worker_admission(self, task: dict[str, Any], record: DispatcherRecord) -> None:
         """Recovered Validate/review needs the original admission, not a new worker run.
@@ -1078,16 +1109,21 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
             return
         accepted = self.worker_admission(task, record)
         if accepted is None:
-            raise HostError("required immutable worker admission evidence is missing or damaged; drain pre-policy records before activation")
+            raise HostError(
+                "required immutable worker admission evidence is missing or damaged; drain pre-policy records before activation"
+            )
         sha = str(accepted.get("candidate_sha") or "")
         if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha):
             raise HostError("worker admission has no exact candidate SHA")
-        tree = self._run(["git", "-C", record.workspace, "rev-parse", f"{sha}^{{tree}}"],
-                         "worker admitted tree").stdout.strip()
+        tree = self._run(
+            ["git", "-C", record.workspace, "rev-parse", f"{sha}^{{tree}}"], "worker admitted tree"
+        ).stdout.strip()
         if tree != accepted.get("tree_sha"):
             raise HostError("worker admitted commit does not match its receipt tree")
-        self._run(["git", "-C", record.workspace, "merge-base", "--is-ancestor", sha, "HEAD"],
-                  "worker admission ancestry")
+        self._run(
+            ["git", "-C", record.workspace, "merge-base", "--is-ancestor", sha, "HEAD"],
+            "worker admission ancestry",
+        )
 
     def retained_workspace_state(self, task: dict[str, Any], record: DispatcherRecord) -> dict[str, Any]:
         """Describe the retained worker checkout of a card recovered without a live head."""
@@ -1345,8 +1381,17 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
     def _merged_pr_commit(self, record: DispatcherRecord, branch: str, base: str, sha: str) -> str | None:
         """The merge commit of the pull request that merged exactly `sha` into `base`, "" while GitHub
         does not name it, None when no such pull request is merged."""
-        args = ["gh", "pr", "list", "--head", branch, "--state", "merged",
-                "--json", "headRefOid,baseRefName,mergeCommit"]
+        args = [
+            "gh",
+            "pr",
+            "list",
+            "--head",
+            branch,
+            "--state",
+            "merged",
+            "--json",
+            "headRefOid,baseRefName,mergeCommit",
+        ]
         try:
             answer = self._run(args, "merge pr landed", cwd=Path(record.workspace)).stdout
             for row in json.loads(answer or "[]"):
@@ -1444,8 +1489,14 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
                 task_ref = stored["ref"]
                 break
         if not task_ref:
-            task_ref = next((ref for ref, raw in owner._state().get("records", {}).items()
-                             if raw.get("attempt_id") == record.attempt_id and raw.get("worker") == record.worker), "")
+            task_ref = next(
+                (
+                    ref
+                    for ref, raw in owner._state().get("records", {}).items()
+                    if raw.get("attempt_id") == record.attempt_id and raw.get("worker") == record.worker
+                ),
+                "",
+            )
         if not task_ref:
             raise HostError("cleanup cannot identify the exact card")
         result = owner.cleanup(owner.runtime.reader.show(task_ref), record, "done")
@@ -1456,8 +1507,9 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         child waits only within a caller's deadline, when one is given."""
         return self.production_runtime.probe() if within is None else self.production_runtime.probe(within)
 
-    def _require_production_runtime(self, boundary: str,
-                                    within: Callable[[], float] | None = None) -> RuntimeProvenance:
+    def _require_production_runtime(
+        self, boundary: str, within: Callable[[], float] | None = None
+    ) -> RuntimeProvenance:
         if self.mode == "noop":
             return RuntimeProvenance(
                 "valid",
@@ -1466,7 +1518,11 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
                 "noop",
                 (),
             )
-        result = self.production_runtime_provenance() if within is None else self.production_runtime_provenance(within)
+        result = (
+            self.production_runtime_provenance()
+            if within is None
+            else self.production_runtime_provenance(within)
+        )
         if not result.valid:
             error = HostError(result.refusal(boundary))
             error.evidence = result.as_dict()
@@ -1590,7 +1646,11 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         else:
             policy_binding: dict[str, str] = {}
             if role in {"worker", "reviewer"}:
-                policy, _ = local_run_policy if local_run_policy is not None else (None, bool((task or {}).get("sprint")))
+                policy, _ = (
+                    local_run_policy
+                    if local_run_policy is not None
+                    else (None, bool((task or {}).get("sprint")))
+                )
                 if policy is not None:
                     policy_binding["local_run_policy"] = json.dumps(policy, ensure_ascii=True)
             launch = self.catalog.head_launch(
@@ -1701,7 +1761,9 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
             from ummanu.runtime.head.memory import DEFAULT_MEMORY_LIMIT_MIB
 
             return HeadSpec(
-                profile_id=head, adapter=adapter or "unknown", runtime=LOCAL_PTY_RUNTIME,
+                profile_id=head,
+                adapter=adapter or "unknown",
+                runtime=LOCAL_PTY_RUNTIME,
                 memory_limit_mib=DEFAULT_MEMORY_LIMIT_MIB,
             )
 
@@ -1938,7 +2000,9 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
             raise HostError("reviewer session is suspended and cannot take a verdict prompt")
         if not self.review_addressable(record):
             raise HostError("reviewer session cannot accept a verdict prompt")
-        body_file, commands = self._review_verdict_protocol(task["ref"], record.attempt_id, record.review_baseline)
+        body_file, commands = self._review_verdict_protocol(
+            task["ref"], record.attempt_id, record.review_baseline
+        )
         run = self.review_lifecycle_run(record)
         ingress = self._codex_provider_ingress(run)
         try:
@@ -2042,7 +2106,9 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         if handoff is not None and not handoff_started:
             handoff_started = self.worker_handoff_started(record)
         if handoff is not None and handoff_started == HANDOFF_DEFERRED:
-            pending = HostError("retained worker continuation is pending: its supervisor was not read this pass")
+            pending = HostError(
+                "retained worker continuation is pending: its supervisor was not read this pass"
+            )
             pending.evidence = {"subject": "worker-continuation", HANDOFF_STAGE_KEY: HANDOFF_SETTLE}
             raise pending
         if handoff is not None and handoff_started != HANDOFF_NOT_STARTED:
@@ -2057,7 +2123,11 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
             except PromptDocumentError as exc:
                 raise HostError(f"the continuation pointer could not be built: {exc}") from None
             self._nudge_worker(
-                record, pointer, "retained worker continuation", subject="worker-continuation", handoff=handoff
+                record,
+                pointer,
+                "retained worker continuation",
+                subject="worker-continuation",
+                handoff=handoff,
             )
             return
         if not status.get("stopped") and (
@@ -2188,7 +2258,12 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         self._refuse_legacy_record(record, "deliver to the worker of")
         run = self.worker_lifecycle_run(record)
         ingress = self._codex_provider_ingress(run)
-        if run.spec.adapter == "codex" and isinstance(run.fanout_policy.get("provider_source"), dict) and ingress:
+        if (
+            run.spec.adapter == "codex"
+            and isinstance(run.fanout_policy.get("provider_source"), dict)
+            and ingress
+        ):
+
             def activate_and_bind() -> head_ops.HeadRun:
                 if before_send is not None:
                     before_send()
@@ -2486,7 +2561,9 @@ def _continuation_note(generation: int = 0, decision: str = "") -> str:
 
 def _takes_handoffs(backend: Any) -> bool:
     """Whether a head runtime can carry a production handoff: it reads one's state off the head."""
-    return callable(getattr(backend, "handoff_floor", None)) and callable(getattr(backend, "handoff_started", None))
+    return callable(getattr(backend, "handoff_floor", None)) and callable(
+        getattr(backend, "handoff_started", None)
+    )
 
 
 def _review_launch_handoff(intent: Any) -> PromptHandoff | None:

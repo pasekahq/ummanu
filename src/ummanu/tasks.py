@@ -259,7 +259,10 @@ class TaskReader:
         if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
             raise TaskError("backend_error", "board store returned invalid archived carriers", 1)
         metadata = self._metadata_of(rows)
-        return [self._normalize(row, columns, swimlanes, metadata[_task_number(row)], comments=None) for row in rows]
+        return [
+            self._normalize(row, columns, swimlanes, metadata[_task_number(row)], comments=None)
+            for row in rows
+        ]
 
     def _attach_origin_returns(self, cards: list[dict[str, Any]]) -> None:
         """Fill each delegated card's `origin.returns` from its outbox rows, in one
@@ -441,10 +444,14 @@ class TaskReader:
                     "project": _text(meta.get("project")),
                     "blocked_by": _text(meta.get("blocked_by")),
                     "head": head,
-                    "effective_head": _text(meta.get("resolved_head")) or head or role_default_or_blank(default_head),
+                    "effective_head": _text(meta.get("resolved_head"))
+                    or head
+                    or role_default_or_blank(default_head),
                     "review_head": review,
                     "effective_review_head": (
-                        _text(meta.get("resolved_review_head")) or review or role_default_or_blank(reviewer_head)
+                        _text(meta.get("resolved_review_head"))
+                        or review
+                        or role_default_or_blank(reviewer_head)
                     ),
                     "claim": _text(meta.get("claim")),
                     "slug": _text(meta.get("slug")),
@@ -626,7 +633,6 @@ def task_audit_for(client: Any, data_dir: str | os.PathLike[str] | None = None) 
 
 
 class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, RecoveryMixin):
-
     """Protocol writes, role guards and normalized audit events."""
 
     def __init__(
@@ -720,7 +726,10 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
             role = self._role(role, COMMENT_ROLES, actor=actor)
         # Fix the request identity before staging so the answer can name its own audit event.
         request_id = request_id or str(uuid.uuid4())
-        if role not in {OWNER_ROLE, "po", "observer", "dispatcher"} and self.audit.committed_event(request_id) is None:
+        if (
+            role not in {OWNER_ROLE, "po", "observer", "dispatcher"}
+            and self.audit.committed_event(request_id) is None
+        ):
             task = self.reader.show(reference)
             self._guard_sprint_write(
                 role=role,
@@ -739,7 +748,9 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
         payload = {"marker": role, "body_sha256": _digest(body)}
 
         def mutation(task: dict[str, Any]) -> None:
-            self.client.call("createComment", task_id=_task_number(task), user_id=0, content=f"[{role}]\n{body}")
+            self.client.call(
+                "createComment", task_id=_task_number(task), user_id=0, content=f"[{role}]\n{body}"
+            )
             if role == OWNER_ROLE and body.strip() and waiting_owner(task) is not None:
                 handover = current_handover(self.audit.events(reference))
                 if handover is None:
@@ -758,29 +769,50 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
             identity=payload,
         )
 
-    def _store_owner_answer(self, task: dict[str, Any], handover: Any, quotation: str, occurrence: Any,
-                            *, comments: Any = None) -> None:
+    def _store_owner_answer(
+        self, task: dict[str, Any], handover: Any, quotation: str, occurrence: Any, *, comments: Any = None
+    ) -> None:
         mark = waiting_owner(task)
         if not quotation.strip():
             raise TaskError("empty_owner_answer", "empty owner comment is not an answer", 2)
-        if (mark is None or occurrence is None or task.get("state") != "in_progress"
-                or task.get("closed") or self._card_superseded(task["ref"])):
+        if (
+            mark is None
+            or occurrence is None
+            or task.get("state") != "in_progress"
+            or task.get("closed")
+            or self._card_superseded(task["ref"])
+        ):
             raise TaskError("validation", "answer requires a current unanswered handover", 2)
         if (handover.get("payload") or {}).get("waiting_owner") != mark["since"]:
             raise TaskError("validation", "owner mark does not match the audited handover epoch", 2)
-        answer = {"handover_event": handover["event_id"], "event_id": occurrence["event_id"],
-                  "quotation": quotation, "mark": mark,
-                  "po_session": (handover.get("payload") or {}).get(PO_SESSION_KEY, ""),
-                  "at": occurrence["occurred_at"],
-                  "channel": "comment" if occurrence["kind"] == "commented" else "conversation"}
+        answer = {
+            "handover_event": handover["event_id"],
+            "event_id": occurrence["event_id"],
+            "quotation": quotation,
+            "mark": mark,
+            "po_session": (handover.get("payload") or {}).get(PO_SESSION_KEY, ""),
+            "at": occurrence["occurred_at"],
+            "channel": "comment" if occurrence["kind"] == "commented" else "conversation",
+        }
         if comments is not None:
             answer["comments"] = comments
         owner_events.settle_required_wait(task["ref"], to=self.client)
-        self.client.call("saveTaskMetadata", task_id=_task_number(task),
-                         values={**CLEAR_MARK, OWNER_ESCALATION: "", OWNER_ANSWER: json.dumps(answer)})
+        self.client.call(
+            "saveTaskMetadata",
+            task_id=_task_number(task),
+            values={**CLEAR_MARK, OWNER_ESCALATION: "", OWNER_ANSWER: json.dumps(answer)},
+        )
 
-    def record_owner_answer(self, *, role: str, actor: str, reference: str, handover_event: str,
-                            quotation: str, request_id: str | None = None) -> dict[str, Any]:
+    def record_owner_answer(
+        self,
+        *,
+        role: str,
+        actor: str,
+        reference: str,
+        handover_event: str,
+        quotation: str,
+        request_id: str | None = None,
+    ) -> dict[str, Any]:
         """PO records a verbatim conversation answer to one handover; it grants nothing itself."""
         role = self._role(role, {Role.PO}, actor=actor)
         quotation = self._redact_for_board(quotation)
@@ -792,18 +824,33 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
         def mutation(task: dict[str, Any]) -> None:
             events = self.audit.events(reference)
             handover = current_handover(events)
-            if owner_answer_event_ids(events) and any(comment["body"].strip() for comment in
-                    owner_comments_since_handover(task.get("comments") or [])):
-                raise TaskError("validation", "this handover already has an owner answer; accept that comment before a new handover", 2)
-            if (task.get("closed") or task.get("state") != "in_progress" or handover is None
-                    or handover["event_id"] != handover_event):
+            if owner_answer_event_ids(events) and any(
+                comment["body"].strip()
+                for comment in owner_comments_since_handover(task.get("comments") or [])
+            ):
+                raise TaskError(
+                    "validation",
+                    "this handover already has an owner answer; accept that comment before a new handover",
+                    2,
+                )
+            if (
+                task.get("closed")
+                or task.get("state") != "in_progress"
+                or handover is None
+                or handover["event_id"] != handover_event
+            ):
                 raise TaskError("validation", "answer must name this card's current handover", 2)
             self._store_owner_answer(task, handover, quotation, self.audit.pending_event(request_id))
-            self.client.call("createComment", task_id=_task_number(task), user_id=0,
-                             content=f"[po]\n[owner-answer:{handover_event}]\n\n{quotation}")
+            self.client.call(
+                "createComment",
+                task_id=_task_number(task),
+                user_id=0,
+                content=f"[po]\n[owner-answer:{handover_event}]\n\n{quotation}",
+            )
 
-        return self._write(OWNER_ANSWER_RECORDED, role, actor, reference, request_id, identity,
-                           mutation, identity=identity)
+        return self._write(
+            OWNER_ANSWER_RECORDED, role, actor, reference, request_id, identity, mutation, identity=identity
+        )
 
     def accept_owner_comment(self, *, actor: str, reference: str, event_id: str) -> dict[str, Any]:
         """Released owner-comment follow-ups: settle their real answer before delivery.
@@ -823,26 +870,46 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
             for item in events:
                 if item.get("event_id") == handover["event_id"]:
                     after = True
-                elif after and item.get("event_id") == event_id and item.get("kind") == "commented" and (item.get("payload") or {}).get("marker") == OWNER_ROLE:
+                elif (
+                    after
+                    and item.get("event_id") == event_id
+                    and item.get("kind") == "commented"
+                    and (item.get("payload") or {}).get("marker") == OWNER_ROLE
+                ):
                     event = item
             if event is None:
                 raise TaskError("validation", "comment is not an owner answer after this handover", 2)
             for comment in task.get("comments") or []:
                 text = str(comment.get("body") or "")
                 if comment.get("marker") == OWNER_ROLE and text.startswith("[owner]\n"):
-                    text = text[len("[owner]\n"):]
+                    text = text[len("[owner]\n") :]
                     if _digest(text) == event["payload"].get("body_sha256"):
-                        self._store_owner_answer(task, handover, text, event,
-                            comments=owner_comments_since_handover(task.get("comments") or []))
+                        self._store_owner_answer(
+                            task,
+                            handover,
+                            text,
+                            event,
+                            comments=owner_comments_since_handover(task.get("comments") or []),
+                        )
                         return
             raise TaskError("validation", "audited owner quotation is unavailable", 2)
 
-        return self._write("owner_comment_accepted", role, actor, reference, request_id, identity,
-                           mutation, identity=identity)
+        return self._write(
+            "owner_comment_accepted",
+            role,
+            actor,
+            reference,
+            request_id,
+            identity,
+            mutation,
+            identity=identity,
+        )
 
     def _card_superseded(self, reference: str) -> bool:
-        return bool(getattr(self.client, "credentials", None) and self.client._query(
-            "SELECT 1 FROM task_supersessions WHERE supersedes = %s", (reference,)))
+        return bool(
+            getattr(self.client, "credentials", None)
+            and self.client._query("SELECT 1 FROM task_supersessions WHERE supersedes = %s", (reference,))
+        )
 
     def escalate_po_card(self, *, actor: str, reference: str, episode: str, reason: str) -> dict[str, Any]:
         """Dispatcher escalates an unresolved persisted PO episode, atomically with its bell."""
@@ -856,16 +923,38 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
             claim = po_episode(self.audit.events(reference))
             answer = attention_record(task, OWNER_ANSWER)
             expected = answer["event_id"] if answer else (claim["event_id"] if claim else "")
-            if (self._card_superseded(reference) or not is_po_executed(task) or task.get("closed") or task.get("state") != "in_progress"
-                    or waiting_owner(task) is not None or expected != episode):
+            if (
+                self._card_superseded(reference)
+                or not is_po_executed(task)
+                or task.get("closed")
+                or task.get("state") != "in_progress"
+                or waiting_owner(task) is not None
+                or expected != episode
+            ):
                 raise TaskError("attention_resolved", "PO episode was resolved or replaced", 3)
-            owner_events.record_required_wait(owner_events.PO_CARD_ESCALATED, reference, reason,
-                                             f"po_card_escalated:{reference}:{episode}", to=self.client)
-            self.client.call("saveTaskMetadata", task_id=_task_number(task),
-                             values={OWNER_ESCALATION: json.dumps({"episode": episode, "reason": reason})})
+            owner_events.record_required_wait(
+                owner_events.PO_CARD_ESCALATED,
+                reference,
+                reason,
+                f"po_card_escalated:{reference}:{episode}",
+                to=self.client,
+            )
+            self.client.call(
+                "saveTaskMetadata",
+                task_id=_task_number(task),
+                values={OWNER_ESCALATION: json.dumps({"episode": episode, "reason": reason})},
+            )
 
-        return self._write("po_card_escalated", role, actor, reference, request_id,
-                           {**identity, "reason": reason}, mutation, identity=identity)
+        return self._write(
+            "po_card_escalated",
+            role,
+            actor,
+            reference,
+            request_id,
+            {**identity, "reason": reason},
+            mutation,
+            identity=identity,
+        )
 
     def post_merge_ci(
         self,
@@ -882,7 +971,9 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
         for a human reading the card.
         """
         if str(fact.get("result") or "") not in POST_MERGE_CI_RESULTS:
-            raise TaskError("validation", "post-merge CI result must be one of " + ", ".join(POST_MERGE_CI_RESULTS), 2)
+            raise TaskError(
+                "validation", "post-merge CI result must be one of " + ", ".join(POST_MERGE_CI_RESULTS), 2
+            )
         return self._dispatcher_fact_comment(actor, reference, body, POST_MERGE_CI_KEY, fact, request_id)
 
     def stale_round(
@@ -1018,8 +1109,9 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
                     from ummanu.config import ConfigError
 
                     try:
-                        evidence = completion_check(str(current.get("project") or ""),
-                                                    self.workspace or Path.cwd(), self.instance_dir)
+                        evidence = completion_check(
+                            str(current.get("project") or ""), self.workspace or Path.cwd(), self.instance_dir
+                        )
                     except (BroadCheckError, ConfigError) as exc:
                         raise TaskError("done_receipt_required", str(exc), 3) from exc
                     if evidence is not None:
@@ -1039,7 +1131,9 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
                 workspace = self.workspace or Path.cwd()
                 head = workspace_head(workspace)
                 if head is None:
-                    raise TaskError("validation", f"a partial report needs a commit; {workspace} has no HEAD", 2)
+                    raise TaskError(
+                        "validation", f"a partial report needs a commit; {workspace} has no HEAD", 2
+                    )
                 check_data = {"partial_commit": head}
             revision = specification_revision(self.audit.events(reference), current["description"])
             specification_data = {
@@ -1243,7 +1337,11 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
                 to=self.client,
             )
             owner_events.settle_required_wait(reference, to=self.client, kind=owner_events.PO_CARD_ESCALATED)
-            self.client.call("saveTaskMetadata", task_id=number, values={**mark_values(since, reason, actor), OWNER_ANSWER: "", OWNER_ESCALATION: ""})
+            self.client.call(
+                "saveTaskMetadata",
+                task_id=number,
+                values={**mark_values(since, reason, actor), OWNER_ANSWER: "", OWNER_ESCALATION: ""},
+            )
             self.client.call(
                 "createComment",
                 task_id=number,
@@ -1270,7 +1368,12 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
         from ummanu.dispatch.card_cancel import cancel_card
 
         return cancel_card(
-            self, role=role, actor=actor, reference=reference, reason=reason, request_id=request_id,
+            self,
+            role=role,
+            actor=actor,
+            reference=reference,
+            reason=reason,
+            request_id=request_id,
             runtime=runtime,
         )
 
@@ -1290,8 +1393,14 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
         from ummanu.dispatch.card_cancel import supersede_card
 
         return supersede_card(
-            self, role=role, actor=actor, reference=reference, successor=successor, reason=reason,
-            request_id=request_id, runtime=runtime,
+            self,
+            role=role,
+            actor=actor,
+            reference=reference,
+            successor=successor,
+            reason=reason,
+            request_id=request_id,
+            runtime=runtime,
         )
 
     def verdict(
@@ -1377,7 +1486,10 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
                     "body_sha256": _digest(body),
                 }
                 for field_name in (
-                    "description_sha256", "specification_revision", "protocol_prerequisites", BLOCKED_VISIT_KEY,
+                    "description_sha256",
+                    "specification_revision",
+                    "protocol_prerequisites",
+                    BLOCKED_VISIT_KEY,
                 ):
                     if field_name in owned_data:
                         replay_data[field_name] = owned_data[field_name]
@@ -1424,7 +1536,8 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
             ]
             blocked = current["state"] == "blocked"
             visit, existing = (
-                (blocked_rework(committed_events)[0], None) if blocked
+                (blocked_rework(committed_events)[0], None)
+                if blocked
                 else assessment_resolution([*committed_events, *pending_decisions])
             )
             marker_data = {
@@ -1589,7 +1702,9 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
                 active
                 for selected in self.reader.capacity_peers()
                 if (active := self.reader.show(selected["ref"]))["state"] in ACTIVE_STATES
-                and active["id"] != task["id"] and not _is_steward_report(active) and not is_headless(active)
+                and active["id"] != task["id"]
+                and not _is_steward_report(active)
+                and not is_headless(active)
             ]
             code_peers = [
                 active["ref"]
@@ -1599,7 +1714,9 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
             if task["type"] == "code" and len(code_peers) >= code_cap:
                 raise TaskError("capacity_reached", code_slot_wait(task["project"], code_cap, code_peers), 3)
             if len(headed) >= cap and not is_headless(task):
-                raise TaskError("capacity_reached", head_slot_wait(cap, [active["ref"] for active in headed]), 3)
+                raise TaskError(
+                    "capacity_reached", head_slot_wait(cap, [active["ref"] for active in headed]), 3
+                )
 
         values = {
             "claim": worker,
@@ -1661,7 +1778,9 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
         if terminal_taxonomy is not None and not isinstance(terminal_taxonomy, dict):
             raise TaskError("validation", "terminal taxonomy must be an object", 2)
         if release_merge is not None and (
-            not isinstance(release_merge, dict) or role != "dispatcher" or target not in {"done", "post_merge_ci"}
+            not isinstance(release_merge, dict)
+            or role != "dispatcher"
+            or target not in {"done", "post_merge_ci"}
         ):
             raise TaskError("validation", "a release merge marker belongs on a dispatcher release", 2)
         if release_claim and (role != "dispatcher" or target != "blocked"):
@@ -1769,8 +1888,12 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
         source = task["state"]
         _check_execution_record(task)
         if source == "post_merge_ci" or (target == "post_merge_ci" and source != "assessment"):
-            raise TaskError("transition_forbidden", "the post-merge watch owns this transition; a non-green "
-                            "result is closed only by `task dispose-post-merge`", 3)
+            raise TaskError(
+                "transition_forbidden",
+                "the post-merge watch owns this transition; a non-green "
+                "result is closed only by `task dispose-post-merge`",
+                3,
+            )
         if target == "post_merge_ci":
             if task.get("type") != "code" or release_merge is None:
                 raise TaskError("transition_forbidden", "Post-merge CI requires a code release merge", 3)
@@ -1954,18 +2077,30 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
         effects back together.
         """
         try:
-            with reference_lock(self.data_dir, reference), (
-                reference_lock(self.data_dir, "capacity", lane="admission")
-                if target.value in ACTIVE_STATES else contextlib.nullcontext()
-            ), self._mutation():
+            with (
+                reference_lock(self.data_dir, reference),
+                (
+                    reference_lock(self.data_dir, "capacity", lane="admission")
+                    if target.value in ACTIVE_STATES
+                    else contextlib.nullcontext()
+                ),
+                self._mutation(),
+            ):
+
                 def finish_with_decline(entity: Any) -> None:
                     if finish is not None:
                         finish(entity)
                     card = self.reader.show(reference)
                     state = e2e_record.e2e_state(card)
-                    if state.budget_decline and (target != "blocked" or state.budget_decline.get("request_id") != request_id):
+                    if state.budget_decline and (
+                        target != "blocked" or state.budget_decline.get("request_id") != request_id
+                    ):
                         state.budget_decline = None
-                        self.client.call("saveTaskMetadata", task_id=_task_number(card), values={e2e_record.E2E_FIELD: state.text()})
+                        self.client.call(
+                            "saveTaskMetadata",
+                            task_id=_task_number(card),
+                            values={e2e_record.E2E_FIELD: state.text()},
+                        )
 
                 return self.board_host.transition(
                     TransitionRequest(
@@ -1989,7 +2124,11 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
                             ),
                             **({RELEASE_MERGE_KEY: dict(release_merge)} if release_merge is not None else {}),
                             **({"post_merge_ci_event": post_merge_ci_event} if post_merge_ci_event else {}),
-                            **({POST_MERGE_DISPOSITION_KEY: post_merge_disposition} if post_merge_disposition else {}),
+                            **(
+                                {POST_MERGE_DISPOSITION_KEY: post_merge_disposition}
+                                if post_merge_disposition
+                                else {}
+                            ),
                             # A wait card's outcome, and a dependent it Blocks: never a budget charge.
                             **({WAIT_OUTCOME_KEY: wait_outcome} if wait_outcome else {}),
                             # The PO session whose turn completed the card (`complete`).
@@ -2047,7 +2186,9 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
             and target in DECIDED_TARGETS
             and decision_kind is None
             and role in DECISION_BOUND_ROLES
-            and not (target in {"done", "post_merge_ci"} and self._automatic_code_release(task, automatic_release))
+            and not (
+                target in {"done", "post_merge_ci"} and self._automatic_code_release(task, automatic_release)
+            )
         ):
             raise TaskError(
                 "decision_required",
@@ -2096,7 +2237,12 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
         return report == "report:done" and (not review_required(task) or verdict == "review:green")
 
     def admit_release(
-        self, *, role: str, actor: str, reference: str, decision: str,
+        self,
+        *,
+        role: str,
+        actor: str,
+        reference: str,
+        decision: str,
         automatic_release: AcceptedGreenGate | None = None,
     ) -> None:
         """Check terminal authority before a release merges or tears down its workspace."""
@@ -2104,8 +2250,7 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
         task = self.reader.show(reference)
         if task.get("type") == "code" and task["state"] != "assessment":
             raise TaskError("transition_forbidden", "code release requires Assessment", 3)
-        self._check_decision(task, task["state"], "done", decision, role,
-                             automatic_release=automatic_release)
+        self._check_decision(task, task["state"], "done", decision, role, automatic_release=automatic_release)
 
     def _decision_recorded(self, reference: str, decision: str) -> bool:
         return standing_decision(self.audit.events(reference)) == decision

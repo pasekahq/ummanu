@@ -127,7 +127,9 @@ class PoServiceClient:
         fields: dict[str, Any] = {"card": card} if card is not None else {}
         if attachments:
             fields["attachments"] = list(attachments)
-        return self.call("submit", session_id=session_id, text=text, request_id=request_id, source=source, **fields)
+        return self.call(
+            "submit", session_id=session_id, text=text, request_id=request_id, source=source, **fields
+        )
 
     def sprint_session(self, *, sprint_ref: str, request_id: str) -> dict[str, Any]:
         """The live PO session of a sprint, `{session_id, created, repeated}` (`PoService.sprint_session`)."""
@@ -180,7 +182,11 @@ class PoServiceClient:
         if code == "outcome_unknown":
             raise OutcomeUnknown(message)
         outcome = _STORE_OUTCOMES.get(code)
-        refusal_type = RecoveryRefused if code in {"recovery_hold", "recovery_busy", "recovery_invalid"} else ServiceRefused
+        refusal_type = (
+            RecoveryRefused
+            if code in {"recovery_hold", "recovery_busy", "recovery_invalid"}
+            else ServiceRefused
+        )
         refusal = outcome(message) if outcome is not None else refusal_type(code, message)
         # Only the service says a refusal wrote nothing; the exception carries that on.
         refusal.nothing_written = error.get("nothing_written") is True  # type: ignore[attr-defined]

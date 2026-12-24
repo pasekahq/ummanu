@@ -172,6 +172,7 @@ class DispatcherRuntime:
         self.catalog = catalog
         self.host = host
         from ummanu.dispatch.cleanup import CleanupOwner
+
         self.cleanup = CleanupOwner(self)
         if isinstance(host, CommandHostRuntime):
             host.cleanup_owner = self.cleanup
@@ -269,7 +270,8 @@ class DispatcherRuntime:
                 return
 
         def block(evidence: dict[str, Any]) -> None:
-            attempt_accounting.terminal_effect(self, 
+            attempt_accounting.terminal_effect(
+                self,
                 {"ref": reference},
                 record,
                 target="blocked",
@@ -531,9 +533,7 @@ class DispatcherRuntime:
             )
             if recovered is not None:
                 return recovered
-            reported = _handle_worker_report(
-                self, task, record, records, payload, attempt_id, marker=marker
-            )
+            reported = _handle_worker_report(self, task, record, records, payload, attempt_id, marker=marker)
         if reported is not None:
             return reported
         # Before any wait: a card cannot wait for a report from a worker no record can name. The
@@ -614,7 +614,10 @@ class DispatcherRuntime:
                 return gated
         if task["state"] == "ci" and review_required(task):
             self.writer.move(
-                role="dispatcher", actor=self.owner, reference=ref, target="review",
+                role="dispatcher",
+                actor=self.owner,
+                reference=ref,
+                target="review",
                 reason="mechanical gate accepted; review required",
                 request_id=_attempt_request_id(
                     record.attempt_id or attempt_id, "ci-review", ref, str(record.report_generation)
@@ -668,13 +671,6 @@ class DispatcherRuntime:
             "action": "waiting-review-verdict",
         }
 
-
-
-
-
-
-
-
     def _block_unresumable(
         self,
         task: dict[str, Any],
@@ -688,7 +684,8 @@ class DispatcherRuntime:
         ref = task["ref"]
         record = records.get(ref)
         if record is not None and record.attempt_id == attempt_id:
-            attempt_accounting.terminal_effect(self, 
+            attempt_accounting.terminal_effect(
+                self,
                 task,
                 record,
                 target="blocked",
@@ -701,7 +698,8 @@ class DispatcherRuntime:
         else:
             # A lost record that cannot be adopted has no durable round context.
             # The lifecycle effect still wins, but v1 cannot manufacture its key.
-            attempt_accounting.terminal_effect(self, 
+            attempt_accounting.terminal_effect(
+                self,
                 task,
                 DispatcherRecord(
                     worker="",
@@ -752,7 +750,8 @@ class DispatcherRuntime:
             error, record, WORKER_ROLE, stage=stage, attempt_id=record.attempt_id or attempt_id
         )
         blocked_reason = _bring_up_blocked_reason(reason, error, failure=failure)
-        attempt_accounting.terminal_effect(self, 
+        attempt_accounting.terminal_effect(
+            self,
             {"ref": ref},
             record,
             target="blocked",
@@ -778,12 +777,6 @@ class DispatcherRuntime:
             **({"base_sync": error.base_sync} if isinstance(error, WorkerBaseSyncRefused) else {}),
         }
 
-
-
-
-
-
-
     def head_run_snapshot(
         self,
         task: dict[str, Any],
@@ -795,9 +788,7 @@ class DispatcherRuntime:
     ) -> HeadRun:
         """The typed launch snapshot for a head with no launcher record, or a marked minimal one."""
         try:
-            return self.catalog.head_run(
-                task, role=role, head=head, workspace=workspace, failover=failover
-            )
+            return self.catalog.head_run(task, role=role, head=head, workspace=workspace, failover=failover)
         except (HostError, AttributeError, KeyError, TypeError):
             return HeadRun(role=role, head=str(head), adapter="unknown", model_source=MODEL_UNKNOWN)
 

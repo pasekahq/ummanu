@@ -281,10 +281,14 @@ def legacy_mirror_path() -> Path:
     if explicit:
         return Path(explicit)
     for name in ("UMMANU_LEGACY_PIPELINE_STATE_DIR", "UMMANU_PIPELINE_STATE_DIR"):
-        value = (env_value(name, nonempty=True) if name == "UMMANU_PIPELINE_STATE_DIR" else os.environ.get(name))
+        value = (
+            env_value(name, nonempty=True) if name == "UMMANU_PIPELINE_STATE_DIR" else os.environ.get(name)
+        )
         if value:
             return Path(value) / "pause.json"
-    workspaces_root = Path(env_value("UMMANU_WORKSPACES_ROOT", nonempty=True) or Path.home() / "orca" / "workspaces")
+    workspaces_root = Path(
+        env_value("UMMANU_WORKSPACES_ROOT", nonempty=True) or Path.home() / "orca" / "workspaces"
+    )
     return workspaces_root / "ummanu" / "pipeline" / "state" / "pipeline" / "pause.json"
 
 

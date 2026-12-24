@@ -146,7 +146,7 @@ def _po_session_row(item: dict[str, Any], *, closed: bool, now: datetime) -> str
     meta.append(f'<span class="id">{escape(session_id[:8])}</span>')
     transition = _po_transition(item.get("first_message_metadata"))
     if transition:
-        meta.append(f'<span>{transition}</span>')
+        meta.append(f"<span>{transition}</span>")
     if closed:
         side = ""
     else:
@@ -346,9 +346,11 @@ def po_session(
     )
     budget = document.get("context_budget")
     if isinstance(budget, dict):
-        feed = (f'<p class="hint">Context budget: {escape(str(budget.get("measured_bytes")))} / '
-                f'{escape(str(budget.get("threshold_bytes")))} {escape(str(budget.get("metric")))}. '
-                'Deterministic proxy; checked on sprint resolution at idle.</p>' + feed)
+        feed = (
+            f'<p class="hint">Context budget: {escape(str(budget.get("measured_bytes")))} / '
+            f"{escape(str(budget.get('threshold_bytes')))} {escape(str(budget.get('metric')))}. "
+            "Deterministic proxy; checked on sprint resolution at idle.</p>" + feed
+        )
     running = bool(document.get("running"))
     stop = (
         f'<form method="post" action="{base}/stop">'
@@ -487,8 +489,13 @@ def _po_delegated(section: Any) -> str:
             (last and not last.get("status")) or (not last and state in PO_RETURNED_STATES)
         ):
             pending += 1
-        relation = (' <span class="age">(PO assignment)</span>' if item.get("relation") == "assigned"
-                    else ' <span class="age">(as successor)</span>' if item.get("relation") == "inherited" else "")
+        relation = (
+            ' <span class="age">(PO assignment)</span>'
+            if item.get("relation") == "assigned"
+            else ' <span class="age">(as successor)</span>'
+            if item.get("relation") == "inherited"
+            else ""
+        )
         rows.append(
             [
                 _link(str(item.get("ref") or "")) + relation,
@@ -527,8 +534,7 @@ def _po_delegated_details(summary: str, body: str) -> str:
 def _po_attached(base: str, name: str) -> str:
     """One image the composer carries: its thumbnail and the field that sends its name."""
     return (
-        f'<li><input type="hidden" name="attachment" value="{escape(name)}">'
-        f"{_po_thumbnail(base, name)}</li>"
+        f'<li><input type="hidden" name="attachment" value="{escape(name)}">{_po_thumbnail(base, name)}</li>'
     )
 
 
@@ -555,11 +561,7 @@ def _po_entry(entry: dict[str, Any], base: str) -> str:
     source = metadata.get("source") if isinstance(metadata, dict) else None
     if role == "owner" and source in {"dispatcher", "po-service"}:
         who = source
-    shown = (
-        f'<div class="md">{markdown.render(text)}</div>'
-        if role == "agent"
-        else _po_input_text(entry)
-    )
+    shown = f'<div class="md">{markdown.render(text)}</div>' if role == "agent" else _po_input_text(entry)
     return (
         f'<li class="po-entry po-{role}"><div class="who">{who} · turn {escape(str(entry.get("turn_seq")))}'
         f" · {escape(str(entry.get('created_at') or ''))}</div>{shown}{_po_images(entry, base)}</li>"
@@ -579,7 +581,7 @@ def _po_queue_hold(hold: dict[str, Any] | None) -> str:
     )
     return (
         f' <span class="held">held: PO service restart ({escape(str(hold["detail"]))}) '
-        f'pending since {escape(str(hold["since"]))}; '
+        f"pending since {escape(str(hold['since']))}; "
         + (f"waits for {waits}" if waits else "the service exits for it at idle")
         + "</span>"
     )
@@ -607,9 +609,11 @@ def _po_input_text(entry: dict[str, Any]) -> str:
     transition = _po_transition(metadata)
     if transition:
         summary += " · " + transition
-    return (f'<div class="text">{summary}</div>'
-            '<details class="po-service-input"><summary>Service instructions, comments, rights and full text</summary>'
-            f'<div class="text">{text}</div></details>')
+    return (
+        f'<div class="text">{summary}</div>'
+        '<details class="po-service-input"><summary>Service instructions, comments, rights and full text</summary>'
+        f'<div class="text">{text}</div></details>'
+    )
 
 
 def _po_transition(metadata: Any) -> str:
@@ -620,11 +624,13 @@ def _po_transition(metadata: Any) -> str:
         return ""
     predecessor = str(transition.get("predecessor") or "")
     successor = str(transition.get("successor") or "")
-    return (f'Context rollover: {escape(str(transition.get("measured_bytes")))} &gt; '
-            f'{escape(str(transition.get("threshold_bytes")))} '
-            f'{escape(str(transition.get("metric")))} · '
-            f'<a href="/po/sessions/{quote(successor)}">new session</a> · '
-            f'<a href="/po/sessions/{quote(predecessor)}">predecessor history</a>')
+    return (
+        f"Context rollover: {escape(str(transition.get('measured_bytes')))} &gt; "
+        f"{escape(str(transition.get('threshold_bytes')))} "
+        f"{escape(str(transition.get('metric')))} · "
+        f'<a href="/po/sessions/{quote(successor)}">new session</a> · '
+        f'<a href="/po/sessions/{quote(predecessor)}">predecessor history</a>'
+    )
 
 
 def _po_turn_mark(turn: dict[str, Any]) -> str:

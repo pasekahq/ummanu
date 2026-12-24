@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import os
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 from ummanu._fsutil import file_lock
+from ummanu.board.roles import Role
 from ummanu.board.sprint_admission import SprintAdmission, SprintReservationIndex
 from ummanu.board.tick_snapshot import select_sprints
 from ummanu.kernel.errors import TaskError
@@ -17,6 +19,9 @@ _GUARD_INDEX = "sprints/active-repositories.json"
 # Version 1 indexes are rebuilt: guards key by project, not repository path.
 _GUARD_INDEX_VERSION = 2
 _ADMISSION_LOCK = "sprints/admission.lock"
+# Sandboxed roles whose refused index write is skipped. None of them creates or reopens a sprint, so
+# the skip never leaves an open sprint out of the index.
+_INDEX_SKIP_ROLES = frozenset({Role.WORKER, Role.REVIEWER, Role.OBSERVER})
 
 
 def active_sprint_projects(data_dir: str | Path) -> dict[str, list[str]]:
@@ -103,12 +108,13 @@ def sprint_admission_lock(data_dir: str | Path):
 @contextmanager
 def _refused_in_head_sandbox():
     """A sandboxed head reads the index but may not write it: `sprints/` is read-only to it, so it
-    cannot plant a link there for an unconfined writer to follow. Its refresh is skipped; the
-    dispatcher keeps the index, and every guard still verifies each named sprint on the live board."""
+    cannot plant a link there for an unconfined writer to follow. For `_INDEX_SKIP_ROLES` the refresh
+    is skipped; the dispatcher keeps the index, and every guard still verifies each named sprint on the
+    live board. For any other role the refusal stays an error."""
     try:
         yield
     except PermissionError:
-        if not in_head_sandbox():
+        if not in_head_sandbox() or os.environ.get("BOARD_ROLE") not in _INDEX_SKIP_ROLES:
             raise
 
 

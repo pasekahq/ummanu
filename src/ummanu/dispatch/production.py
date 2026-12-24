@@ -100,7 +100,6 @@ HEALTHY_TICK_STATUSES = frozenset({"ok", "skipped"})
 DEGRADED_ACTION_STATUSES = frozenset({"degraded", "failed", "critical"})
 
 
-
 #: Where the clock of the tick currently being served lives. Every terminal record a tick makes is
 #: written somewhere down its own call tree — the working tick's own save, the frozen tick's, the
 #: fence refusal's, and the recovery write of a tick that died on an exception — and threading a
@@ -108,15 +107,23 @@ DEGRADED_ACTION_STATUSES = frozenset({"degraded", "failed", "critical"})
 #: reason to know the time. A context variable is set once, at the top of `production_tick`, and read
 #: back by `record_tick_telemetry`, which is the one place every one of those records is built.
 _TICK_STARTED: contextvars.ContextVar[float | None] = contextvars.ContextVar("tick_started", default=None)
-_TICK_PHASES: contextvars.ContextVar[dict[str, float] | None] = contextvars.ContextVar("tick_phases", default=None)
+_TICK_PHASES: contextvars.ContextVar[dict[str, float] | None] = contextvars.ContextVar(
+    "tick_phases", default=None
+)
 _TICK_PHASE_STACK: contextvars.ContextVar[list[list[float]] | None] = contextvars.ContextVar(
     "tick_phase_stack", default=None
 )
-_TICK_CARDS: contextvars.ContextVar[list[dict[str, Any]] | None] = contextvars.ContextVar("tick_cards", default=None)
+_TICK_CARDS: contextvars.ContextVar[list[dict[str, Any]] | None] = contextvars.ContextVar(
+    "tick_cards", default=None
+)
 #: What the advance pass's head handoffs were allowed and really spent, for the tick entry.
-_TICK_HANDOFF: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar("tick_handoff", default=None)
+_TICK_HANDOFF: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
+    "tick_handoff", default=None
+)
 #: What the cleanup phase's automatic replay was allowed, spent, attempted, skipped and wrote.
-_TICK_CLEANUP: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar("tick_cleanup", default=None)
+_TICK_CLEANUP: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
+    "tick_cleanup", default=None
+)
 
 
 @contextlib.contextmanager
@@ -191,14 +198,20 @@ def tick_card(ref: str, records: int) -> Iterator[None]:
         after = tick_counter_values() or before
         handoffs = handoff_stages_since(mark)
         handoff_ms = round((budget.spent - spent) * 1000.0, 3) if budget is not None else 0.0
-        cards.append({"ref": ref, "ms": ms, "records": records,
-                      **{name: after[name] - before[name] for name in after},
-                      # What this card's head handoffs really cost (waits and supervisor requests
-                      # alike), and each stage with its own cost; `ms` less this is the rest. The
-                      # handoffs are spent inside the stages below, never subtracted from them.
-                      **({"handoff_ms": handoff_ms} if handoffs or handoff_ms else {}),
-                      **({"handoffs": handoffs} if handoffs else {}),
-                      "stages": stage_breakdown(stages, ms)})
+        cards.append(
+            {
+                "ref": ref,
+                "ms": ms,
+                "records": records,
+                **{name: after[name] - before[name] for name in after},
+                # What this card's head handoffs really cost (waits and supervisor requests
+                # alike), and each stage with its own cost; `ms` less this is the rest. The
+                # handoffs are spent inside the stages below, never subtracted from them.
+                **({"handoff_ms": handoff_ms} if handoffs or handoff_ms else {}),
+                **({"handoffs": handoffs} if handoffs else {}),
+                "stages": stage_breakdown(stages, ms),
+            }
+        )
 
 
 def note_tick_handoff(budget: Any) -> None:
@@ -329,7 +342,7 @@ def record_tick_telemetry(payload: dict[str, Any], result: dict[str, Any]) -> di
     telemetry["tick_seq"] = seq
     telemetry["last"] = entry
     recent = telemetry.get("recent")
-    recent = recent[-(TICK_TELEMETRY_RECENT_KEPT - 1):] if isinstance(recent, list) else []
+    recent = recent[-(TICK_TELEMETRY_RECENT_KEPT - 1) :] if isinstance(recent, list) else []
     telemetry["recent"] = [
         *recent,
         # Counters and per-card details stay on `last` and the unhealthy entries: the ring is bounded.
@@ -551,9 +564,15 @@ def _production_tick_with_snapshot(
             # A few intents per tick, within one elapsed allowance under the phase bound: each replay
             # reads and replaces only its own intent file, and `replay_cursor` carries the rest, the
             # due intents the allowance did not admit included, to later ticks.
-            cleanup_outcomes = [{"step": "owned-cleanup", "ref": item["task"]["ref"],
-                                 "status": item["status"], "reason": item["reason"]}
-                                for item in runtime.cleanup.replay(limit=5, allowance=CLEANUP_REPLAY_ALLOWANCE)]
+            cleanup_outcomes = [
+                {
+                    "step": "owned-cleanup",
+                    "ref": item["task"]["ref"],
+                    "status": item["status"],
+                    "reason": item["reason"],
+                }
+                for item in runtime.cleanup.replay(limit=5, allowance=CLEANUP_REPLAY_ALLOWANCE)
+            ]
         note_tick_cleanup(getattr(runtime.cleanup, "last_replay", None))
 
     observer_errors: list[dict[str, str]] = []
@@ -592,12 +611,15 @@ def _production_tick_with_snapshot(
     # Every head handoff this pass makes shares one allowance, each card its fair share of what is
     # left: a handoff that needs more stays pending at its stage and the next tick continues it
     # (`runtime.head.handoff`).
-    with tick_phase("advance_active"), handoff_budget(
-        cards=sum(1 for task in active_tasks if not is_steward_report(task))
-    ) as handoff:
+    with (
+        tick_phase("advance_active"),
+        handoff_budget(cards=sum(1 for task in active_tasks if not is_steward_report(task))) as handoff,
+    ):
         outcomes, errors, blocked_scopes = _advance_active(runtime, records, payload, active_tasks)
     note_tick_handoff(handoff)
-    outcomes = cleanup_outcomes + usage_outcomes + outcome_outcomes + fence_outcomes + reconcile_outcomes + outcomes
+    outcomes = (
+        cleanup_outcomes + usage_outcomes + outcome_outcomes + fence_outcomes + reconcile_outcomes + outcomes
+    )
     # After the releases of this tick, before the observers: a merge whose base has no CI resolves
     # `absent` in the tick that merged it, and a result written here is delivered below.
     with tick_phase("after-merge"):
@@ -658,9 +680,7 @@ def _production_tick_with_snapshot(
     payload["last_tick_finished_at"] = now_rfc3339()
     # Only the tick's own unfinished actions degrade its terminal health.
     result = {
-        "status": "ok"
-        if not errors and not degraded_actions(outcomes)
-        else "degraded",
+        "status": "ok" if not errors and not degraded_actions(outcomes) else "degraded",
         "step": "production-tick",
         "owner": runtime.owner,
         "actions": outcomes,
@@ -750,8 +770,6 @@ def _frozen_tick_body(runtime: Any, payload: dict[str, Any], result: dict[str, A
     record_tick_telemetry(payload, result)
     runtime.production_state.save(payload)
     return result
-
-
 
 
 class ProbeAbort(Exception):
@@ -878,10 +896,20 @@ class _ProbeCleanup:
         self._inner = inner
 
     def __getattr__(self, name: str) -> Any:
-        if name in {"cleanup", "cleanup_observer", "remember", "remember_record", "replay", "replay_one",
-                    "replay_targets"}:
+        if name in {
+            "cleanup",
+            "cleanup_observer",
+            "remember",
+            "remember_record",
+            "replay",
+            "replay_one",
+            "replay_targets",
+            "settle_one",
+        }:
+
             def effect(*args: Any, **kwargs: Any) -> Any:
                 raise ProbeAbort("owned-cleanup", {})
+
             return effect
         return getattr(self._inner, name)
 
@@ -1211,11 +1239,23 @@ def _reconcile_production(
             if record is not None and task.get("claim", {}).get("worker") not in (None, record.worker):
                 continue
             try:
-                reconcile_validation(runtime, task, records, payload,
-                                     record.attempt_id if record is not None else production_adopt_attempt_id(ref))
+                reconcile_validation(
+                    runtime,
+                    task,
+                    records,
+                    payload,
+                    record.attempt_id if record is not None else production_adopt_attempt_id(ref),
+                )
             except (TaskError, HostError) as exc:
-                outcomes.append({"status": "degraded", "step": "production-reconcile", "ref": ref,
-                                 "action": "validation-migration-refused", "reason": str(exc)})
+                outcomes.append(
+                    {
+                        "status": "degraded",
+                        "step": "production-reconcile",
+                        "ref": ref,
+                        "action": "validation-migration-refused",
+                        "reason": str(exc),
+                    }
+                )
 
     for ref in sorted(ref for ref in records if ref not in active_refs):
         if fenced(ref):
@@ -1246,14 +1286,20 @@ def _reconcile_production(
             # instruction to relaunch only the reviewer impossible to follow.
             continue
         intent_action = str(launch_intent(record).get("action") or "")
-        if (state != "ready" and isinstance(runtime.host, CommandHostRuntime)
-                and runtime.host.mode == "real"):
+        if state != "ready" and isinstance(runtime.host, CommandHostRuntime) and runtime.host.mode == "real":
             closed = card(ref)
             if closed is None:
                 continue
             cleanup = runtime.cleanup.cleanup(closed, record, "inactive")
-            outcomes.append({"step": "owned-cleanup", "ref": ref, "status": cleanup["status"],
-                             "reason": cleanup["reason"], "progress": cleanup["progress"]})
+            outcomes.append(
+                {
+                    "step": "owned-cleanup",
+                    "ref": ref,
+                    "status": cleanup["status"],
+                    "reason": cleanup["reason"],
+                    "progress": cleanup["progress"],
+                }
+            )
             if not cleanup["progress"].get("heads_stopped"):
                 continue
             forget_role_head(record, WORKER_ROLE)
@@ -1478,7 +1524,8 @@ def _production_active_mismatch(
             f"stopped: {stopped['reason']}"
         )
         return stopped
-    attempt_accounting.terminal_effect(runtime, 
+    attempt_accounting.terminal_effect(
+        runtime,
         task,
         record,
         target="blocked",

@@ -50,7 +50,9 @@ class ProductionActivationRefused(HostError):
     did not, and the two are reported apart.
     """
 
-    def __init__(self, refusal: ReleaseSchemaRefused | EntrypointMoved, *, checkout: Path | str, old: str) -> None:
+    def __init__(
+        self, refusal: ReleaseSchemaRefused | EntrypointMoved, *, checkout: Path | str, old: str
+    ) -> None:
         self.refusal = refusal
         self.checkout = str(checkout)
         self.old = old

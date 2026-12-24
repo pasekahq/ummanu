@@ -83,7 +83,9 @@ def worker_report_marker(
         record.outcome_terminal_path = OutcomeTerminalPath.FOLLOWS_ACCEPTED_REPORT
         records[ref] = record
         runtime.save_records(payload, records)
-        attempt_accounting.capture_outcome_source(runtime, task, record, phase="report", kind="card.reported", marker=marker)
+        attempt_accounting.capture_outcome_source(
+            runtime, task, record, phase="report", kind="card.reported", marker=marker
+        )
     return marker
 
 
@@ -107,7 +109,8 @@ def handle_worker_report(
             unconfirmed = runtime._stop_worker_confirmed(record, ref, step="advance", attempt_id=attempt_id)
             if unconfirmed is not None:
                 return unconfirmed
-            attempt_accounting.terminal_effect(runtime,
+            attempt_accounting.terminal_effect(
+                runtime,
                 task,
                 record,
                 target="blocked",
@@ -129,7 +132,9 @@ def handle_worker_report(
             # Frozen and recorded before a tick died mid-move; the replay never wakes the worker.
             # The phase this report closed is the same one the dying tick accepted, so its
             # usage occurrence is finished here rather than lost with that tick.
-            attempt_accounting.record_attempt_usage(runtime, ref, record, role=WORKER_ROLE, attempt_id=attempt_id)
+            attempt_accounting.record_attempt_usage(
+                runtime, ref, record, role=WORKER_ROLE, attempt_id=attempt_id
+            )
             runtime.writer.move(
                 role="dispatcher",
                 actor=runtime.owner,
@@ -244,7 +249,8 @@ def handle_worker_report(
         unconfirmed = runtime._stop_worker_confirmed(record, ref, step="advance", attempt_id=attempt_id)
         if unconfirmed is not None:
             return unconfirmed
-        attempt_accounting.terminal_effect(runtime, 
+        attempt_accounting.terminal_effect(
+            runtime,
             task,
             record,
             target="blocked",
@@ -352,7 +358,8 @@ def _record_infra_completion(
         unconfirmed = runtime._stop_worker_confirmed(record, ref, step="advance", attempt_id=attempt_id)
         if unconfirmed is not None:
             return unconfirmed
-        attempt_accounting.terminal_effect(runtime, 
+        attempt_accounting.terminal_effect(
+            runtime,
             task,
             record,
             target="blocked",
@@ -497,7 +504,8 @@ def _block_repeated_infrastructure_done(
     if unconfirmed is not None:
         return unconfirmed
     reports = record.rejected_done_reports + 1
-    attempt_accounting.terminal_effect(runtime, 
+    attempt_accounting.terminal_effect(
+        runtime,
         task,
         record,
         target="blocked",
@@ -546,7 +554,8 @@ def _reject_stale_done(
         if unconfirmed is not None:
             return unconfirmed
         record.rejected_done_reports = rejected
-        attempt_accounting.terminal_effect(runtime, 
+        attempt_accounting.terminal_effect(
+            runtime,
             task,
             record,
             target="blocked",
@@ -687,9 +696,7 @@ def prompt_worker_report(
     records[ref] = record
     runtime.save_records(payload, records)
     try:
-        runtime.bind_codex_provider_ingress(
-            record, records, payload, role="worker", reference=ref
-        )
+        runtime.bind_codex_provider_ingress(record, records, payload, role="worker", reference=ref)
         runtime.host.prompt_worker_report(task, record)
     except HostError as exc:
         _record_worker_delivery_evidence(record, exc, failure=True)

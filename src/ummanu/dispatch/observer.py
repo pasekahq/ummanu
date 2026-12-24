@@ -156,8 +156,8 @@ def observer_head_end(runtime: Any, record: ObserverRecord, status: dict[str, An
 def observer_head_is_dead(status: dict[str, Any], end: RunEnd | None) -> bool:
     """Whether the observer's recorded process is positively dead.
 
-A readable identity naming a pid gone or unreaped on this boot, or a proven run end.
-Anything else is inconclusive.
+    A readable identity naming a pid gone or unreaped on this boot, or a proven run end.
+    Anything else is inconclusive.
     """
     return heartbeat_is_dead(status) or end is not None
 
@@ -220,8 +220,8 @@ def reconcile_observers(
 ) -> list[dict[str, Any]]:
     """Reconcile observer heads with open sprints.
 
-Keep fenced sprints in reconciliation: their card fence cannot clear until
-their observer has been adopted. No tracked heads and no open sprints is a no-op.
+    Keep fenced sprints in reconciliation: their card fence cannot clear until
+    their observer has been adopted. No tracked heads and no open sprints is a no-op.
     """
     observers = load_observers(payload)
     try:
@@ -464,7 +464,9 @@ def _reconcile_open_sprint(
         # screen) is never woken; it is replaced here with nothing pending.
         refused = _observer_provider_failure(runtime, record)
         if refused is not None:
-            return _replace_observer_for_provider_failure(runtime, payload, observers, ref, record, None, refused)
+            return _replace_observer_for_provider_failure(
+                runtime, payload, observers, ref, record, None, refused
+            )
         work = _observer_work_state(runtime, ref, record)
         if work["state"] == "idle" and not head_liveness["pid_known"]:
             # The fence holds this sprint until the head writes its launch identity: not idle yet.
@@ -699,7 +701,11 @@ def _observer_event_state(runtime: Any, ref: str, record: ObserverRecord) -> dic
                 break
             refs |= linked
         else:
-            return {"known": False, "pending": False, "reason": "linked cards changed while the audit was read"}
+            return {
+                "known": False,
+                "pending": False,
+                "reason": "linked cards changed while the audit was read",
+            }
         delivery = record.delivery
         wanted = {delivery.acknowledged_through}
         if delivery.stage != DeliveryStage.IDLE:
@@ -964,8 +970,8 @@ def _wake_for_event(
 ) -> dict[str, Any]:
     """Deliver an immutable event batch to the observer queue.
 
-Repeat a sent delivery only when the head is demonstrably idle without an
-acknowledgement or its acknowledgement deadline expired; event age is not a trigger.
+    Repeat a sent delivery only when the head is demonstrably idle without an
+    acknowledgement or its acknowledgement deadline expired; event age is not a trigger.
     """
     now = time.time()
     delivery = record.delivery
@@ -1009,7 +1015,9 @@ acknowledgement or its acknowledgement deadline expired; event age is not a trig
     # with the same pending batch, before any nudge or ceiling reads the silence.
     refused = _observer_provider_failure(runtime, record)
     if refused is not None:
-        return _replace_observer_for_provider_failure(runtime, payload, observers, ref, record, event, refused)
+        return _replace_observer_for_provider_failure(
+            runtime, payload, observers, ref, record, event, refused
+        )
     if delivery.stage == DeliveryStage.RETRY_DEFERRED and now < delivery.next_at:
         return {
             "status": "degraded",
@@ -1262,8 +1270,8 @@ def _adopt_launch_intent(
 ) -> dict[str, Any] | None:
     """Recover an interrupted observer launch.
 
-Adopt a readable live pid with the reserved attempt. Wait through the initial
-heartbeat grace period; otherwise clean up intent residue before relaunch.
+    Adopt a readable live pid with the reserved attempt. Wait through the initial
+    heartbeat grace period; otherwise clean up intent residue before relaunch.
     """
     status = observer_head_status(record)
     liveness = observer_alive(record, end=observer_head_end(runtime, record, status), status=status)
@@ -1332,10 +1340,10 @@ def _launch_observer(
 ) -> dict[str, Any]:
     """Launch the sprint's declared observer profile.
 
-For ordinary rotation use the captured activity-epoch/liveness judgement to
-conditionally stop the predecessor; any new work defers replacement.
-Emergency replacement stops unconditionally. A conditional stop without its
-judgement is a programming error.
+    For ordinary rotation use the captured activity-epoch/liveness judgement to
+    conditionally stop the predecessor; any new work defers replacement.
+    Emergency replacement stops unconditionally. A conditional stop without its
+    judgement is a programming error.
     """
     if conditional_stop and judgement is None:
         raise TypeError("a conditional stop is made on the judgement that asked for it")
@@ -1825,8 +1833,8 @@ def _stop_observer(
 def _observer_activity_epoch(runtime: Any, record: ObserverRecord) -> int:
     """Read the runtime's activity epoch for a conditional stop.
 
-Use zero if unavailable, making the conditional stop fail closed rather than
-turning it into an unconditional stop.
+    Use zero if unavailable, making the conditional stop fail closed rather than
+    turning it into an unconditional stop.
     """
     try:
         return int(runtime.host.observer_activity_epoch(record))
@@ -1909,8 +1917,8 @@ def _mark_stopped_by_pause(record: ObserverRecord, reason: str) -> None:
 def retry_pending_observer_stops(runtime: Any, payload: dict[str, Any]) -> list[dict[str, Any]]:
     """Retry pending observer stops, returning one classified result per attempt.
 
-Run this path even when production reconciliation is frozen. Repeated refusal
-must be visible as degraded instead of silently leaving a head running.
+    Run this path even when production reconciliation is frozen. Repeated refusal
+    must be visible as degraded instead of silently leaving a head running.
     """
     observers = load_observers(payload)
     pending = {
@@ -2026,7 +2034,8 @@ def render_observer_wake_context(
         f"{fact.get('card')} stays in Post-merge CI until you close this result: `ummanu task dispose-post-merge "
         f"--ref {fact.get('card')} --role observer --result-event {fact.get('event_id')} --action "
         "ignore-flake|issue|hotfix [--follow-up <issue or hotfix ref>] --reason <why> --request-id <id>`."
-        for fact in results if fact.get("result") != "green" and fact.get("event_id")
+        for fact in results
+        if fact.get("result") != "green" and fact.get("event_id")
     ]
     if facts:
         changed = (
@@ -2043,5 +2052,3 @@ def render_observer_wake_context(
         "taking the next semantic step, then record resume."
     )
     return lead + "\n\n" + render_observer_prompt(sprint, delivery=delivery)
-
-

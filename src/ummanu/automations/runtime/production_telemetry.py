@@ -71,7 +71,9 @@ def instance_host_configuration() -> tuple[dict | None, str | None]:
     errors = validate(instance, "instance", path.name)
     if errors:
         return None, f"invalid {path}: {'; '.join(str(error) for error in errors)}"
-    if not isinstance(instance, dict):  # The schema currently guarantees this; do not fail open if it changes.
+    if not isinstance(
+        instance, dict
+    ):  # The schema currently guarantees this; do not fail open if it changes.
         return None, f"invalid {path}: instance root is not an object"
     host = instance.get("host", {})
     if not isinstance(host, dict):

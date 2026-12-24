@@ -37,7 +37,9 @@ from ummanu.runtime.state import AgentState
 from . import production_telemetry
 from .run_findings import read_runs, trailing_busy_skips
 
-_ENV_MAX_AGE_NAME = "UMMANU_HEALTH_MAX_AGE_S" if os.environ.get("UMMANU_HEALTH_MAX_AGE_S") else "TA_HEALTH_MAX_AGE_S"
+_ENV_MAX_AGE_NAME = (
+    "UMMANU_HEALTH_MAX_AGE_S" if os.environ.get("UMMANU_HEALTH_MAX_AGE_S") else "TA_HEALTH_MAX_AGE_S"
+)
 _ENV_MAX_AGE = env_value("UMMANU_HEALTH_MAX_AGE_S", nonempty=True)  # global override, wins for every agent
 # Units are the packaged ones under host.unit_prefix, not the decommissioned
 # ta-* names. Most agents map to <prefix><agent>.timer; the pipeline's clock is
@@ -162,7 +164,9 @@ _SYSTEMCTL_TIMEOUT_SECONDS = 10
 
 
 def timer_unit(agent: str, unit_prefix: str | None = None) -> str:
-    return f"{unit_prefix if unit_prefix is not None else _UNIT_PREFIX}{_UNIT_COMPONENT.get(agent, agent)}.timer"
+    return (
+        f"{unit_prefix if unit_prefix is not None else _UNIT_PREFIX}{_UNIT_COMPONENT.get(agent, agent)}.timer"
+    )
 
 
 def _timer_active(agent: str, unit_prefix: str | None = None) -> bool:

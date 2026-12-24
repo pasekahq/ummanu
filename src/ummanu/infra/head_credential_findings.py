@@ -29,12 +29,16 @@ def head_env_credential_findings(role: str, env: Mapping[str, str]) -> list[dict
         if gh.returncode == 0:
             findings.append(_finding(role, hosts, "gh resolves a GitHub login"))
         elif _GH_NO_TOKEN not in str(gh.stderr):
-            findings.append(_finding(role, hosts, f"gh auth token exited {gh.returncode}: {str(gh.stderr).strip()}"))
+            findings.append(
+                _finding(role, hosts, f"gh auth token exited {gh.returncode}: {str(gh.stderr).strip()}")
+            )
     # The root directory keeps a repository's local config out of the answer.
     try:
         git = _proc.run(
             ["git", "config", "--show-origin", "--get-regexp", GIT_BYPASS_KEY_PATTERN],
-            env=env, cwd="/", timeout=30,
+            env=env,
+            cwd="/",
+            timeout=30,
         )
     except (OSError, subprocess.SubprocessError) as exc:
         findings.append(_finding(role, "git config", f"cannot run git config: {exc}"))

@@ -216,8 +216,11 @@ def import_normalized_board(
     # Keep restore/sprint admission ahead of the ownership lane, and keep the
     # lane outside SQL so a waiting recovery never holds board rows.
     try:
-        with file_lock(data_dir / "board" / ".restore.lock"), sprint_admission_lock(data_dir), \
-                bulk_lane(data_dir, exclusive=True):
+        with (
+            file_lock(data_dir / "board" / ".restore.lock"),
+            sprint_admission_lock(data_dir),
+            bulk_lane(data_dir, exclusive=True),
+        ):
             if not client._depth:
                 with client.transaction():
                     return _import_normalized_board(data_dir, client=client, instance=instance)
@@ -262,9 +265,7 @@ def _import_normalized_board(data_dir: Path, *, client: SqlCardClient, instance:
     # and sprints after it.
     _restore_board_history(data_dir, writer.audit)
     ordered_cards = sorted(cards, key=_restore_card_order)
-    columns, swimlanes = _ensure_restore_swimlanes(
-        client, board_id, columns, swimlanes, ordered_cards
-    )
+    columns, swimlanes = _ensure_restore_swimlanes(client, board_id, columns, swimlanes, ordered_cards)
     restore_cards_batched(
         writer,
         ordered_cards,
@@ -373,8 +374,14 @@ def _checkpoint_attachments(board: Path) -> CheckpointAttachments | None:
         raise RestoreError(str(exc)) from None
 
 
-def restore_po(data_dir: Path, *, source: Path, instance: Path, runtime_user: str | None = None,
-               board: Callable[[], None] | None = None) -> bool:
+def restore_po(
+    data_dir: Path,
+    *,
+    source: Path,
+    instance: Path,
+    runtime_user: str | None = None,
+    board: Callable[[], None] | None = None,
+) -> bool:
     """Hold admission before `board`, publish selected notes/images as `runtime_user`, then restore PO SQL.
 
     True when SQL phases advanced; the queue stays inert. All captures are validated before the hold.
@@ -392,10 +399,19 @@ def restore_po(data_dir: Path, *, source: Path, instance: Path, runtime_user: st
             try:
                 credentials = resolve_role(instance, "app")
             except BoardStoreError as exc:
-                _record_po(data_dir, {"phase": "captured", "changed": False,
-                                      "error": f"PO SQL restore failed at target: {exc}"})
-            begun = _po_phase(data_dir, runtime_user,
-                              lambda: _restore_po_sql(data_dir, instance, credentials, records, begin_only=True))
+                _record_po(
+                    data_dir,
+                    {
+                        "phase": "captured",
+                        "changed": False,
+                        "error": f"PO SQL restore failed at target: {exc}",
+                    },
+                )
+            begun = _po_phase(
+                data_dir,
+                runtime_user,
+                lambda: _restore_po_sql(data_dir, instance, credentials, records, begin_only=True),
+            )
     if board is not None:
         board()
     with file_lock(lock):
@@ -403,12 +419,17 @@ def restore_po(data_dir: Path, *, source: Path, instance: Path, runtime_user: st
         _record_queue(data_dir, queue)
         _restore_attachments(data_dir, attachments, runtime_user)
     if records is None:
-        _update_restore_state(data_dir, po_sql_coverage="unavailable", po_sql_restore="unavailable",
-                              po_sql_diagnostic=LEGACY_PO_COVERAGE)
+        _update_restore_state(
+            data_dir,
+            po_sql_coverage="unavailable",
+            po_sql_restore="unavailable",
+            po_sql_diagnostic=LEGACY_PO_COVERAGE,
+        )
         return False
     with file_lock(lock):
-        restored = _po_phase(data_dir, runtime_user,
-                             lambda: _restore_po_sql(data_dir, instance, credentials, records))
+        restored = _po_phase(
+            data_dir, runtime_user, lambda: _restore_po_sql(data_dir, instance, credentials, records)
+        )
     return begun["changed"] or restored["changed"]
 
 
@@ -419,13 +440,21 @@ def _restore_notes(data_dir: Path, notes: NotesCapture | None, runtime_user: str
     the target as it was and admission held.
     """
     if notes is None:
-        _update_restore_state(data_dir, po_notes_coverage="unavailable", po_notes_parity="unavailable",
-                              po_notes_diagnostic=LEGACY_NOTES_COVERAGE)
+        _update_restore_state(
+            data_dir,
+            po_notes_coverage="unavailable",
+            po_notes_parity="unavailable",
+            po_notes_diagnostic=LEGACY_NOTES_COVERAGE,
+        )
         return
     content = notes.content
     if content is None:
-        _update_restore_state(data_dir, po_notes_coverage="absent", po_notes_parity="unavailable",
-                              po_notes_diagnostic=ABSENT_NOTES_COVERAGE)
+        _update_restore_state(
+            data_dir,
+            po_notes_coverage="absent",
+            po_notes_parity="unavailable",
+            po_notes_diagnostic=ABSENT_NOTES_COVERAGE,
+        )
         return
     error = None
     try:
@@ -434,8 +463,12 @@ def _restore_notes(data_dir: Path, notes: NotesCapture | None, runtime_user: str
         error = f"PO notes restore failed: {exc}"
     except _proc.RuntimeUserError as exc:
         error = f"PO notes restore failed in the runtime-user child: {exc}"
-    _update_restore_state(data_dir, po_notes_coverage="captured", po_notes_parity="failed" if error else "complete",
-                          po_notes_diagnostic=error or RESTORED_NOTES_COVERAGE)
+    _update_restore_state(
+        data_dir,
+        po_notes_coverage="captured",
+        po_notes_parity="failed" if error else "complete",
+        po_notes_diagnostic=error or RESTORED_NOTES_COVERAGE,
+    )
     if error:
         raise RestoreError(error)
 
@@ -443,22 +476,39 @@ def _restore_notes(data_dir: Path, notes: NotesCapture | None, runtime_user: str
 def _record_queue(data_dir: Path, queue: CheckpointQueue | None) -> None:
     """Describe the captured PO queue; restore writes no `<data>/po-queue` file and claims no input."""
     if queue is None:
-        _update_restore_state(data_dir, po_queue_coverage="unavailable", po_queue_pending=None, po_queue_refused=None,
-                              po_queue_diagnostic=LEGACY_QUEUE_COVERAGE)
+        _update_restore_state(
+            data_dir,
+            po_queue_coverage="unavailable",
+            po_queue_pending=None,
+            po_queue_refused=None,
+            po_queue_diagnostic=LEGACY_QUEUE_COVERAGE,
+        )
         return
     pending, refused = queue.counts()
-    _update_restore_state(data_dir, po_queue_coverage="captured" if queue.capture.present else "absent",
-                          po_queue_pending=pending, po_queue_refused=refused, po_queue_diagnostic=queue.describe())
+    _update_restore_state(
+        data_dir,
+        po_queue_coverage="captured" if queue.capture.present else "absent",
+        po_queue_pending=pending,
+        po_queue_refused=refused,
+        po_queue_diagnostic=queue.describe(),
+    )
 
 
-def _restore_attachments(data_dir: Path, attachments: CheckpointAttachments | None, runtime_user: str | None) -> None:
+def _restore_attachments(
+    data_dir: Path, attachments: CheckpointAttachments | None, runtime_user: str | None
+) -> None:
     """Publish every selected image before admission finish; a failed immutable prefix is safe to retry."""
     from ummanu.po.attachments import AttachmentPublicationError, publish_image
 
     if attachments is None:
-        _update_restore_state(data_dir, po_attachments_coverage="unavailable", po_attachments_files=None,
-                              po_attachments_bytes=None, po_attachments_parity="unavailable",
-                              po_attachments_diagnostic=LEGACY_ATTACHMENTS_COVERAGE)
+        _update_restore_state(
+            data_dir,
+            po_attachments_coverage="unavailable",
+            po_attachments_files=None,
+            po_attachments_bytes=None,
+            po_attachments_parity="unavailable",
+            po_attachments_diagnostic=LEGACY_ATTACHMENTS_COVERAGE,
+        )
         return
     error = None
 
@@ -471,10 +521,14 @@ def _restore_attachments(data_dir: Path, attachments: CheckpointAttachments | No
             _proc.run_as_user(runtime_user, publish)
     except (AttachmentPublicationError, _proc.RuntimeUserError) as exc:
         error = f"PO images restore failed: {exc}"
-    _update_restore_state(data_dir, po_attachments_coverage=attachments.coverage(),
-                          po_attachments_files=len(attachments.files), po_attachments_bytes=attachments.image_bytes(),
-                          po_attachments_parity="failed" if error else "complete",
-                          po_attachments_diagnostic=error or attachments.describe() + "; native runtime parity complete")
+    _update_restore_state(
+        data_dir,
+        po_attachments_coverage=attachments.coverage(),
+        po_attachments_files=len(attachments.files),
+        po_attachments_bytes=attachments.image_bytes(),
+        po_attachments_parity="failed" if error else "complete",
+        po_attachments_diagnostic=error or attachments.describe() + "; native runtime parity complete",
+    )
     if error:
         raise RestoreError(error)
 
@@ -483,22 +537,35 @@ def _po_phase(data_dir: Path, runtime_user: str | None, step: Callable[[], dict[
     try:
         outcome = _proc.run_as_user(runtime_user, step)
     except _proc.RuntimeUserError as exc:
-        outcome = {"phase": restore_state(data_dir).get("po_sql_restore", "captured"), "changed": False,
-                   "error": f"PO SQL restore failed in the runtime-user child: {exc}"}
+        outcome = {
+            "phase": restore_state(data_dir).get("po_sql_restore", "captured"),
+            "changed": False,
+            "error": f"PO SQL restore failed in the runtime-user child: {exc}",
+        }
     return _record_po(data_dir, outcome)
 
 
 def _record_po(data_dir: Path, outcome: dict[str, Any]) -> dict[str, Any]:
     finished = RESTORED_PO_COVERAGE if outcome["phase"] == "finished" else HOLDING_PO_COVERAGE
-    _update_restore_state(data_dir, po_sql_coverage="captured", po_sql_restore=outcome["phase"],
-                          po_sql_diagnostic=outcome["error"] or finished)
+    _update_restore_state(
+        data_dir,
+        po_sql_coverage="captured",
+        po_sql_restore=outcome["phase"],
+        po_sql_diagnostic=outcome["error"] or finished,
+    )
     if outcome["error"]:
         raise RestoreError(outcome["error"])
     return outcome
 
 
-def _restore_po_sql(data_dir: Path, instance: Path, credentials: Any,
-                    records: dict[str, list[dict[str, Any]]], *, begin_only: bool = False) -> dict[str, Any]:
+def _restore_po_sql(
+    data_dir: Path,
+    instance: Path,
+    credentials: Any,
+    records: dict[str, list[dict[str, Any]]],
+    *,
+    begin_only: bool = False,
+) -> dict[str, Any]:
     """Begin admission, persist the plan, import at parity, prepare contexts and finish, in order.
 
     Context preparation and finish read only rows the import transaction committed; `begin_only`
@@ -534,11 +601,18 @@ def _restore_po_sql(data_dir: Path, instance: Path, credentials: Any,
         phase, step = "contexts_prepared", "finish"
         admission.finish(records, plan, import_committed=True, parity_verified=True)
     except (PoCheckpointError, RestoreContextError) as exc:
-        return {"phase": phase, "changed": phase != "captured", "error": f"PO SQL restore failed at {step}: {exc}"}
+        return {
+            "phase": phase,
+            "changed": phase != "captured",
+            "error": f"PO SQL restore failed at {step}: {exc}",
+        }
     except (OSError, PoStoreError, TaskError) as exc:
         # Store and SQL errors can quote row values; the dialogue never reaches a diagnostic.
-        return {"phase": phase, "changed": phase != "captured",
-                "error": f"PO SQL restore failed at {step}: {type(exc).__name__}"}
+        return {
+            "phase": phase,
+            "changed": phase != "captured",
+            "error": f"PO SQL restore failed at {step}: {type(exc).__name__}",
+        }
     finally:
         client.close()
         store.close()
@@ -1202,7 +1276,10 @@ def restore_findings(data_dir: Path) -> list[str]:
         findings.append("owner events restore parity is incomplete")
     if state.get("po_notes_coverage") == "captured" and state.get("po_notes_parity") != "complete":
         findings.append("PO notes restore parity is incomplete")
-    if state.get("po_attachments_coverage") == "captured" and state.get("po_attachments_parity") != "complete":
+    if (
+        state.get("po_attachments_coverage") == "captured"
+        and state.get("po_attachments_parity") != "complete"
+    ):
         findings.append("PO images restore parity is incomplete")
     if state.get("memory_index") != "complete":
         findings.append("memory index has not been rebuilt")
@@ -1866,7 +1943,13 @@ def _verify_postgres_normalized_parity(data_dir: Path, instance_dir: Path) -> No
     by_ref = lambda rows: sorted(rows, key=lambda row: str(row.get("reference") or ""))
     if (
         by_ref(actual_cards) != by_ref(expected_cards)
-        or by_ref(actual_sprints) != by_ref([{key: value for key, value in sprint.items() if key != "close_facts"} for sprint in expected_sprints])
+        or by_ref(actual_sprints)
+        != by_ref(
+            [
+                {key: value for key, value in sprint.items() if key != "close_facts"}
+                for sprint in expected_sprints
+            ]
+        )
         or actual_history != expected_history
     ):
         raise RestoreError("restored PostgreSQL store does not match the portable normalized export")

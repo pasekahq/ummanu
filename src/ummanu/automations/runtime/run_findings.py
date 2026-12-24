@@ -128,7 +128,6 @@ def lock_refused(agent: str, records: list[dict]) -> dict[str, object] | None:
         "refused_since": first.get("ts"),
         "refusals": len(streak),
         "message": (
-            f"{len(streak)} ticks in a row refused the run lock since {first.get('ts')}; "
-            f"holder pid {holder}"
+            f"{len(streak)} ticks in a row refused the run lock since {first.get('ts')}; holder pid {holder}"
         ),
     }

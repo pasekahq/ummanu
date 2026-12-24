@@ -172,7 +172,8 @@ def wait_watchdog(
             runtime.save_records(payload, records)
     now = time.time()
     with tick_stage("vitality"):
-        episode = reduce_and_store_vitality_episode(runtime,
+        episode = reduce_and_store_vitality_episode(
+            runtime,
             task,
             record,
             records,
@@ -201,7 +202,8 @@ def wait_watchdog(
     # that vanished while the heartbeat stays live is decided by evidence, not by
     # the inventory.
     with tick_stage("lifecycle"):
-        decided = _decide_wait_by_verdict(runtime,
+        decided = _decide_wait_by_verdict(
+            runtime,
             task,
             record,
             records,
@@ -286,7 +288,8 @@ def _decide_wait_by_verdict(
         # the same evidence the reduction used.
         loss_reason = status.get("head_loss_reason")
         run_end = status.get("run_end")
-        return _trigger_wait_watchdog(runtime,
+        return _trigger_wait_watchdog(
+            runtime,
             task,
             record,
             records,
@@ -313,8 +316,7 @@ def _decide_wait_by_verdict(
             # destructive, exactly as the idle ladder did -- but only when the
             # episode itself says the head is stalled.
             prompted, reason = _prompt_worker_report(
-                runtime,
-                task, record, records, payload, attempt_id, trigger=reason
+                runtime, task, record, records, payload, attempt_id, trigger=reason
             )
             if prompted is not None:
                 return prompted
@@ -326,7 +328,8 @@ def _decide_wait_by_verdict(
                 return prompted
         # Degraded, not ok: an `ok` bounce would write healthy telemetry over the
         # one signal that says this card needs looking at before it reaches Blocked.
-        return _trigger_wait_watchdog(runtime,
+        return _trigger_wait_watchdog(
+            runtime,
             task,
             record,
             records,
@@ -395,7 +398,8 @@ def _decide_wait_by_verdict(
         # policy still rides along to clear any rung a past suspension span left behind,
         # and the role's wait clock is renewed because a retained head is not late: it is
         # not being waited on at all.
-        _run_recovery_policy(runtime,
+        _run_recovery_policy(
+            runtime,
             task,
             record,
             records,
@@ -420,7 +424,8 @@ def _decide_wait_by_verdict(
         # The recovery policy owns this arm (S1-5): one identity-fenced SIGCONT per
         # suspension span, then a bounded response window, then operator escalation --
         # never a stop. The comment is keyed per span so it cannot flood.
-        return execute_recovery_intent(runtime,
+        return execute_recovery_intent(
+            runtime,
             task,
             record,
             records,
@@ -438,7 +443,8 @@ def _decide_wait_by_verdict(
         # A healthy-looking verdict can still carry a deterministic terminal
         # refusal.  Do not silently persist ESCALATE_OPERATOR as rung 4 while
         # returning an ordinary wait: report the earned operator escalation.
-        policy_outcome = recovery_policy_outcome(runtime,
+        policy_outcome = recovery_policy_outcome(
+            runtime,
             task,
             record,
             records,
@@ -467,7 +473,8 @@ def _decide_wait_by_verdict(
     # Before the ceilings speak, the policy gets its say: an authoritative
     # deterministic refusal riding this tick's unavailable snapshot (the 1194 class)
     # escalates after N identical sightings instead of waiting out any ceiling.
-    policy_outcome = recovery_policy_outcome(runtime,
+    policy_outcome = recovery_policy_outcome(
+        runtime,
         task,
         record,
         records,
@@ -490,7 +497,8 @@ def _decide_wait_by_verdict(
         and float(activity) <= started_at
         and now - started_at > _initial_output_stall_seconds()
     ):
-        return _trigger_wait_watchdog(runtime,
+        return _trigger_wait_watchdog(
+            runtime,
             task,
             record,
             records,
@@ -501,7 +509,8 @@ def _decide_wait_by_verdict(
             trigger=f"no terminal output since launch for {int(now - started_at)}s",
         )
     if progress_at and now - progress_at > stall:
-        return _trigger_wait_watchdog(runtime,
+        return _trigger_wait_watchdog(
+            runtime,
             task,
             record,
             records,
@@ -517,7 +526,8 @@ def _decide_wait_by_verdict(
         return plain_wait()
     unobserved_for = now - waiting_since
     if unobserved_for >= stall:
-        return _escalate_unobservable_wait(runtime,
+        return _escalate_unobservable_wait(
+            runtime,
             task,
             record,
             attempt_id,
@@ -659,7 +669,8 @@ def recovery_policy_outcome(
         return None
     decision, updated = asked
     if updated is not episode:
-        _store_recovery_episode(runtime,
+        _store_recovery_episode(
+            runtime,
             record,
             records,
             payload,
@@ -669,7 +680,8 @@ def recovery_policy_outcome(
         )
     if decision.intent is not _RecoveryIntent.ESCALATE_OPERATOR:
         return None
-    return _escalate_recovery_to_operator(runtime,
+    return _escalate_recovery_to_operator(
+        runtime,
         task,
         record,
         attempt_id,
@@ -709,7 +721,8 @@ def _run_recovery_policy(
         return
     _, updated = asked
     if updated is not episode:
-        _store_recovery_episode(runtime,
+        _store_recovery_episode(
+            runtime,
             record,
             records,
             payload,
@@ -793,7 +806,8 @@ def execute_recovery_intent(
             recovery=decision.to_json(),
         )
     if decision.intent is _RecoveryIntent.ESCALATE_OPERATOR:
-        _escalate_suspended_head(runtime,
+        _escalate_suspended_head(
+            runtime,
             task,
             record,
             attempt_id,
@@ -972,10 +986,7 @@ def _vitality_guard_decision(
         action,
         time.time(),
         current_run_id=current_run_id
-        or str(
-            (record.review_head_run if kind == "review" else record.worker_head_run).get("run_id")
-            or ""
-        ),
+        or str((record.review_head_run if kind == "review" else record.worker_head_run).get("run_id") or ""),
         pid_only_outer_ceiling_seconds=float(_stall_seconds(kind)),
     )
 
@@ -1203,9 +1214,7 @@ def reduce_and_store_vitality_episode(
         record.attempt_id or "",
         f"{kind}-vitality-verdict",
         task["ref"],
-        suffix=_request_token(
-            f"{previous.verdict.value if previous else 'none'}->{episode.verdict.value}"
-        ),
+        suffix=_request_token(f"{previous.verdict.value if previous else 'none'}->{episode.verdict.value}"),
     )
     runtime.writer.comment(
         role="dispatcher",
@@ -1250,17 +1259,17 @@ def _trigger_wait_watchdog(
     verdict that does not authorise destruction turns into a visible wait instead of
     a stop.
     """
-    action = (
-        f"{kind}-escalate" if int(getattr(record, f"{kind}_respawns") or 0) >= 1 else f"{kind}-respawn"
-    )
-    return _guard_or_wait(runtime,
+    action = f"{kind}-escalate" if int(getattr(record, f"{kind}_respawns") or 0) >= 1 else f"{kind}-respawn"
+    return _guard_or_wait(
+        runtime,
         task,
         record,
         attempt_id,
         kind=kind,
         action=action,
         proceed=lambda: (
-            _respawn_wait(runtime,
+            _respawn_wait(
+                runtime,
                 task,
                 record,
                 records,
@@ -1273,7 +1282,8 @@ def _trigger_wait_watchdog(
                 degraded=degraded,
             )
             if action == f"{kind}-respawn"
-            else _escalate_wait(runtime,
+            else _escalate_wait(
+                runtime,
                 task,
                 record,
                 records,
@@ -1389,7 +1399,8 @@ def _respawn_wait_bring_up(
                 role=WORKER_ROLE,
                 reason=failure,
             )
-        launched, failed = _bring_up_worker_head(runtime,
+        launched, failed = _bring_up_worker_head(
+            runtime,
             task,
             record,
             records,
@@ -1510,7 +1521,8 @@ def _escalate_wait(
     request_id = _attempt_request_id(
         record.attempt_id or attempt_id, f"{kind}-wait-stall", ref, _wait_cycle_token(record)
     )
-    attempt_accounting.terminal_effect(runtime, 
+    attempt_accounting.terminal_effect(
+        runtime,
         task,
         record,
         target="blocked",

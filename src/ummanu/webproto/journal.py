@@ -68,8 +68,7 @@ class CommittedAudit:
         position = start + len(window)
         return EventPage(
             items=tuple(
-                _item(record, self._at(ref, start + index + 1))
-                for index, record in enumerate(window)
+                _item(record, self._at(ref, start + index + 1)) for index, record in enumerate(window)
             ),
             next_cursor=self._at(ref, position),
             has_more=len(window) >= bounded and position < len(records),
@@ -113,9 +112,7 @@ class CommittedAudit:
 
     def _records(self, ref: str) -> tuple[dict[str, Any], ...]:
         """This card's committed records in claim order, both record shapes, as the owner traverses them."""
-        return tuple(
-            record for record in self.audit.events(ref) if isinstance(record, dict)
-        )
+        return tuple(record for record in self.audit.events(ref) if isinstance(record, dict))
 
     def _at(self, ref: str, ordinal: int) -> Cursor:
         return Cursor(ref=ref, offset=ordinal)

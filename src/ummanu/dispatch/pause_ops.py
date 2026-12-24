@@ -217,7 +217,9 @@ def pause(
                     legacy_mirror=mirror,
                 )
             )
-            warnings.extend(_record_operator_stops(runtime, stops.journal, f"pipeline freeze by {actor}: {reason}"))
+            warnings.extend(
+                _record_operator_stops(runtime, stops.journal, f"pipeline freeze by {actor}: {reason}")
+            )
     return _with_status(runtime, {"step": "pause", "action": action}, warnings=warnings)
 
 
@@ -272,7 +274,9 @@ def _heads_before(records: dict[str, DispatcherRecord]) -> list[tuple[str, str, 
     for ref, record in sorted(records.items()):
         intent = launch_intent(record)
         intent_role = str(intent.get("role") or WORKER_ROLE) if intent else ""
-        heads.extend((ref, kind, role_run(record, kind)) for kind in (REVIEW_ROLE, WORKER_ROLE) if kind != intent_role)
+        heads.extend(
+            (ref, kind, role_run(record, kind)) for kind in (REVIEW_ROLE, WORKER_ROLE) if kind != intent_role
+        )
     return heads
 
 
@@ -283,7 +287,9 @@ def _record_operator_stops(
     warnings: list[str] = []
     for ref, record, kind, run in stops:
         try:
-            record_head_stop(runtime, ref, record, kind=kind, cause=CAUSE_OPERATOR_STOP, reason=reason, before=run)
+            record_head_stop(
+                runtime, ref, record, kind=kind, cause=CAUSE_OPERATOR_STOP, reason=reason, before=run
+            )
         except TaskError as exc:
             warnings.append(f"the {kind} stop of {ref} was not written to its history: {exc.message}")
     return warnings
@@ -567,9 +573,7 @@ def _freeze_heads(
                 record.paused_reviewer_at = now
                 if ref not in stops.reviewer:
                     stops.reviewer.append(ref)
-        if unresolved_role != WORKER_ROLE and (
-            record.handle or record.worker_leaf or record.worker_pid_file
-        ):
+        if unresolved_role != WORKER_ROLE and (record.handle or record.worker_leaf or record.worker_pid_file):
             try:
                 runtime.host.stop_head(record, WORKER_ROLE, STOPPED_BY_OPERATOR)
             except HostError as exc:

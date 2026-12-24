@@ -49,9 +49,7 @@ def guard(function: _Function) -> _Function:
         except ReadError:
             raise
         except IMPLEMENTATION_FAILURES as exc:
-            raise RuntimeUnavailable(
-                f"{function.__name__!r} could not be answered: {exc}"
-            ) from exc
+            raise RuntimeUnavailable(f"{function.__name__!r} could not be answered: {exc}") from exc
 
     setattr(operation, GUARDED, True)
     return operation  # type: ignore[return-value]

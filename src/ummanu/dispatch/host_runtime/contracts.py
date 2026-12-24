@@ -18,11 +18,13 @@ def _runtime_writes_launch_identity(runtime: Any) -> bool:
     """
     return bool(getattr(runtime, "writes_launch_identity", False))
 
+
 def _launch_command(runtime: Any, command: str, pid_file: str, identity: dict[str, str]) -> str:
     """The command a head's backend is handed: wrapped by this dispatcher only when it owns the writer."""
     if _runtime_writes_launch_identity(runtime):
         return command
     return _with_pid_heartbeat(command, pid_file, identity=identity)
+
 
 def _durable_head_run(subject: Any) -> head_ops.HeadRun | None:
     """The run a record names at a workspace-scoped stop, or `None` when it names none.
@@ -41,6 +43,7 @@ def _durable_head_run(subject: Any) -> head_ops.HeadRun | None:
         return None
     return run if run.run_id else None
 
+
 def _delivery_evidence_json(carrier: Any, subject: str) -> dict[str, Any]:
     """The bounded evidence a delivery verdict or failure carries, ready to persist."""
     evidence = getattr(carrier, "evidence", None)
@@ -53,6 +56,7 @@ def _delivery_evidence_json(carrier: Any, subject: str) -> dict[str, Any]:
     evidence = dict(evidence)
     evidence["subject"] = subject
     return evidence
+
 
 def _record_worker_delivery_evidence(
     record: DispatcherRecord, carrier: Any, *, failure: bool = False

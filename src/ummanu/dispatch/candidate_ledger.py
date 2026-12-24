@@ -65,7 +65,9 @@ def ledger_entry(runtime: Any, reference: str, record: DispatcherRecord) -> dict
     if record.rejected_failure_reason != REVIEW_REJECTION_REASON:
         entry["source"] = GATE_SOURCE
         return entry
-    verdicts = [str(event["event_id"]) for event in events if _protocol_data(event).get("marker") == "review:red"]
+    verdicts = [
+        str(event["event_id"]) for event in events if _protocol_data(event).get("marker") == "review:red"
+    ]
     if not verdicts:
         raise TaskError("audit_unavailable", f"{reference} has no review:red verdict event to ledger", 4)
     entry["source"] = REVIEW_SOURCE

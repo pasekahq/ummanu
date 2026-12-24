@@ -50,8 +50,13 @@ class Allowance:
     Nothing nested restarts or extends either.
     """
 
-    def __init__(self, seconds: float, *, reserve: float = PUBLICATION_RESERVE,
-                 clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(
+        self,
+        seconds: float,
+        *,
+        reserve: float = PUBLICATION_RESERVE,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
         self.seconds, self.reserve, self.clock = seconds, reserve, clock
         self.started = clock()
         self.deadline = self.started + seconds
@@ -68,8 +73,10 @@ class Allowance:
     def defer(self, what: str) -> Deferred:
         self.deferrals += 1
         self.deferred_at = self.deferred_at or what
-        return Deferred("cleanup allowance exhausted at " + what + "; the intent stays pending and "
-                        "its durable progress is replayed by a later attempt")
+        return Deferred(
+            "cleanup allowance exhausted at " + what + "; the intent stays pending and "
+            "its durable progress is replayed by a later attempt"
+        )
 
     def require(self, seconds: float, what: str) -> None:
         if self.remaining() < seconds:
@@ -83,7 +90,9 @@ class Allowance:
         return min(default, left)
 
 
-_ALLOWANCE: contextvars.ContextVar[Allowance | None] = contextvars.ContextVar("cleanup_allowance", default=None)
+_ALLOWANCE: contextvars.ContextVar[Allowance | None] = contextvars.ContextVar(
+    "cleanup_allowance", default=None
+)
 
 
 def _allowance() -> Allowance | None:
@@ -98,8 +107,9 @@ def _check(what: str) -> None:
         raise allowance.defer(what)
 
 
-def _wait(what: str, acquire: Callable[[bool], bool], *, blocking: bool = True,
-          publication: bool = False) -> None:
+def _wait(
+    what: str, acquire: Callable[[bool], bool], *, blocking: bool = True, publication: bool = False
+) -> None:
     """Acquire through `acquire(block)`: unbounded outside an automatic replay, and inside one polled
     for at most what is left of its allowance (none at all when not `blocking`)."""
     allowance = _ALLOWANCE.get()
@@ -124,6 +134,7 @@ def _flocker(handle: Any, mode: int) -> Callable[[bool], bool]:
         except BlockingIOError:
             return False
         return True
+
     return acquire
 
 
@@ -189,8 +200,9 @@ def bulk_lane(data_dir: Path, *, exclusive: bool = False) -> Iterator[None]:
 
 
 @contextlib.contextmanager
-def reference_lock(data_dir: Path, reference: str, *, lane: str = "effects",
-                   blocking: bool = True) -> Iterator[None]:
+def reference_lock(
+    data_dir: Path, reference: str, *, lane: str = "effects", blocking: bool = True
+) -> Iterator[None]:
     """Separate long lifecycle work from the short board/cleanup effect fence.
 
     Board writers never take the lifecycle lane. The effects lane orders state or
@@ -199,8 +211,9 @@ def reference_lock(data_dir: Path, reference: str, *, lane: str = "effects",
     """
     root = Path(data_dir).resolve()
     with bulk_lane(root) if lane == "effects" else contextlib.nullcontext():
-        if (lane in {"effects", "admission"}
-                and getattr(_held, "bulk_lanes", {}).get(str(root / "dispatcher" / "board-bulk.lock"))):
+        if lane in {"effects", "admission"} and getattr(_held, "bulk_lanes", {}).get(
+            str(root / "dispatcher" / "board-bulk.lock")
+        ):
             # The exclusive bulk owner already excludes every per-card writer.
             # Reconciliation through their normal helpers needs no extra files.
             yield
@@ -212,25 +225,35 @@ def reference_lock(data_dir: Path, reference: str, *, lane: str = "effects",
 
 def lifecycle(method):
     """One host/cleanup operation per reference, with no board writer behind it."""
+
     @functools.wraps(method)
     def wrapped(self, *args, **kwargs):
         subject = args[0] if args else kwargs.get("task", kwargs.get("sprint"))
-        reference = (subject.get("ref") if isinstance(subject, dict)
-                     else getattr(subject, "sprint", "") or getattr(subject, "worker", ""))
+        reference = (
+            subject.get("ref")
+            if isinstance(subject, dict)
+            else getattr(subject, "sprint", "") or getattr(subject, "worker", "")
+        )
         with reference_lock(self.data_dir, str(reference), lane="lifecycle"):
             return method(self, *args, **kwargs)
+
     return wrapped
 
 
 def capacity_serialized(method):
     """Only admission/state transactions, never cleanup proofs or host calls."""
+
     @functools.wraps(method)
     def wrapped(self, *args, **kwargs):
         # Always take the card fence first. A slow disposal of one card must not
         # monopolize installation capacity while a transition waits for it.
-        with reference_lock(self.data_dir, kwargs["reference"]), \
-                reference_lock(self.data_dir, "capacity", lane="admission"), self._mutation():
+        with (
+            reference_lock(self.data_dir, kwargs["reference"]),
+            reference_lock(self.data_dir, "capacity", lane="admission"),
+            self._mutation(),
+        ):
             return method(self, *args, **kwargs)
+
     return wrapped
 
 
@@ -241,6 +264,7 @@ def owner_operation(method):
     targeted replay under its own policy) is bounded by the allowance (`_wait`); a refusal is
     `Deferred` before anything is read, reserved or written. Nested use is reentrant as before.
     """
+
     @functools.wraps(method)
     def wrapped(self, *args, **kwargs):
         _wait("cleanup owner operation", lambda block: self._operations.acquire(blocking=block))
@@ -248,16 +272,22 @@ def owner_operation(method):
             return method(self, *args, **kwargs)
         finally:
             self._operations.release()
+
     return wrapped
 
 
 def ownership_recovery(method):
     """A legacy pending occurrence gets the same fences as its original write."""
+
     @functools.wraps(method)
     def wrapped(self, event, *args, **kwargs):
-        with reference_lock(self.data_dir, str(event["ref"])), \
-                reference_lock(self.data_dir, "capacity", lane="admission"), self._mutation():
+        with (
+            reference_lock(self.data_dir, str(event["ref"])),
+            reference_lock(self.data_dir, "capacity", lane="admission"),
+            self._mutation(),
+        ):
             return method(self, event, *args, **kwargs)
+
     return wrapped
 
 
@@ -266,6 +296,7 @@ def serialized(method):
     def wrapped(self, *args, **kwargs):
         with ownership_lock(self.data_dir):
             return method(self, *args, **kwargs)
+
     return wrapped
 
 
@@ -275,11 +306,11 @@ def journal_mutation(method):
     The per-intent layout is published (migrating a v1 journal) before the producer reads, so a
     mutation never compares a v1 value with a migrated one.
     """
+
     @functools.wraps(method)
     def wrapped(self, *args, **kwargs):
         with ownership_lock(self.data_dir):
             self._ensure()
             return method(self, *args, **kwargs)
+
     return wrapped
-
-

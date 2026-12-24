@@ -103,21 +103,34 @@ def resume_refused_activation(
             runtime,
             owed.comment_request_id,
             lambda request_id: runtime.writer.comment(
-                role="dispatcher", actor=runtime.owner, reference=ref,
-                body=_comment(facts), request_id=request_id,
+                role="dispatcher",
+                actor=runtime.owner,
+                reference=ref,
+                body=_comment(facts),
+                request_id=request_id,
             ),
         )
         outcome = block_merge_path(
-            runtime, task, record, records, payload, attempt_id,
+            runtime,
+            task,
+            record,
+            records,
+            payload,
+            attempt_id,
             blocked_reason="implementation",
-            action=ACTION, reason=_reason(facts), step=owed.step,
-            outcome="production activation refused", request_id=owed.block_request_id,
+            action=ACTION,
+            reason=_reason(facts),
+            step=owed.step,
+            outcome="production activation refused",
+            request_id=owed.block_request_id,
         )
     except (TaskError, OSError, HostError) as exc:
         # A failed final state save must leave the obligation in this tick's records too.
         records[ref] = record
         return {
-            "status": "degraded", "step": owed.step, "pilot_ref": ref,
+            "status": "degraded",
+            "step": owed.step,
+            "pilot_ref": ref,
             "action": "production-activation-recovery-pending",
             "reason": f"production activation recovery remains owed: {getattr(exc, 'code', type(exc).__name__)}: {exc}",
             "activation_refused": dict(owed.facts),
@@ -143,7 +156,9 @@ def _operation(runtime: Any, owed: ActivationRecovery) -> str:
         return str(committed["ref"])
     if not owed.operation["sprint"] and owed.operation["origin"] is None:
         raise TaskError(
-            "validation", "the source belongs to no sprint and carries no PO origin: no PO session executes an operation", 2,
+            "validation",
+            "the source belongs to no sprint and carries no PO origin: no PO session executes an operation",
+            2,
         )
     created = runtime.writer.create(**owed.to_json()["operation"])
     return str(created["task"]["ref"])

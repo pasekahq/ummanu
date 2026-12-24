@@ -41,21 +41,37 @@ def scope_unit(run_id: str) -> str:
 
 
 def scope_argv(
-    run_id: str, limit_mib: int, command: list[str], *, pythonpath: str = "",
+    run_id: str,
+    limit_mib: int,
+    command: list[str],
+    *,
+    pythonpath: str = "",
     owner_unit: str = "",
 ) -> list[str]:
     """Register a system scope, then run its payload as the original runtime user."""
     groups = os.getgroups()
     group_option = f"--groups={','.join(str(group) for group in groups)}" if groups else "--clear-groups"
     return [
-        "sudo", "-n", "systemd-run", "--system", "--scope", "--quiet",
-        "--unit", scope_unit(run_id),
+        "sudo",
+        "-n",
+        "systemd-run",
+        "--system",
+        "--scope",
+        "--quiet",
+        "--unit",
+        scope_unit(run_id),
         f"--property=MemoryMax={limit_mib * 1024 * 1024}",
-        "--property=MemorySwapMax=0", "--property=Delegate=yes",
+        "--property=MemorySwapMax=0",
+        "--property=Delegate=yes",
         *([f"--property=BindsTo={owner_unit}", f"--property=After={owner_unit}"] if owner_unit else []),
         "--",
-        sys.executable, "-I", str(Path(__file__).resolve().parent / "local_pty" / "scope_bootstrap.py"),
-        f"--reuid={os.getuid()}", f"--regid={os.getgid()}", group_option, "--",
+        sys.executable,
+        "-I",
+        str(Path(__file__).resolve().parent / "local_pty" / "scope_bootstrap.py"),
+        f"--reuid={os.getuid()}",
+        f"--regid={os.getgid()}",
+        group_option,
+        "--",
         *command,
     ]
 

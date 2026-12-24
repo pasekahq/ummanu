@@ -77,6 +77,7 @@ _PYTHONPATH_PREFIX = pythonpath_prefix()
 REVIEW_PROMPT_LINE_BUDGET = 240
 MIN_EVIDENCE_EXCERPT_LINES = 5
 
+
 def _interrupted_command_section(record: DispatcherRecord | None) -> list[str]:
     """The one factual line a respawned head gets about the command its predecessor was running.
 
@@ -86,6 +87,7 @@ def _interrupted_command_section(record: DispatcherRecord | None) -> list[str]:
     if not line:
         return []
     return ["## Interrupted command", "", line, ""]
+
 
 def _gate_attestation_for_prompt(
     record: DispatcherRecord | None,
@@ -105,6 +107,7 @@ def _gate_attestation_for_prompt(
         return receipt.as_dict() if receipt.validated_sha == current_sha else {}
     return _accepted_gate_receipt(source, current_sha)
 
+
 def _body_file_path(data_dir: Path, kind: str, reference: str, review_round: int) -> str:
     """Where a head writes its report/verdict body: a directory private to this user, never the
     shared `/tmp`, where another account could plant the predictable name first. Each card has its
@@ -113,6 +116,7 @@ def _body_file_path(data_dir: Path, kind: str, reference: str, review_round: int
     root = override or str(Path(data_dir) / "artifacts" / "bodies")
     token = _request_token(reference)
     return f"{root}/{token}/ummanu-{kind}-{token}-{_request_token(str(review_round))}.md"
+
 
 def _private_body_dir(directory: Path) -> None:
     """Create the body directory 0700, or take an existing one only when this user owns it.
@@ -133,6 +137,7 @@ def _private_body_dir(directory: Path) -> None:
         except OSError as exc:
             raise HostError(f"report body directory {path} could not be made private: {exc}") from None
 
+
 def _no_candidate_review_subject(task: dict[str, Any]) -> list[str]:
     """What a reviewer of a research/infra card reviews, in place of a branch and its commits."""
     if str(task.get("type") or "") == "research":
@@ -150,6 +155,7 @@ def _no_candidate_review_subject(task: dict[str, Any]) -> list[str]:
         "",
     ]
 
+
 def _round_section(
     record: DispatcherRecord | None,
     generation: int,
@@ -163,7 +169,12 @@ def _round_section(
     """
     workspace = record.workspace if record else ""
     if not workspace or not (Path(workspace) / "TASK.md").is_file():
-        return ["## This round", "", f"Report generation {generation}. First TASK.md of this attempt: read it whole.", ""]
+        return [
+            "## This round",
+            "",
+            f"Report generation {generation}. First TASK.md of this attempt: read it whole.",
+            "",
+        ]
     same_round = _task_doc_report_generation(workspace) == generation
     known = task_doc_comment_keys(workspace)
     news = [] if same_round else list(round_owes)
@@ -171,7 +182,11 @@ def _round_section(
     if fresh:
         news.append(f"{fresh} new comment{'s' if fresh > 1 else ''}")
     sha, outcome = previous
-    lines = ["## This round", "", f"Report generation {generation}" + (", the same round as before." if same_round else ".")]
+    lines = [
+        "## This round",
+        "",
+        f"Report generation {generation}" + (", the same round as before." if same_round else "."),
+    ]
     if sha and not same_round:
         lines.append(f"Previous submission `{_safe_one_line(sha, limit=12)}` {outcome}.")
     lines.append(
@@ -213,7 +228,11 @@ def _targeted_section(
         "Since the green review only base history was merged into this branch. The card's own change",
         "is already reviewed green and the base's change is the base's own: review neither on its own.",
         "Judge only how main's diff (a) interacts with the card's diff on the new base (b)"
-        + (", and the resolution diff (c) of each merge that is not a plain automerge:" if resolutions else ":"),
+        + (
+            ", and the resolution diff (c) of each merge that is not a plain automerge:"
+            if resolutions
+            else ":"
+        ),
         "APIs, contracts, configs and invariants one side relies on and the other changes.",
         "A red verdict names an interaction defect; anything else is a non-blocking observation.",
         "",
@@ -228,11 +247,11 @@ def _targeted_section(
 
 
 class PromptPacketMixin:
-
     def _write_prompt(self, path: Path, body: str) -> None:
         write_text_atomic(path, body)
         if self.mode == "real" and path.name in {"TASK.md", OBSERVER_PROMPT_FILE}:
             from ummanu.dispatch.cleanup import CleanupJournal
+
             CleanupJournal(self.data_dir).generated(path, body)
 
     def _require_cleanup_admission(self, reference: str) -> None:
@@ -251,7 +270,10 @@ class PromptPacketMixin:
         """This round's review task, on disk, and the one line that points a reviewer at it."""
         document = self._prompt_document_path(REVIEW_ROLE, task["ref"], record.review_baseline)
         prompt = self._review_prompt(
-            task, record.attempt_id, record.review_baseline, record=record,
+            task,
+            record.attempt_id,
+            record.review_baseline,
+            record=record,
             local_run_policy=local_run_policy,
         )
         try:
@@ -353,14 +375,16 @@ class PromptPacketMixin:
         contract = self._packet_check_contract(project)
         if task_kind == "infra":
             return [
-                "## Declared local checks and CI evidence boundary", "",
+                "## Declared local checks and CI evidence boundary",
+                "",
                 "Reviewer heads must not run tests or any ummanu check, including show or --reuse (refusal125).",
                 "Read the infra report and its operational evidence under the Control-host local-run rule.",
                 "Name missing evidence in the verdict; request it from the worker or the applicable CI owner.",
                 "",
             ]
         return [
-            "## Declared local checks and CI evidence boundary", "",
+            "## Declared local checks and CI evidence boundary",
+            "",
             "Reviewer heads must not run tests or any ummanu check, including show or --reuse (refusal125).",
             "Read the diff, commits, acceptance criteria, worker receipt artifacts and exact-SHA CI evidence.",
             "Name missing evidence in the verdict; request validation from the worker or CI.",
@@ -369,7 +393,9 @@ class PromptPacketMixin:
             "",
         ]
 
-    def _worker_check_packet(self, task: dict[str, Any], record: DispatcherRecord | None, sha: str) -> list[str]:
+    def _worker_check_packet(
+        self, task: dict[str, Any], record: DispatcherRecord | None, sha: str
+    ) -> list[str]:
         from ummanu.broad_check import load_receipt
         from ummanu.dispatch.review_packet import data_block
 
@@ -378,20 +404,32 @@ class PromptPacketMixin:
             return lines + ["Missing evidence: no worker round is bound to this review.", ""]
         from ummanu.broad_check import admitted_check
 
-        evidence = admitted_check(_round_worker_check(
-            self._card_audit(), task["ref"],
-            _round_report_ids(record.workspace, record.attempt_id, task["ref"], record.report_generation),
-        ))
+        evidence = admitted_check(
+            _round_worker_check(
+                self._card_audit(),
+                task["ref"],
+                _round_report_ids(record.workspace, record.attempt_id, task["ref"], record.report_generation),
+            )
+        )
         if evidence is None:
-            return lines + ["Missing evidence: accepted worker report carries no full-profile admission receipt.", ""]
-        lines += ["Immutable worker report evidence (not a mechanical gate attestation):",
-                  *data_block(json.dumps(evidence, sort_keys=True, indent=2))]
+            return lines + [
+                "Missing evidence: accepted worker report carries no full-profile admission receipt.",
+                "",
+            ]
+        lines += [
+            "Immutable worker report evidence (not a mechanical gate attestation):",
+            *data_block(json.dumps(evidence, sort_keys=True, indent=2)),
+        ]
         if evidence.get("candidate_sha") != sha:
-            lines += ["Worker receipt covers the admitted SHA; the mechanical gate must attest the current candidate after any base refresh."]
+            lines += [
+                "Worker receipt covers the admitted SHA; the mechanical gate must attest the current candidate after any base refresh."
+            ]
         path = evidence.get("path")
         artifact = load_receipt(Path(path)) if isinstance(path, str) else None
         if artifact is None or artifact.get("receipt_digest") != evidence.get("receipt_digest"):
-            lines += ["Worker receipt artifact is missing or changed; the immutable admitted snapshot above remains audit evidence."]
+            lines += [
+                "Worker receipt artifact is missing or changed; the immutable admitted snapshot above remains audit evidence."
+            ]
         return lines + [""]
 
     def _render_check_header(self, contract: Any, *, task_kind: str = "code") -> list[str]:
@@ -407,10 +445,14 @@ class PromptPacketMixin:
             ]
             broad, show = self._broad_check_commands(contract)
             if broad:
-                lines += [f"Declared test wrapper (if tests are needed): {broad}",
-                          f"Matching test receipt readback: {show}"]
+                lines += [
+                    f"Declared test wrapper (if tests are needed): {broad}",
+                    f"Matching test receipt readback: {show}",
+                ]
             else:
-                lines += ["Configuration gap: no usable adapter-declared local test profile; report any test evidence gap."]
+                lines += [
+                    "Configuration gap: no usable adapter-declared local test profile; report any test evidence gap."
+                ]
             return lines + [""]
         if contract is None or not contract.module:
             return lines + [
@@ -510,7 +552,8 @@ class PromptPacketMixin:
                 raise ValueError("sprint identity mismatch")
             projects = sprint.get("reservations", [])
             if not isinstance(projects, list) or any(
-                not isinstance(item, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]*", item) for item in projects
+                not isinstance(item, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]*", item)
+                for item in projects
             ):
                 raise ValueError("malformed sprint scope")
             if project not in projects:
@@ -581,7 +624,10 @@ class PromptPacketMixin:
             parse_local_run_policy(policy)
         except ValueError:
             return None, True
-        if any(policy.get(key) != task.get(key if key != "card" else "ref") for key in ("card", "sprint", "project")):
+        if any(
+            policy.get(key) != task.get(key if key != "card" else "ref")
+            for key in ("card", "sprint", "project")
+        ):
             return None, True
         return policy, False
 
@@ -593,13 +639,15 @@ class PromptPacketMixin:
         snapshot: dict[str, Any],
     ) -> dict[str, Any]:
         """Carry the existing head's guard policy into a new report round on that same head."""
-        policy, unavailable = self._frozen_local_run_policy(
-            task, WORKER_ROLE, previous_round, snapshot
-        )
+        policy, unavailable = self._frozen_local_run_policy(task, WORKER_ROLE, previous_round, snapshot)
         return {
-            "card": task.get("ref"), "sprint": task.get("sprint") or "",
-            "project": task.get("project"), "role": WORKER_ROLE, "round": new_round,
-            "policy": policy, "unavailable": unavailable,
+            "card": task.get("ref"),
+            "sprint": task.get("sprint") or "",
+            "project": task.get("project"),
+            "role": WORKER_ROLE,
+            "round": new_round,
+            "policy": policy,
+            "unavailable": unavailable,
         }
 
     def _local_run_section(
@@ -609,7 +657,9 @@ class PromptPacketMixin:
         local_run_policy: tuple[dict[str, Any] | None, bool] | None = None,
     ) -> list[str]:
         """Task-kind execution bounds, with local exceptions read only from the sprint."""
-        policy, unavailable = local_run_policy if local_run_policy is not None else self._local_run_policy(task)
+        policy, unavailable = (
+            local_run_policy if local_run_policy is not None else self._local_run_policy(task)
+        )
         entries = policy["exceptions"] if policy else []
         if task.get("type") == "infra":
             rule = [
@@ -695,7 +745,9 @@ class PromptPacketMixin:
         # The generation keeps the report request-id distinct per round: a rework reuses the same
         # attempt_id, so without it the second done-report is deduped and the dispatcher waits on.
         request = _attempt_request_id(attempt_id, "worker-report-done", task["ref"], str(generation))
-        partial_request = _attempt_request_id(attempt_id, "worker-report-partial", task["ref"], str(generation))
+        partial_request = _attempt_request_id(
+            attempt_id, "worker-report-partial", task["ref"], str(generation)
+        )
         # One id per classification: a worker restating a block under the other classification is
         # filing a different report, and a shared id would answer the second call with `validation`.
         blocked_requests = {
@@ -778,7 +830,9 @@ class PromptPacketMixin:
             generation=generation,
             previous=record.previous_blockers if record else "",
             decision_id=record.report_decision_id if record else "",
-            review_id=(record.previous_review_id or ("" if record.report_decision_id else None)) if record else None,
+            review_id=(record.previous_review_id or ("" if record.report_decision_id else None))
+            if record
+            else None,
         )
         decision, review_red = feedback.decision, feedback.findings
         prerequisites = self._validated_worker_prerequisites(
@@ -893,7 +947,11 @@ class PromptPacketMixin:
             "actual role environment/hook, artifact paths, command/status/count/import provenance,",
             "full receipt hashes and relevant CI links; distinguish fixtures, projections and delivered packets.",
             "",
-            *(render_review_evidence(feedback) if feedback.findings or feedback.historical or feedback.decision else []),
+            *(
+                render_review_evidence(feedback)
+                if feedback.findings or feedback.historical or feedback.decision
+                else []
+            ),
         ]
         if broad_command:
             broad_invocation = [f"    {broad_command}", ""]
@@ -908,65 +966,70 @@ class PromptPacketMixin:
                 "",
             ]
             show_invocation = "When the adapter declares a suite, use its matching `check show` command and quote its summary"
-        sections += ([
-            "## Check-cost contract", "",
-            "Apply the infra operational evidence contract in the Control-host local-run rule.",
-            "When local tests are required, run the smallest declared subset first and reuse receipts",
-            "for unchanged content. A test receipt attests only the tests it actually executed.",
-            "Respect native runner budgets, including codegen's 0.5s/test and 240s CPU limits.",
-            "Ummanu local tests warn at >5s; CI unit/component fails at >5s/test or >90s/module.",
-            "A missing gate receipt grants no additional execution authority.",
-            "",
-        ] if task.get("type") == "infra" else [
-            "## Check-cost contract",
-            "",
-            "Before fresh code report:done, obtain a complete green full declared profile receipt",
-            "for the committed HEAD tree. Missing, RED, incomplete or mismatched receipts refuse",
-            "admission without running tests. Subsets never satisfy completion. Reuse unchanged content.",
-            "",
-            "During development, run the smallest relevant checks first. Run at most one local broad",
-            "suite for this report generation and unchanged content when it is actually useful; name any",
-            "additional broad rerun and its reason in the report. A later executed local/GitHub gate is",
-            "reusable downstream only if it produces a valid dispatcher-owned exact-SHA gate receipt. A",
-            "none/noop gate or a missing dispatcher-owned exact-SHA gate receipt attests no broad suite;",
-            "do not call it authoritative, and run the appropriate validation before reporting when this",
-            "card's acceptance criteria require it.",
-            "",
-            "Run that broad suite through the receipt wrapper, so its worker-local broad receipt outlives",
-            "the pane:",
-            "",
-            *broad_invocation,
-            "`--reuse` is the default way to invoke it: with a usable worker-local broad receipt it prints",
-            "that worker-local broad receipt",
-            "and returns the result the run had, and otherwise it runs the suite. So the answer to a",
-            "pane that scrolled away is this same command, not a rerun; asking for a rerun over content the",
-            "worker-local broad receipt already covers is prohibited. Drop `--reuse` only to force a fresh run you can",
-            "name a reason for.",
-            "",
-            "It streams the combined output while the suite runs and returns the check's own exit",
-            "status, and it writes `.ummanu-task-env/checks/broad-<digest>.json` in this workspace: command and",
-            "digest, cwd and imported project, start/end/duration, exit code, parsed verdict and",
-            "counts where the runner prints them, and a bounded diagnostic tail. Read it back with",
-            show_invocation,
-            "in the report. While that worker-local broad receipt is usable, you already have the answer. An edit to the",
-            "content, or a concrete red result you are fixing, opens a new justified run — name which",
-            "one in the report. Committing content a receipt already covers is not one of them: the",
-            "identity is the tree, so a commit that changes no byte reuses the worker-local broad receipt.",
-            "The worker-local broad receipt is workspace-local and ignored by git; never commit it.",
-            "It is never presented as a dispatcher-owned exact-SHA gate receipt.",
-            "",
-            "A worker-local broad receipt stands in for a run only while it describes this content and the check",
-            "process imported the project from this workspace; an import resolved elsewhere is",
-            "recorded truthfully and still refused. `check show` and `--reuse` answer that with",
-            "one predicate, so they cannot disagree.",
-            "",
-            "A check that needs a shell runs as `--command '<shell>'` instead, and buys that",
-            "generality by attesting less: a shell may change directory or import environment",
-            "before any interpreter starts, so its receipt records no import provenance and is",
-            "never reused in place of a run. Prefer `--module` for the suite you report on.",
-            "A shell receipt does not authorize a command outside the local-run rule.",
-            "",
-        ])
+        sections += (
+            [
+                "## Check-cost contract",
+                "",
+                "Apply the infra operational evidence contract in the Control-host local-run rule.",
+                "When local tests are required, run the smallest declared subset first and reuse receipts",
+                "for unchanged content. A test receipt attests only the tests it actually executed.",
+                "Respect native runner budgets, including codegen's 0.5s/test and 240s CPU limits.",
+                "Ummanu local tests warn at >5s; CI unit/component fails at >5s/test or >90s/module.",
+                "A missing gate receipt grants no additional execution authority.",
+                "",
+            ]
+            if task.get("type") == "infra"
+            else [
+                "## Check-cost contract",
+                "",
+                "Before fresh code report:done, obtain a complete green full declared profile receipt",
+                "for the committed HEAD tree. Missing, RED, incomplete or mismatched receipts refuse",
+                "admission without running tests. Subsets never satisfy completion. Reuse unchanged content.",
+                "",
+                "During development, run the smallest relevant checks first. Run at most one local broad",
+                "suite for this report generation and unchanged content when it is actually useful; name any",
+                "additional broad rerun and its reason in the report. A later executed local/GitHub gate is",
+                "reusable downstream only if it produces a valid dispatcher-owned exact-SHA gate receipt. A",
+                "none/noop gate or a missing dispatcher-owned exact-SHA gate receipt attests no broad suite;",
+                "do not call it authoritative, and run the appropriate validation before reporting when this",
+                "card's acceptance criteria require it.",
+                "",
+                "Run that broad suite through the receipt wrapper, so its worker-local broad receipt outlives",
+                "the pane:",
+                "",
+                *broad_invocation,
+                "`--reuse` is the default way to invoke it: with a usable worker-local broad receipt it prints",
+                "that worker-local broad receipt",
+                "and returns the result the run had, and otherwise it runs the suite. So the answer to a",
+                "pane that scrolled away is this same command, not a rerun; asking for a rerun over content the",
+                "worker-local broad receipt already covers is prohibited. Drop `--reuse` only to force a fresh run you can",
+                "name a reason for.",
+                "",
+                "It streams the combined output while the suite runs and returns the check's own exit",
+                "status, and it writes `.ummanu-task-env/checks/broad-<digest>.json` in this workspace: command and",
+                "digest, cwd and imported project, start/end/duration, exit code, parsed verdict and",
+                "counts where the runner prints them, and a bounded diagnostic tail. Read it back with",
+                show_invocation,
+                "in the report. While that worker-local broad receipt is usable, you already have the answer. An edit to the",
+                "content, or a concrete red result you are fixing, opens a new justified run — name which",
+                "one in the report. Committing content a receipt already covers is not one of them: the",
+                "identity is the tree, so a commit that changes no byte reuses the worker-local broad receipt.",
+                "The worker-local broad receipt is workspace-local and ignored by git; never commit it.",
+                "It is never presented as a dispatcher-owned exact-SHA gate receipt.",
+                "",
+                "A worker-local broad receipt stands in for a run only while it describes this content and the check",
+                "process imported the project from this workspace; an import resolved elsewhere is",
+                "recorded truthfully and still refused. `check show` and `--reuse` answer that with",
+                "one predicate, so they cannot disagree.",
+                "",
+                "A check that needs a shell runs as `--command '<shell>'` instead, and buys that",
+                "generality by attesting less: a shell may change directory or import environment",
+                "before any interpreter starts, so its receipt records no import provenance and is",
+                "never reused in place of a run. Prefer `--module` for the suite you report on.",
+                "A shell receipt does not authorize a command outside the local-run rule.",
+                "",
+            ]
+        )
         sections += [
             "## Scope of a rework",
             "",
@@ -998,14 +1061,18 @@ class PromptPacketMixin:
             "the one that matches and run that command line below; a blocked report without one is",
             "refused.",
             "",
-            *([] if task.get("type") == "infra" else [
-                "Your checks read the live installation; they never write to it. Do not run a command",
-                "that deploys, syncs, provisions or reconciles live state from this workspace: it would",
-                "publish unmerged work into the homes the running agents read. Where a check has a",
-                "candidate-scoped form, use it (for example `--product-root .`). Where it has none, say",
-                "in your report what you could not verify rather than running the live-writing form.",
-                "",
-            ]),
+            *(
+                []
+                if task.get("type") == "infra"
+                else [
+                    "Your checks read the live installation; they never write to it. Do not run a command",
+                    "that deploys, syncs, provisions or reconciles live state from this workspace: it would",
+                    "publish unmerged work into the homes the running agents read. Where a check has a",
+                    "candidate-scoped form, use it (for example `--product-root .`). Where it has none, say",
+                    "in your report what you could not verify rather than running the live-writing form.",
+                    "",
+                ]
+            ),
             "Do not change or weaken an existing test to make a failure go away. If a test really",
             "does encode behaviour this card changes, say so in the report: name the test, what it",
             "asserted, and why the new contract is the right one. A silently rewritten assertion is",
@@ -1080,11 +1147,13 @@ class PromptPacketMixin:
             worker_comments_record_line(comments),
             "",
         ]
-        return "\n".join([
-            *round_summary,
-            *self._render_check_header(check_contract, task_kind=str(task.get("type") or "")),
-            *sections,
-        ])
+        return "\n".join(
+            [
+                *round_summary,
+                *self._render_check_header(check_contract, task_kind=str(task.get("type") or "")),
+                *sections,
+            ]
+        )
 
     def worker_comments(self, task: dict[str, Any]) -> tuple[WorkerComment, ...]:
         """The PO, owner and observer comments this card's worker is handed, oldest first."""
@@ -1102,15 +1171,26 @@ class PromptPacketMixin:
         return self.audit
 
     def _select_revision_bound_worker_feedback(
-        self, task: dict[str, Any], decision: str, *, attempt: str,
-        generation: int, previous: str = "",
-        decision_id: str = "", review_id: str | None = None,
+        self,
+        task: dict[str, Any],
+        decision: str,
+        *,
+        attempt: str,
+        generation: int,
+        previous: str = "",
+        decision_id: str = "",
+        review_id: str | None = None,
     ) -> ReviewEvidence:
         """One round/spec resolution for both worker instructions and reviewer evidence."""
         return resolve_review_evidence(
-            task, self._card_audit().events(task["ref"]), attempt=attempt,
-            generation=generation, decision=decision, previous=previous,
-            decision_id=decision_id, review_id=review_id,
+            task,
+            self._card_audit().events(task["ref"]),
+            attempt=attempt,
+            generation=generation,
+            decision=decision,
+            previous=previous,
+            decision_id=decision_id,
+            review_id=review_id,
         )
 
     def _review_verdict_protocol(
@@ -1154,10 +1234,21 @@ class PromptPacketMixin:
         attestation = _gate_attestation_for_prompt(record, current_sha)
         if record is not None and record.targeted_review and has_candidate(task):
             return self._targeted_review_prompt(
-                task, record, review_round, current_sha, partial(
-                    self._review_prompt_text, task, record, [],
-                    verdict_commands=verdict_commands, body_file=body_file, current_sha=current_sha,
-                    delta="", attestation=attestation, local_run_policy=local_run_policy,
+                task,
+                record,
+                review_round,
+                current_sha,
+                partial(
+                    self._review_prompt_text,
+                    task,
+                    record,
+                    [],
+                    verdict_commands=verdict_commands,
+                    body_file=body_file,
+                    current_sha=current_sha,
+                    delta="",
+                    attestation=attestation,
+                    local_run_policy=local_run_policy,
                 ),
             )
         evidence: ReviewEvidence | None = None
@@ -1171,9 +1262,15 @@ class PromptPacketMixin:
             if has_candidate(task):
                 delta = self._review_delta(record, record.previous_reviewed_sha, current_sha)
         assemble = partial(
-            self._review_prompt_text, task, record,
-            verdict_commands=verdict_commands, body_file=body_file, current_sha=current_sha,
-            delta=delta, attestation=attestation, local_run_policy=local_run_policy,
+            self._review_prompt_text,
+            task,
+            record,
+            verdict_commands=verdict_commands,
+            body_file=body_file,
+            current_sha=current_sha,
+            delta=delta,
+            attestation=attestation,
+            local_run_policy=local_run_policy,
         )
         if evidence is None:
             return assemble([])
@@ -1182,7 +1279,9 @@ class PromptPacketMixin:
             return prompt
         # Over budget: the full prior-round material goes to a file beside the prompt document and
         # the prompt keeps an excerpt of each body sized to what the budget leaves.
-        full_text = self._prompt_document_path(REVIEW_ROLE, task["ref"], review_round).with_suffix(".evidence.md")
+        full_text = self._prompt_document_path(REVIEW_ROLE, task["ref"], review_round).with_suffix(
+            ".evidence.md"
+        )
         try:
             _write_prompt_document(
                 full_text,
@@ -1197,9 +1296,11 @@ class PromptPacketMixin:
         )
         # Each excerpt also costs its data block's opening fence, closing fence and blank line.
         room = (REVIEW_PROMPT_LINE_BUDGET - len(bare.splitlines())) // max(1, bodies) - 3
-        return assemble(render_review_evidence(
-            evidence, excerpt_lines=max(MIN_EVIDENCE_EXCERPT_LINES, room), full_text=str(full_text)
-        ))
+        return assemble(
+            render_review_evidence(
+                evidence, excerpt_lines=max(MIN_EVIDENCE_EXCERPT_LINES, room), full_text=str(full_text)
+            )
+        )
 
     def _review_prompt_text(
         self,
@@ -1303,16 +1404,20 @@ class PromptPacketMixin:
             "evidence: it can encode the same wrong assumption as the code under review. Say which",
             "real behaviour you verified and how. If no end-to-end check against the real backend",
             "was possible, write plainly that it was not done and which assumption stays unverified.",
-            *([
-                "In the verdict identify the operational evidence, target, commands, timeline and cleanup",
-                "under the Control-host local-run rule, plus the review document and role environment.",
-                "Name pending evidence and distinguish rendered fixtures from delivery to a live head.",
-            ] if task.get("type") == "infra" else [
-                "In the verdict give the exact candidate SHA, actual REVIEW.md and role environment/hook",
-                "paths and hashes, worker wrapper commands/status/count/import provenance, full receipt",
-                "hashes and CI links. Name each pending evidence item. A fixture or offline projection",
-                "does not prove delivery of this candidate's packet to a head that started before it.",
-            ]),
+            *(
+                [
+                    "In the verdict identify the operational evidence, target, commands, timeline and cleanup",
+                    "under the Control-host local-run rule, plus the review document and role environment.",
+                    "Name pending evidence and distinguish rendered fixtures from delivery to a live head.",
+                ]
+                if task.get("type") == "infra"
+                else [
+                    "In the verdict give the exact candidate SHA, actual REVIEW.md and role environment/hook",
+                    "paths and hashes, worker wrapper commands/status/count/import provenance, full receipt",
+                    "hashes and CI links. Name each pending evidence item. A fixture or offline projection",
+                    "does not prove delivery of this candidate's packet to a head that started before it.",
+                ]
+            ),
             "",
             "Submit with the green or red verdict command under `## Submit your verdict` at the top of this file.",
             "",
@@ -1401,13 +1506,16 @@ class PromptPacketMixin:
         prompt = assemble(targeted=_targeted_section(record, current_sha, diffs, full_text=""))
         if len(prompt.splitlines()) <= REVIEW_PROMPT_LINE_BUDGET:
             return prompt
-        full_text = self._prompt_document_path(REVIEW_ROLE, task["ref"], review_round).with_suffix(".evidence.md")
+        full_text = self._prompt_document_path(REVIEW_ROLE, task["ref"], review_round).with_suffix(
+            ".evidence.md"
+        )
         body = [f"# Targeted review diffs {task['ref']}", ""]
         for title, command, stat, diff in diffs:
             body += [f"## {title}", "", f"`{command}`", "", *data_block(stat), *data_block(diff)]
         try:
             _write_prompt_document(
-                full_text, "\n".join(body),
+                full_text,
+                "\n".join(body),
                 outside=Path(record.workspace) if record.workspace else None,
             )
         except PromptDocumentError as exc:
@@ -1423,7 +1531,9 @@ class PromptPacketMixin:
         if self.mode == "noop" or not record.workspace:
             raise HostError("a targeted review packet needs a real host and a workspace checkout")
         if not _is_exact_sha(reviewed) or not _is_exact_sha(current_sha):
-            raise HostError(f"a targeted review packet needs exact SHAs, not {reviewed!r} and {current_sha!r}")
+            raise HostError(
+                f"a targeted review packet needs exact SHAs, not {reviewed!r} and {current_sha!r}"
+            )
         workspace = record.workspace
 
         def git(label: str, *args: str, answers: tuple[int, ...] = (0,)) -> subprocess.CompletedProcess[str]:
@@ -1444,10 +1554,18 @@ class PromptPacketMixin:
         ).stdout.strip()
         fork = git("targeted review fork", "merge-base", current_sha, base_sha).stdout.strip()
         diffs = [
-            diff("(a) main's diff since the reviewed SHA", reviewed, current_sha,
-                 f"git diff {reviewed} {current_sha}"),
-            diff("(b) the card's diff on the new base", fork, current_sha,
-                 f"git diff $(git merge-base HEAD origin/{base}) HEAD"),
+            diff(
+                "(a) main's diff since the reviewed SHA",
+                reviewed,
+                current_sha,
+                f"git diff {reviewed} {current_sha}",
+            ),
+            diff(
+                "(b) the card's diff on the new base",
+                fork,
+                current_sha,
+                f"git diff $(git merge-base HEAD origin/{base}) HEAD",
+            ),
         ]
         merges = git(
             "targeted review merges", "rev-list", "--merges", f"{reviewed}..{current_sha}", "--not", base_sha
@@ -1455,20 +1573,32 @@ class PromptPacketMixin:
         for merge in reversed(merges):
             replay = git(
                 "targeted review merge replay",
-                "merge-tree", "--write-tree", "--allow-unrelated-histories", f"{merge}^1", f"{merge}^2",
+                "merge-tree",
+                "--write-tree",
+                "--allow-unrelated-histories",
+                f"{merge}^1",
+                f"{merge}^2",
                 answers=(0, 1),
             )
             replayed = replay.stdout.split("\n", 1)[0].strip()
             recorded = git("targeted review merge tree", "rev-parse", f"{merge}^{{tree}}").stdout.strip()
             if replay.returncode == 0 and replayed == recorded:
                 continue
-            diffs.append(diff(f"(c) resolution diff of merge {merge}", replayed, merge,
-                              f"git diff $(git merge-tree --write-tree {merge}^1 {merge}^2) {merge}"))
+            diffs.append(
+                diff(
+                    f"(c) resolution diff of merge {merge}",
+                    replayed,
+                    merge,
+                    f"git diff $(git merge-tree --write-tree {merge}^1 {merge}^2) {merge}",
+                )
+            )
         return diffs
 
     def _prior_review_evidence(self, task: dict[str, Any], record: DispatcherRecord) -> ReviewEvidence:
         return self._select_revision_bound_worker_feedback(
-            task, record.report_decision, attempt=record.attempt_id,
+            task,
+            record.report_decision,
+            attempt=record.attempt_id,
             generation=record.report_generation,
             previous=record.previous_blockers,
             decision_id=record.report_decision_id,

@@ -228,7 +228,9 @@ class Supervisor:
         self._master = -1
         self._head_pid = 0
         self._head_status: int | None = None
-        self._memory_lifecycle = ScopedHeadLifecycle(run_id, memory_limit_mib) if memory_limit_mib is not None else None
+        self._memory_lifecycle = (
+            ScopedHeadLifecycle(run_id, memory_limit_mib) if memory_limit_mib is not None else None
+        )
         self._memory_evidence: ScopeEvidence | None = None
         self._oom_victim: dict[str, int] | None = None
         self._oom_stream = -1
@@ -336,7 +338,9 @@ class Supervisor:
     def _head_argv(self) -> list[str]:
         identity = {"run_id": self.run_id, "role": self.role, "task": self.task}
         wrapped = with_pid_heartbeat(
-            self.command, str(self.pid_file), identity=identity,
+            self.command,
+            str(self.pid_file),
+            identity=identity,
             in_process=self._memory_lifecycle is not None,
         )
         return ["/bin/sh", "-c", wrapped]
@@ -484,8 +488,9 @@ class Supervisor:
         self._prepare_memory_scope()
         if self._memory_lifecycle is not None:
             try:
-                with self._memory_lifecycle.attest_launch(directory=self.run_dir, role=self.role,
-                                                         task=self.task, workspace=os.getcwd()) as binding:
+                with self._memory_lifecycle.attest_launch(
+                    directory=self.run_dir, role=self.role, task=self.task, workspace=os.getcwd()
+                ) as binding:
                     self._journal.append(SCOPE_BOUND, binding=binding)
                     fsync_directory(self.run_dir)
                     self.start_head()
@@ -1236,10 +1241,14 @@ class Supervisor:
             "stopping": self._stopping,
         }
         if self._memory_lifecycle is not None and self._memory_evidence is not None:
-            exited.update(self._memory_lifecycle.exit_fields(
-                status, self._memory_evidence, stopping=self._stopping,
-                oom_victim=self._oom_victim,
-            ))
+            exited.update(
+                self._memory_lifecycle.exit_fields(
+                    status,
+                    self._memory_evidence,
+                    stopping=self._stopping,
+                    oom_victim=self._oom_victim,
+                )
+            )
         else:
             exited["signal"] = os.WTERMSIG(status) if os.WIFSIGNALED(status) else None
             exited["exit_code"] = os.WEXITSTATUS(status) if os.WIFEXITED(status) else None
@@ -1320,8 +1329,11 @@ class Supervisor:
             return
         self._journal_failing = bool(error)
         try:
-            print(f"journal write failed, records are held: {error}" if error else "journal written again",
-                  file=sys.stderr, flush=True)
+            print(
+                f"journal write failed, records are held: {error}" if error else "journal written again",
+                file=sys.stderr,
+                flush=True,
+            )
         except OSError:
             pass  # the log is usually on the same full disk
 

@@ -1043,7 +1043,9 @@ class DispatcherRecord:
             "gate_pr_authorship": self.gate_pr_authorship.to_json(),
             "gate_published_ref": self.gate_published_ref.to_json(),
             # Only once a release asked for its merge, so other records keep their released shape.
-            **({"release_merge_intent": dict(self.release_merge_intent)} if self.release_merge_intent else {}),
+            **(
+                {"release_merge_intent": dict(self.release_merge_intent)} if self.release_merge_intent else {}
+            ),
             "handle": self.handle,
             "head": self.head,
             "preferred_head": self.preferred_head,
@@ -1130,7 +1132,9 @@ class DispatcherRecord:
                 else {}
             ),
             # Only while a stopped head's change is owed, so other records keep their released shape.
-            **({"head_changes_owed": copy.deepcopy(self.head_changes_owed)} if self.head_changes_owed else {}),
+            **(
+                {"head_changes_owed": copy.deepcopy(self.head_changes_owed)} if self.head_changes_owed else {}
+            ),
         }
 
     @classmethod

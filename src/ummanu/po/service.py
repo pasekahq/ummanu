@@ -286,7 +286,8 @@ class PoService:
         """
         picked, running, seq = move.picked, move.running, move.seq
         conversation = (
-            "it starts a new conversation given the session's recent messages" if move.fresh
+            "it starts a new conversation given the session's recent messages"
+            if move.fresh
             else "the conversation continues"
         )
         if picked.cli == running.cli:
@@ -321,7 +322,8 @@ class PoService:
         """
         kind = owner_events.PO_SESSION_MOVED_ACCOUNT
         named = ", ".join(
-            f"{resource} {verdict.status} until {until_text(verdict.until)}" for resource, verdict in held.items()
+            f"{resource} {verdict.status} until {until_text(verdict.until)}"
+            for resource, verdict in held.items()
         )
         text = f"PO session {session.session_id} turn {seq} failed: no PO account is ready: {named}"
         key = f"{kind}:no-account:" + ",".join(
@@ -370,8 +372,14 @@ class PoService:
     def _hand_over(self, item: QueuedInput) -> None:
         """One input becomes its turn, then leaves the queue; the claim's request id makes a repeat harmless."""
         try:
-            self.runner.send_request(item.session_id, item.text, item.request_id, card=item.card,
-                                     note=item.note, metadata=item.metadata)
+            self.runner.send_request(
+                item.session_id,
+                item.text,
+                item.request_id,
+                card=item.card,
+                note=item.note,
+                metadata=item.metadata,
+            )
         except TurnInProgress:
             return
         except RecoveryAdmissionError:
@@ -490,8 +498,13 @@ class PoService:
                 metadata = {"attachments": list(attachments)}
             self._accepting()
             self.queue.put(
-                session_id=session_id, text=text, request_id=request_id, source=source, card=card,
-                note=note, metadata=metadata
+                session_id=session_id,
+                text=text,
+                request_id=request_id,
+                source=source,
+                card=card,
+                note=note,
+                metadata=metadata,
             )
             self._accepted(
                 {"session_id": session_id, "queued": True, "seq": None, "state": None, "repeated": False}
@@ -522,8 +535,11 @@ class PoService:
         """
         from ummanu.po.input_context import comment_position, comments_note
 
-        metadata = {"source": DISPATCHER_SOURCE, "input": card["input"],
-                    "summary": card.get("display_summary") or f"{card['card_ref']} ({card['kind']})"}
+        metadata = {
+            "source": DISPATCHER_SOURCE,
+            "input": card["input"],
+            "summary": card.get("display_summary") or f"{card['card_ref']} ({card['kind']})",
+        }
         if "deliver_sprint_comments" in card and type(card["deliver_sprint_comments"]) is not bool:
             raise Refused("validation", "deliver_sprint_comments is an explicit boolean")
         if card.get("deliver_sprint_comments") is not True:
@@ -535,7 +551,8 @@ class PoService:
             sprint = self._sprint_sessions().sprint(sprint_ref)
         except Exception as exc:  # noqa: BLE001 - unreadable comments accept no input
             raise Refused(
-                "unavailable", f"sprint {sprint_ref} cannot be read for its comments ({type(exc).__name__}: {exc})"
+                "unavailable",
+                f"sprint {sprint_ref} cannot be read for its comments ({type(exc).__name__}: {exc})",
             ) from None
         if sprint is None:
             raise Refused("unavailable", f"sprint {sprint_ref} cannot be read for its comments")
@@ -544,7 +561,9 @@ class PoService:
         delivered += [item.metadata for item in self.queue.pending(session_id)]
         start = max((comment_position(value, sprint_ref) for value in delivered), default=0)
         if len(comments) < start:
-            raise Refused("unavailable", f"sprint {sprint_ref} comment history is shorter than its accepted position")
+            raise Refused(
+                "unavailable", f"sprint {sprint_ref} comment history is shorter than its accepted position"
+            )
         metadata.update(sprint_ref=sprint_ref, comment_position=len(comments))
         if card.get("input") == OWNER_ANSWER_INPUT and start == len(comments):
             return metadata, ""
@@ -598,7 +617,13 @@ class PoService:
                 f"ummanu po: {card['card_ref']} queued for the PO to decide: "
                 f"{rights_line(production, sprint.ref, sprint.allowed_productions)}"
             )
-        return rights_note(production, sprint.ref, sprint.allowed_productions, request_id=allow_id, owner_decisions=sprint.owner_decisions)
+        return rights_note(
+            production,
+            sprint.ref,
+            sprint.allowed_productions,
+            request_id=allow_id,
+            owner_decisions=sprint.owner_decisions,
+        )
 
     def _reserve(
         self,
@@ -689,9 +714,13 @@ class PoService:
                     if isinstance(canonical, PoRequest):
                         resolve_id = canonical_id
                 if resolve_id == request_id:
-                    self._durable_seed(sprints, sprint, threshold,
-                                       self.store.feed(previous.session_id) if previous else [],
-                                       "is closed" if previous else "no longer exists")
+                    self._durable_seed(
+                        sprints,
+                        sprint,
+                        threshold,
+                        self.store.feed(previous.session_id) if previous else [],
+                        "is closed" if previous else "no longer exists",
+                    )
             efforts = self._effort_list()
             choice = successor_choice(
                 (previous.cli, previous.model, previous.effort) if previous is not None else None,
@@ -726,8 +755,13 @@ class PoService:
             return answer
 
     def _reseed(
-        self, sprints: SprintSessions, sprint: SprintRecord, session_id: str, request_id: str,
-        *, rollover: tuple[str, dict[str, Any]] | None = None,
+        self,
+        sprints: SprintSessions,
+        sprint: SprintRecord,
+        session_id: str,
+        request_id: str,
+        *,
+        rollover: tuple[str, dict[str, Any]] | None = None,
     ) -> None:
         """Finish seeding and announcement idempotently, recording the session last.
 
@@ -741,7 +775,8 @@ class PoService:
             canonical_id = rollover_request_id(sprint.ref, sprint.po_session)
             canonical = self.store.request(canonical_id)
             if canonical is not None and (canonical.operation, canonical.fingerprint) != (
-                SPRINT_SESSION, sprint_session_fingerprint(sprint.ref)
+                SPRINT_SESSION,
+                sprint_session_fingerprint(sprint.ref),
             ):
                 canonical = None
             if canonical is not None and canonical.session_id == session_id:
@@ -760,8 +795,11 @@ class PoService:
         seeded = self.store.request(seed_id) or self.queue.find(seed_id) or self.queue.find_refused(seed_id)
         metadata = None
         if isinstance(seeded, PoRequest):
-            metadata = next(entry.metadata for entry in self.store.feed(session_id)
-                            if entry.turn_seq == seeded.seq and entry.role == "owner")
+            metadata = next(
+                entry.metadata
+                for entry in self.store.feed(session_id)
+                if entry.turn_seq == seeded.seq and entry.role == "owner"
+            )
         elif isinstance(seeded, QueuedInput):
             metadata = seeded.metadata
         if seeded is None:
@@ -782,8 +820,11 @@ class PoService:
                 metadata.update(summary=f"Context rollover for {sprint.ref}", transition=transition)
             else:
                 text, sources = self._durable_seed(
-                    sprints, sprint, self._context_budget(),
-                    self.store.feed(current.session_id) if current else [], why,
+                    sprints,
+                    sprint,
+                    self._context_budget(),
+                    self.store.feed(current.session_id) if current else [],
+                    why,
                 )
                 metadata["seed_sources"] = sources
             self.queue.put(
@@ -797,8 +838,9 @@ class PoService:
         documents = [] if transition else sprints.why_documents(sprint.ref)
         sprints.comment(
             sprint.ref,
-            transition["comment"] if transition else
-            reseed_comment(sprint.po_session, session_id, documents, reason=why),
+            transition["comment"]
+            if transition
+            else reseed_comment(sprint.po_session, session_id, documents, reason=why),
             request_id=f"{request_id}:comment",
         )
         sprints.record_po_session(sprint.ref, session_id, request_id=f"{request_id}:record")
@@ -810,25 +852,36 @@ class PoService:
             raise Refused("validation", str(exc)) from None
 
     def _session_busy(self, session_id: str) -> bool:
-        return (any(turn.session_id == session_id for turn in self.store.running_turns())
-                or bool(self.queue.pending(session_id)))
+        return any(turn.session_id == session_id for turn in self.store.running_turns()) or bool(
+            self.queue.pending(session_id)
+        )
 
-    def _rollover_seed(self, sprints: SprintSessions, sprint: SprintRecord,
-                       threshold: int, feed: list[Any]) -> tuple[str, dict[str, Any]]:
+    def _rollover_seed(
+        self, sprints: SprintSessions, sprint: SprintRecord, threshold: int, feed: list[Any]
+    ) -> tuple[str, dict[str, Any]]:
         measured = conversation_bytes(feed)
         why = f"crossed its context budget ({measured} > {threshold} {CONTEXT_METRIC})"
         text, sources = self._durable_seed(sprints, sprint, threshold, feed, why)
-        return text, {"reason": "context_budget", "predecessor": sprint.po_session,
-                      "measured_bytes": measured, "threshold_bytes": threshold,
-                      "metric": CONTEXT_METRIC, "seed_sources": sources}
+        return text, {
+            "reason": "context_budget",
+            "predecessor": sprint.po_session,
+            "measured_bytes": measured,
+            "threshold_bytes": threshold,
+            "metric": CONTEXT_METRIC,
+            "seed_sources": sources,
+        }
 
-    def _durable_seed(self, sprints: SprintSessions, sprint: SprintRecord, threshold: int,
-                      feed: list[Any], why: str) -> tuple[str, dict[str, Any]]:
+    def _durable_seed(
+        self, sprints: SprintSessions, sprint: SprintRecord, threshold: int, feed: list[Any], why: str
+    ) -> tuple[str, dict[str, Any]]:
         try:
             text, sources = seed_message(
-                sprint, why, sprints.why_documents(sprint.ref), threshold=threshold,
-                measured=conversation_bytes(feed), latest_answer=next(
-                    (entry for entry in reversed(feed) if entry.role == "agent"), None),
+                sprint,
+                why,
+                sprints.why_documents(sprint.ref),
+                threshold=threshold,
+                measured=conversation_bytes(feed),
+                latest_answer=next((entry for entry in reversed(feed) if entry.role == "agent"), None),
                 notes=self.runner.workspace / "NOTES.md",
             )
         except ValueError as exc:
@@ -994,8 +1047,7 @@ class PoService:
         except Exception as exc:  # noqa: BLE001 - an answer, not a dead connection
             if acceptance.answer is not None:
                 _say(
-                    f"ummanu po: request accepted, answered from acceptance after "
-                    f"{type(exc).__name__}: {exc}"
+                    f"ummanu po: request accepted, answered from acceptance after {type(exc).__name__}: {exc}"
                 )
                 return {"ok": True, "result": acceptance.answer}
             if acceptance.accepting:

@@ -167,8 +167,7 @@ def restore_cards_batched(
 
     _validate_restore_inventory(existing, obligations)
     retained_records = [
-        item for item in obligations
-        if _store_placed(item) and str(item.card["reference"]) in existing
+        item for item in obligations if _store_placed(item) and str(item.card["reference"]) in existing
     ]
     if retained_records:
         metadata_answers = writer.client.call_batch(
@@ -178,7 +177,9 @@ def restore_cards_batched(
             metadata = _without_retired_launch_mode(_metadata_map(answer))
             if any(value and value != item.metadata.get(key) for key, value in metadata.items()):
                 raise TaskError(
-                    "backend_error", f"existing restored reference has different metadata: {item.card['reference']}", 1
+                    "backend_error",
+                    f"existing restored reference has different metadata: {item.card['reference']}",
+                    1,
                 )
     missing = sorted(
         (item for item in obligations if str(item.card["reference"]) not in existing), key=_foreign_key_rank
@@ -626,9 +627,7 @@ def restore_comments_batched(writer: Any, occurrences: list[RestoreCommentOccurr
                             4,
                         )
                     writer.audit.stage(item.request_id, event)
-                    arguments: dict[str, Any] = {
-                        "task_id": item.task_id, "user_id": 0, "content": item.body
-                    }
+                    arguments: dict[str, Any] = {"task_id": item.task_id, "user_id": 0, "content": item.body}
                     if item.recorded_at:
                         arguments["created_at"] = item.recorded_at
                     writes.append(("createComment", arguments))
@@ -1092,7 +1091,10 @@ def finish_pending_restore(writer: Any, event: dict[str, Any], payload: dict[str
     if (
         normalized["state"] != target
         or (position is not None and normalized["position"] != position)
-        or (not swimlane and normalized.get("extensions", {}).get(EXTENSION_BAG, {}).get("swimlane") is not None)
+        or (
+            not swimlane
+            and normalized.get("extensions", {}).get(EXTENSION_BAG, {}).get("swimlane") is not None
+        )
         or (swimlane and normalized.get("extensions", {}).get(EXTENSION_BAG, {}).get("swimlane") != swimlane)
     ):
         raise TaskError("backend_error", "pending restore cleanup remains incomplete", 1)

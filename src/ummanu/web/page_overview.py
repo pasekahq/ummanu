@@ -160,15 +160,20 @@ def _health_panel(installation: dict[str, Any]) -> str:
         status = {}
     recorded = health.get("doctor") or {}
     if recorded:
-        parts.append(f'<p class="muted">Recorded doctor: {escape(str(recorded.get("state")))}; run at {escape(str(recorded.get("run_at") or "unknown"))}.</p>')
+        parts.append(
+            f'<p class="muted">Recorded doctor: {escape(str(recorded.get("state")))}; run at {escape(str(recorded.get("run_at") or "unknown"))}.</p>'
+        )
         parts.append(_doctor_progress(recorded))
     if recorded.get("state") == "unknown":
         parts.append('<p class="muted">recorded doctor is unknown / not yet collected.</p>')
     problems = [str(item) for item in (health.get("combined") or status).get("problems") or []]
     combined = health.get("combined") or {}
     if problems or combined.get("findings"):
-        parts.append(_doctor_list(combined["findings"]) if combined.get("findings") else
-                     '<ul class="problems">' + "".join(f"<li>{escape(item)}</li>" for item in problems) + "</ul>")
+        parts.append(
+            _doctor_list(combined["findings"])
+            if combined.get("findings")
+            else '<ul class="problems">' + "".join(f"<li>{escape(item)}</li>" for item in problems) + "</ul>"
+        )
     elif recorded.get("state") != "unknown":
         parts.append('<p class="muted">nothing needs attention.</p>')
     checkpoint = status.get("checkpoint") or {}
@@ -189,8 +194,10 @@ def _health_panel(installation: dict[str, Any]) -> str:
         ["disk free", _gib(resources.get("disk_free_bytes"))],
         ["memory free", _gib(resources.get("memory_available_bytes"))],
         ["load", _load(resources.get("load_average"))],
-        *([f"{escape(str(row.get('service')))} process", _process_line(row)]
-          for row in status.get("processes") or []),
+        *(
+            [f"{escape(str(row.get('service')))} process", _process_line(row)]
+            for row in status.get("processes") or []
+        ),
         ["cards on the board", _or_dash(cards.get("total"))],
         ["active attempts", _or_dash(dispatcher.get("active_attempts"))],
         ["last tick", _or_dash(dispatcher.get("last_tick_finished_at"))],
@@ -199,11 +206,13 @@ def _health_panel(installation: dict[str, Any]) -> str:
         if not isinstance(provider, dict):
             continue
         until = provider.get("until")
-        rows.append([
-            f"provider {escape(str(provider.get('resource')))}",
-            escape(str(provider.get("state")))
-            + (f' <span class="muted">until {escape(str(until))}</span>' if until else ""),
-        ])
+        rows.append(
+            [
+                f"provider {escape(str(provider.get('resource')))}",
+                escape(str(provider.get("state")))
+                + (f' <span class="muted">until {escape(str(until))}</span>' if until else ""),
+            ]
+        )
     parts.append(_rows(["", ""], rows))
     units = [
         unit
@@ -289,11 +298,11 @@ def doctor(section: dict[str, Any] | None) -> str:
         )
     recorded = document.get("doctor") or {}
     parts.append(
-        f'<p>Recorded doctor: {escape(str(recorded.get("state") or "unknown"))}; '
-        f'mode {escape(str(recorded.get("mode") or "unknown"))}; '
-        f'run at {escape(str(recorded.get("run_at") or "unknown"))}; '
-        f'completed at {escape(str(recorded.get("completed_at") or "unknown"))}; '
-        f'exit {escape(str(recorded.get("exit_code")))}</p>'
+        f"<p>Recorded doctor: {escape(str(recorded.get('state') or 'unknown'))}; "
+        f"mode {escape(str(recorded.get('mode') or 'unknown'))}; "
+        f"run at {escape(str(recorded.get('run_at') or 'unknown'))}; "
+        f"completed at {escape(str(recorded.get('completed_at') or 'unknown'))}; "
+        f"exit {escape(str(recorded.get('exit_code')))}</p>"
     )
     parts.append(_doctor_progress(recorded))
     if recorded.get("state") == "unknown":
@@ -347,13 +356,31 @@ def _doctor_list(problems: list[dict[str, Any]]) -> str:
     rows = [
         [
             f"<code>{escape(str(problem.get('code') or '—'))}</code>",
-            escape(str(problem.get("message") or "")) + (
+            escape(str(problem.get("message") or ""))
+            + (
                 f"<br>accepted: {escape(str(problem['acceptance_reason']))}"
-                if problem.get("source") == "doctor" and accepted(problem) else ""
-            ) + (
-                "<br><code>" + escape(json.dumps({key: value for key, value in problem.items()
-                                              if key not in {"code", "message", "severity", "source", "accepted", "acceptance_reason"}}, sort_keys=True)) + "</code>"
-                if any(key not in {"code", "message", "severity", "source", "accepted", "acceptance_reason"} for key in problem) else ""
+                if problem.get("source") == "doctor" and accepted(problem)
+                else ""
+            )
+            + (
+                "<br><code>"
+                + escape(
+                    json.dumps(
+                        {
+                            key: value
+                            for key, value in problem.items()
+                            if key
+                            not in {"code", "message", "severity", "source", "accepted", "acceptance_reason"}
+                        },
+                        sort_keys=True,
+                    )
+                )
+                + "</code>"
+                if any(
+                    key not in {"code", "message", "severity", "source", "accepted", "acceptance_reason"}
+                    for key in problem
+                )
+                else ""
             ),
         ]
         for problem in problems
@@ -425,8 +452,12 @@ def owner_events(document: dict[str, Any]) -> str:
         elif event.get("class") == "needs_owner" and event.get("held"):
             action = (
                 f'<span class="held">stays unread: {escape(subject)}: '
-                + ("current handover has no recorded owner answer" if event.get("kind") == "card_handed_to_owner"
-                   else "PO escalation remains unresolved: " + escape(str(event.get("text") or ""))) + "</span>"
+                + (
+                    "current handover has no recorded owner answer"
+                    if event.get("kind") == "card_handed_to_owner"
+                    else "PO escalation remains unresolved: " + escape(str(event.get("text") or ""))
+                )
+                + "</span>"
             )
         else:
             action = (
@@ -448,7 +479,11 @@ def owner_events(document: dict[str, Any]) -> str:
         )
     all_mark = ' aria-current="true"' if not unread_only else ""
     unread_mark = ' aria-current="true"' if unread_only else ""
-    disabled = ' disabled title="No unread notices to mark; bulk read marks notices only"' if not document.get("notice_count", 0) else ""
+    disabled = (
+        ' disabled title="No unread notices to mark; bulk read marks notices only"'
+        if not document.get("notice_count", 0)
+        else ""
+    )
     actions = (
         '<div class="owner-events-actions">'
         f'<div class="filters"><a href="/owner-events"{unread_mark}>Unread</a>'
@@ -456,9 +491,11 @@ def owner_events(document: dict[str, Any]) -> str:
         f'<form method="post" action="/owner-events/read-all">{back}'
         f'<button type="submit" class="quiet"{disabled}>Mark all notices read</button></form></div>'
     )
-    actions += '<p>Bulk read marks notices only. Other events can be marked read individually unless held.</p>'
+    actions += (
+        "<p>Bulk read marks notices only. Other events can be marked read individually unless held.</p>"
+    )
     if not document.get("notice_count", 0):
-        actions += '<p>No unread notices to mark.</p>'
+        actions += "<p>No unread notices to mark.</p>"
     listing = _section(
         document.get("source"),
         events,
@@ -651,4 +688,3 @@ def _installation(installation: dict[str, Any]) -> str:
     elif (health.get("source") or {}).get("state") == "available":
         parts.append('<p class="empty">the health collector answered with nothing.</p>')
     return "\n".join(part for part in parts if part)
-

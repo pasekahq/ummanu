@@ -95,10 +95,14 @@ class CleanupInventory:
     def as_dict(self) -> dict[str, Any]:
         return {
             "containers": {"removed": self.containers_removed, "retained": self.containers_retained},
-            "anonymous_volumes": {"removed": self.anonymous_volumes_removed,
-                                  "retained": "named and in-use volumes are excluded by Docker"},
-            "build_cache": {"reclaimed": self.cache_reclaimed,
-                            "retained": f"used or newer than {BUILD_CACHE_MAX_AGE_HOURS} hours"},
+            "anonymous_volumes": {
+                "removed": self.anonymous_volumes_removed,
+                "retained": "named and in-use volumes are excluded by Docker",
+            },
+            "build_cache": {
+                "reclaimed": self.cache_reclaimed,
+                "retained": f"used or newer than {BUILD_CACHE_MAX_AGE_HOURS} hours",
+            },
             "findings": self.findings,
         }
 
@@ -114,8 +118,12 @@ def _docker(*args: str) -> str:
         environment["DOCKER_HOST"] = "unix:///var/run/docker.sock"
         with tempfile.TemporaryFile() as output:
             result = subprocess.run(
-                ["docker", *args], stdout=output, stderr=subprocess.DEVNULL,
-                check=False, timeout=DOCKER_TIMEOUT_SECONDS, env=environment,
+                ["docker", *args],
+                stdout=output,
+                stderr=subprocess.DEVNULL,
+                check=False,
+                timeout=DOCKER_TIMEOUT_SECONDS,
+                env=environment,
             )
             output.seek(0)
             raw = output.read(DOCKER_OUTPUT_BYTES + 1)
@@ -140,8 +148,11 @@ def _owner_dead(pid: int) -> bool:
         return True
     except OSError:
         return False
-    return any(line.startswith("State:") and line.split()[1] in {"Z", "X"}
-               for line in status.splitlines() if len(line.split()) > 1)
+    return any(
+        line.startswith("State:") and line.split()[1] in {"Z", "X"}
+        for line in status.splitlines()
+        if len(line.split()) > 1
+    )
 
 
 def _container_labels(identifier: str) -> dict[str, str] | None:
@@ -159,8 +170,9 @@ def _container_labels(identifier: str) -> dict[str, str] | None:
 
 
 def _cleanup_containers(inventory: CleanupInventory) -> None:
-    identifiers = _docker("container", "ls", "--all", "--quiet", "--no-trunc",
-                          "--filter", f"label={TEST_BOARD_LABEL}").splitlines()
+    identifiers = _docker(
+        "container", "ls", "--all", "--quiet", "--no-trunc", "--filter", f"label={TEST_BOARD_LABEL}"
+    ).splitlines()
     if len(identifiers) > MAX_CONTAINERS or len(set(identifiers)) != len(identifiers):
         raise CleanupError("test container inventory exceeds bound or contains duplicates")
     for identifier in identifiers:
@@ -233,8 +245,9 @@ def cleanup_docker() -> dict[str, Any]:
     except CleanupError as exc:
         inventory.findings.append(str(exc))
     try:
-        output = _docker("builder", "prune", "--force", "--all", "--filter",
-                         f"until={BUILD_CACHE_MAX_AGE_HOURS}h")
+        output = _docker(
+            "builder", "prune", "--force", "--all", "--filter", f"until={BUILD_CACHE_MAX_AGE_HOURS}h"
+        )
         match = re.search(
             r"(?m)^Total(?: reclaimed space)?:[ \t]*([0-9]+(?:\.[0-9]+)?[ \t]*[kMGTPE]?B)[ \t]*$",
             output,
@@ -273,8 +286,12 @@ def maintenance_target(instance_dir: Path) -> tuple[Path, Path, list[str]]:
         ) from None
     # The bare snapshot repository carries none of the live root's local packing controls
     # (docs/RECOVERY.md), so the same memory bounds ride on the command line instead.
-    bounds = [argument for key, value in state_repo.PACKING_CONTROLS if key.startswith("pack.")
-              for argument in ("-c", f"{key}={value}")]
+    bounds = [
+        argument
+        for key, value in state_repo.PACKING_CONTROLS
+        if key.startswith("pack.")
+        for argument in ("-c", f"{key}={value}")
+    ]
     return live, snapshot, [*bounds, "--git-dir", str(snapshot)]
 
 

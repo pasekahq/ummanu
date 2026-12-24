@@ -615,15 +615,9 @@ class ProductIssueStore:
             "payload": payload,
         }
 
-    def _products_of(
-        self, typed: list[tuple[dict[str, Any], dict[str, str]]]
-    ) -> list[dict[str, Any]]:
+    def _products_of(self, typed: list[tuple[dict[str, Any], dict[str, str]]]) -> list[dict[str, Any]]:
         return sorted(
-            (
-                self._view(card, meta)
-                for card, meta in typed
-                if meta.get(META_RECORD_TYPE) == PRODUCT_TYPE
-            ),
+            (self._view(card, meta) for card, meta in typed if meta.get(META_RECORD_TYPE) == PRODUCT_TYPE),
             key=lambda item: str(item["id"]),
         )
 
@@ -671,9 +665,7 @@ class ProductIssueStore:
     def list_issues(
         self, *, product: str | None = None, include_closed: bool = False
     ) -> list[dict[str, Any]]:
-        return self._issues_of(
-            self._typed_cards(), product=product, include_closed=include_closed
-        )
+        return self._issues_of(self._typed_cards(), product=product, include_closed=include_closed)
 
     def show_issue(self, reference: str) -> dict[str, Any]:
         card, meta = self._find(reference, ISSUE_TYPE)
@@ -1108,9 +1100,7 @@ class ProductIssueStore:
         # calls enter it through BoardHost.
         from ummanu.board.sql_host import SqlBoardHost
 
-        return SqlBoardHost(
-            self.client, data_dir=self.data_dir, instance=self.instance, audit=self.audit
-        )
+        return SqlBoardHost(self.client, data_dir=self.data_dir, instance=self.instance, audit=self.audit)
 
     @staticmethod
     def _host_error(exc: Exception) -> TaskError:
@@ -1198,9 +1188,7 @@ class ProductIssueStore:
             if not claimed:
                 unknown = sorted(set(projects) - registered_projects(self.instance))
                 if unknown:
-                    raise TaskError(
-                        "validation", "unknown registered project(s): " + ", ".join(unknown), 2
-                    )
+                    raise TaskError("validation", "unknown registered project(s): " + ", ".join(unknown), 2)
             from ummanu.board.host import Create
             from ummanu.board.models import Actor, Product
 
@@ -1652,7 +1640,10 @@ class ProductIssueStore:
         admit_role(role, actor, {"po"})
         requested: dict[str, Any] = {
             name: value
-            for name, value in (("issue_kind", issue_kind), ("title", None if title is None else title.strip()))
+            for name, value in (
+                ("issue_kind", issue_kind),
+                ("title", None if title is None else title.strip()),
+            )
             if value is not None
         }
         if github_issue is not None and clear_github_issue:
@@ -1660,7 +1651,9 @@ class ProductIssueStore:
         if github_issue is not None or clear_github_issue:
             requested["github_issue"] = None if github_issue is None else _github_issue_link(github_issue)
         if not requested:
-            raise TaskError("validation", "issue edit needs a new title, kind, GitHub issue or description", 2)
+            raise TaskError(
+                "validation", "issue edit needs a new title, kind, GitHub issue or description", 2
+            )
         if requested.get("title") == "":
             raise TaskError("validation", "issue title must be non-empty", 2)
         if issue_kind is not None and issue_kind not in ISSUE_KINDS:
@@ -1704,7 +1697,9 @@ class ProductIssueStore:
             if current.state.value == "closed":
                 raise TaskError("closed", "cannot edit a closed issue", 3)
             fields = tuple(
-                name for name in ISSUE_EDIT_FIELDS if name in requested and requested[name] != getattr(current, name)
+                name
+                for name in ISSUE_EDIT_FIELDS
+                if name in requested and requested[name] != getattr(current, name)
             )
             if not fields:
                 return self.show_issue(reference)
@@ -1751,7 +1746,12 @@ class ProductIssueStore:
                     raise TaskError("validation", "issue is not closed", 2)
             try:
                 operation = TransitionRequest(
-                    EntityKind.ISSUE, reference, IssueState.OPEN, Actor(role, actor), reason, request_id=request_id
+                    EntityKind.ISSUE,
+                    reference,
+                    IssueState.OPEN,
+                    Actor(role, actor),
+                    reason,
+                    request_id=request_id,
                 )
                 self._host_mutation(lambda: host.transition(operation))
             except Exception as exc:  # noqa: BLE001 - normalize the host protocol at this boundary.

@@ -15,7 +15,9 @@ GATE_LOG_FRAGMENT_LINES = int(os.environ.get("UMMANU_GATE_LOG_FRAGMENT_LINES", "
 GATE_TRANSPORT_MAX_ATTEMPTS = max(1, int(os.environ.get("UMMANU_GATE_TRANSPORT_MAX_ATTEMPTS", "5")))
 
 # A rate limit is waited out by time, not attempts: GitHub's primary limit resets within an hour.
-GATE_RATE_LIMIT_CEILING_SECONDS = max(1, int(os.environ.get("UMMANU_GATE_RATE_LIMIT_CEILING_SECONDS", "7200")))
+GATE_RATE_LIMIT_CEILING_SECONDS = max(
+    1, int(os.environ.get("UMMANU_GATE_RATE_LIMIT_CEILING_SECONDS", "7200"))
+)
 
 # Enumerated CI-service failures rerun per SHA with a bounded cap.
 GATE_INFRASTRUCTURE_RERUN_MAX_ATTEMPTS = max(
@@ -50,7 +52,7 @@ class GateResult:
 def _fingerprint(*parts: str) -> str:
     """Stable short digest of supplied fields, used to compare repeated failures.
 
-Include the head SHA in the caller's detail so different candidates do not
-collapse to one apparent repeat.
+    Include the head SHA in the caller's detail so different candidates do not
+    collapse to one apparent repeat.
     """
     return hashlib.sha256("\x1f".join(parts).encode("utf-8", "surrogateescape")).hexdigest()[:16]

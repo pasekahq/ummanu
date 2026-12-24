@@ -41,7 +41,9 @@ class LocalPtyError(RuntimeError):
 class LocalPtySpawnError(LocalPtyError):
     """A head did not come up, and the reason the run directory gave for it."""
 
-    def __init__(self, reason: str, detail: str, *, cleanup_complete: bool = True, scope_generation: str = "") -> None:
+    def __init__(
+        self, reason: str, detail: str, *, cleanup_complete: bool = True, scope_generation: str = ""
+    ) -> None:
         super().__init__(detail)
         self.reason = reason
         self.detail = detail
@@ -173,7 +175,11 @@ def spawn_head(
         argv += ["--memory-limit-mib", str(memory_limit_mib)]
     log_path = run_dir / protocol.SUPERVISOR_LOG_NAME
     launch_env = _supervisor_environment(env)
-    lifecycle = ScopedHeadLifecycle(run_id, memory_limit_mib, owner_unit, run_dir) if memory_limit_mib is not None else None
+    lifecycle = (
+        ScopedHeadLifecycle(run_id, memory_limit_mib, owner_unit, run_dir)
+        if memory_limit_mib is not None
+        else None
+    )
     if lifecycle is not None:
         if scope_generation:
             lifecycle.generation = scope_generation
@@ -184,14 +190,27 @@ def spawn_head(
                 if scope_generation:
                     raise MemoryScopeError("a write-ahead scope generation cannot replace an existing owner")
                 previous.stop_and_prove_empty()
-            lifecycle.persist(run_dir, role=role, task=task, workspace=str(Path(cwd or os.getcwd()).resolve()),
-                              replace_existing=not bool(scope_generation))
+            lifecycle.persist(
+                run_dir,
+                role=role,
+                task=task,
+                workspace=str(Path(cwd or os.getcwd()).resolve()),
+                replace_existing=not bool(scope_generation),
+            )
             fsync_directory(run_dir.parent)
         except MemoryScopeError as exc:
-            raise LocalPtySpawnError("cleanup_failed", str(exc), cleanup_complete=False,
-                                     scope_generation=scope_generation or (previous.generation if previous is not None else lifecycle.generation)) from exc
+            raise LocalPtySpawnError(
+                "cleanup_failed",
+                str(exc),
+                cleanup_complete=False,
+                scope_generation=scope_generation
+                or (previous.generation if previous is not None else lifecycle.generation),
+            ) from exc
         argv = lifecycle.launcher_argv(
-            argv, run_dir=run_dir, log_path=log_path, timeout=timeout,
+            argv,
+            run_dir=run_dir,
+            log_path=log_path,
+            timeout=timeout,
             pythonpath=launch_env["PYTHONPATH"],
         )
     intermediate = None
@@ -199,8 +218,9 @@ def spawn_head(
         # Board ownership is checked at the launch syscall, after scope/setup work.
         # Release its per-card fence before waiting for readiness or delivering a prompt.
         with (
-            launch_admission() if launch_admission is not None else contextlib.nullcontext()
-        ), open(log_path, "ab", buffering=0) as log:
+            launch_admission() if launch_admission is not None else contextlib.nullcontext(),
+            open(log_path, "ab", buffering=0) as log,
+        ):
             intermediate = subprocess.Popen(
                 argv,
                 cwd=str(cwd) if cwd else None,
@@ -221,11 +241,17 @@ def spawn_head(
             intermediate.wait()
             # A failed SQL commit after Popen cannot attest absence, even if the
             # supervisor has not yet written its heartbeat. Retain exact intent.
-            raise LocalPtySpawnError("admission_failed", str(exc), cleanup_complete=False,
-                                     scope_generation=scope_generation) from exc
+            raise LocalPtySpawnError(
+                "admission_failed", str(exc), cleanup_complete=False, scope_generation=scope_generation
+            ) from exc
         if lifecycle is not None:
-            error = _after_failed_launch(LocalPtySpawnError("admission_refused", str(exc)),
-                                        lifecycle, journal_path, socket_path, sequence_floor)
+            error = _after_failed_launch(
+                LocalPtySpawnError("admission_refused", str(exc)),
+                lifecycle,
+                journal_path,
+                socket_path,
+                sequence_floor,
+            )
             if not error.cleanup_complete:
                 raise error from exc
         raise
@@ -246,8 +272,14 @@ def spawn_head(
                 raise _after_failed_launch(error, lifecycle, journal_path, socket_path, sequence_floor)
         result = read_events(journal_path)
         usable = not (result.truncated_tail or result.malformed or not result.ordered)
-        observed = lifecycle.started_or_exited(result.events, sequence_floor) if lifecycle and usable else None
-        started = [event for event in result.events if event.get("kind") == RUN_STARTED and event["seq"] > sequence_floor]
+        observed = (
+            lifecycle.started_or_exited(result.events, sequence_floor) if lifecycle and usable else None
+        )
+        started = [
+            event
+            for event in result.events
+            if event.get("kind") == RUN_STARTED and event["seq"] > sequence_floor
+        ]
         record = observed[0] if observed else (started[-1] if started and usable else None)
         exited = observed[1] if observed else False
         if (
@@ -284,25 +316,34 @@ def spawn_head(
 
 
 def _after_failed_launch(
-    error: LocalPtySpawnError, lifecycle: ScopedHeadLifecycle | None,
-    journal_path: Path, socket_path: Path, since: int,
+    error: LocalPtySpawnError,
+    lifecycle: ScopedHeadLifecycle | None,
+    journal_path: Path,
+    socket_path: Path,
+    since: int,
 ) -> LocalPtySpawnError:
     if lifecycle is None:
         return error
     reading = read_events(journal_path)
-    observed = (lifecycle.started_or_exited(reading.events, since)
-                if not (reading.truncated_tail or reading.malformed or not reading.ordered) else None)
+    observed = (
+        lifecycle.started_or_exited(reading.events, since)
+        if not (reading.truncated_tail or reading.malformed or not reading.ordered)
+        else None
+    )
     try:
         if observed is not None and not observed[1]:
             lifecycle.cancel_started(
-                socket_path=socket_path, journal_path=journal_path,
+                socket_path=socket_path,
+                journal_path=journal_path,
                 started_seq=int(observed[0].get("seq") or 0),
             )
         else:
             lifecycle.stop_and_prove_empty()
     except MemoryScopeError as exc:
         return LocalPtySpawnError(
-            "cleanup_failed", f"{error.detail}; {exc}", cleanup_complete=False,
+            "cleanup_failed",
+            f"{error.detail}; {exc}",
+            cleanup_complete=False,
             scope_generation=lifecycle.generation,
         )
     return error
@@ -370,9 +411,9 @@ class SupervisorClient:
         if remaining is not None:
             left = remaining()
             if left <= 0:
-                raise LocalPtyError(f"no time is left to reach the supervisor at {socket_path}") from TimeoutError(
-                    "the caller's deadline has passed"
-                )
+                raise LocalPtyError(
+                    f"no time is left to reach the supervisor at {socket_path}"
+                ) from TimeoutError("the caller's deadline has passed")
             timeout = min(timeout, left)
         conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         conn.settimeout(timeout)
@@ -517,8 +558,11 @@ class SupervisorClient:
         deadline = time.monotonic() + timeout
         while True:
             delivery = self.status().get("delivery")
-            if (isinstance(delivery, dict) and (delivery_id is None or delivery.get("id") == delivery_id)
-                    and delivery.get("state") != protocol.DELIVERY_IN_FLIGHT):
+            if (
+                isinstance(delivery, dict)
+                and (delivery_id is None or delivery.get("id") == delivery_id)
+                and delivery.get("state") != protocol.DELIVERY_IN_FLIGHT
+            ):
                 return delivery
             if time.monotonic() >= deadline:
                 raise LocalPtyError(

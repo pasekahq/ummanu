@@ -135,9 +135,11 @@ def open_successor(
         if record["via"] == SPRINT_ROUTE:
             answer = runtime.po.sprint_session(sprint_ref=sprint_ref, request_id=request_id)
         else:
-            choice = ((record["cli"], record["model"], record["effort"])
-                      if all(record.get(key) for key in ("cli", "model", "effort"))
-                      else runtime.po.successor_choice(closed))
+            choice = (
+                (record["cli"], record["model"], record["effort"])
+                if all(record.get(key) for key in ("cli", "model", "effort"))
+                else runtime.po.successor_choice(closed)
+            )
             if choice is None:
                 return (
                     "",

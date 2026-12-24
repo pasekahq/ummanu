@@ -177,7 +177,11 @@ def _finder_targets(finder: Path, package: str) -> list[str]:
             if not isinstance(key, ast.Constant) or not isinstance(key.value, str):
                 continue
             key_name = key.value.split(".", 1)[0]
-            if key_name != package or not isinstance(target, ast.Constant) or not isinstance(target.value, str):
+            if (
+                key_name != package
+                or not isinstance(target, ast.Constant)
+                or not isinstance(target.value, str)
+            ):
                 continue
             resolved = _absolute_target(target.value, finder.parent)
             if resolved:
@@ -348,7 +352,9 @@ def observe(
     origins = [_package_origin(target, package) for _kind, _source, target in targets]
     origin = next((candidate for candidate in origins if candidate), "") or _installed_package_origin(package)
     if not origin:
-        return RuntimeProvenance("missing_import", str(expected_python), str(root), "", tuple(targets), package=package)
+        return RuntimeProvenance(
+            "missing_import", str(expected_python), str(root), "", tuple(targets), package=package
+        )
     if not _inside(origin, root):
         return RuntimeProvenance(
             "wrong_root",
@@ -359,7 +365,9 @@ def observe(
             origin,
             package=package,
         )
-    return RuntimeProvenance("valid", str(expected_python), str(root), origin, tuple(targets), package=package)
+    return RuntimeProvenance(
+        "valid", str(expected_python), str(root), origin, tuple(targets), package=package
+    )
 
 
 def _load_state(path: Path) -> dict[str, Any]:
@@ -373,7 +381,9 @@ def _load_state(path: Path) -> dict[str, Any]:
 def _write_json_atomic(path: Path, payload: Mapping[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")) + "\n"
-    descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent, text=True)
+    descriptor, temporary = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=path.parent, text=True
+    )
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
             handle.write(encoded)

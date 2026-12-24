@@ -346,12 +346,15 @@ refused from then on, so name its directory instead). It writes its workspace, t
 caches, its own transcript directory, a private `/tmp/ummanu-sandbox-<uid>/<digest>` (its `TMPDIR`;
 `/tmp` itself is refused, so the broad-check wrapper makes its per-run scratch there instead of in
 `/tmp`, leaving a check 56 of the 108-byte Unix socket path for uid 1000) and the board's lock files. Its role, bound by the launch command (`BOARD_ROLE`, and for a worker or
-reviewer `UMMANU_HEAD_CARD`), adds only what that role's board commands write: a worker or reviewer
-reads its own card's `DATA_DIR/artifacts/prompts/<card>/` and writes its own card's
-`DATA_DIR/artifacts/bodies/<card>/` (both kept `0700`; other cards' prompts and bodies stay refused), and
+reviewer `UMMANU_HEAD_CARD`), adds only what that role needs: a worker or reviewer writes its own
+card's `DATA_DIR/artifacts/bodies/<card>/`, a reviewer also reads its own card's review documents in
+`DATA_DIR/artifacts/prompts/<card>/` (both kept `0700`; the dispatcher's
+`UMMANU_DISPATCHER_BODY_DIR`/`UMMANU_DISPATCHER_PROMPT_DIR` overrides are followed; other cards' prompts and bodies
+stay refused), and
 a worker, reviewer or observer reads `DATA_DIR/sprints/` (the reserved-project index, no secrets) and
 writes only its `active-repositories.lock` and `admission.lock`, which the sprint guard of
-`task move`/`task comment` and `sprint resume` take; a confined head skips the index refresh. Everything else in
+`task move`/`task comment` and `sprint resume` take; such a head skips the index refresh, and any other
+confined role's refused index write is an error. Everything else in
 the home is refused by the kernel.
 
 The board commands scrub secrets before they write, and the head can read neither the secret store
@@ -2155,6 +2158,29 @@ already removed settles its own heads and hands the workspace cut again at that 
 
 Code never chooses the targets. Protected candidates and audit branches stay until an operator
 names them.
+
+### Settle one cleanup intent now
+
+When a card or sprint starts no head because of `previous cleanup has not verified head settlement for
+REF`, never edit the journal files. Find the intent id: `--residue-inventory` without `--project` lists
+every intent under `intents`, observer closeouts included, with `id`, `ref`, `status`, `reason` and
+`next_attempt_at`. Remove the cause the `reason` names, then replay that one intent without waiting for
+its hourly retry:
+
+    ummanu instance-maintenance --instance INSTANCE --settle-cleanup ID
+
+It is the tick's own replay under the same locks, so it may run beside the dispatcher and waits for a
+lifecycle operation already running on that card or sprint. It skips only the retry delay. Like the tick,
+it stops the heads the intent recorded and may then remove a clean workspace and its branch. It never
+declares a head stopped without the runtime's proof.
+
+| exit | `status` | meaning |
+|---|---|---|
+| 0 | `ok` | the heads are proven stopped and the outcome is `completed` or `preserved`; `replayed: false` when the intent was already final |
+| 1 | `pending` | not settled; `cleanup.reason` names why (a head that did not stop, missing head ownership, a close that has not committed). The intent stays open and a retry time still ahead does not move |
+| 2 | `refused` | unknown id, or an attempt whose settlement nobody requested; nothing was written |
+
+An observer that never launched has no head to stop, so its committed closeout settles at once.
 
 Close stages its observer handoff in the cleanup journal using the original generation and
 launch count. The external dispatcher enriches that obligation from the exact observer

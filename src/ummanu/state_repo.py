@@ -232,7 +232,13 @@ def run_git_bytes(
     command = _crossed_git_command(instance_dir, args, env, extra_env=None, child=None, label=label)
     try:
         return subprocess.run(
-            command, input=input, capture_output=True, timeout=timeout, env=env, start_new_session=True, check=False
+            command,
+            input=input,
+            capture_output=True,
+            timeout=timeout,
+            env=env,
+            start_new_session=True,
+            check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise StateRepoError(f"{label} failed: {exc}") from None

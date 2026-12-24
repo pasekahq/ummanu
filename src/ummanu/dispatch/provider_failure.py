@@ -554,7 +554,9 @@ def both_down_reason(choice: HeadChoice, evidence: dict[str, Any]) -> str:
             continue
         until = until_text(readiness.until)
         seen[resource] = (
-            f"{resource} {readiness.status}" + (f" until {until}" if until else "") + f" ({head}: {readiness.reason})"
+            f"{resource} {readiness.status}"
+            + (f" until {until}" if until else "")
+            + f" ({head}: {readiness.reason})"
         )
     return "every provider of the fallback chain is down: " + "; ".join(seen.values())
 

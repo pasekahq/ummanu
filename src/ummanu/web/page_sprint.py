@@ -109,7 +109,10 @@ def sprint_form(
             _executor_field("worker", "worker", heads, submitted),
             _executor_field("reviewer", "reviewer", heads, submitted),
             _text_field(
-                "local_run_exceptions", "local run exceptions (JSON)", submitted, errors,
+                "local_run_exceptions",
+                "local run exceptions (JSON)",
+                submitted,
+                errors,
                 hint="optional list of {project, argv, rationale}; empty means none; each project must be reserved here",
             ),
             '<button type="submit">start this sprint</button>',
@@ -324,11 +327,7 @@ def sprint(document: dict[str, Any]) -> str:
             ),
             f"<h1>{escape(headline)}</h1>" if headline else f'<h1 class="ref">{escape(ref)}</h1>',
             f'<div class="chips">{"".join(chips)}</div>',
-            (
-                f'<div class="title">{_long(goal, chars=200)}</div>'
-                if goal and not headline
-                else ""
-            ),
+            (f'<div class="title">{_long(goal, chars=200)}</div>' if goal and not headline else ""),
             "</div>",
             _source_block(sprint_section.get("source"), what="what this sprint is"),
             '<div class="grid">',
@@ -401,7 +400,13 @@ def _sprint_now(work: dict[str, Any], observer: dict[str, Any]) -> str:
 
 
 #: How a sprint's `waiting_on` kind reads on its page.
-WAITING_ON_LABELS = {"run": "a run", "owner": "the owner", "po": "the PO", "dependency": "a dependency card", "observer": "the observer"}
+WAITING_ON_LABELS = {
+    "run": "a run",
+    "owner": "the owner",
+    "po": "the PO",
+    "dependency": "a dependency card",
+    "observer": "the observer",
+}
 
 
 def _waiting_on(items: Any) -> str:
@@ -416,7 +421,8 @@ def _waiting_on(items: Any) -> str:
                 "warn" if entry.get("kind") == "owner" else "",
             ),
             _link(str(entry.get("card") or "")),
-            _linked_text(str(entry.get("detail") or "")) + (" · " + _link(str(entry["holder"])) if entry.get("holder") else ""),
+            _linked_text(str(entry.get("detail") or ""))
+            + (" · " + _link(str(entry["holder"])) if entry.get("holder") else ""),
         ]
         for entry in entries
     ]
@@ -500,10 +506,14 @@ def _dod_counts(progress: dict[str, Any]) -> str:
     if not progress["structured"]:
         return ""
     delivered = progress["in_main"]
-    return '<p class="dod-counts">' + escape(
-        f"в main {delivered if delivered is not None else 'unknown'} / {progress['total']} · "
-        f"проверено {progress['met']} / {progress['total']}"
-    ) + "</p>"
+    return (
+        '<p class="dod-counts">'
+        + escape(
+            f"в main {delivered if delivered is not None else 'unknown'} / {progress['total']} · "
+            f"проверено {progress['met']} / {progress['total']}"
+        )
+        + "</p>"
+    )
 
 
 def _dod_items_table(items: list[dict[str, Any]]) -> str:
@@ -525,8 +535,9 @@ def _dod_items_table(items: list[dict[str, Any]]) -> str:
 def _dod_delivery(item: dict[str, Any]) -> str:
     delivery = item["delivery"]
     state = delivery["state"]
-    label = {"in_main": "в main", "pending": "ожидает merge", "unknown": "unknown",
-             "descoped": "descoped"}[state]
+    label = {"in_main": "в main", "pending": "ожидает merge", "unknown": "unknown", "descoped": "descoped"}[
+        state
+    ]
     drawn = _chip(label, "ok" if state == "in_main" else "")
     if state == "in_main" and item["state"] == "open":
         drawn += " " + escape("ожидает живой проверки")
@@ -545,10 +556,13 @@ def _dod_item_basis(item: dict[str, Any]) -> str:
     if delivery["evidence"]:
         parts.append(_long(delivery["evidence"]))
         parts.append(_long(", ".join(delivery["by"].values())))
-    parts.extend(_long(f"{fact['ref']}: {fact['base']} {fact['merge_sha']} ({fact['event_id']})")
-                 for fact in delivery["merged"])
-    parts.extend(_long(f"{fact['ref']}: {fact['kind']} ({fact['event_id']})")
-                 for fact in delivery["excluded"])
+    parts.extend(
+        _long(f"{fact['ref']}: {fact['base']} {fact['merge_sha']} ({fact['event_id']})")
+        for fact in delivery["merged"]
+    )
+    parts.extend(
+        _long(f"{fact['ref']}: {fact['kind']} ({fact['event_id']})") for fact in delivery["excluded"]
+    )
     if delivery["reason"]:
         parts.append(_long(delivery["reason"]))
     if delivery["cards"]:
@@ -577,7 +591,8 @@ def _sprint_tabs(ref: str, value: dict[str, Any] | None, work: dict[str, Any]) -
     progress = value["dod"]
     items = _entries(progress["items"])
     dod_body = (
-        _dod_counts(progress) + (_dod_items_table(items) if items else "")
+        _dod_counts(progress)
+        + (_dod_items_table(items) if items else "")
         + (f'<div class="doc">{markdown.render(dod)}</div>' if dod.strip() else "")
     ) or '<p class="empty">this sprint has no Definition of Done.</p>'
     resume = _mapping(value.get("resume"))
@@ -604,13 +619,25 @@ def _sprint_tabs(ref: str, value: dict[str, Any] | None, work: dict[str, Any]) -
         [
             ("Cards", card_rows, len(listed) or None),
             ("Definition of done", dod_body, None),
-            ("Owner decisions", _rows(["ID", "Scope / kind", "Value", "Owner quotation", "Recorded by"], [
-                [escape(str(entry["id"])), escape(f"{entry['scope']} / {entry['kind']}"),
-                 escape(json.dumps(entry["value"], ensure_ascii=False)),
-                 f'<pre>{escape(entry["quotation"])}</pre>',
-                 escape(json.dumps(entry["recorded_by"], ensure_ascii=False))]
-                for entry in value.get("owner_decisions") or []
-            ]) if value.get("owner_decisions") else '<p class="empty">No quoted standing owner decisions.</p>', len(value.get("owner_decisions") or []) or None),
+            (
+                "Owner decisions",
+                _rows(
+                    ["ID", "Scope / kind", "Value", "Owner quotation", "Recorded by"],
+                    [
+                        [
+                            escape(str(entry["id"])),
+                            escape(f"{entry['scope']} / {entry['kind']}"),
+                            escape(json.dumps(entry["value"], ensure_ascii=False)),
+                            f"<pre>{escape(entry['quotation'])}</pre>",
+                            escape(json.dumps(entry["recorded_by"], ensure_ascii=False)),
+                        ]
+                        for entry in value.get("owner_decisions") or []
+                    ],
+                )
+                if value.get("owner_decisions")
+                else '<p class="empty">No quoted standing owner decisions.</p>',
+                len(value.get("owner_decisions") or []) or None,
+            ),
             ("Last resume", resume_body, None),
             ("Issues", issue_body, len(issues) or None),
         ],

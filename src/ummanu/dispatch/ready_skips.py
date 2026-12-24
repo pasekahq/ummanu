@@ -29,7 +29,10 @@ def ready_skip_reasons(payload: dict[str, Any]) -> dict[str, dict[str, str]]:
     """The dispatcher's latest skip of each card it keeps a streak for, from a production-state
     payload: `{ref: {reason, since}}`, `since` the streak's start in UTC. Its readers keep Ready cards."""
     return {
-        ref: {"reason": streak["reason"], "since": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(streak["since"]))}
+        ref: {
+            "reason": streak["reason"],
+            "since": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(streak["since"])),
+        }
         for ref, streak in (payload.get(READY_SKIPS_KEY) or {}).items()
     }
 
@@ -73,6 +76,8 @@ def notice_long_ready_skips(
             request_id=f"ready-skip-notice-{ref}-{int(streak['since'])}",
         )
         streak["noticed"] = True
-        notices.append({"status": "ok", "step": "ready-skip-notice", "pilot_ref": ref, "reason": streak["reason"]})
+        notices.append(
+            {"status": "ok", "step": "ready-skip-notice", "pilot_ref": ref, "reason": streak["reason"]}
+        )
     payload[READY_SKIPS_KEY] = streaks
     return notices

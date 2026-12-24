@@ -533,7 +533,6 @@ class CommandReadLayer(ProtocolBoundary):
         return {key: read.mark(key) for key in (SOURCE_AUDIT, SOURCE_INSTALLATION)}
 
 
-
 def _identity() -> dict[str, Any]:
     """:data:`OPERATION_IDENTITY` as a document field, copied so a caller cannot edit the contract."""
     return {

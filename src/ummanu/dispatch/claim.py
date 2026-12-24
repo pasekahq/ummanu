@@ -175,6 +175,7 @@ def _head_fallback(runtime: Any, head: str) -> list[str] | None:
     except HostError:
         return None
 
+
 def resolve_head(runtime: Any, preferred: str) -> HeadChoice:
     """The head to actually launch for `preferred`, walking the canon's fallback chain.
 
@@ -213,6 +214,7 @@ def _failover_collapse(runtime: Any, worker: HeadChoice, review: HeadChoice) -> 
         "failover": {"worker": worker.to_json(), "review": review.to_json()},
     }
 
+
 def _comment_head_failover(
     runtime: Any, ref: str, attempt_id: str, worker: HeadChoice, review: HeadChoice | None
 ) -> None:
@@ -231,6 +233,7 @@ def _comment_head_failover(
         body="Head failover at claim. " + " ".join(lines),
         request_id=_attempt_request_id(attempt_id, "head-failover-comment", ref),
     )
+
 
 def _broad_check_contract_verdict(runtime: Any, task: dict[str, Any]) -> ContractVerdict:
     """This card's broad-check contract, as one of the three named states (secretary-1458).
@@ -259,6 +262,7 @@ def _broad_check_contract_verdict(runtime: Any, task: dict[str, Any]) -> Contrac
             f"registered project {project!r} could not be read: {exc}",
         )
 
+
 def _contract_preflight_decision(
     runtime: Any,
     task: dict[str, Any],
@@ -282,7 +286,8 @@ def _contract_preflight_decision(
     * `fit` issues it, as always.
     """
     if verdict.state == CONTRACT_REFUSED and verdict.refusal is not None:
-        failure, reason = _contract_preflight_outcome(runtime, 
+        failure, reason = _contract_preflight_outcome(
+            runtime,
             task,
             attempt_id=attempt_id,
             head=head,
@@ -293,6 +298,7 @@ def _contract_preflight_decision(
     if verdict.state in (CONTRACT_FIT, CONTRACT_UNDECIDABLE):
         return None
     raise HostError(f"unreadable broad-check contract verdict {verdict.state!r}")
+
 
 def _contract_preflight_outcome(
     runtime: Any,
@@ -328,6 +334,7 @@ def _contract_preflight_outcome(
     )
     return failure, reason
 
+
 def _unclaimed_preflight_failure(*, attempt_id: str, detail: str) -> BringUpFailure:
     """A pre-claim refusal as the bring-up taxonomy names it: infrastructure, never retried."""
     return _classify_bring_up_failure(
@@ -338,6 +345,7 @@ def _unclaimed_preflight_failure(*, attempt_id: str, detail: str) -> BringUpFail
         attempt_id=attempt_id,
         detail=detail,
     )
+
 
 def _sprint_admission_refusal(runtime: Any, task: dict[str, Any]) -> SprintAdmissionRefusal | None:
     """Why a card outside every sprint may not run on its project now, or None to admit it.
@@ -376,6 +384,7 @@ def _sprint_admission_refusal(runtime: Any, task: dict[str, Any]) -> SprintAdmis
         "that sprint closes, when it can be moved back to Ready",
     )
 
+
 def _sprint_admission_blocked(
     runtime: Any,
     task: dict[str, Any],
@@ -403,7 +412,8 @@ def _sprint_admission_blocked(
         f"project={refusal.project}, sprint={', '.join(refusal.sprints) or '(unknown)'}] "
         f"{refusal.detail}\n{failure.clause()}"
     )
-    _write_claim_preflight_block(runtime, 
+    _write_claim_preflight_block(
+        runtime,
         task,
         ref,
         records,
@@ -422,6 +432,7 @@ def _sprint_admission_blocked(
         "sprint_reservation": refusal.evidence(),
         **failure.outcome_fields(reason),
     }
+
 
 def _live_root_project_blocked(
     runtime: Any,
@@ -443,7 +454,8 @@ def _live_root_project_blocked(
         "the card was not given to a worker: it was refused at admission, so no workspace and "
         f"no head were created. {refusal}\n{failure.clause()}"
     )
-    _write_claim_preflight_block(runtime, 
+    _write_claim_preflight_block(
+        runtime,
         task,
         ref,
         records,
@@ -462,15 +474,15 @@ def _live_root_project_blocked(
         **failure.outcome_fields(reason),
     }
 
+
 def _project_git_access(runtime: Any, task: dict[str, Any]) -> ProjectGitAccess:
     """The registered project's remote Git access, asked before anything is claimed."""
     try:
         return runtime.host.project_git_access(str(task.get("project") or ""))
     except HostError as exc:
         # The host could not even ask. That is silence about the credential, not a refusal.
-        return ProjectGitAccess(
-            "unreachable", "unknown", "none", "host", scrub_host_output(str(exc))[:240]
-        )
+        return ProjectGitAccess("unreachable", "unknown", "none", "host", scrub_host_output(str(exc))[:240])
+
 
 def _git_access_preflight_outcome(
     runtime: Any,
@@ -499,6 +511,7 @@ def _git_access_preflight_outcome(
     )
     return failure, reason
 
+
 def _git_access_preflight_blocked(
     runtime: Any,
     task: dict[str, Any],
@@ -512,7 +525,8 @@ def _git_access_preflight_blocked(
     reason: str,
 ) -> dict[str, Any]:
     """Write the Git access refusal decided before the claim, immediately after it."""
-    _write_claim_preflight_block(runtime, 
+    _write_claim_preflight_block(
+        runtime,
         task,
         ref,
         records,
@@ -532,6 +546,7 @@ def _git_access_preflight_blocked(
         **failure.outcome_fields(reason),
     }
 
+
 def _contract_preflight_blocked(
     runtime: Any,
     task: dict[str, Any],
@@ -545,7 +560,8 @@ def _contract_preflight_blocked(
     reason: str,
 ) -> dict[str, Any]:
     """Write the outcome decided before the claim, immediately after it."""
-    _write_claim_preflight_block(runtime, 
+    _write_claim_preflight_block(
+        runtime,
         task,
         ref,
         records,
@@ -565,6 +581,7 @@ def _contract_preflight_blocked(
         **failure.outcome_fields(reason),
     }
 
+
 def _write_claim_preflight_block(
     runtime: Any,
     task: dict[str, Any],
@@ -581,7 +598,8 @@ def _write_claim_preflight_block(
     about the claimed card, and the dispatcher's own bookkeeping only follows it. An admission
     refusal releases the claim in that transition, since no work ever held it.
     """
-    attempt_accounting.terminal_effect(runtime, 
+    attempt_accounting.terminal_effect(
+        runtime,
         task,
         DispatcherRecord(
             worker=_worker_id(task),
@@ -678,7 +696,8 @@ def _prepare_claim(
     # A project whose repository is the live root is refused next, off the registry alone, so the
     # contract and the host are never asked about a repository no card may land in.
     live_root_refusal = (
-        "" if sprint_refusal is not None
+        ""
+        if sprint_refusal is not None
         else live_root_project_refusal(runtime.catalog, str(task.get("project") or ""))
     )
     contract_verdict = (
@@ -748,7 +767,8 @@ def _prepare_claim(
     contract_outcome = (
         None
         if contract_verdict is None
-        else _contract_preflight_decision(runtime, 
+        else _contract_preflight_decision(
+            runtime,
             task,
             contract_verdict,
             attempt_id=attempt_id,
@@ -757,8 +777,8 @@ def _prepare_claim(
         )
     )
     git_access_outcome = (
-        _git_access_preflight_outcome(runtime, 
-            task, git_access, attempt_id=attempt_id, head=head, review_head=review_head
+        _git_access_preflight_outcome(
+            runtime, task, git_access, attempt_id=attempt_id, head=head, review_head=review_head
         )
         if contract_outcome is None and git_access is not None and git_access.state == "refused"
         else None
@@ -777,7 +797,8 @@ def _prepare_claim(
         request_id=claim_request_id,
     )
     if sprint_refusal is not None:
-        return _sprint_admission_blocked(runtime, 
+        return _sprint_admission_blocked(
+            runtime,
             task,
             ref,
             records,
@@ -799,7 +820,8 @@ def _prepare_claim(
         )
     if contract_outcome is not None:
         failure, blocked_reason, refusal = contract_outcome
-        return _contract_preflight_blocked(runtime, 
+        return _contract_preflight_blocked(
+            runtime,
             task,
             ref,
             records,
@@ -811,7 +833,8 @@ def _prepare_claim(
         )
     if git_access_outcome is not None and git_access is not None:
         failure, blocked_reason = git_access_outcome
-        return _git_access_preflight_blocked(runtime, 
+        return _git_access_preflight_blocked(
+            runtime,
             task,
             ref,
             records,
@@ -878,7 +901,9 @@ def _held_candidate_workspace(
         return ""
     ref = str(task["ref"])
     workspace = runtime.host.restore_workspace(task, record.worker)
-    if resume.round_report not in _round_report_ids(workspace, record.attempt_id, ref, resume.round_generation):
+    if resume.round_report not in _round_report_ids(
+        workspace, record.attempt_id, ref, resume.round_generation
+    ):
         return ""
     if runtime.host.head_commit(replace(record, workspace=workspace)) != resume.candidate_sha:
         return ""
@@ -957,7 +982,9 @@ def resume_point(runtime: Any, task: dict[str, Any]) -> ResumePoint:
         if target == "in_progress":
             if source == "assessment":
                 _visit, decided = assessment_resolution(events[:index])
-                decision = decided if decided and _event_payload(decided).get("decision") == "rework" else None
+                decision = (
+                    decided if decided and _event_payload(decided).get("decision") == "rework" else None
+                )
             elif (reworked := blocked_rework(events[:index])[1]) is not None:
                 decision = reworked
             elif source in {"ready", "blocked"} and stage:
@@ -967,7 +994,11 @@ def resume_point(runtime: Any, task: dict[str, Any]) -> ResumePoint:
             if source in {"validate", "ci", "review", "assessment"}:
                 last_report = None
             stage, stage_decision = "", None
-        elif target == "blocked" and dispatcher and source in {"in_progress", "validate", "ci", "review", "assessment"}:
+        elif (
+            target == "blocked"
+            and dispatcher
+            and source in {"in_progress", "validate", "ci", "review", "assessment"}
+        ):
             stage = _interrupted_stage(request_id, token, source)
             stage_decision = None if source == "assessment" else decision
             stage_report = last_report
@@ -1005,6 +1036,7 @@ def _actor_role(event: dict[str, Any]) -> str:
 
 def _interrupted_stage(request_id: str, token: str, source: str) -> str:
     """The stage a dispatcher Blocked move out of `source` stopped its attempt at."""
+
     def names(actions: tuple[str, ...]) -> bool:
         return any(re.search(rf"-{re.escape(action)}-{token}(?:-|$)", request_id) for action in actions)
 

@@ -46,10 +46,20 @@ def main(argv: list[str] | None = None) -> int:
         raise RuntimeError("scope bootstrap is outside a ummanu head scope")
     install_oom_contract(cgroup)
     oom_stream = open_oom_stream()
-    os.execve("/usr/bin/setpriv", [
-        "/usr/bin/setpriv", *privileges, sys.executable, "-I", str(Path(__file__).resolve()),
-        "--runtime", str(oom_stream), *command,
-    ], {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C.UTF-8"})
+    os.execve(
+        "/usr/bin/setpriv",
+        [
+            "/usr/bin/setpriv",
+            *privileges,
+            sys.executable,
+            "-I",
+            str(Path(__file__).resolve()),
+            "--runtime",
+            str(oom_stream),
+            *command,
+        ],
+        {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C.UTF-8"},
+    )
     return 127
 
 

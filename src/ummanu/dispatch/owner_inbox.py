@@ -55,7 +55,15 @@ TIMEOUT = "timeout"
 TRANSPORT_ERROR = "transport_error"
 UNKNOWN_EXIT = "unknown_exit"
 #: The relay's exit codes; 255 is ssh's own failure to connect.
-EXIT_OUTCOMES = {0: PUBLISHED, 3: "conflict", 4: REFUSED, 65: "invalid", 75: UNAVAILABLE, 78: "config", 255: UNAVAILABLE}
+EXIT_OUTCOMES = {
+    0: PUBLISHED,
+    3: "conflict",
+    4: REFUSED,
+    65: "invalid",
+    75: UNAVAILABLE,
+    78: "config",
+    255: UNAVAILABLE,
+}
 #: A `refused` code that may clear on its own.
 TEMPORARY_REFUSALS = frozenset({"internal"})
 
@@ -157,7 +165,9 @@ def publish_owner_events(runtime: Any, payload: dict[str, Any]) -> list[dict[str
         return [{"status": "degraded", "step": STEP, "reason": f"{type(exc).__name__}: {exc}"}]
 
 
-def _publish(config: OwnerInboxConfig, store: Any, payload: dict[str, Any], now: float) -> list[dict[str, Any]]:
+def _publish(
+    config: OwnerInboxConfig, store: Any, payload: dict[str, Any], now: float
+) -> list[dict[str, Any]]:
     state = payload.setdefault(STATE_KEY, {})
     at = _iso(now)
     if "cursor" not in state:
@@ -180,7 +190,9 @@ def _publish(config: OwnerInboxConfig, store: Any, payload: dict[str, Any], now:
     return outcomes
 
 
-def _settle(state: dict[str, Any], event: OwnerEvent, message_id: str, delivery: Delivery, at: str) -> dict[str, Any]:
+def _settle(
+    state: dict[str, Any], event: OwnerEvent, message_id: str, delivery: Delivery, at: str
+) -> dict[str, Any]:
     fact = {"event_id": event.id, "id": message_id, "kind": event.kind}
     outcome = {"step": STEP, **fact, "outcome": delivery.outcome}
     if delivery.outcome == PUBLISHED:
@@ -217,8 +229,10 @@ def inbox_status(instance: Mapping[str, Any] | None, production: Mapping[str, An
         name, line = "not started", "owner inbox: configured, no tick has run it yet"
     elif retry:
         name = "retrying"
-        line = (f"owner inbox: event {retry['event_id']} waits for a retry since {retry['since']} "
-                f"({retry['outcome']}: {retry['message']})")
+        line = (
+            f"owner inbox: event {retry['event_id']} waits for a retry since {retry['since']} "
+            f"({retry['outcome']}: {retry['message']})"
+        )
     else:
         name, line = "ok", f"owner inbox: cursor {state['cursor']}, {state['pending']} pending"
     if held:
@@ -244,20 +258,24 @@ def inbox_findings(status: Mapping[str, Any], now: float) -> list[dict[str, Any]
     retry = status["retry"]
     since = parse_rfc3339(retry["since"]) if retry else None
     if retry and since is not None and now - since.timestamp() > RETRY_FINDING_SECONDS:
-        findings.append({
-            "code": "owner_inbox_retry_pending",
-            "event_id": retry["event_id"],
-            "outcome": retry["outcome"],
-            "message": (f"owner event {retry['event_id']} ({retry['id']}) has waited for the inbox since "
-                        f"{retry['since']}: {retry['outcome']}: {retry['message']}"),
-        })
+        findings.append(
+            {
+                "code": "owner_inbox_retry_pending",
+                "event_id": retry["event_id"],
+                "outcome": retry["outcome"],
+                "message": (
+                    f"owner event {retry['event_id']} ({retry['id']}) has waited for the inbox since "
+                    f"{retry['since']}: {retry['outcome']}: {retry['message']}"
+                ),
+            }
+        )
     findings.extend(
         {
             "code": "owner_inbox_held",
             "event_id": held["event_id"],
             "outcome": held["outcome"],
             "message": f"owner event {held['event_id']} ({held['id']}) was not delivered: "
-                       f"{held['outcome']}: {held['message']}",
+            f"{held['outcome']}: {held['message']}",
         }
         for held in status["held"]
     )

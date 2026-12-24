@@ -127,7 +127,10 @@ def _set_aside_legacy_pending(identity: dict) -> None:
         except OSError as exc:
             raise harvest.PendingError(f"retro could not set the legacy pending record aside: {exc}") from exc
     STATE.log_run("pending-set-aside", level="warning", reason="legacy", file=str(target))
-    print(f"retro: warning: legacy pending record set aside as {target}; its sources are harvested again", file=sys.stderr)
+    print(
+        f"retro: warning: legacy pending record set aside as {target}; its sources are harvested again",
+        file=sys.stderr,
+    )
 
 
 def _harvest_batch(identity: dict) -> dict:
@@ -208,7 +211,9 @@ def cmd_precheck(retention: DoneRetention | None = None) -> int:
         identity = harvest.current_identity()
         _set_aside_legacy_pending(identity)
         _cleanup_done(retention)
-        batch = _load_pending(identity)[1] if STATE.pending_file.is_file() else harvest.harvest(STATE, identity)
+        batch = (
+            _load_pending(identity)[1] if STATE.pending_file.is_file() else harvest.harvest(STATE, identity)
+        )
     except BoardUnavailable as e:
         # Not retro's failure and not a clean tick: the day's run has not happened yet. Logged so
         # the loss is visible in runs.jsonl instead of only as a stale "last healthy tick".

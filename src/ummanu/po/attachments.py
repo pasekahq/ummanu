@@ -166,8 +166,7 @@ def stored_image_matches(name: str, data: bytes) -> bool:
         kind = image_kind(data)
     except AttachmentRefused:
         return False
-    return (0 < len(data) <= MAX_ATTACHMENT_BYTES
-            and name == f"{hashlib.sha256(data).hexdigest()}.{kind}")
+    return 0 < len(data) <= MAX_ATTACHMENT_BYTES and name == f"{hashlib.sha256(data).hexdigest()}.{kind}"
 
 
 def publish_image(data_dir: Path, item: StoredAttachment, data: bytes) -> None:
@@ -236,9 +235,11 @@ def _read_published(directory: int, item: StoredAttachment, data: bytes) -> bool
         os.fsync(handle)
         after = os.fstat(handle)
         named = os.stat(item.name, dir_fd=directory, follow_symlinks=False)
-        if ((before.st_size, before.st_mtime_ns, before.st_ctime_ns)
-                != (after.st_size, after.st_mtime_ns, after.st_ctime_ns)
-                or (named.st_dev, named.st_ino) != (before.st_dev, before.st_ino)):
+        if (before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
+            after.st_size,
+            after.st_mtime_ns,
+            after.st_ctime_ns,
+        ) or (named.st_dev, named.st_ino) != (before.st_dev, before.st_ino):
             raise AttachmentPublicationError("target changed during readback")
     finally:
         os.close(handle)
@@ -256,8 +257,12 @@ def _publish_image_beneath(directory: int, item: StoredAttachment, data: bytes) 
         os.unlink(staged_name, dir_fd=directory)
     if _read_published(directory, item, data):
         return
-    staged = os.open(staged_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
-                     0o600, dir_fd=directory)
+    staged = os.open(
+        staged_name,
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+        0o600,
+        dir_fd=directory,
+    )
     try:
         view = memoryview(data)
         while view:
@@ -285,7 +290,9 @@ def _open_data_dir(data_dir: Path | str) -> int:
     try:
         return os.open(data_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     except OSError as exc:
-        raise AttachmentCaptureError(f"PO attachment capture cannot open the data directory: {exc.strerror}") from None
+        raise AttachmentCaptureError(
+            f"PO attachment capture cannot open the data directory: {exc.strerror}"
+        ) from None
 
 
 def _open(root: int, names: list[str], shown: str, *, directory: bool) -> int | None:
@@ -313,11 +320,15 @@ def _session_files(root: int, session_id: str) -> list[StoredAttachment] | None:
         for position, name in enumerate(names, 1):
             info = os.stat(name, dir_fd=directory, follow_symlinks=False)
             if not stat.S_ISREG(info.st_mode):
-                raise AttachmentCaptureError(f"PO attachment capture refuses {shown} entry {position}: not a regular file")
+                raise AttachmentCaptureError(
+                    f"PO attachment capture refuses {shown} entry {position}: not a regular file"
+                )
             if not ATTACHMENT_NAME.match(name):
                 continue
             if not 0 < info.st_size <= MAX_ATTACHMENT_BYTES:
-                raise AttachmentCaptureError(f"PO attachment capture refuses {shown} entry {position}: its size")
+                raise AttachmentCaptureError(
+                    f"PO attachment capture refuses {shown} entry {position}: its size"
+                )
             found.append(StoredAttachment(session_id, name, info.st_size))
         return found
     except OSError as exc:

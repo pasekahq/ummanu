@@ -59,8 +59,13 @@ def queue_dir(data_dir: Path | str) -> Path:
 
 def is_input_name(name: object) -> bool:
     """A name `pending` and `find_refused` read as an input; dot names are in-flight temporaries."""
-    return (type(name) is str and name.endswith(SUFFIX) and not name.startswith(".")
-            and "/" not in name and "\x00" not in name)
+    return (
+        type(name) is str
+        and name.endswith(SUFFIX)
+        and not name.startswith(".")
+        and "/" not in name
+        and "\x00" not in name
+    )
 
 
 def validate_input_document(document: object, section: str) -> None:
@@ -71,11 +76,15 @@ def validate_input_document(document: object, section: str) -> None:
     allowed = {*_DOCUMENT_FIELDS, *_OPTIONAL_FIELDS, *(["reason"] if refused else [])}
     if not {*_DOCUMENT_FIELDS, *(["reason"] if refused else [])} <= set(document) <= allowed:
         raise QueueError("PO input fields are not the queue's")
-    if any(type(document[field]) is not str for field in (*_DOCUMENT_FIELDS, *(["reason"] if refused else []))):
+    if any(
+        type(document[field]) is not str for field in (*_DOCUMENT_FIELDS, *(["reason"] if refused else []))
+    ):
         raise QueueError("PO input text fields are not text")
     if document["source"] not in (*SOURCES, SERVICE_SOURCE):
         raise QueueError("PO input source is not one the queue accepts")
-    if any(field in document and type(document[field]) is not kind for field, kind in _OPTIONAL_FIELDS.items()):
+    if any(
+        field in document and type(document[field]) is not kind for field, kind in _OPTIONAL_FIELDS.items()
+    ):
         raise QueueError("PO input card, note or metadata has the wrong type")
 
 
@@ -299,8 +308,9 @@ class PoQueue:
                     return QueueCapture(present=False, inputs=())
                 try:
                     inputs = _capture_section(queue, PENDING)
-                    refused = _open_capture(queue, REFUSED_DIR_NAME, f"{QUEUE_DIR_NAME}/{REFUSED_DIR_NAME}",
-                                            directory=True)
+                    refused = _open_capture(
+                        queue, REFUSED_DIR_NAME, f"{QUEUE_DIR_NAME}/{REFUSED_DIR_NAME}", directory=True
+                    )
                     if refused is not None:
                         try:
                             inputs += _capture_section(refused, REFUSED)
@@ -343,7 +353,9 @@ def _open_capture(parent: int, name: str, shown: str, *, directory: bool) -> int
     try:
         return open_beneath(parent, [name], want_directory=directory, missing_ok=True)
     except BeneathRefused as exc:
-        raise QueueError(f"PO queue capture refuses {shown}: {_REFUSALS.get(exc.reason, exc.reason)}") from None
+        raise QueueError(
+            f"PO queue capture refuses {shown}: {_REFUSALS.get(exc.reason, exc.reason)}"
+        ) from None
     except OSError as exc:
         raise QueueError(f"PO queue capture refuses {shown}: {exc.strerror or type(exc).__name__}") from None
 

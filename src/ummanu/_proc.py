@@ -159,7 +159,9 @@ def run_as_user(user: str | None, callback: Callable[[], Any]) -> Any:
     except ValueError:
         result = None
     if status != 0 or not isinstance(result, dict) or not result.get("ok"):
-        raise RuntimeUserError(str(result.get("error") if isinstance(result, dict) else "runtime-user helper failed"))
+        raise RuntimeUserError(
+            str(result.get("error") if isinstance(result, dict) else "runtime-user helper failed")
+        )
     return result["value"]
 
 
@@ -189,8 +191,9 @@ def _signal_group(process: subprocess.Popen[str], signum: int) -> None:
             pass
 
 
-def _end_group(process: subprocess.Popen[str], pump: _Pump,
-               grace: Callable[[], float] | None = None) -> tuple[str, str]:
+def _end_group(
+    process: subprocess.Popen[str], pump: _Pump, grace: Callable[[], float] | None = None
+) -> tuple[str, str]:
     """Kill what remains of the child's process group, drain its output, then reap its leader.
 
     ``killpg`` signals every member this process may signal and fails with EPERM only when it may

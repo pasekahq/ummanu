@@ -176,8 +176,7 @@ class JournalWriter:
         return self
 
     def _open_file(self, name: str, flags: int) -> int:
-        descriptor = os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600,
-                             dir_fd=self._directory)
+        descriptor = os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=self._directory)
         try:
             _owned(os.fstat(descriptor))
         except BaseException:
@@ -225,8 +224,7 @@ class JournalWriter:
             if (staged.st_dev, staged.st_ino) != (opened.st_dev, opened.st_ino):
                 raise JournalError("journal staging pathname was substituted")
             _owned(staged)
-            os.replace(self._staging, self.path.name,
-                       src_dir_fd=self._directory, dst_dir_fd=self._directory)
+            os.replace(self._staging, self.path.name, src_dir_fd=self._directory, dst_dir_fd=self._directory)
         finally:
             os.close(staging)
         os.close(self._fd)
@@ -374,8 +372,12 @@ class JournalWriter:
 
 
 def _owned(info: os.stat_result) -> None:
-    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-            or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o600):
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or info.st_uid != os.getuid()
+        or info.st_nlink != 1
+        or stat.S_IMODE(info.st_mode) != 0o600
+    ):
         raise JournalError("journal file is not an owner-only regular file")
 
 
@@ -412,22 +414,29 @@ def _retained(descriptor: int, run_id: str) -> tuple[bytes, int]:
                 raw = json.loads(line, object_pairs_hook=_unique)
             except (ValueError, UnicodeDecodeError) as exc:
                 raise JournalError("existing journal is damaged") from exc
-            if (not isinstance(raw, dict)
-                    or type(raw.get("seq")) is not int
-                    or type(raw.get("schema_version")) is not int or _usable(raw) is None
-                    or raw["seq"] <= previous
-                    or raw["run_id"] != run_id):
+            if (
+                not isinstance(raw, dict)
+                or type(raw.get("seq")) is not int
+                or type(raw.get("schema_version")) is not int
+                or _usable(raw) is None
+                or raw["seq"] <= previous
+                or raw["run_id"] != run_id
+            ):
                 raise JournalError("existing journal is damaged or belongs to a different run")
             seq, kind = raw["seq"], raw["kind"]
             previous = seq
             if kind == SCOPE_BOUND:
                 proof = raw.get("binding")
-                if (not isinstance(proof, dict) or not isinstance(proof.get("invocation_id"), str)
-                        or not proof["invocation_id"]):
+                if (
+                    not isinstance(proof, dict)
+                    or not isinstance(proof.get("invocation_id"), str)
+                    or not proof["invocation_id"]
+                ):
                     raise JournalError("existing scope binding is malformed")
                 old = anchors.get(SCOPE_BOUND)
-                if (old is not None and json.loads(old[1])["binding"].get("invocation_id")
-                        == proof.get("invocation_id")):
+                if old is not None and json.loads(old[1])["binding"].get("invocation_id") == proof.get(
+                    "invocation_id"
+                ):
                     raise JournalError("duplicate current scope invocation")
                 anchors = {key: value for key, value in anchors.items() if key == "first"}
                 # A new native invocation supersedes an unstarted pre-head crash's binding too.
@@ -462,8 +471,7 @@ def _retained(descriptor: int, run_id: str) -> tuple[bytes, int]:
             while line := stream.readline(JOURNAL_RECORD_BYTES + 1):
                 if line.strip():
                     event = json.loads(line)
-                    if (event["kind"] == SCOPE_BOUND
-                            and event["binding"]["invocation_id"] == invocation):
+                    if event["kind"] == SCOPE_BOUND and event["binding"]["invocation_id"] == invocation:
                         matches += 1
                         if matches > 1:
                             raise JournalError("duplicate current scope invocation")
@@ -473,8 +481,10 @@ def _retained(descriptor: int, run_id: str) -> tuple[bytes, int]:
 def _usable(record: Any) -> dict[str, Any] | None:
     if not isinstance(record, dict):
         return None
-    if (type(record.get("schema_version")) is not int
-            or record.get("schema_version") != JOURNAL_SCHEMA_VERSION):
+    if (
+        type(record.get("schema_version")) is not int
+        or record.get("schema_version") != JOURNAL_SCHEMA_VERSION
+    ):
         return None
     if record.get("kind") not in EVENT_KINDS:
         return None
@@ -568,9 +578,10 @@ def _parsed(raw: bytes, *, partial_head: bool) -> JournalReadResult:
         truncated_tail=truncated,
         malformed=malformed,
         ordered=ordered,
-        partial_head=partial_head or bool(events and events[0]["seq"] != 1) or any(
-            later["seq"] != earlier["seq"] + 1
-            for earlier, later in zip(events, events[1:], strict=False)
+        partial_head=partial_head
+        or bool(events and events[0]["seq"] != 1)
+        or any(
+            later["seq"] != earlier["seq"] + 1 for earlier, later in zip(events, events[1:], strict=False)
         ),
     )
 

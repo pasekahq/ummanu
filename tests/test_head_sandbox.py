@@ -6,7 +6,9 @@ skipped on a kernel without Landlock or seccomp user notification.
 
 from __future__ import annotations
 
+import contextlib
 import errno
+import io
 import ipaddress
 import json
 import os
@@ -131,20 +133,43 @@ class PolicyTests(Layout):
         self.assertFalse(any(path.is_relative_to(self.data / "artifacts") for path in (*policy.read, *policy.write)))
         self.assertFalse(any(path.is_relative_to(self.data / "sprints") for path in policy.write))
 
-    def test_a_card_head_gets_its_own_card_s_prompts_and_bodies_and_nothing_else(self) -> None:
-        for role in sandbox.CARD_ROLES:
+    def test_a_card_head_gets_its_own_bodies_and_only_a_reviewer_its_prompts(self) -> None:
+        prompts = self.data / "artifacts" / "prompts" / "app-7"
+        bodies = self.data / "artifacts" / "bodies" / "app-7"
+        for role, documents in (("worker", []), ("reviewer", [prompts])):
             with self.subTest(role=role):
                 read, write = sandbox.role_paths(self.data, {"BOARD_ROLE": role, "UMMANU_HEAD_CARD": "app-7"})
-                prompts = self.data / "artifacts" / "prompts" / "app-7"
-                bodies = self.data / "artifacts" / "bodies" / "app-7"
-                self.assertEqual((read, write), ([prompts, self.data / "sprints"], [bodies, *self.locks]))
-                for path in (prompts, prompts.parent, bodies, bodies.parent):
+                self.assertEqual((read, write), ([*documents, self.data / "sprints"], [bodies, *self.locks]))
+                for path in (*documents, bodies):
                     self.assertEqual(path.stat().st_mode & 0o777, 0o700, path)
+                    self.assertEqual(path.parent.stat().st_mode & 0o777, 0o700, path)
                 policy = self.policy(data_dir=self.data, private=write, extra_read=read)
                 self.assertIn(bodies, policy.write)
-                self.assertIn(prompts, policy.read)
+                self.assertEqual([path for path in policy.read if path == prompts], documents)
                 self.assertNotIn(bodies.parent, (*policy.read, *policy.write))
                 self.assertNotIn(prompts.parent, (*policy.read, *policy.write))
+
+    def test_no_role_s_roots_reach_the_redaction_inputs_a_marked_process_may_skip(self) -> None:
+        from ummanu.runtime.role_env import ROLE_ALLOWLIST
+
+        for name in ("secrets/catalog.yaml", "secrets/installation.key", "secrets/values/token",
+                     "runtime.env", *sandbox.INSTANCE_READ):
+            path = self.instance / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if not path.exists():
+                path.touch()
+        (self.home / ".hermes").mkdir()
+        (self.home / ".hermes" / ".env").touch()
+        sandbox.prepare_data_locks(self.data)
+        secret = [self.instance / "secrets", self.instance / "runtime.env", self.home / ".hermes" / ".env"]
+        for role in ROLE_ALLOWLIST:
+            read, write = sandbox.role_paths(self.data, {"BOARD_ROLE": role, "UMMANU_HEAD_CARD": "app-7"})
+            policy = self.policy(data_dir=self.data, private=write, extra_read=read)
+            self.assertIn(self.instance / "board-store.env", policy.read)
+            for root in (*policy.read, *policy.write):
+                for path in secret:
+                    with self.subTest(role=role, root=root, secret=path):
+                        self.assertFalse(path.is_relative_to(root) or root.is_relative_to(path))
 
     @property
     def locks(self) -> list[Path]:
@@ -178,14 +203,39 @@ class PolicyTests(Layout):
                 self.assertEqual(body.parent, self.data / "artifacts" / "bodies" / sandbox.card_token(ref))
                 self.assertNotIn("..", body.relative_to(self.data).parts)
 
-    def test_the_dispatcher_s_artifact_overrides_are_followed(self) -> None:
-        environ = {"BOARD_ROLE": "reviewer", "UMMANU_HEAD_CARD": "app-7",
-                   "UMMANU_DISPATCHER_BODY_DIR": str(self.root / "bodies") + "/",
-                   "UMMANU_DISPATCHER_PROMPT_DIR": str(self.root / "prompts")}
-        read, write = sandbox.role_paths(self.data, environ)
-        self.assertEqual((read[0], write[0]), (self.root / "prompts" / "app-7", self.root / "bodies" / "app-7"))
-        with self.assertRaises(sandbox.SandboxError):
-            sandbox.role_paths(self.data, {**environ, "UMMANU_DISPATCHER_BODY_DIR": "relative/bodies"})
+    def test_the_dispatcher_s_artifact_overrides_reach_the_sandbox_past_the_role_env(self) -> None:
+        """An override set in runtime.env is stripped from the role env; the launch command carries it."""
+        from ummanu.dispatch.host_runtime.packets import _body_file_path
+        from ummanu.runtime import role_env
+        from ummanu.runtime.head.command import sandboxed
+
+        overrides = {"UMMANU_DISPATCHER_BODY_DIR": str(self.root / "bodies") + "/",
+                     "UMMANU_DISPATCHER_PROMPT_DIR": str(self.root / "prompts")}
+        env_file = self.root / "runtime.env"
+        env_file.write_text("".join(f"{name}={value}\n" for name, value in overrides.items()), encoding="utf-8")
+        identity = {"HOME": str(self.home), "PATH": "/usr/bin:/bin", "UMMANU_HEAD_CARD": "app-7"}
+        environ = role_env.runtime_env("reviewer", base_env={**identity, **overrides}, env_file=env_file)
+        self.assertFalse(overrides.keys() & environ.keys())
+        with mock.patch.dict(os.environ, overrides):
+            command = sandboxed("true", {"sandbox": True}, str(self.workspace))
+            body = Path(_body_file_path(self.data, "verdict", "app-7", 1))
+        argv = shlex.split(command)
+        args = sandbox.parse_args(argv[argv.index("--workspace"):])
+        read, write = sandbox.role_paths(
+            self.data, environ, prompt_root=args.prompt_dir, body_root=args.body_dir
+        )
+        self.assertEqual((read[0], write[0]), (self.root / "prompts" / "app-7", body.parent))
+
+    def test_a_relative_artifact_override_refuses_the_launch(self) -> None:
+        base = ["--workspace", str(self.workspace), "--product-root", str(self.product)]
+        for flag in ("--prompt-dir", "--body-dir"):
+            with (
+                self.subTest(flag=flag),
+                contextlib.redirect_stderr(io.StringIO()) as errors,
+                self.assertRaises(SystemExit),
+            ):
+                sandbox.parse_args([*base, flag, "relative/dir", "--", "true"])
+            self.assertIn("relative/dir must be absolute", errors.getvalue())
 
     def test_a_planted_link_at_a_sprint_lock_refuses_the_launch(self) -> None:
         (self.data / "sprints").mkdir(parents=True)
@@ -423,16 +473,25 @@ class SprintIndexInSandboxTests(unittest.TestCase):
         self.sprints.chmod(0o500)
         self.addCleanup(self.sprints.chmod, 0o700)
 
-    def test_a_refused_refresh_is_skipped_inside_the_sandbox_only(self) -> None:
+    def test_a_refused_refresh_is_skipped_only_for_a_sandboxed_role_that_opens_no_sprint(self) -> None:
         from ummanu.board.sprint_protocol import reservations
 
         sprint = {"ref": "sprint:1", "status": "open", "reservations": ["app"], "repositories": []}
         with mock.patch.object(reservations.SprintAdmission, "from_document") as admission:
             admission.return_value = mock.MagicMock(ref="sprint:1", is_open=False)
-            with mock.patch.dict(os.environ, {"UMMANU_HEAD_SANDBOX": "1"}):
-                reservations.update_active_sprint_projects(self.data, sprint)
-            with mock.patch.dict(os.environ, {"UMMANU_HEAD_SANDBOX": ""}), self.assertRaises(PermissionError):
-                reservations.update_active_sprint_projects(self.data, sprint)
+            for role in sandbox.SPRINT_ROLES:
+                with (
+                    self.subTest(role=role),
+                    mock.patch.dict(os.environ, {"UMMANU_HEAD_SANDBOX": "1", "BOARD_ROLE": role}),
+                ):
+                    reservations.update_active_sprint_projects(self.data, sprint)
+            for marker, role in (("", "observer"), ("1", "po"), ("1", "steward"), ("1", "")):
+                with (
+                    self.subTest(marker=marker, role=role),
+                    mock.patch.dict(os.environ, {"UMMANU_HEAD_SANDBOX": marker, "BOARD_ROLE": role}),
+                    self.assertRaises(PermissionError),
+                ):
+                    reservations.update_active_sprint_projects(self.data, sprint)
         self.assertEqual(sorted(path.name for path in self.sprints.iterdir()), ["active-repositories.lock"])
 
     def test_an_index_a_sandboxed_head_cannot_seed_fails_closed(self) -> None:
@@ -440,7 +499,7 @@ class SprintIndexInSandboxTests(unittest.TestCase):
         from ummanu.kernel.errors import TaskError
 
         with (
-            mock.patch.dict(os.environ, {"UMMANU_HEAD_SANDBOX": "1"}),
+            mock.patch.dict(os.environ, {"UMMANU_HEAD_SANDBOX": "1", "BOARD_ROLE": "worker"}),
             mock.patch.object(reservations, "select_sprints", return_value=[]),
             self.assertRaises(TaskError),
         ):

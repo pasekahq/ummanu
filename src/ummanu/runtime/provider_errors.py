@@ -136,16 +136,21 @@ def is_quota_text(text: str) -> bool:
     return any(marker in lowered for marker in _QUOTA_MARKERS) or bool(_QUOTA_HIT_RE.search(text or ""))
 
 
-_MONTHS = {name: index for index, name in enumerate(
-    ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), start=1
-)}
+_MONTHS = {
+    name: index
+    for index, name in enumerate(
+        ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), start=1
+    )
+}
 # Codex: "try again at Oct 9th, 2026 9:11 PM", "try again at 9:11 PM".
 _CODEX_AT_RE = re.compile(
     r"try again at\s+(?:([A-Za-z]{3})[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(?:(\d{4}),?\s+)?)?"
     r"(\d{1,2}):(\d{2})\s*([AaPp][Mm])?",
 )
 # "try again in 3 days", "in 2 hours 5 minutes".
-_RELATIVE_RE = re.compile(r"try again in\s+((?:\d+\s*(?:day|hour|hr|minute|min|second|sec)s?[\s,and]*)+)", re.IGNORECASE)
+_RELATIVE_RE = re.compile(
+    r"try again in\s+((?:\d+\s*(?:day|hour|hr|minute|min|second|sec)s?[\s,and]*)+)", re.IGNORECASE
+)
 _RELATIVE_PART_RE = re.compile(r"(\d+)\s*(day|hour|hr|minute|min|second|sec)", re.IGNORECASE)
 # Claude Code: "resets 1am (UTC)", "resets 3:30pm (Europe/London)", "resets Oct 9, 1am (UTC)",
 # "resets Oct 9 at 1am".
@@ -178,8 +183,9 @@ def _zone(name: str | None) -> Any:
         return None
 
 
-def _next_at(now: float, zone: Any, month: int | None, day: int | None, year: int | None,
-             hour: int, minute: int) -> float:
+def _next_at(
+    now: float, zone: Any, month: int | None, day: int | None, year: int | None, hour: int, minute: int
+) -> float:
     """The moment the named wall time stands for, in `zone` (local when None).
 
     A time of day alone is its first occurrence at or after `now`; a date without a year is the one
@@ -224,18 +230,28 @@ def reset_time(text: str, *, now: float | None = None) -> float:
         month = _MONTHS.get((match.group(1) or "").lower()[:3]) if match.group(1) else None
         day = int(match.group(2)) if match.group(2) else None
         year = int(match.group(3)) if match.group(3) else None
-        return _next_at(reference, None, month, day, year,
-                        _hour(int(match.group(4)), match.group(6)), int(match.group(5)))
+        return _next_at(
+            reference, None, month, day, year, _hour(int(match.group(4)), match.group(6)), int(match.group(5))
+        )
     match = _CLAUDE_RESETS_RE.search(text)
     if match:
         month = _MONTHS.get((match.group(1) or "").lower()[:3]) if match.group(1) else None
         day = int(match.group(2)) if match.group(2) else None
-        return _next_at(reference, _zone(match.group(6)), month, day, None,
-                        _hour(int(match.group(3)), match.group(5)), int(match.group(4) or 0))
+        return _next_at(
+            reference,
+            _zone(match.group(6)),
+            month,
+            day,
+            None,
+            _hour(int(match.group(3)), match.group(5)),
+            int(match.group(4) or 0),
+        )
     match = _RELATIVE_RE.search(text)
     if match:
         units = {"day": 86400, "hour": 3600, "hr": 3600, "minute": 60, "min": 60, "second": 1, "sec": 1}
-        seconds = sum(int(count) * units[unit.lower()] for count, unit in _RELATIVE_PART_RE.findall(match.group(1)))
+        seconds = sum(
+            int(count) * units[unit.lower()] for count, unit in _RELATIVE_PART_RE.findall(match.group(1))
+        )
         return reference + seconds if seconds else 0.0
     return 0.0
 
@@ -280,7 +296,9 @@ def classify_provider_error(
         # The line that says so, not the first line: a CLI's banner comes before its error.
         line = next((line for line in str(text).splitlines() if is_quota_text(line)), text)
         return ProviderError(
-            KIND_QUOTA, code if kind_of_status(code) else None, summarize_provider_error(line),
+            KIND_QUOTA,
+            code if kind_of_status(code) else None,
+            summarize_provider_error(line),
             reset_at=reset_time(text, now=now),
         )
     lowered = (text or "").lower()
@@ -354,7 +372,10 @@ def _codex_turn_error(value: Any, at: float) -> ProviderError | None:
     found = classify_provider_error(text, now=at or None) if text else None
     if info in CODEX_QUOTA_ERROR_INFOS and (found is None or found.kind != KIND_QUOTA):
         return ProviderError(
-            KIND_QUOTA, None, summarize_provider_error(text or info), reset_at=reset_time(text, now=at or None)
+            KIND_QUOTA,
+            None,
+            summarize_provider_error(text or info),
+            reset_at=reset_time(text, now=at or None),
         )
     return found
 
@@ -588,5 +609,7 @@ def screen_turn_failure(
         ]
         if readings:
             # The reading that kept the reset whole is the right join.
-            return next((found for found in readings if found.reset_at), readings[0]).stamped(moment, "pty-screen")
+            return next((found for found in readings if found.reset_at), readings[0]).stamped(
+                moment, "pty-screen"
+            )
     return None

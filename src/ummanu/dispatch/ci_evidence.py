@@ -47,7 +47,9 @@ def render_suite(suite: str, directory: Path) -> str:
     if shown:
         lines.append("Failures:")
         lines += [f"- {_clip(entry)}" for _identifier, entry in shown]
-        shown_blocks = [(identifier, blocks[identifier]) for identifier, _entry in shown if identifier in blocks]
+        shown_blocks = [
+            (identifier, blocks[identifier]) for identifier, _entry in shown if identifier in blocks
+        ]
         if shown_blocks:
             lines.append("Tracebacks:")
             for identifier, test_blocks in shown_blocks:
@@ -110,7 +112,9 @@ def _bounded_traceback(block: list[str]) -> list[str]:
         match = _FRAME_RE.match(body[index])
         if not match or _FOREIGN_FRAME_RE.search(match.group(1)):
             continue
-        frame = {index, index + 1} if index + 1 < len(body) and not _FRAME_RE.match(body[index + 1]) else {index}
+        frame = (
+            {index, index + 1} if index + 1 < len(body) and not _FRAME_RE.match(body[index + 1]) else {index}
+        )
         if len(kept | frame) > TRACEBACK_LINES // 2:
             break
         kept |= frame

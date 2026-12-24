@@ -77,8 +77,10 @@ def resolve_review_evidence(
                 }[marker]
                 if is_protocol_event(event)
                 else {
-                    "decision:rework": "decided", "review:red": "verdict",
-                    "review:green": "verdict", "report:done": "reported",
+                    "decision:rework": "decided",
+                    "review:red": "verdict",
+                    "review:green": "verdict",
+                    "report:done": "reported",
                 }[marker]
             )
             and data.get("marker") == marker
@@ -111,7 +113,8 @@ def resolve_review_evidence(
     boundary = report_index
     if decision.strip():
         decisions = [
-            (i, e) for i, e in enumerate(events[:boundary])
+            (i, e)
+            for i, e in enumerate(events[:boundary])
             if decision_id and e.get("event_id") == decision_id
         ]
         # An exact persisted source fixes the visit even before a report exists, or
@@ -137,13 +140,15 @@ def resolve_review_evidence(
         # Review evidence belongs before the park of this decision's visit, never
         # to a verdict injected between the park and its canonical instruction.
         parks = [
-            i for i, e in enumerate(events[:boundary])
+            i
+            for i, e in enumerate(events[:boundary])
             if str(e.get("event_id") or e.get("request_id") or "") == visit
         ]
         if len(parks) != 1:
             return ReviewEvidence(
                 decision=payload(canonical)["body"],
-                decision_id=str(canonical.get("event_id") or ""), historical=previous,
+                decision_id=str(canonical.get("event_id") or ""),
+                historical=previous,
                 diagnostic="unknown/unresolved: ambiguous decision visit",
             )
         boundary = parks[0]
@@ -153,17 +158,21 @@ def resolve_review_evidence(
     }
     # No review from an earlier Assessment round can become this visit's predecessor.
     prior_park, _ = assessment_resolution(events[:boundary])
-    start = next((
-        i + 1 for i, e in enumerate(events[:boundary])
-        if prior_park and str(e.get("event_id") or e.get("request_id") or "") == prior_park
-    ), 0)
+    start = next(
+        (
+            i + 1
+            for i, e in enumerate(events[:boundary])
+            if prior_park and str(e.get("event_id") or e.get("request_id") or "") == prior_park
+        ),
+        0,
+    )
     suffix = re.escape(str(review_round)) if review_round is not None else r"\d+"
     reviews = [
         (i, e)
         for i, e in enumerate(events[:boundary])
-        if i >= start and any(
-            re.fullmatch(re.escape(prefix) + suffix, str(e.get("request_id") or ""))
-            and bound(e, marker)
+        if i >= start
+        and any(
+            re.fullmatch(re.escape(prefix) + suffix, str(e.get("request_id") or "")) and bound(e, marker)
             for marker, prefix in prefixes.items()
         )
     ]
@@ -178,15 +187,16 @@ def resolve_review_evidence(
         later = events[review_index + 1 : boundary]
         if review_id is not None and candidate.get("event_id") != review_id:
             diagnostic.append("frozen prior review mismatch")
-        elif sum(
-            e.get("request_id") == candidate.get("request_id")
-            or e.get("event_id") == candidate.get("event_id") for e in events
-        ) != 1:
+        elif (
+            sum(
+                e.get("request_id") == candidate.get("request_id")
+                or e.get("event_id") == candidate.get("event_id")
+                for e in events
+            )
+            != 1
+        ):
             diagnostic.append("ambiguous prior review binding")
-        elif len({
-            str(e.get("request_id")).rsplit("-", 1)[-1]
-            for _, e in reviews
-        }) < len(reviews):
+        elif len({str(e.get("request_id")).rsplit("-", 1)[-1] for _, e in reviews}) < len(reviews):
             diagnostic.append("conflicting prior verdicts")
         elif any(
             payload(e).get("marker") in {"review:red", "review:green", "decision:rework"}
@@ -226,20 +236,23 @@ def retain_rework_review(
     a worktree pin. Empty released fields recover through the canonical current visit.
     """
     evidence = resolve_review_evidence(
-        task, events, attempt=record.attempt_id, generation=record.report_generation + 1,
-        decision=decision, previous=record.previous_blockers,
+        task,
+        events,
+        attempt=record.attempt_id,
+        generation=record.report_generation + 1,
+        decision=decision,
+        previous=record.previous_blockers,
         review_round=record.review_baseline,
     )
     outcome = record.worker_continuation.verdict_outcome
-    applicable = bool(
-        evidence.review_id and evidence.verdict == outcome and outcome in {"green", "red"}
-    )
+    applicable = bool(evidence.review_id and evidence.verdict == outcome and outcome in {"green", "red"})
     # A confirmed stop may have saved the capture before the transition's own
     # write failed. Only that same bound capture can replace the now-cleared pin.
     pinned = record.review_commit or (
         record.previous_reviewed_sha
         if record.previous_review_id == evidence.review_id
-        and record.report_decision_id == evidence.decision_id else ""
+        and record.report_decision_id == evidence.decision_id
+        else ""
     )
     record.previous_reviewed_sha = pinned if applicable else ""
     record.previous_review_id = evidence.review_id if applicable else ""
@@ -255,9 +268,11 @@ def retain_rework_review(
 def dispositions(evidence: ReviewEvidence) -> list[tuple[str, str]]:
     """Standard report lines describe claims, with exact observer quotations for exceptions."""
     supported_ids = set(re.findall(BLOCKER, evidence.findings + "\n" + evidence.decision))
-    ids = list(dict.fromkeys(re.findall(
-        BLOCKER, (evidence.findings or evidence.historical) + "\n" + evidence.decision
-    )))
+    ids = list(
+        dict.fromkeys(
+            re.findall(BLOCKER, (evidence.findings or evidence.historical) + "\n" + evidence.decision)
+        )
+    )
     result = []
     for blocker in ids:
         report = evidence.report if blocker in supported_ids else ""
@@ -334,7 +349,11 @@ def render_review_evidence(
     if not statuses:
         lines += ["unknown/unresolved: legacy verdict has no recoverable stable blocker IDs", ""]
     for label, identity, body in (
-        (f"Applicable prior findings, supporting data (review:{evidence.verdict or 'unknown/unresolved'})", evidence.review_id, evidence.findings),
+        (
+            f"Applicable prior findings, supporting data (review:{evidence.verdict or 'unknown/unresolved'})",
+            evidence.review_id,
+            evidence.findings,
+        ),
         ("Applicable observer decision for this round", evidence.decision_id, evidence.decision),
         ("Current worker report, supporting data", evidence.report_id, evidence.report),
         ("Historical prior findings, unbound data without authority", "", evidence.historical),

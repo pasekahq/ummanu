@@ -270,7 +270,8 @@ def review_infrastructure_failure(
         if held is not None:
             return dict(held, **failure.outcome_fields(held["reason"]))
     blocked_reason = review_infrastructure_blocked_reason(record, reason, failure)
-    attempt_accounting.terminal_effect(runtime, 
+    attempt_accounting.terminal_effect(
+        runtime,
         task,
         record,
         target="blocked",
@@ -623,7 +624,9 @@ def _reviewer_launch_aborted(
         # `nudge_review_delivery`).
         mark_launch_aborted(runtime, payload, records, ref, record, exc)
         # The host raises a pending launch only after its writer fence held (`start_review`).
-        defer_pending_launch_delivery(record, evidence if isinstance(evidence, dict) else {}, worker_fenced=True)
+        defer_pending_launch_delivery(
+            record, evidence if isinstance(evidence, dict) else {}, worker_fenced=True
+        )
         record.state = "review_starting"
         records[ref] = record
         runtime.save_records(payload, records)
@@ -708,7 +711,13 @@ def reviewer_pending_liveness(
     if _last_marker(task, record.review_baseline, {"review:green", "review:red"}):
         record.launch_intent = {
             **intent,
-            "delivery": {**delivery, "state": "confirmed", "next_at": 0.0, "confirmed_at": now, "confirmed_by": "verdict"},
+            "delivery": {
+                **delivery,
+                "state": "confirmed",
+                "next_at": 0.0,
+                "confirmed_at": now,
+                "confirmed_by": "verdict",
+            },
         }
         records[ref] = record
         runtime.save_records(payload, records)
@@ -1184,7 +1193,8 @@ def start_review(
             unconfirmed = stop_card_heads(runtime, record, ref, step="review", attempt_id=attempt_id)
             if unconfirmed is not None:
                 return unconfirmed
-            attempt_accounting.terminal_effect(runtime, 
+            attempt_accounting.terminal_effect(
+                runtime,
                 task,
                 record,
                 target="blocked",
@@ -1283,10 +1293,9 @@ def start_review(
             stage=STAGE_REVIEW,
             attempt_id=record.attempt_id or attempt_id,
         )
-        blocked_reason = bring_up_blocked_reason(
-            "review bring-up failed", exc, failure=failure
-        )
-        attempt_accounting.terminal_effect(runtime, 
+        blocked_reason = bring_up_blocked_reason("review bring-up failed", exc, failure=failure)
+        attempt_accounting.terminal_effect(
+            runtime,
             task,
             record,
             target="blocked",

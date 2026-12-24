@@ -58,8 +58,9 @@ def attach(git: GitRunner, repo: Path, target: Path, branch: str) -> subprocess.
     return git(["worktree", "add", str(target), branch], Path(repo))
 
 
-def remove(git: GitRunner, repo: Path, target: Path, *,
-           admitted_missing: Callable[[], None] | None = None) -> bool:
+def remove(
+    git: GitRunner, repo: Path, target: Path, *, admitted_missing: Callable[[], None] | None = None
+) -> bool:
     """Remove an exact registered, clean linked worktree and prove both effects.
 
     Callers own admission and identity proof. This shared primitive never forces
@@ -85,7 +86,9 @@ def remove(git: GitRunner, repo: Path, target: Path, *,
         if not registered:
             return False
         result = git(["worktree", "remove", str(target)], Path(repo))
-        return result.returncode == 0 and not target.exists() and not target.is_symlink() and listed() is False
+        return (
+            result.returncode == 0 and not target.exists() and not target.is_symlink() and listed() is False
+        )
     if not registered:
         return not target.exists() and not target.is_symlink()
     if not target.is_dir() or target.is_symlink():
@@ -95,9 +98,14 @@ def remove(git: GitRunner, repo: Path, target: Path, *,
     common = git(["rev-parse", "--path-format=absolute", "--git-common-dir"], Path(repo))
     actual = git(["rev-parse", "--path-format=absolute", "--git-common-dir"], target)
     top = git(["rev-parse", "--show-toplevel"], target)
-    if (common.returncode or actual.returncode or top.returncode or
-            not (common.stdout or "").strip() or common.stdout.strip() != actual.stdout.strip() or
-            top.stdout.strip() != str(target.absolute())):
+    if (
+        common.returncode
+        or actual.returncode
+        or top.returncode
+        or not (common.stdout or "").strip()
+        or common.stdout.strip() != actual.stdout.strip()
+        or top.stdout.strip() != str(target.absolute())
+    ):
         return False
     # Git permits ignored files during ordinary removal. They are author work
     # until a caller has removed its exactly owned generated files itself.

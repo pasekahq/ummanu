@@ -11,9 +11,7 @@ from .paths import PRODUCT_DIRNAME, configured_product_root
 UMMANU_REPO_ENV = "UMMANU_REPO"
 # Shell-expression fallback: the prefix is rendered into card text and run later in the head's own
 # shell, so `$HOME` must be the head's, not this process's.
-UMMANU_SOURCE_SHELL = (
-    f'"${{{UMMANU_REPO_ENV}:-$HOME/{PRODUCT_DIRNAME}}}/src${{PYTHONPATH:+:$PYTHONPATH}}"'
-)
+UMMANU_SOURCE_SHELL = f'"${{{UMMANU_REPO_ENV}:-$HOME/{PRODUCT_DIRNAME}}}/src${{PYTHONPATH:+:$PYTHONPATH}}"'
 
 
 def ummanu_repo(environ: dict[str, str] | None = None) -> Path:

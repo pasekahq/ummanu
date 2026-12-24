@@ -86,7 +86,9 @@ def open_watch(
     ref = task["ref"]
     live = watches(payload)
     if ref in live:
-        raise HostError(f"post-merge watch already exists for {ref}; preserve its result before another merge")
+        raise HostError(
+            f"post-merge watch already exists for {ref}; preserve its result before another merge"
+        )
     if landing.ci != "github":
         absent = (
             f"the project validates with `validation.ci = {landing.ci}`, not GitHub CI, so the "
@@ -160,21 +162,37 @@ def reconcile_post_merge_watches(
                 if watch.get("published"):
                     del live[ref]
                     runtime.save_records(payload, records)
-                    outcomes.append({"status": "ok", "step": "post-merge-ci", "pilot_ref": ref,
-                                     "action": "post-merge-ci-release-superseded", "state": state,
-                                     "result": watch["result"]["result"],
-                                     "merge_sha": watch["result"].get("merge_sha", "")})
+                    outcomes.append(
+                        {
+                            "status": "ok",
+                            "step": "post-merge-ci",
+                            "pilot_ref": ref,
+                            "action": "post-merge-ci-release-superseded",
+                            "state": state,
+                            "result": watch["result"]["result"],
+                            "merge_sha": watch["result"].get("merge_sha", ""),
+                        }
+                    )
                 continue
             green = bool(watch.get("result") and watch["result"]["result"] == "green")
             runtime.writer.settle_post_merge_ci(
-                actor=runtime.owner, reference=ref, merge=release_merge_marker(watch),
+                actor=runtime.owner,
+                reference=ref,
+                merge=release_merge_marker(watch),
                 result_request_id=_request_id(watch, "card"),
-                request_id=_request_id(watch, "done" if green else "await"), complete=green,
+                request_id=_request_id(watch, "done" if green else "await"),
+                complete=green,
             )
         except (TaskError, HostError, OSError, ValueError, TypeError) as exc:
-            outcomes.append({"status": "degraded", "step": "post-merge-ci",
-                             "action": "post-merge-ci-publish-failed", "pilot_ref": ref,
-                             "reason": f"{type(exc).__name__}: {exc}"})
+            outcomes.append(
+                {
+                    "status": "degraded",
+                    "step": "post-merge-ci",
+                    "action": "post-merge-ci-publish-failed",
+                    "pilot_ref": ref,
+                    "reason": f"{type(exc).__name__}: {exc}",
+                }
+            )
             continue
         if not watch.get("result"):
             continue

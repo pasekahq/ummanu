@@ -160,8 +160,11 @@ class PoLayer(ProtocolBoundary):
             "queued": queued,
             "queue_hold": self._queue_hold(store) if queued else None,
             "efforts": self._offered_efforts(),
-            "context_budget": {"measured_bytes": conversation_bytes(feed),
-                               "threshold_bytes": threshold, "metric": CONTEXT_METRIC},
+            "context_budget": {
+                "measured_bytes": conversation_bytes(feed),
+                "threshold_bytes": threshold,
+                "metric": CONTEXT_METRIC,
+            },
         }
 
     def po_session_titles(self, session_ids: Iterable[str]) -> dict[str, Any]:
@@ -229,9 +232,7 @@ class PoLayer(ProtocolBoundary):
 
     # --- writes -----------------------------------------------------------------------------
 
-    def po_create_session(
-        self, *, request_id: str, cli: str, model: str, effort: str = ""
-    ) -> dict[str, Any]:
+    def po_create_session(self, *, request_id: str, cli: str, model: str, effort: str = "") -> dict[str, Any]:
         """One session per request id (`PoStore.claim_session`); a repeat answers the same session.
 
         `effort` must be one offered for `cli` (`require_explicit_effort`); it is bound to the request
@@ -269,8 +270,9 @@ class PoLayer(ProtocolBoundary):
         store = self._store_or_refuse()
         session = self._store(lambda: store.session(session_id))
         if session.state == SESSION_CLOSED:
-            raise PoSessionClosed(f"PO session {session_id} is closed; open a new session to continue",
-                                  data=NOTHING_WRITTEN)
+            raise PoSessionClosed(
+                f"PO session {session_id} is closed; open a new session to continue", data=NOTHING_WRITTEN
+            )
         try:
             path = store_image(self._resolved_data_dir(), session_id, data)
         except AttachmentRefused as exc:
@@ -430,9 +432,14 @@ class PoLayer(ProtocolBoundary):
                 f"{unknown or 'the PO service may have carried this out'} ({exc})"
             ) from None
         except RecoveryRefused as exc:
-            raise RuntimeUnavailable(str(exc), data={
-                **(_definite(exc) or {}), "recovery": exc.code, "retryable": exc.retryable,
-            }) from None
+            raise RuntimeUnavailable(
+                str(exc),
+                data={
+                    **(_definite(exc) or {}),
+                    "recovery": exc.code,
+                    "retryable": exc.retryable,
+                },
+            ) from None
         except ServiceRefused as exc:
             if exc.code == "validation":
                 raise ValidationRefused(str(exc), data=_definite(exc)) from None

@@ -70,15 +70,16 @@ class TimingResult(unittest.TextTestResult):
         self.successful_tests = 0
 
     def _synthetic(self, test):
-        return isinstance(test, (unittest.suite._ErrorHolder, unittest.case._SubTest)) or _loader_outcome(test)
+        return isinstance(test, (unittest.suite._ErrorHolder, unittest.case._SubTest)) or _loader_outcome(
+            test
+        )
 
     def _record(self, test):
         identifier = test.id()
         if identifier not in self.records:
             classname, _, name = identifier.rpartition(".")
             self.records[identifier] = TestRecord(
-                identifier, classname, name, None,
-                module=test.__class__.__module__
+                identifier, classname, name, None, module=test.__class__.__module__
             )
         return self.records[identifier]
 
@@ -91,20 +92,29 @@ class TimingResult(unittest.TextTestResult):
     def stopTest(self, test):
         if not self._synthetic(test):
             started = self._started.pop(test.id(), None)
-            self._record(test).duration_seconds = (
-                time.monotonic() - started if started is not None else None
-            )
+            self._record(test).duration_seconds = time.monotonic() - started if started is not None else None
         super().stopTest(test)
 
     def _mark(self, test, outcome, detail=None):
         if not supported_outcome(outcome):
             raise ValueError(f"unsupported unittest outcome: {outcome!r}")
         if self._synthetic(test):
-            phase = ("load" if _loader_outcome(test) else "subTest"
-                     if isinstance(test, unittest.case._SubTest) else test.id().split(" (", 1)[0])
-            self.native_outcomes.append(NativeOutcome(
-                test.id(), self.active_module, phase, outcome, detail,
-            ))
+            phase = (
+                "load"
+                if _loader_outcome(test)
+                else "subTest"
+                if isinstance(test, unittest.case._SubTest)
+                else test.id().split(" (", 1)[0]
+            )
+            self.native_outcomes.append(
+                NativeOutcome(
+                    test.id(),
+                    self.active_module,
+                    phase,
+                    outcome,
+                    detail,
+                )
+            )
             return
         record = self._record(test)
         record.outcome, record.detail = outcome, detail
@@ -135,14 +145,20 @@ class TimingResult(unittest.TextTestResult):
 
     def addSubTest(self, test, subtest, err):
         if err is not None:
-            self._mark(test, "failed" if issubclass(err[0], test.failureException) else "error",
-                       self._exc_info_to_string(err, test))
+            self._mark(
+                test,
+                "failed" if issubclass(err[0], test.failureException) else "error",
+                self._exc_info_to_string(err, test),
+            )
         super().addSubTest(test, subtest, err)
 
     def observation(self):
         observation = {
-            "status": "complete" if self.timing_complete and not self._started
-                      and all(r.duration_seconds is not None for r in self.records.values()) else "incomplete",
+            "status": "complete"
+            if self.timing_complete
+            and not self._started
+            and all(r.duration_seconds is not None for r in self.records.values())
+            else "incomplete",
             "tests": [dataclasses.asdict(record) for record in self.records.values()],
             "modules": self.module_durations,
             "native_outcomes": [dataclasses.asdict(event) for event in self.native_outcomes],
@@ -153,8 +169,9 @@ class TimingResult(unittest.TextTestResult):
 
 
 def _loader_outcome(test):
-    return (isinstance(test, unittest.loader._FailedTest)
-            or (test.__class__.__module__ == "unittest.loader" and test.__class__.__name__ == "ModuleSkipped"))
+    return isinstance(test, unittest.loader._FailedTest) or (
+        test.__class__.__module__ == "unittest.loader" and test.__class__.__name__ == "ModuleSkipped"
+    )
 
 
 class TimingSuite(unittest.TestSuite):
@@ -174,8 +191,9 @@ class TimingSuite(unittest.TestSuite):
                 if isinstance(test, unittest.TestSuite):
                     collect(test, source)
                 else:
-                    module = (source or test._testMethodName
-                              if _loader_outcome(test) else test.__class__.__module__)
+                    module = (
+                        source or test._testMethodName if _loader_outcome(test) else test.__class__.__module__
+                    )
                     grouped.setdefault(module, []).append(test)
 
         for index, test in enumerate(self):
@@ -220,30 +238,45 @@ class TimingRunner(unittest.TextTestRunner):
 
 def valid_observation(value):
     def duration(number):
-        return (isinstance(number, (float, int)) and not isinstance(number, bool)
-                and math.isfinite(number) and number >= 0)
+        return (
+            isinstance(number, (float, int))
+            and not isinstance(number, bool)
+            and math.isfinite(number)
+            and number >= 0
+        )
 
-    if (not isinstance(value, dict) or value.get("status") not in {"complete", "incomplete"}
-            or not isinstance(value.get("tests"), list) or not isinstance(value.get("modules"), dict)):
+    if (
+        not isinstance(value, dict)
+        or value.get("status") not in {"complete", "incomplete"}
+        or not isinstance(value.get("tests"), list)
+        or not isinstance(value.get("modules"), dict)
+    ):
         return False
     for record in value["tests"]:
-        if (not isinstance(record, dict)
-                or not all(isinstance(record.get(key), str) and record[key] for key in ("identifier", "module"))
-                or not supported_outcome(record.get("outcome"))
-                or (record.get("duration_seconds") is None and value["status"] == "complete")
-                or (record.get("duration_seconds") is not None and not duration(record["duration_seconds"]))):
+        if (
+            not isinstance(record, dict)
+            or not all(isinstance(record.get(key), str) and record[key] for key in ("identifier", "module"))
+            or not supported_outcome(record.get("outcome"))
+            or (record.get("duration_seconds") is None and value["status"] == "complete")
+            or (record.get("duration_seconds") is not None and not duration(record["duration_seconds"]))
+        ):
             return False
     if not isinstance(value.get("native_outcomes", []), list):
         return False
     for event in value.get("native_outcomes", []):
-        if (not isinstance(event, dict)
-                or not all(isinstance(event.get(key), str) and event[key]
-                           for key in ("identifier", "module", "phase"))
-                or not supported_outcome(event.get("outcome"))
-                or "duration_seconds" in event):
+        if (
+            not isinstance(event, dict)
+            or not all(
+                isinstance(event.get(key), str) and event[key] for key in ("identifier", "module", "phase")
+            )
+            or not supported_outcome(event.get("outcome"))
+            or "duration_seconds" in event
+        ):
             return False
-    return all(isinstance(module, str) and module and duration(seconds)
-               for module, seconds in value["modules"].items())
+    return all(
+        isinstance(module, str) and module and duration(seconds)
+        for module, seconds in value["modules"].items()
+    )
 
 
 def violations(observation, *, modules=False):
@@ -251,19 +284,33 @@ def violations(observation, *, modules=False):
     for record in observation.get("tests", []):
         duration = record.get("duration_seconds")
         if duration is not None and duration > TEST_LIMIT:
-            found.append({"kind": "test", "identifier": record["identifier"],
-                          "duration_seconds": duration, "limit_seconds": TEST_LIMIT})
+            found.append(
+                {
+                    "kind": "test",
+                    "identifier": record["identifier"],
+                    "duration_seconds": duration,
+                    "limit_seconds": TEST_LIMIT,
+                }
+            )
     if modules:
         for module, duration in observation.get("modules", {}).items():
             if duration > MODULE_LIMIT:
-                found.append({"kind": "module", "identifier": module,
-                              "duration_seconds": duration, "limit_seconds": MODULE_LIMIT})
+                found.append(
+                    {
+                        "kind": "module",
+                        "identifier": module,
+                        "duration_seconds": duration,
+                        "limit_seconds": MODULE_LIMIT,
+                    }
+                )
     return found
 
 
 def diagnostic(violation):
-    return (f"timing budget {violation['kind']} {violation['identifier']}: "
-            f"{violation['duration_seconds']:.6f}s > {violation['limit_seconds']:g}s")
+    return (
+        f"timing budget {violation['kind']} {violation['identifier']}: "
+        f"{violation['duration_seconds']:.6f}s > {violation['limit_seconds']:g}s"
+    )
 
 
 def native_diagnostic(event):
@@ -273,9 +320,12 @@ def native_diagnostic(event):
 def summary(observation):
     lines = [f"timing: {observation.get('status', 'unavailable')}"]
     lines.extend(native_diagnostic(event) for event in observation.get("native_outcomes", []))
-    records = [record for record in observation.get("tests", [])
-               if record.get("duration_seconds") is not None]
-    for record in sorted(records, key=lambda r: r['duration_seconds'], reverse=True)[:10]:
-        lines.append(f"slow test {record['identifier']}: {record['duration_seconds']:.6f}s ({record['outcome']})")
+    records = [
+        record for record in observation.get("tests", []) if record.get("duration_seconds") is not None
+    ]
+    for record in sorted(records, key=lambda r: r["duration_seconds"], reverse=True)[:10]:
+        lines.append(
+            f"slow test {record['identifier']}: {record['duration_seconds']:.6f}s ({record['outcome']})"
+        )
     lines.extend(f"WARNING: {diagnostic(item)}" for item in violations(observation))
     return "\n".join(lines)

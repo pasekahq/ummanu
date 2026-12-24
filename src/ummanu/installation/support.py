@@ -42,7 +42,6 @@ def _run(
     return (completed.stdout or "").strip()
 
 
-
 def _ensure_installation_user(name: str | None, *, recovery: bool, dry_run: bool) -> None:
     if not name:
         return
@@ -64,14 +63,12 @@ def _ensure_installation_user(name: str | None, *, recovery: bool, dry_run: bool
         )
 
 
-
 def _set_installation_owner(path: Path, name: str | None, *, preserve: tuple[Path, ...] = ()) -> None:
     """Give root-created installation files safe ownership for the runtime user."""
     try:
         _set_runtime_owner(path, name, preserve=preserve)
     except GitError as exc:
         raise InstallError(str(exc)) from None
-
 
 
 def _establish_recovery_ownership_barrier(
@@ -118,14 +115,12 @@ def _establish_recovery_ownership_barrier(
             )
 
 
-
 def _valid_existing_layout(data_dir: Path) -> bool:
     try:
         actual = json.loads((data_dir / "data-manifest.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
     return actual == manifest_for(data_dir)
-
 
 
 def _data_target_entries(
@@ -143,12 +138,10 @@ def _data_target_entries(
     }
 
 
-
 def _named_path(path: Path) -> Path:
     """`path` with its directories resolved and its own name kept, so a link is still seen as one."""
     path = Path(path).expanduser()
     return path.parent.resolve() / path.name
-
 
 
 def _holds_only(path: Path, written: frozenset[Path]) -> bool:
@@ -161,7 +154,6 @@ def _holds_only(path: Path, written: frozenset[Path]) -> bool:
         return False
     children = list(path.iterdir())
     return bool(children) and all(_holds_only(child, written) for child in children)
-
 
 
 def _checked_data_target(

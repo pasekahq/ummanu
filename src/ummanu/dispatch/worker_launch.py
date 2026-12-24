@@ -181,7 +181,8 @@ def launch_worker_after_claim(
         if intent_failure.startswith("codex-fanout-policy:"):
             # No terminal was created. This is policy evidence, not a transient failure worth
             # retrying: a later tick with the same schema is the same prohibited launch.
-            attempt_accounting.terminal_effect(runtime, 
+            attempt_accounting.terminal_effect(
+                runtime,
                 claimed,
                 record,
                 target="blocked",
@@ -236,8 +237,8 @@ def launch_worker_after_claim(
             **snapshot_kwargs,
         )
     except (HeadLaunchAborted, HostError) as exc:
-        aborted = _worker_launch_failure(runtime,
-            payload, records, ref, record, exc, step="claim", attempt_id=record.attempt_id
+        aborted = _worker_launch_failure(
+            runtime, payload, records, ref, record, exc, step="claim", attempt_id=record.attempt_id
         )
         if aborted is not None:
             return aborted
@@ -246,10 +247,9 @@ def launch_worker_after_claim(
         failure = _classify_bring_up_failure(
             exc, record, WORKER_ROLE, stage=STAGE_CLAIM, attempt_id=record.attempt_id
         )
-        reason = _bring_up_blocked_reason(
-            "dispatcher bring-up failed", exc, failure=failure
-        )
-        attempt_accounting.terminal_effect(runtime, 
+        reason = _bring_up_blocked_reason("dispatcher bring-up failed", exc, failure=failure)
+        attempt_accounting.terminal_effect(
+            runtime,
             claimed,
             record,
             target="blocked",
@@ -290,15 +290,16 @@ def launch_worker_after_claim(
         delivery=_launch_delivery_receipt(prepared.get("delivery_evidence")),
     )
     try:
-        _settle_worker_pane(runtime,
+        _settle_worker_pane(
+            runtime,
             ref,
             record,
             str(prepared.get("handle") or ""),
             str(prepared.get("leaf") or ""),
         )
     except HeadLaunchAborted as exc:
-        return _worker_launch_aborted(runtime,
-            payload, records, ref, record, exc, step="claim", attempt_id=record.attempt_id
+        return _worker_launch_aborted(
+            runtime, payload, records, ref, record, exc, step="claim", attempt_id=record.attempt_id
         )
     record.worker_started_at = record.worker_progress_at = time.time()
     record.state = "claimed"
@@ -387,8 +388,8 @@ def _worker_launch_failure(
             pid_file=_launch_pid_file(WORKER_ROLE, ref),
             evidence=_delivery_evidence_json(exc, "worker-launch"),
         )
-    return _worker_launch_aborted(runtime,
-        payload, records, ref, record, exc, step=step, attempt_id=attempt_id
+    return _worker_launch_aborted(
+        runtime, payload, records, ref, record, exc, step=step, attempt_id=attempt_id
     )
 
 
@@ -427,8 +428,8 @@ def bring_up_worker_head(
             task, record, heartbeat_run_id=str(dict(record.launch_intent).get("run_id") or "")
         )
     except Exception as exc:  # noqa: BLE001 — classified by what it left running, not by type
-        aborted = _worker_launch_failure(runtime,
-            payload, records, ref, record, exc, step=step, attempt_id=attempt_id
+        aborted = _worker_launch_failure(
+            runtime, payload, records, ref, record, exc, step=step, attempt_id=attempt_id
         )
         if aborted is not None:
             return None, aborted
@@ -462,10 +463,10 @@ def bring_up_worker_head(
     )
     _record_worker_delivery_evidence(record, launched.delivery_evidence)
     try:
-        _settle_worker_pane(runtime,ref, record, launched.handle, launched.leaf)
+        _settle_worker_pane(runtime, ref, record, launched.handle, launched.leaf)
     except HeadLaunchAborted as exc:
-        return None, _worker_launch_aborted(runtime,
-            payload, records, ref, record, exc, step=step, attempt_id=attempt_id
+        return None, _worker_launch_aborted(
+            runtime, payload, records, ref, record, exc, step=step, attempt_id=attempt_id
         )
     return launched, None
 
@@ -530,21 +531,21 @@ def resolve_headless_worker(
     record.worker_headless = PersistedHeadlessRecoveryEpisode(
         HeadlessRecoveryEpisode(
             since=(prior_headless.since if prior_headless is not None else 0.0) or time.time(),
-        # Where the card stood when this episode opened. Read once and carried, so it is the
-        # episode's own discriminator rather than whatever the board says on a later tick.
-        comment_baseline=(
-            prior_headless.comment_baseline
-            if prior_headless is not None and prior_headless.comment_baseline
-            else len(task.get("comments") or [])
-        ),
-        record_state=record.state,
-        handle_known=False,
-        heartbeat=str(live.get("state") or "") or "absent",
-        workspace=str(state.get("workspace") or ""),
-        branch=str(state.get("branch") or ""),
-        expected_branch=str(state.get("expected_branch") or ""),
-        dirty=state.get("dirty") if isinstance(state.get("dirty"), bool) else None,
-        candidate_sha=str(state.get("sha") or ""),
+            # Where the card stood when this episode opened. Read once and carried, so it is the
+            # episode's own discriminator rather than whatever the board says on a later tick.
+            comment_baseline=(
+                prior_headless.comment_baseline
+                if prior_headless is not None and prior_headless.comment_baseline
+                else len(task.get("comments") or [])
+            ),
+            record_state=record.state,
+            handle_known=False,
+            heartbeat=str(live.get("state") or "") or "absent",
+            workspace=str(state.get("workspace") or ""),
+            branch=str(state.get("branch") or ""),
+            expected_branch=str(state.get("expected_branch") or ""),
+            dirty=state.get("dirty") if isinstance(state.get("dirty"), bool) else None,
+            candidate_sha=str(state.get("sha") or ""),
             report_generation=record.report_generation,
             recovery_error="",
         )
@@ -562,13 +563,13 @@ def resolve_headless_worker(
             "recovery_error": "orphan_heartbeat_unbound",
             "reason": "a live worker heartbeat has no durable HeadRun binding for this card",
         }
-    refusal = _headless_recovery_refusal(runtime,task, record, state)
+    refusal = _headless_recovery_refusal(runtime, task, record, state)
     record.worker_headless["recovery_error"] = refusal
     records[ref] = record
     runtime.save_records(payload, records)
     if refusal:
-        return _refuse_headless_worker(runtime,task, record, records, payload, attempt_id, refusal)
-    return _relaunch_headless_worker(runtime,task, record, records, payload, attempt_id, state)
+        return _refuse_headless_worker(runtime, task, record, records, payload, attempt_id, refusal)
+    return _relaunch_headless_worker(runtime, task, record, records, payload, attempt_id, state)
 
 
 def _headless_recovery_refusal(
@@ -607,8 +608,8 @@ def _relaunch_headless_worker(
     # workspace is passed through rather than re-derived, so a replacement can never land in a
     # different worktree than the candidate it was decided on.
     record.workspace = str(state.get("workspace") or record.workspace)
-    failure = write_worker_relaunch_intent(runtime,
-        payload, records, ref, record, action="headless-worker-recovery", task=task
+    failure = write_worker_relaunch_intent(
+        runtime, payload, records, ref, record, action="headless-worker-recovery", task=task
     )
     if failure is not None:
         return _launch_intent_unwritable(
@@ -618,7 +619,8 @@ def _relaunch_headless_worker(
             role=WORKER_ROLE,
             reason=failure,
         )
-    launched, failed = bring_up_worker_head(runtime,
+    launched, failed = bring_up_worker_head(
+        runtime,
         task,
         record,
         records,
@@ -706,7 +708,8 @@ def _refuse_headless_worker(
             f" (branch {headless.get('branch') or '(unbound)'},"
             f" candidate {headless.get('candidate_sha') or '(unreadable)'})."
         )
-    attempt_accounting.terminal_effect(runtime, 
+    attempt_accounting.terminal_effect(
+        runtime,
         task,
         record,
         target="blocked",

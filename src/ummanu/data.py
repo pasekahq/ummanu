@@ -280,7 +280,10 @@ def _refuse_staged_secrets(staging: Path, instance_dir: Path, *, notes: bool) ->
     def scrub(value: str) -> str:
         return redact(value, env_files=[runtime_env], secret_values=secret_values)
 
-    scans = [(QUEUE_CHECKPOINT_FILE, scan_queue_secrets), (ATTACHMENTS_CHECKPOINT_FILE, scan_attachment_secrets)]
+    scans = [
+        (QUEUE_CHECKPOINT_FILE, scan_queue_secrets),
+        (ATTACHMENTS_CHECKPOINT_FILE, scan_attachment_secrets),
+    ]
     if notes:
         scans.insert(0, (NOTES_CHECKPOINT_FILE, scan_notes_secrets))
     try:
@@ -365,15 +368,19 @@ def _read_board_cut(
     owned = reader is None
     client = None
     try:
-        task_reader = reader if reader is not None else TaskReader(board_client(instance_dir, serves=(CARD, SPRINT)))
+        task_reader = (
+            reader if reader is not None else TaskReader(board_client(instance_dir, serves=(CARD, SPRINT)))
+        )
         client = getattr(task_reader, "client", None)
         if isinstance(client, SqlCardClient) and sprint_client is not None and sprint_client is not client:
             raise RuntimeError("sprint export requires the coherent board snapshot connection")
         capture_window = contextlib.ExitStack()
         if isinstance(client, SqlCardClient):
             capture_window.enter_context(PoQueue(data_dir).mutation())
-        with capture_window, bulk_lane(data_dir), (
-            client.read_snapshot() if isinstance(client, SqlCardClient) else contextlib.nullcontext()
+        with (
+            capture_window,
+            bulk_lane(data_dir),
+            client.read_snapshot() if isinstance(client, SqlCardClient) else contextlib.nullcontext(),
         ):
             po = queue = attachments = None
             if isinstance(client, SqlCardClient):
@@ -381,12 +388,16 @@ def _read_board_cut(
                 # its queue writes are in the capture.
                 po = export_po_records(client)
                 queue = PoQueue(data_dir).capture()
-                attachments = inventory_attachments(data_dir, [row["session_id"] for row in po["po_sessions"]])
+                attachments = inventory_attachments(
+                    data_dir, [row["session_id"] for row in po["po_sessions"]]
+                )
             capture_window.close()
             audit_owner = task_audit_for(client, data_dir)
             audit = audit_owner.status()
             if not audit["ok"]:
-                raise RuntimeError(f"board export blocked by {audit['pending']} unresolved pending audit record(s)")
+                raise RuntimeError(
+                    f"board export blocked by {audit['pending']} unresolved pending audit record(s)"
+                )
             cards = task_reader.export()
             history = audit_owner.events()
             from ummanu.board.origin_outbox import OriginOutboxStore
@@ -474,7 +485,8 @@ def normalize_sprint_entity(sprint: dict[str, Any]) -> dict[str, Any]:
     resume = sprint.get("resume")
     comments = sprint.get("comments")
     local_run_exceptions = [
-        entry.to_document() for entry in parse_local_run_exceptions(
+        entry.to_document()
+        for entry in parse_local_run_exceptions(
             sprint.get("local_run_exceptions", []), projects=sprint.get("reservations", [])
         )
     ]
@@ -503,11 +515,23 @@ def normalize_sprint_entity(sprint: dict[str, Any]) -> dict[str, Any]:
         # them stays byte-identical to the record this export always wrote.
         **({"po_session": str(sprint["po_session"])} if sprint.get("po_session") else {}),
         **({"local_run_exceptions": local_run_exceptions} if local_run_exceptions else {}),
-        **({"owner_decisions": stored_decisions(sprint["owner_decisions"])} if sprint.get("owner_decisions") else {}),
+        **(
+            {"owner_decisions": stored_decisions(sprint["owner_decisions"])}
+            if sprint.get("owner_decisions")
+            else {}
+        ),
         # Only for a sprint with addressable items; a free-text DoD exports as it always did.
-        **({"dod_items": sprint_dod.items_of(sprint["dod"])} if (sprint.get("dod") or {}).get("structured") else {}),
-        **({"e2e": {key: sprint["e2e"][key] for key in ("budget", "used", "charges")}}
-           if sprint.get("e2e") and (sprint["e2e"]["budget"] != 3 or sprint["e2e"]["used"] or sprint["e2e"]["charges"]) else {}),
+        **(
+            {"dod_items": sprint_dod.items_of(sprint["dod"])}
+            if (sprint.get("dod") or {}).get("structured")
+            else {}
+        ),
+        **(
+            {"e2e": {key: sprint["e2e"][key] for key in ("budget", "used", "charges")}}
+            if sprint.get("e2e")
+            and (sprint["e2e"]["budget"] != 3 or sprint["e2e"]["used"] or sprint["e2e"]["charges"])
+            else {}
+        ),
         **(
             {"allowed_productions": [str(project) for project in sprint["allowed_productions"]]}
             if sprint.get("allowed_productions")
@@ -521,10 +545,16 @@ def normalize_sprint_entity(sprint: dict[str, Any]) -> dict[str, Any]:
         "current_task": str(sprint.get("current_task") or ""),
         # The whole set only where it holds more than the one ref above: a sprint with one current
         # card exports no `current_tasks` key.
-        **({"current_tasks": list(sprint["current_tasks"])} if len(sprint.get("current_tasks") or []) > 1 else {}),
+        **(
+            {"current_tasks": list(sprint["current_tasks"])}
+            if len(sprint.get("current_tasks") or []) > 1
+            else {}
+        ),
         "resume": (
-            {str(key): (dict(value) if key == "po_request" and isinstance(value, dict) else str(value))
-             for key, value in sorted(resume.items())}
+            {
+                str(key): (dict(value) if key == "po_request" and isinstance(value, dict) else str(value))
+                for key, value in sorted(resume.items())
+            }
             if isinstance(resume, dict)
             else None
         ),

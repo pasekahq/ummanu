@@ -148,8 +148,11 @@ def _doctor_lamp(section: dict[str, Any] | None) -> str:
         document = doctor_unreadable(reason)
     colour = str(document.get("colour") or "red")
     colour = colour if colour in LAMP_WORDS else "red"
-    problems = [problem for problem in document.get("problems") or [] if isinstance(problem, dict)
-                and (problem.get("source") == "status" or not accepted(problem))]
+    problems = [
+        problem
+        for problem in document.get("problems") or []
+        if isinstance(problem, dict) and (problem.get("source") == "status" or not accepted(problem))
+    ]
     count = f' <span class="lamp-count">{len(problems)}</span>' if problems else ""
     title = LAMP_WORDS[colour]
     if problems:
@@ -418,4 +421,3 @@ def redirect(location: str, *, what: str = "this sprint is open") -> str:
         "opened",
         f'<p>{escape(what)}. <a href="{escape(location)}">{escape(location)}</a></p>',
     )
-

@@ -736,9 +736,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("action", nargs="?", default="get")
     args = parser.parse_args(argv)
     if args.mode == "readiness":
-        readiness = checkpoint_credential_readiness(
-            Path(os.environ.get("UMMANU_CHECKPOINT_INSTANCE", "."))
-        )
+        readiness = checkpoint_credential_readiness(Path(os.environ.get("UMMANU_CHECKPOINT_INSTANCE", ".")))
         print(json.dumps({"state": readiness.state, "reason": readiness.reason}, sort_keys=True))
         return 0
     return run_helper(args.action)

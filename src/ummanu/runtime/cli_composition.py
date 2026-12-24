@@ -50,7 +50,9 @@ ROOT_COMMANDS = {
     ),
     "po": (("po", {"help": "act on the PO head's sessions through the PO service"}),),
     "owner-events": (("owner-events", {"help": "read the owner events behind the web's bell"}),),
-    "owner-inbox": (("owner-inbox", {"help": "check the push of owner events to the secretary's owner inbox"}),),
+    "owner-inbox": (
+        ("owner-inbox", {"help": "check the push of owner events to the secretary's owner inbox"}),
+    ),
     "upgrade": (
         ("upgrade", {"help": "pull the current product version and re-materialize this installation"}),
     ),

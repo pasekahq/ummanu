@@ -73,8 +73,12 @@ def collect(command: list[str], *, timeout: float = TIMEOUT_SECONDS) -> tuple[in
     environment["PYTHONPATH"] = str(Path(__file__).resolve().parents[2])
     with tempfile.TemporaryFile() as output:
         with subprocess.Popen(
-            command, stdout=output, stderr=subprocess.DEVNULL, env=environment,
-            start_new_session=True, preexec_fn=_output_limit,
+            command,
+            stdout=output,
+            stderr=subprocess.DEVNULL,
+            env=environment,
+            start_new_session=True,
+            preexec_fn=_output_limit,
         ) as process:
             try:
                 code = process.wait(timeout=timeout)
@@ -96,13 +100,19 @@ def collect(command: list[str], *, timeout: float = TIMEOUT_SECONDS) -> tuple[in
 
 def validate_result(payload: Any, code: Any) -> None:
     if (
-        not isinstance(payload, dict) or payload.get("schema_version") != 1
-        or type(code) is not int or code not in (0, 1, 2)
-        or type(payload.get("ok")) is not bool or not isinstance(payload.get("findings"), list)
+        not isinstance(payload, dict)
+        or payload.get("schema_version") != 1
+        or type(code) is not int
+        or code not in (0, 1, 2)
+        or type(payload.get("ok")) is not bool
+        or not isinstance(payload.get("findings"), list)
     ):
         raise ValueError("invalid doctor result envelope")
     findings = payload["findings"]
-    if any(not isinstance(item, dict) or not isinstance(item.get("code"), str) or not item["code"] for item in findings):
+    if any(
+        not isinstance(item, dict) or not isinstance(item.get("code"), str) or not item["code"]
+        for item in findings
+    ):
         raise ValueError("invalid doctor finding")
     for finding in findings:
         if ("accepted" in finding or "acceptance_reason" in finding) and not accepted(finding):
@@ -112,8 +122,14 @@ def validate_result(payload: Any, code: Any) -> None:
         raise ValueError("doctor exit and findings disagree")
 
 
-def record(instance: Path, *, data_dir: Path | None = None, offline: bool = False,
-           host_fixture: str | None = None, timeout: float = TIMEOUT_SECONDS) -> int:
+def record(
+    instance: Path,
+    *,
+    data_dir: Path | None = None,
+    offline: bool = False,
+    host_fixture: str | None = None,
+    timeout: float = TIMEOUT_SECONDS,
+) -> int:
     report = validate_instance(instance)
     root = data_dir or report.data_dir
     if root is None:
@@ -138,25 +154,44 @@ def record(instance: Path, *, data_dir: Path | None = None, offline: bool = Fals
             except (OSError, ValueError, KeyError, TypeError, OverflowError):
                 pass  # No valid completed result to retain; the initial state is explicit.
             attempt = {
-                "run_at": utc(now), "completed_at": None, "exit_code": None,
+                "run_at": utc(now),
+                "completed_at": None,
+                "exit_code": None,
                 "mode": "offline" if offline else "host_fixture" if host_fixture else "live",
-                "outcome": "collecting", "reason": "doctor attempt has not completed", "result": None,
+                "outcome": "collecting",
+                "reason": "doctor attempt has not completed",
+                "result": None,
             }
             document = {
-                "schema_version": 2, "installation": installation, "completed": previous,
+                "schema_version": 2,
+                "installation": installation,
+                "completed": previous,
                 "collecting": {key: attempt[key] for key in ("run_at", "mode")},
             }
             publish(path, document)
-            command = [sys.executable, "-P", "-m", "ummanu", "doctor", "--instance", str(instance), "--json",
-                       "--findings-only"]
+            command = [
+                sys.executable,
+                "-P",
+                "-m",
+                "ummanu",
+                "doctor",
+                "--instance",
+                str(instance),
+                "--json",
+                "--findings-only",
+            ]
             if offline:
                 command.append("--offline")
             if host_fixture:
                 command.extend(("--host-fixture", host_fixture))
             try:
                 code, result = collect(command, timeout=timeout)
-                attempt.update(exit_code=code, result=result, outcome="unavailable" if code == 2 else "result",
-                                reason="doctor reported diagnostic unavailability" if code == 2 else None)
+                attempt.update(
+                    exit_code=code,
+                    result=result,
+                    outcome="unavailable" if code == 2 else "result",
+                    reason="doctor reported diagnostic unavailability" if code == 2 else None,
+                )
             except (OSError, ValueError, TimeoutError) as exc:
                 # Never publish raw output/exception strings, which could contain secrets.
                 attempt.update(outcome="failed", reason=f"doctor collection failed ({type(exc).__name__})")
@@ -165,7 +200,9 @@ def record(instance: Path, *, data_dir: Path | None = None, offline: bool = Fals
             publish(path, document)
             return 0 if attempt["outcome"] == "result" else 2
     except (OSError, ValueError):
-        print("doctor record: result publication failed; previous timestamp is not refreshed", file=sys.stderr)
+        print(
+            "doctor record: result publication failed; previous timestamp is not refreshed", file=sys.stderr
+        )
         return 2
 
 
@@ -175,7 +212,11 @@ def _load(path: Path) -> dict[str, Any]:
     if len(raw) > MAX_BYTES:
         raise ValueError("record exceeds size bound")
     document = json.loads(raw)
-    if not isinstance(document, dict) or type(document.get("schema_version")) is not int or document["schema_version"] not in (1, 2):
+    if (
+        not isinstance(document, dict)
+        or type(document.get("schema_version")) is not int
+        or document["schema_version"] not in (1, 2)
+    ):
         raise ValueError("unsupported recorded doctor schema")
     return document
 
@@ -199,7 +240,9 @@ def _parts(document: dict[str, Any], *, now: float) -> tuple[dict[str, Any] | No
     if document["schema_version"] == 1:
         completed = None if document.get("outcome") == "collecting" else document
         collecting = document if completed is None else None
-        if collecting is not None and any(document.get(key) is not None for key in ("completed_at", "result", "exit_code")):
+        if collecting is not None and any(
+            document.get(key) is not None for key in ("completed_at", "result", "exit_code")
+        ):
             raise ValueError("collecting attempt contains a completed result")
     else:
         completed, collecting = document["completed"], document["collecting"]
@@ -218,8 +261,10 @@ def _parts(document: dict[str, Any], *, now: float) -> tuple[dict[str, Any] | No
             raise ValueError("invalid failed doctor attempt")
         if completed.get("reason") is not None and not isinstance(completed["reason"], str):
             raise ValueError("invalid doctor reason")
-        completed = {key: completed.get(key) for key in
-                     ("run_at", "completed_at", "mode", "outcome", "exit_code", "reason", "result")}
+        completed = {
+            key: completed.get(key)
+            for key in ("run_at", "completed_at", "mode", "outcome", "exit_code", "reason", "result")
+        }
     if collecting is not None:
         started = _start(collecting, now=now)
         collecting = {key: collecting[key] for key in ("run_at", "mode")}
@@ -231,30 +276,54 @@ def _parts(document: dict[str, Any], *, now: float) -> tuple[dict[str, Any] | No
 def read_latest(instance: Path, data_dir: Path, *, now: float, offline: bool = False) -> dict[str, Any]:
     """Read and validate only local bytes. A failure keeps its identity and never means no findings."""
     path = data_dir / RESULT_PATH
-    reading: dict[str, Any] = {"state": "unknown", "reason": "not yet collected", "run_at": None,
-                               "completed_at": None, "exit_code": None, "findings": [], "path": str(path),
-                               "collecting": None}
+    reading: dict[str, Any] = {
+        "state": "unknown",
+        "reason": "not yet collected",
+        "run_at": None,
+        "completed_at": None,
+        "exit_code": None,
+        "findings": [],
+        "path": str(path),
+        "collecting": None,
+    }
     try:
         document = _load(path)
         if document.get("installation") != identity(instance, data_dir):
-            reading.update(state="wrong_installation", reason="doctor result belongs to another installation or data root")
+            reading.update(
+                state="wrong_installation",
+                reason="doctor result belongs to another installation or data root",
+            )
             return reading
         completed, collecting = _parts(document, now=now)
         if collecting is not None:
             elapsed = max(0, now - _timestamp(collecting["run_at"]))
-            reading["collecting"] = {**collecting, "elapsed_seconds": elapsed,
-                                     "threshold_seconds": STUCK_SECONDS, "stuck": elapsed > STUCK_SECONDS}
+            reading["collecting"] = {
+                **collecting,
+                "elapsed_seconds": elapsed,
+                "threshold_seconds": STUCK_SECONDS,
+                "stuck": elapsed > STUCK_SECONDS,
+            }
         if completed is not None:
             result = completed["result"]
             age = max(0, now - _timestamp(completed["run_at"]))
-            reading.update(state="available" if completed["outcome"] == "result" else completed["outcome"],
-                           reason=completed["reason"], run_at=completed["run_at"],
-                           completed_at=completed["completed_at"], exit_code=completed["exit_code"],
-                           findings=result["findings"] if result is not None else [],
-                           mode=completed["mode"], age_seconds=age)
+            reading.update(
+                state="available" if completed["outcome"] == "result" else completed["outcome"],
+                reason=completed["reason"],
+                run_at=completed["run_at"],
+                completed_at=completed["completed_at"],
+                exit_code=completed["exit_code"],
+                findings=result["findings"] if result is not None else [],
+                mode=completed["mode"],
+                age_seconds=age,
+            )
             if age > FRESH_SECONDS:
-                reading.update(state="stale", reason=f"latest completed doctor attempt is older than {FRESH_SECONDS} seconds ({completed['outcome']})")
-        if not offline and any(part["mode"] != "live" for part in (completed, collecting) if part is not None):
+                reading.update(
+                    state="stale",
+                    reason=f"latest completed doctor attempt is older than {FRESH_SECONDS} seconds ({completed['outcome']})",
+                )
+        if not offline and any(
+            part["mode"] != "live" for part in (completed, collecting) if part is not None
+        ):
             reading.update(state="wrong_mode", reason="recorded doctor did not inspect the live installation")
         return reading
     except FileNotFoundError:
@@ -278,5 +347,8 @@ def add_subcommand(subparsers: Any) -> None:
     command.add_argument("--data-dir", type=Path, help="override the result data root")
     command.add_argument("--offline", action="store_true")
     command.add_argument("--host-fixture")
-    command.set_defaults(handler=lambda args: record(args.instance, data_dir=args.data_dir,
-                                                   offline=args.offline, host_fixture=args.host_fixture))
+    command.set_defaults(
+        handler=lambda args: record(
+            args.instance, data_dir=args.data_dir, offline=args.offline, host_fixture=args.host_fixture
+        )
+    )

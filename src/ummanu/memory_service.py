@@ -244,7 +244,9 @@ class MemoryTokenVerifier:
         )
 
 
-def read_guard(requested_scope: str | None = None) -> memory_access.MemoryReadIdentity | memory_access.MemoryAccessDenial:
+def read_guard(
+    requested_scope: str | None = None,
+) -> memory_access.MemoryReadIdentity | memory_access.MemoryAccessDenial:
     """The one server-side authorization guard for every memory read endpoint."""
     access_token = get_access_token()
     claims = access_token.claims if access_token is not None and isinstance(access_token.claims, dict) else {}
@@ -255,7 +257,9 @@ def read_guard(requested_scope: str | None = None) -> memory_access.MemoryReadId
     return memory_access.narrow(resolved, requested_scope)
 
 
-def list_memory_entries(limit: int = 50, *, allowed_scopes: frozenset[str] | None = None) -> list[dict[str, Any]]:
+def list_memory_entries(
+    limit: int = 50, *, allowed_scopes: frozenset[str] | None = None
+) -> list[dict[str, Any]]:
     """Read index entries without MCP authorization, for local index maintenance checks only."""
     conn = db()
     try:
@@ -298,7 +302,14 @@ def get_memory_entry(id: int, *, allowed_scopes: frozenset[str] | None = None) -
         conn.close()
     if row is None:
         return None
-    return {"id": row[0], "text": row[1], "scope": row[2], "tags": row[3], "source": row[4], "created_at": row[5]}
+    return {
+        "id": row[0],
+        "text": row[1],
+        "scope": row[2],
+        "tags": row[3],
+        "source": row[4],
+        "created_at": row[5],
+    }
 
 
 # ── Canon → index (daemon-owned reindex) ──────────────────────────────────────
@@ -825,14 +836,15 @@ def memory_list(limit: int = 50) -> list:
         log_read("memory_list", authorization, "index_missing")
         return [not_ready_response("index_missing", f"index does not exist: {DB_PATH}")]
     rows = list_memory_entries(limit, allowed_scopes=authorization.scopes)
-    log_read("memory_list", authorization, "allowed", results=[{"id": row["id"], "score": 0.0} for row in rows])
+    log_read(
+        "memory_list", authorization, "allowed", results=[{"id": row["id"], "score": 0.0} for row in rows]
+    )
     return rows
 
 
 def main() -> None:
     print(
-        f"ummanu memory MCP listening: port={PORT} db={DB_PATH} canon={CANON}; "
-        "index warming in background",
+        f"ummanu memory MCP listening: port={PORT} db={DB_PATH} canon={CANON}; index warming in background",
         flush=True,
     )
     start_background_bootstrap()

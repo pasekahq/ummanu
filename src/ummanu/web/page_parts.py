@@ -279,7 +279,11 @@ def _compact_sprint_card(item: dict[str, Any]) -> str:
     projects = item.get("projects") if isinstance(item.get("projects"), list) else []
     project = ", ".join(str(value) for value in projects) or str(item.get("product") or "—")
     human_wait = _mapping(item.get("attention"))
-    attention = _chip("attention required", "warn") if human_wait.get("state") == "waiting" and human_wait.get("event_ids") else ""
+    attention = (
+        _chip("attention required", "warn")
+        if human_wait.get("state") == "waiting" and human_wait.get("event_ids")
+        else ""
+    )
     budget = _mapping(item.get("budget"))
     heads = _sprint_heads(item, compact=True)
     return "".join(
@@ -316,9 +320,8 @@ def _pipeline(summary: dict[str, Any], *, details: bool = False) -> str:
             facts.append(str(previous["reason"]))
     title = " · ".join(facts)
     chip = _chip(str(summary.get("label") or "Stage unknown"), str(summary.get("tone") or ""))
-    return (
-        f'<span title="{escape(title)}">{chip}</span>'
-        + (f'<p class="muted">{escape(title)}</p>' if details and title else "")
+    return f'<span title="{escape(title)}">{chip}</span>' + (
+        f'<p class="muted">{escape(title)}</p>' if details and title else ""
     )
 
 
@@ -412,9 +415,7 @@ def _waiting_chip(item: dict[str, Any]) -> str:
     state = str(waiting.get("state") or "")
     if not state:
         return ""
-    tone = {"working": "accent", "waiting": "", "blocked": "", "ended": "", "unknown": ""}.get(
-        state, ""
-    )
+    tone = {"working": "accent", "waiting": "", "blocked": "", "ended": "", "unknown": ""}.get(state, "")
     return (
         f'<span title="{escape(str(waiting.get("reason") or ""))}">{_chip("observer " + state, tone)}</span>'
     )
@@ -524,7 +525,8 @@ def _dod_scale(dod: dict[str, Any], *, compact: bool = False) -> str:
     filled = counts["met"] + counts["main"]
     words = (
         f"{filled} of {dod.get('total')} items met or in main ({counts['met']} met)"
-        if counts["main"] else f"{filled} of {dod.get('total')} items met"
+        if counts["main"]
+        else f"{filled} of {dod.get('total')} items met"
     )
     track = (
         f'<span class="track" role="progressbar" aria-valuemin="0" aria-valuemax="{dod.get("total")}" '
@@ -937,4 +939,3 @@ def _po_indicator(section: dict[str, Any] | None) -> str:
         return '<span class="facts"><a href="/po">PO head</a> <span class="empty">— running turns could not be counted</span></span>'
     count = int((section.get("document") or {}).get("running") or 0)
     return f'<span class="facts"><a href="/po" id="po-indicator">{count} PO turn{"" if count == 1 else "s"} running</a></span>'
-

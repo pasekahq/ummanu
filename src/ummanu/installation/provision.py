@@ -61,7 +61,6 @@ def provision_project_checkouts(
     return results
 
 
-
 def _provision_project_checkout(
     binding: dict[str, object],
     *,
@@ -168,7 +167,6 @@ def _provision_project_checkout(
     )
 
 
-
 def _project_failure(
     project_id: str, target: str, transport: str, code: str, retryable: bool
 ) -> ProjectProvisionResult:
@@ -193,7 +191,6 @@ def _project_failure(
         "credential": "managed credential is unavailable",
     }.get(code, "project checkout provisioning failed")
     return ProjectProvisionResult(project_id, target, transport, "failed", code, reason, retryable)
-
 
 
 def provision_codex_home(
@@ -229,7 +226,6 @@ def provision_codex_home(
     return changed
 
 
-
 def _seed_codex_home(target: Path, source: Path, *, bridge: tuple[Path, Path] | None = None) -> int:
     """Copy-once `AGENTS.md` and `config.toml` into one CODEX_HOME, reconciling the memory entry.
 
@@ -245,7 +241,6 @@ def _seed_codex_home(target: Path, source: Path, *, bridge: tuple[Path, Path] | 
     except ClientConfigError as exc:
         raise InstallError(f"could not provision managed CODEX_HOME: {exc}") from None
     return changed
-
 
 
 def _reconcile_managed_memory_mcp(destination: Path, source: Path) -> bool:

@@ -67,6 +67,9 @@ your environment therefore cannot be reached by accident. To run a PostgreSQL sh
 install Docker and run `docker pull postgres:16`. Nothing else needs configuring; containers are
 labelled and removed when the process exits.
 
+`tests.test_web_card_history_layout` lays a page out in headless Chrome or Chromium, the one on the
+GitHub runner image in CI. Without a browser it skips locally and fails in CI.
+
 Tests also skip, as designed, when their host tool is absent: `gh`, `codex`, `systemd-analyze`,
 kernel Landlock, root or a free pid. Opt-in environment variables are only for historical comparisons
 and benchmarks; routine runs need none of them: `UMMANU_FULL_BULK_BENCHMARK=1`,
@@ -101,6 +104,7 @@ consumer. Before you add a helper, check `tests/support` first.
 | `tests/*_fixtures.py` (dispatcher, e2e_stage, fanout, restore, checkpoint, sprint_close, product_issue, webproto_*, runtime_*, ...) | Per-domain setup over the doubles above. `e2e_stage_fixtures` fakes GitHub; restore/checkpoint fixtures build throwaway instances | The suites named in each module docstring |
 | `tests/support/*.py` (`git`, `instance`, `managed_venv`, `local_check_fixture`, `broad_check_fixture`, `call_log`, `dead_pid`, ...) | Temporary Git repos, a disposable instance, a managed venv that is the running interpreter, call-order logs, a dead pid | Shared across suites |
 | `tests/support/*_owners.py`, `tests/source_trees.py`, `tests/source_dependencies.py`, `tests/config_dependencies.py`, `tests/support/task_protocol.py` | Nothing: read-only AST indexes of the checkout for architecture/ownership guards | Architecture, owner and graph tests |
+| `tests/support/browser.py` | Nothing: drives the host's real Chrome once and returns what a probe script measured at each width | `tests/test_web_card_history_layout.py` |
 | `tests/fixtures/local_pty_*.py`, `tests/fixtures/local_pty_recorded/`, `tests/fixtures/local_pty_journals/` | A head's PTY child (fake TUI, line reader, spinner, orphan) and recorded `claude`/`codex` terminal output | local-PTY runtime, supervisor and progress tests |
 | `tests/fixtures/github_actions_failed_logs/`, `tests/fixtures/ci_evidence/`, `tests/fixtures/gate_attestation_1883.json` | GitHub Actions logs and CI evidence | Gate and dispatcher tests |
 | `tests/fixtures/host/` | A host's `projects.txt`/`units.txt` inventory (`FixtureHostSource`) | `tests/test_host.py` |

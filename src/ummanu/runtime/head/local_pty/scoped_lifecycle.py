@@ -378,9 +378,9 @@ class ScopedHeadLifecycle:
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             reading = read_events(run_dir / protocol.JOURNAL_NAME)
-            if (not (reading.truncated_tail or reading.malformed or not reading.ordered)
-                    and any(event.get("kind") == RUN_STARTED and event["seq"] > sequence_floor
-                            for event in reading.events)):
+            if not (reading.truncated_tail or reading.malformed or not reading.ordered) and any(
+                event.get("kind") == RUN_STARTED and event["seq"] > sequence_floor for event in reading.events
+            ):
                 return 0
             if (run_dir / protocol.STARTUP_ERROR_NAME).exists():
                 try:

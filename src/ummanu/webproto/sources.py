@@ -16,6 +16,7 @@ from typing import Any
 AVAILABLE = "available"
 UNAVAILABLE = "unavailable"
 
+
 def isoformat(moment: float) -> str:
     """The journal's own UTC spelling, so timestamps compare as strings across snapshots."""
     return datetime.fromtimestamp(moment, UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")

@@ -58,15 +58,39 @@ MAX_COUNTER = 2**53
 #:                   comment, and dropping the record
 #: The card's `ms` less all of them is `unclassified`, measured, never dropped.
 CARD_STAGES = (
-    "board_read", "ingress", "launch", "report", "headless", "comments", "gate", "observation",
-    "provider", "vitality", "lifecycle", "flush", "flush_card_read", "flush_identity", "flush_journal",
-    "flush_lock", "flush_write", "assessment", "release_e2e", "release_gate", "release_runtime",
-    "release_merge", "release_refresh", "release_landed", "release_evidence", "release_teardown",
+    "board_read",
+    "ingress",
+    "launch",
+    "report",
+    "headless",
+    "comments",
+    "gate",
+    "observation",
+    "provider",
+    "vitality",
+    "lifecycle",
+    "flush",
+    "flush_card_read",
+    "flush_identity",
+    "flush_journal",
+    "flush_lock",
+    "flush_write",
+    "assessment",
+    "release_e2e",
+    "release_gate",
+    "release_runtime",
+    "release_merge",
+    "release_refresh",
+    "release_landed",
+    "release_evidence",
+    "release_teardown",
     "release_terminal",
 )
 CARD_STAGE_REMAINDER = "unclassified"
 
-_COUNTERS: contextvars.ContextVar[dict[str, int] | None] = contextvars.ContextVar("tick_counters", default=None)
+_COUNTERS: contextvars.ContextVar[dict[str, int] | None] = contextvars.ContextVar(
+    "tick_counters", default=None
+)
 _STAGES: contextvars.ContextVar[tuple[dict[str, float], list[list[float]]] | None] = contextvars.ContextVar(
     "card_stages", default=None
 )
@@ -195,14 +219,20 @@ def card_details(value: Any) -> list[dict[str, Any]] | None:
         handoffs = handoff_stages(item.get("handoffs"))
         handoff_ms = duration_ms(item.get("handoff_ms"))
         stages = card_stage_ms(item.get("stages"))
-        cards.append({"ref": item["ref"][:200], "ms": duration_ms(item.get("ms")),
-                      "records": records if isinstance(records, int) and not isinstance(records, bool)
-                      and 0 <= records <= MAX_COUNTER else None,
-                      **(counter_values(item) or {}),
-                      **({"handoff_ms": handoff_ms} if handoff_ms is not None else {}),
-                      **({"handoffs": handoffs} if handoffs else {}),
-                      # Absent on a card recorded before stages existed, or with none valid: unknown.
-                      **({"stages": stages} if stages else {})})
+        cards.append(
+            {
+                "ref": item["ref"][:200],
+                "ms": duration_ms(item.get("ms")),
+                "records": records
+                if isinstance(records, int) and not isinstance(records, bool) and 0 <= records <= MAX_COUNTER
+                else None,
+                **(counter_values(item) or {}),
+                **({"handoff_ms": handoff_ms} if handoff_ms is not None else {}),
+                **({"handoffs": handoffs} if handoffs else {}),
+                # Absent on a card recorded before stages existed, or with none valid: unknown.
+                **({"stages": stages} if stages else {}),
+            }
+        )
     return cards
 
 
@@ -234,9 +264,13 @@ def cleanup_summary(value: Any) -> dict[str, Any]:
         summary["cursor"] = value["cursor"]
     writes = value.get("writes")
     if isinstance(writes, dict):
-        summary["writes"] = {name: raw for name in CLEANUP_WRITES
-                             if not isinstance(raw := writes.get(name), bool) and isinstance(raw, int)
-                             and 0 <= raw <= MAX_COUNTER}
+        summary["writes"] = {
+            name: raw
+            for name in CLEANUP_WRITES
+            if not isinstance(raw := writes.get(name), bool)
+            and isinstance(raw, int)
+            and 0 <= raw <= MAX_COUNTER
+        }
     return summary
 
 
@@ -249,10 +283,16 @@ def handoff_stages(value: Any) -> list[dict[str, Any]]:
         if not isinstance(item, dict) or not isinstance(item.get("stage"), str):
             continue
         allowed = duration_ms(item.get("allowed_ms"))
-        stages.append({"stage": item["stage"][:20], "subject": str(item.get("subject") or "")[:80],
-                       "ms": duration_ms(item.get("ms")), "outcome": str(item.get("outcome") or "")[:40],
-                       # The allowance the stage began with: the nominal bound, beside what it took.
-                       **({"allowed_ms": allowed} if allowed is not None else {})})
+        stages.append(
+            {
+                "stage": item["stage"][:20],
+                "subject": str(item.get("subject") or "")[:80],
+                "ms": duration_ms(item.get("ms")),
+                "outcome": str(item.get("outcome") or "")[:40],
+                # The allowance the stage began with: the nominal bound, beside what it took.
+                **({"allowed_ms": allowed} if allowed is not None else {}),
+            }
+        )
     return stages
 
 

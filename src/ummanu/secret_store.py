@@ -1031,7 +1031,9 @@ def materialize_reconciliation(
             comparison = "compared"
         except SecretStoreError:
             comparison = "locked"
-    catalogued_ids = {str(entry["environment"]): str(entry["id"]) for entry in secrets if entry.get("environment")}
+    catalogued_ids = {
+        str(entry["environment"]): str(entry["id"]) for entry in secrets if entry.get("environment")
+    }
     rows: list[dict[str, Any]] = []
     for (target, path), entries in sorted(groups.items(), key=lambda item: (item[0][0], str(item[0][1]))):
         live_state, live, reason = _live_env_variables(path)
@@ -1041,10 +1043,16 @@ def materialize_reconciliation(
             for name in sorted(by_name):
                 entry = by_name[name]
                 if live is None or name not in live:
-                    variables.append({"variable": name, "secret_id": entry["id"], "action": "add", "value": None})
+                    variables.append(
+                        {"variable": name, "secret_id": entry["id"], "action": "add", "value": None}
+                    )
                     continue
-                value = comparison if key is None else _value_match(instance_dir, entry["id"], live[name], key)
-                variables.append({"variable": name, "secret_id": entry["id"], "action": "overwrite", "value": value})
+                value = (
+                    comparison if key is None else _value_match(instance_dir, entry["id"], live[name], key)
+                )
+                variables.append(
+                    {"variable": name, "secret_id": entry["id"], "action": "overwrite", "value": value}
+                )
             for name in sorted(set(live or ()) - set(by_name)):
                 variables.append(
                     {

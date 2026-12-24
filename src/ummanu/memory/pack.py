@@ -175,7 +175,9 @@ def materialize_product_pack(
         prior = _read_ledger(ledger_path)
         desired = {fact.canon_id: fact for fact in pack.facts}
         _check_collisions(facts_dir, desired, prior)
-        write_ids = [fact_id for fact_id, fact in desired.items() if _fact_text(facts_dir, fact_id) != fact.text]
+        write_ids = [
+            fact_id for fact_id, fact in desired.items() if _fact_text(facts_dir, fact_id) != fact.text
+        ]
         delete_ids = sorted(set(prior["facts"]) - set(desired))
         ready_ledger = _ledger_payload(pack, state="ready")
         pending_ledger = _ledger_payload(pack, state="pending")
@@ -186,7 +188,9 @@ def materialize_product_pack(
             return MaterializedPack(False, None, 0, 0, 0, len(desired))
         if dry_run:
             added = sum(not _fact_path(facts_dir, fact_id).exists() for fact_id in write_ids)
-            return MaterializedPack(True, None, added, len(write_ids) - added, len(delete_ids), len(desired) - len(write_ids))
+            return MaterializedPack(
+                True, None, added, len(write_ids) - added, len(delete_ids), len(desired) - len(write_ids)
+            )
         try:
             with canon_transaction(memory_dir, memory_root) as transaction:
                 for fact_id in write_ids:
@@ -231,7 +235,9 @@ def materialize_product_pack(
         # Targets now exist, so derive this from the old ownership rather than the filesystem.
         added = sum(fact_id not in prior["facts"] for fact_id in write_ids)
         updated = len(write_ids) - added
-        return MaterializedPack(True, revision, added, updated, len(delete_ids), len(desired) - len(write_ids))
+        return MaterializedPack(
+            True, revision, added, updated, len(delete_ids), len(desired) - len(write_ids)
+        )
 
 
 def _validate_manifest_header(manifest: dict[str, Any]) -> None:
@@ -259,22 +265,31 @@ def _validate_manifest_header(manifest: dict[str, Any]) -> None:
     ):
         raise MemoryPackError("pack manifest must declare complete sha256 reconciliation")
     overlay = manifest.get("overlay_policy")
-    if not isinstance(overlay, dict) or overlay.get("local_overlay_allowed") is not True or overlay.get(
-        "shipped_id_collision"
-    ) != "reject":
+    if (
+        not isinstance(overlay, dict)
+        or overlay.get("local_overlay_allowed") is not True
+        or overlay.get("shipped_id_collision") != "reject"
+    ):
         raise MemoryPackError("pack manifest must declare local overlays and shipped-id collision rejection")
 
 
 def _safe_id(value: str) -> bool:
-    return bool(value) and "/" not in value and "\\" not in value and value not in {".", ".."} and all(
-        char.isalnum() or char in "._-" for char in value
+    return (
+        bool(value)
+        and "/" not in value
+        and "\\" not in value
+        and value not in {".", ".."}
+        and all(char.isalnum() or char in "._-" for char in value)
     )
 
 
 def _safe_relative(value: str) -> bool:
     path = PurePosixPath(value)
-    return bool(value) and not path.is_absolute() and "\\" not in value and all(
-        part not in {"", ".", ".."} for part in path.parts
+    return (
+        bool(value)
+        and not path.is_absolute()
+        and "\\" not in value
+        and all(part not in {"", ".", ".."} for part in path.parts)
     )
 
 

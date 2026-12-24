@@ -29,7 +29,6 @@ TEST_GUARD_SKIPS_FILE = "test-guard-skips"
 
 
 class WorkspaceEnvironmentMixin:
-
     def _fetch_seed(self, repo: Path, seed: str, *, project: str) -> str:
         """Bring `seed` into the project checkout and return the start point a worktree is cut at."""
         if _is_exact_ref_sha(seed):
@@ -58,15 +57,21 @@ class WorkspaceEnvironmentMixin:
         if behind == 0:
             return {"behind": 0, "action": "unchanged"}
         before = self._run([*git, "rev-parse", "HEAD"], "worker base sync head").stdout.strip()
-        dirty = _nul_paths(self._run([*git, "diff", "--name-only", "-z", "HEAD"], "worker base sync dirty").stdout)
+        dirty = _nul_paths(
+            self._run([*git, "diff", "--name-only", "-z", "HEAD"], "worker base sync dirty").stdout
+        )
         if dirty:
-            raise _base_sync_refused(behind, upstream, "dirty", dirty, "uncommitted changes block the rebase", "")
+            raise _base_sync_refused(
+                behind, upstream, "dirty", dirty, "uncommitted changes block the rebase", ""
+            )
         rebased = self.run_capture([*git, "rebase", "--no-autostash", upstream], "worker base rebase")
         if rebased.returncode == 0:
             return {"behind": behind, "action": "rebased"}
         output = _tail((rebased.stderr or rebased.stdout or "").strip(), lines=8)
         conflicts = _nul_paths(
-            self._run([*git, "diff", "--name-only", "-z", "--diff-filter=U"], "worker base sync conflicts").stdout
+            self._run(
+                [*git, "diff", "--name-only", "-z", "--diff-filter=U"], "worker base sync conflicts"
+            ).stdout
         )
         # No rebase in progress is the only case abort refuses; the HEAD check below is the contract.
         self.run_capture([*git, "rebase", "--abort"], "worker base rebase abort")
@@ -285,8 +290,19 @@ class WorkspaceEnvironmentMixin:
     def _workspace_extra_files(self, root: Path) -> set[str]:
         """Every untracked or ignored path in `root`'s source tree, outside the owned namespace."""
         status = self._run(
-            ["git", "-C", str(root), "status", "--porcelain=v1", "--ignored", "--untracked-files=all", "-z",
-             "--", ".", f":(exclude){WORKSPACE_NAMESPACE}"],
+            [
+                "git",
+                "-C",
+                str(root),
+                "status",
+                "--porcelain=v1",
+                "--ignored",
+                "--untracked-files=all",
+                "-z",
+                "--",
+                ".",
+                f":(exclude){WORKSPACE_NAMESPACE}",
+            ],
             "workspace generated files",
             cwd=root,
         ).stdout
@@ -297,6 +313,7 @@ class WorkspaceEnvironmentMixin:
         if self.mode != "real":
             return
         from ummanu.dispatch.cleanup import CleanupJournal
+
         journal = CleanupJournal(self.data_dir)
         for name in sorted(self._workspace_extra_files(root) - before):
             file = root.resolve() / name

@@ -65,9 +65,7 @@ DEFAULT_DEADLINE = "6h"
 E2E_CLOCK_MARGIN_SECONDS = 120
 #: How long after the margin recovery waits before it takes a match, so a second run in the window
 #: has appeared in the listing by then.
-E2E_RECOVERY_SETTLE_SECONDS = max(
-    0, int(os.environ.get("UMMANU_E2E_RECOVERY_SETTLE_SECONDS", str(3 * 60)))
-)
+E2E_RECOVERY_SETTLE_SECONDS = max(0, int(os.environ.get("UMMANU_E2E_RECOVERY_SETTLE_SECONDS", str(3 * 60))))
 #: How long after its intent a dispatched run may stay unidentified before the card is Blocked.
 E2E_IDENTIFY_SECONDS = max(60, int(os.environ.get("UMMANU_E2E_IDENTIFY_SECONDS", str(15 * 60))))
 #: How long after its intent an after-merge run's unanswered branch create is repeated: longer than
@@ -453,9 +451,13 @@ def red_evidence(host: Any, repo: str, run_id: int, run_url: str) -> RedEvidence
     first = jobs[0][0] if jobs else ""
     fragment = _failed_log(host, repo, {"name": first, "html_url": run_url})
     # Without the job list, other failed jobs may be hidden: the run stays the candidate's.
-    infrastructure = bool(jobs) and fragment.failure_class == "infrastructure" and all(
-        _failed_log(host, repo, {"name": name, "html_url": run_url}).failure_class == "infrastructure"
-        for name, _steps in jobs[1:_CLASSIFIED_JOBS]
+    infrastructure = (
+        bool(jobs)
+        and fragment.failure_class == "infrastructure"
+        and all(
+            _failed_log(host, repo, {"name": name, "html_url": run_url}).failure_class == "infrastructure"
+            for name, _steps in jobs[1:_CLASSIFIED_JOBS]
+        )
     )
     return RedEvidence(tuple(jobs), fragment, note, "infrastructure" if infrastructure else "substantive")
 

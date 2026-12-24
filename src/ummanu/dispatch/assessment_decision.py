@@ -57,32 +57,32 @@ def _advance_assessment(
         try:
             record = runtime._adopt(task, attempt_id)
         except HostError as exc:
-            return runtime._block_unresumable(
-                task, records, payload, attempt_id, "assessment", exc
-            )
+            return runtime._block_unresumable(task, records, payload, attempt_id, "assessment", exc)
         records[ref] = record
 
     continuation = record.worker_continuation
     if continuation.red_transition_pending:
         # A rework decision whose move did not commit: finish it before any decision is read.
-        return _complete_red_transition(
-            runtime, task, record, records, payload, attempt_id, ref=ref
-        )
+        return _complete_red_transition(runtime, task, record, records, payload, attempt_id, ref=ref)
     if continuation.assessment_pending:
         # The move landed but the checkpoint did not; re-issuing is a no-op by request id.
         return _complete_park(runtime, record, records, payload, attempt_id, ref=ref)
     if record.targeted_review and not continuation.parked:
         # A targeted review round left the park but its move to Review did not commit.
         return open_targeted_review(
-            runtime, task, record, records, payload, attempt_id,
-            label=record.targeted_review["label"], step="assessment",
+            runtime,
+            task,
+            record,
+            records,
+            payload,
+            attempt_id,
+            label=record.targeted_review["label"],
+            step="assessment",
         )
     if not continuation.parked:
         # A record lost while parked, or a card an operator parked by hand: the board is the fact.
         # A session this record cannot prove is held is not held, so it owns no worker.
-        continuation.begin_park(
-            "review", len(task.get("comments") or []), "adopted parked card", "unknown"
-        )
+        continuation.begin_park("review", len(task.get("comments") or []), "adopted parked card", "unknown")
         continuation.confirm_park()
         record.state = "assessment"
         records[ref] = record
@@ -90,8 +90,7 @@ def _advance_assessment(
 
     decision, reason, prerequisites = recorded_decision(runtime, task)
     if not decision:
-        if (task.get("type") == "code"
-                and automatic_assessment_origin(runtime.audit.events(ref))):
+        if task.get("type") == "code" and automatic_assessment_origin(runtime.audit.events(ref)):
             return release_lifecycle.release_parked(
                 runtime, task, record, records, payload, attempt_id, automatic=True
             )
@@ -104,15 +103,12 @@ def _advance_assessment(
         }
 
     visit, recorded = assessment_resolution(runtime.audit.events(ref))
-    decision_request = (
-        str(recorded.get("request_id") or "") if isinstance(recorded, dict) else ""
-    )
-    decision_event_id = (
-        str(recorded.get("event_id") or "") if isinstance(recorded, dict) else ""
-    )
+    decision_request = str(recorded.get("request_id") or "") if isinstance(recorded, dict) else ""
+    decision_event_id = str(recorded.get("event_id") or "") if isinstance(recorded, dict) else ""
     if visit and decision_request and decision_event_id:
         try:
-            attempt_accounting.persist_outcome_round_context(runtime, 
+            attempt_accounting.persist_outcome_round_context(
+                runtime,
                 task,
                 record,
                 phase="decision",
@@ -139,17 +135,25 @@ def _advance_assessment(
         )
     if decision == "reslice":
         return reslice_parked(
-            runtime, task, record, records, payload, attempt_id,
+            runtime,
+            task,
+            record,
+            records,
+            payload,
+            attempt_id,
         )
 
     return release_lifecycle.release_parked(
-        runtime, task, record, records, payload, attempt_id,
+        runtime,
+        task,
+        record,
+        records,
+        payload,
+        attempt_id,
     )
 
 
-def recorded_decision(
-    runtime: Any, task: dict[str, Any]
-) -> tuple[str, str, tuple[str, ...]]:
+def recorded_decision(runtime: Any, task: dict[str, Any]) -> tuple[str, str, tuple[str, ...]]:
     """Return the current canonical Assessment decision and admitted prerequisites."""
     events = runtime.audit.events(task["ref"])
     _visit, event = assessment_resolution(events)
@@ -158,11 +162,7 @@ def recorded_decision(
     body = data.get("body")
     if not isinstance(body, str) or not body.strip():
         body = _last_marker_body(task, f"decision:{decision}") or ""
-    if (
-        decision not in {"accept", "rework", "reslice"}
-        or not isinstance(body, str)
-        or not body.strip()
-    ):
+    if decision not in {"accept", "rework", "reslice"} or not isinstance(body, str) or not body.strip():
         return "", "", ()
 
     # A missing field is the released empty declaration; a present malformed value is never
@@ -199,10 +199,7 @@ def _admitted_prerequisites(
     try:
         prerequisites = validate_rework_prerequisites(
             declared,
-            specification_revision=specification_revision(
-                events, str(task.get("description") or "")
-            )
-            or None,
+            specification_revision=specification_revision(events, str(task.get("description") or "")) or None,
         )
     except (ValueError, ArtifactOwnershipViolation):
         # An invalid declaration is never a worker instruction. The writer rejects it before
@@ -271,9 +268,7 @@ def reslice_parked(
 ) -> dict[str, Any]:
     """End the attempt and leave a resliced card Blocked for a fresh cut."""
     ref = task["ref"]
-    unconfirmed = runtime._stop_worker_confirmed(
-        record, ref, step="assessment", attempt_id=attempt_id
-    )
+    unconfirmed = runtime._stop_worker_confirmed(record, ref, step="assessment", attempt_id=attempt_id)
     if unconfirmed is None:
         unconfirmed = stop_card_heads(runtime, record, ref, step="assessment", attempt_id=attempt_id)
     if unconfirmed is not None:
@@ -281,15 +276,14 @@ def reslice_parked(
         runtime.save_records(payload, records)
         return unconfirmed
 
-    attempt_accounting.terminal_effect(runtime, 
+    attempt_accounting.terminal_effect(
+        runtime,
         task,
         record,
         target="blocked",
         reason=decision_pointer(runtime, task, "reslice"),
         decision="reslice",
-        request_id=_attempt_request_id(
-            record.attempt_id or attempt_id, "assessment-reslice", ref
-        ),
+        request_id=_attempt_request_id(record.attempt_id or attempt_id, "assessment-reslice", ref),
         terminal_state="blocked",
         disposition="reslice",
         verdict=(

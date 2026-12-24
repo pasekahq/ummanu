@@ -257,9 +257,7 @@ class SourceSet:
             if produced is None:
                 continue
             return _minted(self.source(one.answers), self._checked(produced, blank), one.answers)
-        refused = next(
-            (key for key in self._order if key in consulted and not self.answered(key)), None
-        )
+        refused = next((key for key in self._order if key in consulted and not self.answered(key)), None)
         if refused is None:
             raise SectionContractError(
                 "every source this section consults answered and no rule settled it: "
@@ -323,8 +321,7 @@ def guard(function: Callable[..., Any]) -> Callable[..., Any]:
         produced = function(*args, **kwargs)
         if not isinstance(produced, Section):
             raise SectionContractError(
-                f"{function.__name__!r} is a section and must answer with one, not "
-                f"{type(produced).__name__}"
+                f"{function.__name__!r} is a section and must answer with one, not {type(produced).__name__}"
             )
         if not produced.trusted:
             raise SectionContractError(

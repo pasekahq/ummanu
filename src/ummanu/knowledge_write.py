@@ -312,7 +312,9 @@ def _check_parents(root: Path, relative: PurePosixPath) -> None:
     for part in (*state_repo.KNOWLEDGE_RELATIVE.parts, *relative.parent.parts):
         path = path / part
         if os.path.lexists(path) and not path.is_dir():
-            raise KnowledgeValidationError(f"{path.relative_to(root).as_posix()} exists and is not a directory", "path")
+            raise KnowledgeValidationError(
+                f"{path.relative_to(root).as_posix()} exists and is not a directory", "path"
+            )
 
 
 def _current_bytes(path: Path) -> bytes | None:
@@ -473,7 +475,9 @@ def _text_or_none(data: bytes) -> str | None:
         return None
 
 
-def _replace_directory(instance_dir: Path, target: Path, files: tuple[tuple[PurePosixPath, bytes], ...]) -> Path:
+def _replace_directory(
+    instance_dir: Path, target: Path, files: tuple[tuple[PurePosixPath, bytes], ...]
+) -> Path:
     """Swap `target` for a directory holding `files`; the swap directory is returned, with the previous
     `target` moved aside as its `old` when there was one.
 

@@ -94,7 +94,10 @@ def add_sprint_subcommands(subparsers) -> None:
         "--local-run-exceptions-file",
         help="JSON list of {project, argv, rationale} exceptions declared at creation; default []",
     )
-    created.add_argument("--owner-decisions-file", help="PO only: JSON list of {id, scope, kind, value, quotation}; see record-owner-decisions")
+    created.add_argument(
+        "--owner-decisions-file",
+        help="PO only: JSON list of {id, scope, kind, value, quotation}; see record-owner-decisions",
+    )
     created.add_argument("--repository", action="append", default=[])
     created.add_argument("--product", required=True, help="product id the sprint belongs to")
     created.add_argument(
@@ -138,9 +141,7 @@ def add_sprint_subcommands(subparsers) -> None:
         help="what one close decided and what it left behind, as far as durable state can say",
     )
     close_result.add_argument("--ref", required=True)
-    close_result.add_argument(
-        "--event-id", required=True, help="the identifier `sprint close` answered with"
-    )
+    close_result.add_argument("--event-id", required=True, help="the identifier `sprint close` answered with")
     _add_data_dir_args(close_result)
     close_result.set_defaults(handler=run_close_result)
     for name, handler, roles in (
@@ -203,7 +204,9 @@ def add_sprint_subcommands(subparsers) -> None:
     allowed.add_argument("--role", required=True, choices=tuple(role.value for role in Role))
     allowed.add_argument("--actor", default=os.environ.get("BOARD_ACTOR"))
     allowed.add_argument("--project", required=True, help="the registered project whose production to allow")
-    allowed.add_argument("--reason", required=True, help="why the PO may allow it (the owner's rule it follows)")
+    allowed.add_argument(
+        "--reason", required=True, help="why the PO may allow it (the owner's rule it follows)"
+    )
     _add_data_dir_args(allowed)
     allowed.add_argument("--request-id")
     allowed.set_defaults(handler=run_allow_production)
@@ -232,11 +235,18 @@ def add_sprint_subcommands(subparsers) -> None:
     _add_data_dir_args(raised)
     raised.add_argument("--request-id")
     raised.set_defaults(handler=run_e2e_budget)
-    decisions = commands.add_parser("record-owner-decisions", help="PO only: append verbatim quoted owner answers; stable IDs make grants idempotent. Read back with sprint show")
+    decisions = commands.add_parser(
+        "record-owner-decisions",
+        help="PO only: append verbatim quoted owner answers; stable IDs make grants idempotent. Read back with sprint show",
+    )
     decisions.add_argument("--ref", required=True)
     decisions.add_argument("--role", required=True, choices=tuple(role.value for role in Role))
     decisions.add_argument("--actor", default=os.environ.get("BOARD_ACTOR"))
-    decisions.add_argument("--decisions-file", required=True, help="JSON list: id, scope, kind, value, quotation. production/project/bool; e2e_grant/sprint/positive runs; e2e_refusal/sprint/no_more_e2e; advance_consent/scope/{action,max_uses}. Later answers supersede earlier answers")
+    decisions.add_argument(
+        "--decisions-file",
+        required=True,
+        help="JSON list: id, scope, kind, value, quotation. production/project/bool; e2e_grant/sprint/positive runs; e2e_refusal/sprint/no_more_e2e; advance_consent/scope/{action,max_uses}. Later answers supersede earlier answers",
+    )
     decisions.add_argument("--request-id")
     _add_data_dir_args(decisions)
     decisions.set_defaults(handler=run_owner_decisions)
@@ -256,13 +266,16 @@ def _add_po_edit_subcommands(commands) -> None:
     )
     for executor in ("worker", "reviewer"):
         executors.add_argument(
-            f"--{executor}", help=f"head profile the sprint's next cards run their {executor} on; omit it to keep the pin"
+            f"--{executor}",
+            help=f"head profile the sprint's next cards run their {executor} on; omit it to keep the pin",
         )
     _add_po_edit_arguments(executors, run_executors)
     switched = commands.add_parser(
         "set-po-session", help="PO only: point an open sprint at another open PO session"
     )
-    switched.add_argument("--session", required=True, help="the open PO session the sprint answers to from now on")
+    switched.add_argument(
+        "--session", required=True, help="the open PO session the sprint answers to from now on"
+    )
     _add_po_edit_arguments(switched, run_set_po_session, request_id_required=True)
     charged = commands.add_parser(
         "e2e-charge",
@@ -271,7 +284,8 @@ def _add_po_edit_subcommands(commands) -> None:
     identity = charged.add_mutually_exclusive_group(required=True)
     identity.add_argument("--run", help="the GitHub workflow run URL, or its numeric run id")
     identity.add_argument(
-        "--stand-intent", help="physical stand identity before provisioning: 1-128 ASCII letters, digits, ._-; "
+        "--stand-intent",
+        help="physical stand identity before provisioning: 1-128 ASCII letters, digits, ._-; "
         "start with a letter or digit; replay charges once for the same sprint/card",
     )
     charged.add_argument("--card", required=True, help="the sprint card the run verifies")
@@ -279,7 +293,10 @@ def _add_po_edit_subcommands(commands) -> None:
 
 
 def _add_po_edit_arguments(
-    command: argparse.ArgumentParser, handler: Callable[[argparse.Namespace], int], *, request_id_required: bool = False
+    command: argparse.ArgumentParser,
+    handler: Callable[[argparse.Namespace], int],
+    *,
+    request_id_required: bool = False,
 ) -> None:
     command.add_argument("--ref", required=True)
     command.add_argument("--role", required=True, choices=tuple(role.value for role in Role))
@@ -294,16 +311,38 @@ def _add_dod_subcommands(commands) -> None:
     dod = commands.add_parser("dod", help="the sprint's addressable Definition of Done items")
     verbs = dod.add_subparsers(dest="dod_command")
     for name, handler, roles, help_text in (
-        ("add", run_dod_add, ("po",), "PO only: append items to the DoD; a free-text DoD becomes addressable"),
-        ("set-weight", run_dod_set_weight, ("po", "observer"),
-         "weigh one item 1, 2, 3, 5, 8 or 13 by its expected difficulty; repeat to re-estimate"),
+        (
+            "add",
+            run_dod_add,
+            ("po",),
+            "PO only: append items to the DoD; a free-text DoD becomes addressable",
+        ),
+        (
+            "set-weight",
+            run_dod_set_weight,
+            ("po", "observer"),
+            "weigh one item 1, 2, 3, 5, 8 or 13 by its expected difficulty; repeat to re-estimate",
+        ),
         ("meet", run_dod_meet, ("po", "observer"), "mark one item met, naming its evidence"),
-        ("in-main", run_dod_in_main, ("po", "observer"),
-         "record in-main evidence for an item without cards; linked cards require automatic release merge facts"),
+        (
+            "in-main",
+            run_dod_in_main,
+            ("po", "observer"),
+            "record in-main evidence for an item without cards; linked cards require automatic release merge facts",
+        ),
         ("reopen", run_dod_reopen, ("po", "observer"), "take back a met item whose evidence did not hold"),
-        ("edit", run_dod_edit, ("po",), "PO only: reword an open or met item; its id, weight and evidence stay"),
-        ("descope", run_dod_descope, ("po",),
-         "PO only: take an open item out of scope; it counts in no progress and blocks no close"),
+        (
+            "edit",
+            run_dod_edit,
+            ("po",),
+            "PO only: reword an open or met item; its id, weight and evidence stay",
+        ),
+        (
+            "descope",
+            run_dod_descope,
+            ("po",),
+            "PO only: take an open item out of scope; it counts in no progress and blocks no close",
+        ),
     ):
         command = verbs.add_parser(name, help=help_text)
         command.add_argument("--ref", required=True)
@@ -312,7 +351,9 @@ def _add_dod_subcommands(commands) -> None:
         _add_data_dir_args(command)
         command.add_argument("--request-id")
         if name == "add":
-            command.add_argument("--text", action="append", required=True, help="one item's wording; repeat for more")
+            command.add_argument(
+                "--text", action="append", required=True, help="one item's wording; repeat for more"
+            )
         else:
             command.add_argument("--item", required=True, help="the item id, d1, d2, ...")
         if name == "edit":
@@ -320,7 +361,9 @@ def _add_dod_subcommands(commands) -> None:
         if name == "set-weight":
             command.add_argument("--weight", type=int, required=True, choices=WEIGHTS)
         if name in {"meet", "in-main"}:
-            command.add_argument("--evidence", required=True, help="the card, PR or sprint comment that shows it")
+            command.add_argument(
+                "--evidence", required=True, help="the card, PR or sprint comment that shows it"
+            )
         else:
             command.add_argument("--reason", required=True)
         command.set_defaults(handler=handler)
@@ -449,9 +492,7 @@ def _operation(args: argparse.Namespace, operation: Callable[[SprintReadLayer], 
     rather than restated here, so the two surfaces cannot drift apart.
     """
     explicit = getattr(args, "data_dir", None)
-    layer = SprintReadLayer(
-        args.instance, data_dir=Path(explicit).expanduser() if explicit else None
-    )
+    layer = SprintReadLayer(args.instance, data_dir=Path(explicit).expanduser() if explicit else None)
     return _answer(lambda: operation(layer), _EXIT_BY_CODE)
 
 
@@ -468,9 +509,7 @@ def _sprint_operation(
     and the typed-code-to-exit-status table `_operation` already uses.
     """
     explicit = getattr(args, "data_dir", None)
-    layer = SprintOperationLayer(
-        args.instance, data_dir=Path(explicit).expanduser() if explicit else None
-    )
+    layer = SprintOperationLayer(args.instance, data_dir=Path(explicit).expanduser() if explicit else None)
     # The mutation table and not the read one: `owner_conflict` is a refusal about the state of the
     # world -- the sprint is closed -- and `web-run` already gives it its own status so a script can
     # tell it from a malformed request. It is also the status this command answered a closed sprint
@@ -478,9 +517,7 @@ def _sprint_operation(
     return _answer(lambda: operation(layer), _RUN_EXIT_BY_CODE, pending=pending)
 
 
-def _answer(
-    call: Callable[[], object], statuses: dict[str, int], *, pending: int | None = None
-) -> int:
+def _answer(call: Callable[[], object], statuses: dict[str, int], *, pending: int | None = None) -> int:
     """One protocol answer on stdout, or one typed refusal on stderr with its exit status.
 
     `pending` is the status a half-finished operation answers with, for the commands that had one
@@ -562,8 +599,11 @@ def _thresholds(args: argparse.Namespace) -> dict | None:
 
 def run_create(args: argparse.Namespace) -> int:
     try:
-        standing_decisions = json.loads(_read_body(args.owner_decisions_file)) if args.owner_decisions_file else []
+        standing_decisions = (
+            json.loads(_read_body(args.owner_decisions_file)) if args.owner_decisions_file else []
+        )
         from ummanu.board.owner_decisions import parse_decisions
+
         parse_decisions(standing_decisions)
         definition_of_done = _read_body(args.dod_file) if args.dod_file else args.definition_of_done
         local_run_exceptions = (
@@ -611,14 +651,21 @@ def run_owner_decisions(args: argparse.Namespace) -> int:
         return exc.exit_code
     try:
         from ummanu.board.owner_decisions import parse_decisions
+
         entries = parse_decisions(json.loads(_read_body(args.decisions_file)))
     except (ValueError, TaskError) as exc:
         print_error({"code": "validation", "message": str(exc)}, stderr=True)
         return 2
-    return _write(args, lambda writer: writer.record_owner_decisions(
-        role=args.role, actor=args.actor or args.role, reference=args.ref,
-        entries=entries, request_id=args.request_id,
-    ))
+    return _write(
+        args,
+        lambda writer: writer.record_owner_decisions(
+            role=args.role,
+            actor=args.actor or args.role,
+            reference=args.ref,
+            entries=entries,
+            request_id=args.request_id,
+        ),
+    )
 
 
 def run_allow_production(args: argparse.Namespace) -> int:
@@ -717,9 +764,7 @@ def run_comment(args: argparse.Namespace) -> int:
 
 
 def run_comment_delivery(args: argparse.Namespace) -> int:
-    return _operation(
-        args, lambda layer: layer.sprint_comment_delivery(args.ref, args.comment_id)
-    )
+    return _operation(args, lambda layer: layer.sprint_comment_delivery(args.ref, args.comment_id))
 
 
 def run_current_task(args: argparse.Namespace) -> int:
@@ -823,49 +868,100 @@ def run_close_result(args: argparse.Namespace) -> int:
 
 
 def run_dod_add(args: argparse.Namespace) -> int:
-    return _write(args, lambda writer: writer.add_dod_items(
-        role=args.role, actor=args.actor or args.role, reference=args.ref,
-        texts=args.text, reason=args.reason, request_id=args.request_id,
-    ))
+    return _write(
+        args,
+        lambda writer: writer.add_dod_items(
+            role=args.role,
+            actor=args.actor or args.role,
+            reference=args.ref,
+            texts=args.text,
+            reason=args.reason,
+            request_id=args.request_id,
+        ),
+    )
 
 
 def run_dod_set_weight(args: argparse.Namespace) -> int:
-    return _write(args, lambda writer: writer.set_dod_weight(
-        role=args.role, actor=args.actor or args.role, reference=args.ref,
-        item=args.item, weight=args.weight, reason=args.reason, request_id=args.request_id,
-    ))
+    return _write(
+        args,
+        lambda writer: writer.set_dod_weight(
+            role=args.role,
+            actor=args.actor or args.role,
+            reference=args.ref,
+            item=args.item,
+            weight=args.weight,
+            reason=args.reason,
+            request_id=args.request_id,
+        ),
+    )
 
 
 def run_dod_meet(args: argparse.Namespace) -> int:
-    return _write(args, lambda writer: writer.meet_dod_item(
-        role=args.role, actor=args.actor or args.role, reference=args.ref,
-        item=args.item, evidence=args.evidence, request_id=args.request_id,
-    ))
+    return _write(
+        args,
+        lambda writer: writer.meet_dod_item(
+            role=args.role,
+            actor=args.actor or args.role,
+            reference=args.ref,
+            item=args.item,
+            evidence=args.evidence,
+            request_id=args.request_id,
+        ),
+    )
 
 
 def run_dod_reopen(args: argparse.Namespace) -> int:
-    return _write(args, lambda writer: writer.reopen_dod_item(
-        role=args.role, actor=args.actor or args.role, reference=args.ref,
-        item=args.item, reason=args.reason, request_id=args.request_id,
-    ))
+    return _write(
+        args,
+        lambda writer: writer.reopen_dod_item(
+            role=args.role,
+            actor=args.actor or args.role,
+            reference=args.ref,
+            item=args.item,
+            reason=args.reason,
+            request_id=args.request_id,
+        ),
+    )
 
 
 def run_dod_in_main(args: argparse.Namespace) -> int:
-    return _write(args, lambda writer: writer.mark_dod_in_main(
-        role=args.role, actor=args.actor or args.role, reference=args.ref,
-        item=args.item, evidence=args.evidence, request_id=args.request_id,
-    ))
+    return _write(
+        args,
+        lambda writer: writer.mark_dod_in_main(
+            role=args.role,
+            actor=args.actor or args.role,
+            reference=args.ref,
+            item=args.item,
+            evidence=args.evidence,
+            request_id=args.request_id,
+        ),
+    )
 
 
 def run_dod_edit(args: argparse.Namespace) -> int:
-    return _write(args, lambda writer: writer.edit_dod_item(
-        role=args.role, actor=args.actor or args.role, reference=args.ref,
-        item=args.item, text=args.text, reason=args.reason, request_id=args.request_id,
-    ))
+    return _write(
+        args,
+        lambda writer: writer.edit_dod_item(
+            role=args.role,
+            actor=args.actor or args.role,
+            reference=args.ref,
+            item=args.item,
+            text=args.text,
+            reason=args.reason,
+            request_id=args.request_id,
+        ),
+    )
 
 
 def run_dod_descope(args: argparse.Namespace) -> int:
-    return _write(args, lambda writer: writer.descope_dod_item(
-        role=args.role, actor=args.actor or args.role, reference=args.ref,
-        item=args.item, reason=args.reason, request_id=args.request_id,
-    ))
+    return _write(
+        args,
+        lambda writer: writer.descope_dod_item(
+            role=args.role,
+            actor=args.actor or args.role,
+            reference=args.ref,
+            item=args.item,
+            reason=args.reason,
+            request_id=args.request_id,
+        ),
+    )

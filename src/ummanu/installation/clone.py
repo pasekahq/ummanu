@@ -103,7 +103,6 @@ def _clone_or_reuse(
     return "reused checkpoint checkout"
 
 
-
 def _checkout_changes(target: Path, *, label: str) -> str:
     """The instance checkout's local changes, one porcelain entry per line; empty when clean.
 
@@ -118,7 +117,6 @@ def _checkout_changes(target: Path, *, label: str) -> str:
         for entry in output.split("\0")
         if entry and not (entry.startswith("?? ") and not is_exported(entry[3:]))
     )
-
 
 
 def _clone_instance(
@@ -166,7 +164,6 @@ def _clone_instance(
             shutil.rmtree(temporary, ignore_errors=True)
 
 
-
 def _validate_initial_clone(staging: Path, remote: str) -> None:
     """Prove the bounded clone is the remote's checked-out branch tip before adoption."""
 
@@ -197,7 +194,6 @@ def _validate_initial_clone(staging: Path, remote: str) -> None:
         raise InstallError("validate shallow clone: bounded history was not established")
 
 
-
 @dataclass(frozen=True)
 class SnapshotCheckout:
     """The clone step's result for a remote whose tip is an exporter snapshot."""
@@ -213,7 +209,6 @@ class SnapshotCheckout:
     data_dir: Path
 
 
-
 def _reads_remote_shape(target: Path, *, recovery: bool, dry_run: bool) -> bool:
     """The one shape decision (docs/RECOVERY.md, "Two remote shapes"): whether the clone step reads
     the remote tip before it decides how to clone, for `install`, `recover` and `bootstrap` alike.
@@ -227,7 +222,6 @@ def _reads_remote_shape(target: Path, *, recovery: bool, dry_run: bool) -> bool:
         return recovery and not dry_run
     snapshot_live_root = (target / "instance.yaml").is_file() and not (target / ".git").exists()
     return snapshot_live_root and (recovery or (target / ".ummanu-bootstrap").is_file())
-
 
 
 def _snapshot_checkout(
@@ -332,7 +326,6 @@ def _snapshot_checkout(
             shutil.rmtree(scratch, ignore_errors=True)
 
 
-
 def _snapshot_layout(target: Path, data_dir: Path, repository: Path) -> bool:
     """The one layout check of a snapshot recovery; True for shape (b), False for (a), else refused.
 
@@ -359,7 +352,6 @@ def _snapshot_layout(target: Path, data_dir: Path, repository: Path) -> bool:
     return True
 
 
-
 def _validate_snapshot_clone(staging: Path, remote: str) -> tuple[str, str]:
     """Prove the bounded bare clone is the remote's default-branch tip; returns (branch, tip)."""
 
@@ -382,7 +374,6 @@ def _validate_snapshot_clone(staging: Path, remote: str) -> tuple[str, str]:
     return branch, tip
 
 
-
 def _board_schema_lineage() -> tuple[str, ...]:
     from ummanu.board.migrate import lineage
     from ummanu.board.store import BoardStoreError
@@ -391,7 +382,6 @@ def _board_schema_lineage() -> tuple[str, ...]:
         return lineage()
     except (BoardStoreError, ImportError, OSError) as exc:
         raise InstallError(f"could not read this product's board schema lineage: {exc}") from None
-
 
 
 def _snapshot_git(repository: Path, args: list[str], label: str, *, input: str | None = None) -> str:
@@ -405,7 +395,6 @@ def _snapshot_git(repository: Path, args: list[str], label: str, *, input: str |
         detail = state_repo.git_failure_detail(completed, fallback=f"exited {completed.returncode}")
         raise InstallError(f"{label}: {detail}")
     return (completed.stdout or "").strip()
-
 
 
 def _existing_snapshot_tip(repository: Path) -> str:
@@ -430,7 +419,6 @@ def _existing_snapshot_tip(repository: Path) -> str:
         return ""
 
 
-
 def _adopt_snapshot_repository(staging: Path, repository: Path, installation_user: str | None) -> None:
     first_created: Path | None = None
     parent = repository.parent
@@ -446,7 +434,6 @@ def _adopt_snapshot_repository(staging: Path, repository: Path, installation_use
             f"snapshot repository {repository} changed during recovery; no files were overwritten"
         )
     os.replace(staging, repository)
-
 
 
 def _fast_forward_snapshot_repository(
@@ -495,14 +482,12 @@ def _fast_forward_snapshot_repository(
     )
 
 
-
 def _point_snapshot_remote(repository: Path, remote: str) -> None:
     """Set `origin` to `offsite.instance_remote`, the remote the snapshot pusher publishes to."""
     if remote:
         _snapshot_git(
             repository, ["config", "--replace-all", "remote.origin.url", remote], "set snapshot remote"
         )
-
 
 
 def _mark_recovered_tip(repository: Path, tip: str) -> None:
@@ -521,7 +506,6 @@ def _mark_recovered_tip(repository: Path, tip: str) -> None:
         ["update-ref", "-m", "recover: takeover base", SNAPSHOT_BASE_REF, blob],
         "write takeover marker",
     )
-
 
 
 def _materialize_live_root(

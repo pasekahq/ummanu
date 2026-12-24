@@ -85,9 +85,7 @@ class FrontConfigError(ValueError):
 
 def session_cookie_value(session_secret: str) -> str:
     """The fixed browser bearer derived from one installation's random session secret."""
-    return hmac.new(
-        session_secret.encode("utf-8"), _SESSION_COOKIE_CONTEXT, hashlib.sha256
-    ).hexdigest()
+    return hmac.new(session_secret.encode("utf-8"), _SESSION_COOKIE_CONTEXT, hashlib.sha256).hexdigest()
 
 
 def render(config: FrontConfig) -> str:
@@ -97,9 +95,7 @@ def render(config: FrontConfig) -> str:
     lines: list[str] = [HEADER.rstrip("\n"), "", "{"]
     lines.append("\t# No admin API: the front is a proxy with authentication, not a control plane.")
     lines.append("\tadmin off")
-    lines.append(
-        "\t# The internal CA's root is published for the owner to trust deliberately; a service"
-    )
+    lines.append("\t# The internal CA's root is published for the owner to trust deliberately; a service")
     lines.append("\t# does not get to rewrite this host's trust stores on its own.")
     lines.append("\tskip_install_trust")
     if config.storage is not None:
@@ -211,9 +207,8 @@ def _check(config: FrontConfig) -> None:
             "the password hash is not a bcrypt hash; `caddy hash-password` produces the one "
             "`basicauth` checks"
         )
-    if (
-        len(config.session_secret) < SESSION_SECRET_BYTES
-        or any(character.isspace() for character in config.session_secret)
+    if len(config.session_secret) < SESSION_SECRET_BYTES or any(
+        character.isspace() for character in config.session_secret
     ):
         raise FrontConfigError("the browser session secret is missing or too short")
     if not config.username or any(character.isspace() for character in config.username):
@@ -223,8 +218,6 @@ def _check(config: FrontConfig) -> None:
     try:
         resolve_bind(config.upstream_host)
     except LoopbackOnly as refused:
-        raise FrontConfigError(
-            f"the front proxies to a loopback address only: {refused}"
-        ) from None
+        raise FrontConfigError(f"the front proxies to a loopback address only: {refused}") from None
     if not 1 <= int(config.upstream_port) <= 65535:
         raise FrontConfigError("the upstream port is not a port")

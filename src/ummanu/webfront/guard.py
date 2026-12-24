@@ -136,9 +136,9 @@ def _auth_matchers(directives: tuple[Directive, ...]) -> frozenset[str]:
     for directive in directives:
         if not directive.name.startswith("@"):
             continue
-        clauses = [directive.args] if directive.args else [
-            (inner.name, *inner.args) for inner in directive.block
-        ]
+        clauses = (
+            [directive.args] if directive.args else [(inner.name, *inner.args) for inner in directive.block]
+        )
         for clause in clauses:
             if (
                 len(clause) >= 3

@@ -151,9 +151,13 @@ class DoctorLayer:
         document = _classify(snapshot)
         if isinstance(snapshot, dict):
             snapshot["health"]["combined"] = {
-                "colour": document["colour"], "findings": document["problems"],
-                "problems": [problem["message"] for problem in document["problems"]
-                             if problem.get("source") == "status" or not accepted(problem)],
+                "colour": document["colour"],
+                "findings": document["problems"],
+                "problems": [
+                    problem["message"]
+                    for problem in document["problems"]
+                    if problem.get("source") == "status" or not accepted(problem)
+                ],
             }
         return HealthReading(observed, snapshot, document)
 
@@ -173,47 +177,73 @@ def _classify(reading: dict[str, Any] | ReadError) -> dict[str, Any]:
     if readable:
         problems.extend(
             {**finding, "severity": problem_severity(str(finding.get("code") or "")), "source": "status"}
-            for finding in status.get("findings") or [] if isinstance(finding, dict)
+            for finding in status.get("findings") or []
+            if isinstance(finding, dict)
         )
     else:
         problems.extend(unreadable(reason)["problems"])
-    recorded = section.get("doctor") if isinstance(section.get("doctor"), dict) else {
-        "state": "unknown", "reason": "not yet collected", "run_at": None,
-    }
+    recorded = (
+        section.get("doctor")
+        if isinstance(section.get("doctor"), dict)
+        else {
+            "state": "unknown",
+            "reason": "not yet collected",
+            "run_at": None,
+        }
+    )
     problems.extend(
-        {**finding, "message": str(finding.get("message") or _finding_identity(finding)),
-         "severity": "neutral" if accepted(finding) else problem_severity(str(finding.get("code") or "")), "source": "doctor"}
-        for finding in recorded.get("findings") or [] if isinstance(finding, dict)
+        {
+            **finding,
+            "message": str(finding.get("message") or _finding_identity(finding)),
+            "severity": "neutral" if accepted(finding) else problem_severity(str(finding.get("code") or "")),
+            "source": "doctor",
+        }
+        for finding in recorded.get("findings") or []
+        if isinstance(finding, dict)
     )
     if recorded.get("state") not in ("available", "unknown"):
-        problems.append({
-            "code": "health.unreadable", "source": "doctor",
-            "message": f"recorded doctor is {recorded.get('state') or 'unknown'}: {recorded.get('reason') or 'no reason recorded'}",
-            "severity": problem_severity(UNREADABLE_CODE),
-        })
+        problems.append(
+            {
+                "code": "health.unreadable",
+                "source": "doctor",
+                "message": f"recorded doctor is {recorded.get('state') or 'unknown'}: {recorded.get('reason') or 'no reason recorded'}",
+                "severity": problem_severity(UNREADABLE_CODE),
+            }
+        )
     collecting = recorded.get("collecting") or {}
     if collecting.get("stuck"):
         elapsed = collecting["elapsed_seconds"]
         threshold = collecting["threshold_seconds"]
-        problems.append({
-            "code": "doctor.collection_stuck", "source": "doctor",
-            "message": f"doctor collection has run for {elapsed:.2f} seconds (threshold {threshold} seconds); "
-                       "the producer may have been interrupted; inspect ummanu-doctor.service and its journal",
-            "elapsed_seconds": elapsed, "threshold_seconds": threshold,
-            "severity": problem_severity("doctor.collection_stuck"),
-        })
+        problems.append(
+            {
+                "code": "doctor.collection_stuck",
+                "source": "doctor",
+                "message": f"doctor collection has run for {elapsed:.2f} seconds (threshold {threshold} seconds); "
+                "the producer may have been interrupted; inspect ummanu-doctor.service and its journal",
+                "elapsed_seconds": elapsed,
+                "threshold_seconds": threshold,
+                "severity": problem_severity("doctor.collection_stuck"),
+            }
+        )
     active = [problem for problem in problems if problem.get("source") == "status" or not accepted(problem)]
     colour = lamp_colour(active) if active or recorded.get("state") != "unknown" else "unknown"
     return {
-        "kind": "doctor", "observed_at": str(snapshot.get("observed_at") or "") or None,
-        "readable": readable, "reason": reason, "colour": colour,
-        "problems": problems, "source": source, "doctor": recorded,
+        "kind": "doctor",
+        "observed_at": str(snapshot.get("observed_at") or "") or None,
+        "readable": readable,
+        "reason": reason,
+        "colour": colour,
+        "problems": problems,
+        "source": source,
+        "doctor": recorded,
         "doctor_run_at": recorded.get("run_at"),
     }
 
 
 def _finding_identity(finding: dict[str, Any]) -> str:
-    return " ".join(str(finding[key]) for key in ("kind", "name", "capability", "resource") if finding.get(key)) or str(finding.get("code") or "doctor finding")
+    return " ".join(
+        str(finding[key]) for key in ("kind", "name", "capability", "resource") if finding.get(key)
+    ) or str(finding.get("code") or "doctor finding")
 
 
 def unreadable(reason: str, *, source: dict[str, Any] | None = None) -> dict[str, Any]:

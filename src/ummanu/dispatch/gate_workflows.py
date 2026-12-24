@@ -101,9 +101,9 @@ def _listed_workflows(names: list[str]) -> str:
 def _impossible_trigger_reason(workspace: str, base: str) -> str:
     """Explain when this candidate has no workflow capable of checking a PR to base.
 
-Only conclude impossibility if every workflow parses and none matches.
-Missing, invalid or admitting workflows remain pending: external checks
-may also supply evidence.
+    Only conclude impossibility if every workflow parses and none matches.
+    Missing, invalid or admitting workflows remain pending: external checks
+    may also supply evidence.
     """
     names = _workflows_missing_base(workspace, base, _PR_EVENTS)
     if names is None:

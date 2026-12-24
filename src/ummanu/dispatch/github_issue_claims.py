@@ -53,11 +53,16 @@ def reconcile_github_issue_claims(runtime: Any, payload: dict[str, Any]) -> list
 
 
 def _claim(
-    runtime: Any, sprint: dict[str, Any], held: dict[str, dict[str, dict[str, Any]]], repositories: dict[str, str]
+    runtime: Any,
+    sprint: dict[str, Any],
+    held: dict[str, dict[str, dict[str, Any]]],
+    repositories: dict[str, str],
 ) -> list[dict[str, Any]]:
     ref = str(sprint["ref"])
     opted = sorted(
-        project for project in sprint.get("reservations") or [] if runtime.catalog.github_issue_claims(project)
+        project
+        for project in sprint.get("reservations") or []
+        if runtime.catalog.github_issue_claims(project)
     )
     if not opted:
         return []
@@ -90,7 +95,9 @@ def _claim_issue(
     if link is None:
         return None
     entry = entries.get(issue_ref)
-    settled = entry is not None and (entry.get("outside") == opted or all(entry.get(name) for name, _ in CLAIM_ACTIONS))
+    settled = entry is not None and (
+        entry.get("outside") == opted or all(entry.get(name) for name, _ in CLAIM_ACTIONS)
+    )
     if settled and entry["link"] == str(link):
         return None
     if entry is None or entry["link"] != str(link) or "outside" in entry:
@@ -113,12 +120,16 @@ def _release(runtime: Any, ref: str, held: dict[str, dict[str, dict[str, Any]]])
             continue
         entry = entries[issue_ref]
         try:
-            _settle(runtime.host, ref, GitHubIssueLink.parse(entry["link"]), entry, RELEASE_ACTIONS, RELEASE_TEXT)
+            _settle(
+                runtime.host, ref, GitHubIssueLink.parse(entry["link"]), entry, RELEASE_ACTIONS, RELEASE_TEXT
+            )
         except Exception as exc:  # noqa: BLE001 - one Issue's failure never hides another's release
             outcomes.append(_degraded(ref, issue_ref, exc))
             continue
         del entries[issue_ref]
-        outcomes.append({"status": "ok", "step": STEP, "sprint": ref, "issue": issue_ref, "action": "released"})
+        outcomes.append(
+            {"status": "ok", "step": STEP, "sprint": ref, "issue": issue_ref, "action": "released"}
+        )
     if not entries:
         del held[ref]
     return outcomes
@@ -152,7 +163,11 @@ def _settle(
     """Run the assignee edit, then the marked comment, of one action; each is recorded once it succeeded."""
     (edited, assignee), (commented, kind) = actions
     if not entry.get(edited):
-        _gh(host, ["gh", "issue", "edit", str(link.number), "--repo", link.repository, assignee, "@me"], "issue edit")
+        _gh(
+            host,
+            ["gh", "issue", "edit", str(link.number), "--repo", link.repository, assignee, "@me"],
+            "issue edit",
+        )
         entry[edited] = True
     if not entry.get(commented):
         marker = f"<!-- ummanu-issue-{kind} {ref} -->"
@@ -160,7 +175,11 @@ def _settle(
         listed = _gh(host, ["gh", "api", "--paginate", comments, "--jq", ".[].body"], "issue comments")
         if marker not in listed:
             body = f"{text.format(sprint=ref)}\n\n{marker}"
-            _gh(host, ["gh", "issue", "comment", str(link.number), "--repo", link.repository, "--body", body], "issue comment")
+            _gh(
+                host,
+                ["gh", "issue", "comment", str(link.number), "--repo", link.repository, "--body", body],
+                "issue comment",
+            )
         entry[commented] = True
 
 

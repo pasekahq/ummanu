@@ -43,6 +43,9 @@ SPRINT_PROJECT = {
 #: The card the owner's screenshot is modelled on: every tab and panel of the card page is full.
 SHOWCASE = "acme-api-231"
 
+#: The card whose history holds a `card.reworked` step: a long reason with a long verdict and a long decision nested in it.
+REWORKED = "acme-api-228"
+
 
 def at(minutes: float, *, micro: int = 0) -> str:
     """The moment `minutes` before `NOW`, in the journal's spelling (microseconds when given)."""
@@ -423,6 +426,44 @@ Reviewed `{sha}`.
 - `NIMBUS_CONFIG` overriding discovery is documented only in `--help`; worth a line in the README.
 """
 
+#: acme-api-228 went through one rework; its texts hold what stretches a layout: a long path, a wide
+#: code line, a full SHA and an actor id with nowhere to break.
+VERDICT_228_RED = """\
+## Verdict: RED
+
+- BLOCKER-unsigned-fallback: `src/acme_api/pagination/cursors/signed_cursor_codec_with_legacy_fallback.py` still accepts an
+  unsigned cursor when the signature check raises, so a caller can forge any offset. The card asks for opaque and signed
+  cursors on every list endpoint, with no fallback.
+- BLOCKER-key-rotation: a cursor signed with the previous key answers `500` instead of `400 invalid_cursor`. The rotation
+  runbook keeps both keys valid for one day, so this happens on every rotation.
+- BLOCKER-missing-contract-test: no test sends a cursor of one tenant to another tenant's endpoint.
+
+```
+python -m pytest tests/pagination/test_signed_cursor_codec.py::SignedCursorTests::test_previous_key_answers_invalid_cursor -q --maxfail=1
+```
+
+Open blockers: BLOCKER-unsigned-fallback, BLOCKER-key-rotation, BLOCKER-missing-contract-test
+"""
+
+DECISION_228 = """\
+Rework acme-api-228 in the same workspace, with the RED verdict as context.
+
+1. Remove the unsigned fallback. A cursor that fails its signature check is always `400 invalid_cursor`, whatever the reason,
+   and the response names neither the key nor the offset it held.
+2. Accept the previous key for one day after a rotation. Keep both keys in the settings the service already reads; do not add
+   a second configuration source for this.
+3. Add the cross-tenant contract test on `GET /v1/workspaces/{workspace_id}/projects/{project_id}/audit-events?cursor=`.
+
+Everything else in the verdict is accepted as it stands. Do not widen the card to the export endpoints: they page by job id
+and have a card of their own. Report again once the gate is green on the exact SHA.
+"""
+
+REWORK_REASON_228 = (
+    "Observer decision: rework. See evt-acme-api-228-decision-3f2b8c41d7e64a0f9b5c on acme-api-228 "
+    "(https://git.example.invalid/acme/acme-api/pull/659#discussion_r1200450077). The worker continues in the same workspace; "
+    "the candidate {sha} stays on the branch, and the next report has to answer all three blockers."
+)
+
 
 def _event(
     ref: str,
@@ -538,7 +579,24 @@ def _card_events(card: Card) -> list[dict[str, Any]]:
 
 
 def _review_story(card: Card, observer: str, reviewer: str, sha: str) -> list[tuple[Any, ...]]:
-    """The extra rounds of the two cards that sit in Review with a verdict to show."""
+    """The extra rounds of the reworked card and of the two that sit in Review with a verdict to show."""
+    if card.ref == REWORKED:
+        # The first review ended RED; the rework passed the gate and the walk's own GREEN verdict follows it.
+        entered = _created_minutes(card) - 5 * (_created_minutes(card) - card.minutes) / len(WALK)
+        return [
+            ("card.assessed", entered - 9, "dispatcher", "dispatcher", None, ("review", "assessment"), {}),
+            ("card.verdict", entered - 9.5, "reviewer", reviewer, VERDICT_228_RED, None,
+             {"marker": "review:red", "status": "red", "body": VERDICT_228_RED}),
+            ("card.decided", entered - 12, "observer", "observer_acme_api_pagination_cursor_signing_and_key_rotation", DECISION_228, None,
+             {"marker": "decision:rework", "decision": "rework", "body": DECISION_228}),
+            ("card.reworked", entered - 12.5, "dispatcher", "dispatcher", REWORK_REASON_228.format(sha=sha),
+             ("assessment", "in_progress"), {}),
+            ("card.reported", entered - 30, "worker", card.head or "codex-high", "Rework done: all three blockers are closed.",
+             ("in_progress", "validate"), {}),
+            ("card.validated", entered - 32, "dispatcher", "dispatcher", "report schema and branch checks passed",
+             ("validate", "ci"), {}),
+            ("card.moved", entered - 40, "dispatcher", "dispatcher", None, ("ci", "review"), {}),
+        ]
     if card.ref == "acme-api-229":
         # Round one ended RED and was reworked; round two is with the reviewer now.
         return [
@@ -1369,6 +1427,7 @@ PAGES: tuple[str, ...] = (
     "/sprints/new",
     f"/tasks/{SHOWCASE}",
     f"/tasks/{SHOWCASE}/heads/run-w-8d04a7",
+    f"/tasks/{REWORKED}",
     "/tasks/acme-api-226",
     "/tasks/orbit-web-120",
     "/tasks/nimbus-cli-78",
