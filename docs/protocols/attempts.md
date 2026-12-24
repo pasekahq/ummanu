@@ -692,7 +692,7 @@ A head is alive only by its own observation: a live matching heartbeat whose pro
 suspended, or an advancing provider cursor bound to the same `HeadRun`. Only the heartbeat may say a
 head is gone. Anything else is `unproven`, including a role with a head identity but no durable
 `HeadRun`. Terminal readings never enter the answer. `ummanu head-status` shows the answer
-and which source proved it; see [Head status in a live workspace](../OPERATIONS.md#head-status-in-a-live-workspace).
+and which source proved it; see [Head status in a live workspace](../operations/upgrade.md#head-status-in-a-live-workspace).
 Stall ageing, rungs and the destructive guard are in [Head vitality](../HEAD_VITALITY.md).
 
 ## Worker retention through validation and review

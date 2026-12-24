@@ -204,7 +204,7 @@ notice's "Mark read" posts `/owner-events/{id}/read`; "Mark all notices read" po
 `/owner-events/read-all`; both return to the view they were pressed from, and bulk read displays the marked notice count, all remaining needs_owner events, the held count and the
 unheld count that can be read individually (including steward escalations). A board without the table lists no events, with the source `unavailable`, and
 refuses the two writes (503). From a terminal: `ummanu owner-events list`
-([Operations](../OPERATIONS.md#owner-events)).
+([Operations](../operations/owner-events.md#owner-events)).
 
 ## The sprint's PO session and productions
 
@@ -239,7 +239,7 @@ PO only extends with `sprint allow-production` ([Production rights](tasks.md#pro
 `production_allowed`).
 
 **The resolver.** `sprint_session(sprint_ref, request_id)` is an operation of the PO service
-(`ummanu.po.client.PoServiceClient.sprint_session`, [Operations](../OPERATIONS.md#the-po-service)). It
+(`ummanu.po.client.PoServiceClient.sprint_session`, [Operations](../operations/po-head.md#the-po-service)). It
 answers `{session_id, created, repeated}`:
 
 - the recorded `po_session` exists and is open within its context budget, or has a running turn or

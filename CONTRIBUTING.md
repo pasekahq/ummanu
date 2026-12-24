@@ -79,7 +79,7 @@ python3 -m ummanu check show --module tests.broad
 ```
 
 The receipt shapes (`--module`, `--command`, a project adapter's `broad_check`) and what each attests
-are described in [Operations](docs/OPERATIONS.md).
+are described in [Operations](docs/operations/upgrade.md#worker-local-broad-receipt).
 
 In the pull request, say what changed and what you verified, including any manual check the suite
 does not cover.

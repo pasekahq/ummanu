@@ -25,7 +25,7 @@ from ummanu.web.doctor import DoctorLayer
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8787
 
-#: Why a non-loopback bind is refused, quoted verbatim into the refusal and into OPERATIONS.md.
+#: Why a non-loopback bind is refused, quoted verbatim into the refusal and into docs/operations/web-transport.md.
 LOOPBACK_ONLY = (
     "this service has no password, no TLS and no authorisation, and its routes start real heads on "
     "this installation, so it binds a loopback address only. External access is published by the "

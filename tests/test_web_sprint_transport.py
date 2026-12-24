@@ -1087,7 +1087,7 @@ class CrossOriginTests(SprintTransportFixture):
         )
 
     def test_a_client_that_sends_no_origin_is_not_a_browser_and_keeps_working(self) -> None:
-        """`ummanu web-run`, curl and the OPERATIONS.md diagnostics send none. Criterion 8."""
+        """`ummanu web-run`, curl and the docs/operations/web-transport.md diagnostics send none. Criterion 8."""
         for path, body, _operation in self.mutations():
             with self.subTest(path=path):
                 response = self.post(path, body, {"Host": self.HOST})

@@ -104,7 +104,7 @@ def add_web_front_subcommands(subparsers) -> None:
         action="append",
         default=[],
         metavar="ADDRESS",
-        help="listen on this interface only; the rehearsal and rollback handle (see OPERATIONS.md)",
+        help="listen on this interface only; the rehearsal and rollback handle (see docs/operations/web-front.md)",
     )
     config.add_argument("--output", help="where to write it; the data directory's own path by default")
     config.add_argument("--upstream-port", type=int, default=None)
@@ -285,7 +285,7 @@ def missing_sites_message(instance_dir: Path) -> str:
     return (
         f"the web-front component is enabled and {SITES_SETTING} is not set in "
         f"{instance_dir / 'instance.yaml'}; list the https addresses the front answers on there "
-        '(docs/OPERATIONS.md, "Web front sites"), or render one by hand with `ummanu web-front render '
+        '(docs/operations/web-front.md, "Web front sites"), or render one by hand with `ummanu web-front render '
         "--instance ... --site https://...`, or disable the component"
     )
 

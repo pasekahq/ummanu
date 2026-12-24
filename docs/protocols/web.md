@@ -7,7 +7,7 @@ Index of all protocol files: [Protocols](../PROTOCOLS.md).
 The web transport is a caller of `ummanu.webproto` beside `web-read` and `web-run`: one route is one
 operation, with no snapshot, state derivation, liveness rule or mutation of its own. Design:
 [Architecture](../ARCHITECTURE.md#the-web-transport); running it:
-[Operations](../OPERATIONS.md#the-local-web-transport).
+[Operations](../operations/web-transport.md#the-local-web-transport).
 
 ```bash
 python3 -P -m ummanu web-serve --instance INSTANCE [--data-dir DIR] \
@@ -133,7 +133,7 @@ ran, `null` before any did — and every turn object (`po_session.turns[]`, `las
 seq, state, repeated}`: `kind` is `po_turn_started` with the turn's `seq` and `state` when the message
 became a turn at once, or `po_turn_queued` with `seq`/`state` null while it waits behind the running
 turn. `po_session` carries `queued`: the session's messages not yet taken, oldest first, each
-`{request_id, text, source, queued_at}`. [Operations](../OPERATIONS.md#po-head-sessions-and-turns) says where each comes from.
+`{request_id, text, source, queued_at}`. [Operations](../operations/po-head.md#po-head-sessions-and-turns) says where each comes from.
 
 ### Opening a sprint from a browser
 
@@ -176,7 +176,7 @@ A POST whose `Origin` names an authority other than the `Host` it was addressed 
 before any operation runs.
 
 * No `Origin` header is not a browser and is allowed (`ummanu web-run`, `curl`, the diagnostics in
-  [Operations](../OPERATIONS.md#the-local-web-transport)). `Origin: null` is refused.
+  [Operations](../operations/web-transport.md#the-local-web-transport)). `Origin: null` is refused.
 * The comparison is authority, never scheme (the front terminates TLS and proxies plain HTTP to
   `127.0.0.1`).
 
@@ -278,7 +278,7 @@ python3 -P -m ummanu web-front check --instance INSTANCE [--config FILE]
 | verb | what it does |
 | --- | --- |
 | `set-password` | reads a password from stdin, or generates one from `secrets`; stores the value and its `caddy hash-password` bcrypt hash as two catalog entries. A plaintext never travels through argv and nothing here prints one. |
-| `render` | reads the *hash* from the store and writes the Caddyfile, mode 0600, under `<data-dir>/webfront/`. Refuses a non-https site address, a hash that is not bcrypt, an upstream that is not loopback, and any configuration it would then have to report as leaving a route unguarded. A file that already holds the same text at mode 0600 is not rewritten; the answer's `changed` says which. Install, recover and upgrade run this verb with the sites of `host.web_front.sites` ([Operations](../OPERATIONS.md#web-front-sites)). |
+| `render` | reads the *hash* from the store and writes the Caddyfile, mode 0600, under `<data-dir>/webfront/`. Refuses a non-https site address, a hash that is not bcrypt, an upstream that is not loopback, and any configuration it would then have to report as leaving a route unguarded. A file that already holds the same text at mode 0600 is not rewritten; the answer's `changed` says which. Install, recover and upgrade run this verb with the sites of `host.web_front.sites` ([Operations](../operations/web-front.md#web-front-sites)). |
 | `check` | parses a rendered file and reports every published route it would answer without a password check, and every address it proxies to. Exit 3 when there is a finding. |
 
 The front is the only listener on a public interface; the application refuses non-loopback addresses
@@ -294,5 +294,5 @@ The renderer splits the sites into at most two blocks with the same body. DNS na
 directive, so Caddy obtains and renews a publicly trusted ACME certificate (public DNS to this host and
 inbound 80/443 required; state under the storage directory). IP literals, `localhost`, `*.localhost`,
 single-label names, `*.local` and `*.internal` get `tls internal` (Caddy's own CA); trusting its root:
-[Operations](../OPERATIONS.md#the-published-web-front). Plain HTTP is only the redirect Caddy derives from
+[Operations](../operations/web-front.md#the-published-web-front). Plain HTTP is only the redirect Caddy derives from
 the `https://` sites; an `http://` block serving anything but a redirect is a `check` finding.

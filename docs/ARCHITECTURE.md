@@ -199,7 +199,7 @@ An installation is named by `--instance` or `UMMANU_INSTANCE`, else the default 
 exists, the checkout by `--product-root`. Every other path (skill targets, shell entry points, role
 worktrees, runtime env file) hangs off the home of the account that owns the installation: the owner
 of the instance directory, or `--runtime-user`. A run as root therefore writes the paths the units
-name, not `/root`. Full order: [Operations](OPERATIONS.md#path-precedence).
+name, not `/root`. Full order: [Operations](operations/upgrade.md#path-precedence).
 
 Recovery reads the remote tip: an exporter snapshot is validated against its manifest and laid out as
 the plain live root plus the snapshot repository; a checkpoint without a manifest, from before the
@@ -243,7 +243,7 @@ that still pins the retired `exec` launch mode is refused when it is loaded (`ru
 card restored from an older checkpoint loses that mode at the write boundary. The shipped registry
 puts the reviewer in the other model family from `new_card`, so a card is not reviewed by the model
 that wrote it; a fallback that would make worker and reviewer the same head leaves the card in Ready
-([Operations](OPERATIONS.md#head-readiness)).
+([Operations](operations/upgrade.md#head-readiness)).
 
 Sprint budget comes from the durable audit of linked cards, not from the observer. The dispatcher
 writes one budget event per source event. At the hard limit the sprint becomes `stopped` and a
@@ -402,7 +402,7 @@ Constraints:
 head-registry profile that declares `local-pty`.
 
 Routes, status table, cursors: [Protocols](protocols/web.md#serving-the-pipeline-locally). Running it:
-[Operations](OPERATIONS.md#the-local-web-transport).
+[Operations](operations/web-transport.md#the-local-web-transport).
 
 ## The guarded front
 
@@ -420,7 +420,7 @@ a second challenge.
   under the data directory; rotation is `set-password`, `render`, restart, with no commit.
 
 Commands: [Protocols](protocols/web.md#publishing-the-pipeline-the-guarded-front). Runbook:
-[Operations](OPERATIONS.md#the-published-web-front).
+[Operations](operations/web-front.md#the-published-web-front).
 
 ## The sprint observer head
 

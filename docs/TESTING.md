@@ -927,8 +927,8 @@ Notes:
   write-ahead record) and `RealBackendContractTests` (`run_start`/`run_review` against the real backend;
   only the head binary is substituted).
 - Whether the installed web service works is a host check, not a test:
-  [Operations](OPERATIONS.md#running-a-card-through-the-installed-service) and
-  [Auditing what is exposed](OPERATIONS.md#auditing-what-is-exposed).
+  [Operations](operations/web-transport.md#running-a-card-through-the-installed-service) and
+  [Auditing what is exposed](operations/web-front.md#auditing-what-is-exposed).
 - Never point a test or rehearsal at `/home/dev/ummanu-data`, `/home/dev/secretary-instance`,
   production systemd or a live observer.
 

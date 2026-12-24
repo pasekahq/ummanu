@@ -22,7 +22,7 @@ retains the row with an explicit accepted designation and reason; JSON adds `acc
 unavailability still exits `2`, including when its row is accepted. Recorded schema 1/2 documents
 retain these annotations; released unannotated rows remain active. The shared doctor page,
 dashboard and lamp display accepted doctor rows neutrally, without suppressing status faults or
-unusable/stale/stuck recorded reads. See [operator declarations](../OPERATIONS.md#known-doctor-findings-and-foreign-project-directories).
+unusable/stale/stuck recorded reads. See [operator declarations](../operations/web-transport.md#known-doctor-findings-and-foreign-project-directories).
 
 `host.foreign_projects` lists immediate child directory names under `host.projects_root`.
 Doctor normalizes each child through the existing project-path convention and excludes it only

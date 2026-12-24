@@ -120,7 +120,7 @@ def render(config: FrontConfig) -> str:
         lines.append(f"{', '.join(internal)} {{")
         lines.extend(_bind_lines(config))
         lines.append("\t# No public CA issues for an IP literal or a local name: the internal CA is the")
-        lines.append("\t# honest option, and OPERATIONS.md says what a browser shows.")
+        lines.append("\t# honest option, and docs/operations/web-front.md says what a browser shows.")
         lines.append("\ttls internal")
         lines.extend(_site_body(config, session))
         lines.append("}")

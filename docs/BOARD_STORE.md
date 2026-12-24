@@ -858,7 +858,7 @@ advances the sequence past the backfill, runs `SET CONSTRAINTS ALL IMMEDIATE`, t
 non-null, unique and range-checked. Refs, numbers, relations, comments and audit rows are untouched.
 
 `0008` and `0009` only add tables, and `0010` two nullable columns and one `CHECK` that every existing
-(open) row satisfies; their use is in [Operations](OPERATIONS.md#po-head-sessions-and-turns).
+(open) row satisfies; their use is in [Operations](operations/po-head.md#po-head-sessions-and-turns).
 `0011` leaves every existing card with `review` NULL and `live_impact` false, which both constraints
 admit.
 

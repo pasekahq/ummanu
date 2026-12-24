@@ -106,7 +106,7 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["transport"],
-      "description": "Push owner events to the secretary's owner inbox through the inbox relay (docs/OPERATIONS.md, 'The owner inbox relay on the secretary's host'). Absent means the dispatcher sends nothing.",
+      "description": "Push owner events to the secretary's owner inbox through the inbox relay (docs/operations/owner-events.md, 'The owner inbox relay on the secretary's host'). Absent means the dispatcher sends nothing.",
       "properties": {
         "transport": {
           "type": "array",
@@ -193,7 +193,7 @@
         "web_front": {
           "type": "object",
           "additionalProperties": false,
-          "description": "The web-front component's own configuration. Instance config travels with the live root and the rendered Caddyfile under the data directory does not, so install, recover and upgrade render <data>/webfront/Caddyfile from here (docs/OPERATIONS.md, 'Web front sites').",
+          "description": "The web-front component's own configuration. Instance config travels with the live root and the rendered Caddyfile under the data directory does not, so install, recover and upgrade render <data>/webfront/Caddyfile from here (docs/operations/web-front.md, 'Web front sites').",
           "properties": {
             "sites": {
               "type": "array",

@@ -3,7 +3,7 @@
 Keep raw output outside the writable workspace; publish owner input and final answers only.
 Claude resumes its session UUID; Codex stores/resumes its native thread id. Pass explicit
 effort each turn, preserving legacy default without a flag. Read resolved models from Claude
-modelUsage or Codex rollout turn_context. See docs/OPERATIONS.md.
+modelUsage or Codex rollout turn_context. See docs/operations/po-head.md.
 """
 
 from __future__ import annotations

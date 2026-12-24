@@ -34,7 +34,7 @@ sync, because the product does not know which account installs it. Sources do no
 home: a skill is always read from the `roles/` tree beside the manifest that declared it.
 
 A root written `@po/...` is inside the product owner's workspace, `<data_dir>/po`, of the installation
-(`--data-dir`, else `data_dir` of the instance); see the PO workspace in `docs/OPERATIONS.md`. A role
+(`--data-dir`, else `data_dir` of the instance); see the PO workspace in `docs/operations/po-head.md`. A role
 may deliver a skill another role declares by naming it `<role>/<skill>`: the copy is read from that
 role's tree, so a shared skill keeps one source.
 
