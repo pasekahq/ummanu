@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from contextlib import suppress
 from pathlib import Path
 
@@ -96,6 +96,45 @@ PATTERNS = [
     ),
 ]
 
+# The texts a match of each pattern starts with. `_matches` tries the pattern only where one of them
+# stands: on hundreds of megabytes a substring search is far cheaper than a lookbehind at every
+# character. A pattern without an entry is searched in full.
+_STARTS = {
+    "age-secret-key": ("AGE-SECRET-KEY-1",),
+    "anthropic-key": ("sk-ant-",),
+    "openrouter-key": ("sk-or-v1-",),
+    "openai-project-key": ("sk-proj-",),
+    "openai-key": ("sk-",),
+    "github-token": ("ghp_", "gho_", "ghu_", "ghs_", "ghr_"),
+    "github-pat": ("github_pat_",),
+    "slack-token": ("xoxb-", "xoxa-", "xoxp-", "xoxr-", "xoxs-"),
+    "slack-webhook": ("https://hooks.slack.com/services/",),
+    "aws-access-key-id": ("AKIA",),
+    "google-api-key": ("AIza",),
+}
+_KEY_BLOCK_BEGIN_RE = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")
+_KEY_BLOCK_END_RE = re.compile(r"-----END [A-Z ]*PRIVATE KEY-----")
+
+
+def _matches(pattern: re.Pattern[str], label: str, text: str) -> bool:
+    """`pattern.search(text)`, as a yes or no."""
+    if label == "private-key-block":
+        # Prose quotes BEGIN lines that nothing ends, and the pattern reads from each to the end of the
+        # text. A block exists exactly when some END follows a BEGIN.
+        begin = _KEY_BLOCK_BEGIN_RE.search(text)
+        return begin is not None and _KEY_BLOCK_END_RE.search(text, begin.end()) is not None
+    starts = _STARTS.get(label)
+    if starts is None:
+        return pattern.search(text) is not None
+    for start in starts:
+        at = text.find(start)
+        while at >= 0:
+            if pattern.match(text, at):
+                return True
+            at = text.find(start, at + 1)
+    return False
+
+
 # `runtime.env` is configuration, not a secret list: exact-value redaction keys on sensitive
 # variable names, so long config values (a board URL) are not masked. Exception: a URL with
 # userinfo may carry a password whatever its name. PATTERNS remain the backstop.
@@ -147,6 +186,25 @@ def redact(
     """Return `text` with known secrets replaced by a labeled placeholder."""
     if not text:
         return text
+    return redactor(env_files, secret_values)(text)
+
+
+def redactor(
+    env_files: Iterable[Path | str] | None = None,
+    secret_values: Iterable[object] | None = None,
+) -> Callable[[str], str]:
+    """`redact` with its env files read once, for a caller that scans many texts in one run.
+
+    The values are those of the moment it is built, so it must not outlive that run.
+    """
+    known = _known_values(env_files, secret_values)
+    return lambda text: _replace_known(text, known)
+
+
+def _known_values(
+    env_files: Iterable[Path | str] | None, secret_values: Iterable[object] | None
+) -> tuple[str, ...]:
+    """Every exact value to scrub, longest first."""
     files = [*DEFAULT_ENV_FILES, *(env_files or ())]
     values = [*(_load_env_values(files)), *(secret_values or ())]
     if in_head_sandbox():
@@ -155,13 +213,17 @@ def redact(
         instance = os.environ.get("UMMANU_INSTANCE", "").strip()
         if instance:
             values.extend(_load_env_values([Path(instance) / "board-store.env"]))
-    for val in sorted(
-        {str(value) for value in values if len(str(value)) >= MIN_ENV_VALUE_LEN}, key=len, reverse=True
-    ):
+    unique = {str(value) for value in values if len(str(value)) >= MIN_ENV_VALUE_LEN}
+    return tuple(sorted(unique, key=len, reverse=True))
+
+
+def _replace_known(text: str, values: tuple[str, ...]) -> str:
+    for val in values:
         if val in text:
             text = text.replace(val, f"{REDACTED}:env-value")
     for pat, label in PATTERNS:
-        text = pat.sub(f"{REDACTED}:{label}", text)
+        if _matches(pat, label, text):
+            text = pat.sub(f"{REDACTED}:{label}", text)
     return text
 
 

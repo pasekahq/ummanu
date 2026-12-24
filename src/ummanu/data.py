@@ -268,18 +268,14 @@ def _refuse_staged_secrets(staging: Path, instance_dir: Path, *, notes: bool) ->
         PoQueueCheckpointError,
         scan_queue_secrets,
     )
-    from ummanu.runtime.redact import redact
+    from ummanu.runtime.redact import redactor
     from ummanu.secret_store import SecretStoreError, redaction_values
 
     try:
         secret_values = redaction_values(instance_dir)
     except SecretStoreError as exc:
         raise RuntimeError(f"could not load board export redaction values: {exc}") from None
-    runtime_env = Path(instance_dir) / "runtime.env"
-
-    def scrub(value: str) -> str:
-        return redact(value, env_files=[runtime_env], secret_values=secret_values)
-
+    scrub = redactor([Path(instance_dir) / "runtime.env"], secret_values)
     scans = [
         (QUEUE_CHECKPOINT_FILE, scan_queue_secrets),
         (ATTACHMENTS_CHECKPOINT_FILE, scan_attachment_secrets),

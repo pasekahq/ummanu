@@ -236,8 +236,7 @@ def scan_po_secrets(text: str, scrub: Callable[[str], str]) -> None:
         for index, row in enumerate(rows):
             for field, value in row.items():
                 serialized = json.dumps(value, ensure_ascii=False)
-                raw = value if isinstance(value, str) else serialized
-                if scrub(raw) != raw or scrub(serialized) != serialized or nested_secret(value, scrub):
+                if scrub(serialized) != serialized or nested_secret(value, scrub):
                     raise PoCheckpointError(f"secret detected in PO SQL {table} record {index} field {field}")
     if scrub(text) != text:
         raise PoCheckpointError("secret detected in PO SQL file structure")

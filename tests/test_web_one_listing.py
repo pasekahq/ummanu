@@ -1,8 +1,7 @@
-"""One Pipeline listing per page request: the dashboard and a project page share it.
+"""What each page lists of the Pipeline: open cards and the shown sprints' cards, never the archive.
 
-`TaskReader.list` is counted at the class, so every reader of every layer is seen. The board client
-answers nothing else, so each other source of the page is unavailable and the count is the listing
-alone. Nothing here reaches a live installation or a board store.
+`TaskReader.list` is recorded at the class, so every reader of every layer is seen. The board client
+answers nothing else, so each other source of the page is unavailable and only the listings are seen. Nothing here reaches a live installation or a board store.
 """
 
 from __future__ import annotations
@@ -16,10 +15,10 @@ from unittest import mock
 import yaml
 
 from tests.web_fakes import Recording
+from ummanu.sprints import SprintReader
 from ummanu.tasks import TaskReader
 from ummanu.web.app import WebApp
-from ummanu.webproto.card_listing import one_listing
-from ummanu.webproto.reads import ReadLayer
+from ummanu.webproto.reads import CURRENT_TASK_STATES, ReadLayer
 from ummanu.webproto.sprint_reads import SprintReadLayer
 
 NOW = 1788652800.0
@@ -85,8 +84,8 @@ class OneListingTests(unittest.TestCase):
 
         def listing(_reader: TaskReader, **arguments: Any) -> list[dict[str, Any]]:
             self.listings.append(arguments)
-            if arguments.get("include_archived"):
-                return [dict(row) for row in CARDS]
+            if (sprints := arguments.get("of_sprints")) is not None:
+                return [dict(row) for row in CARDS if row["sprint"] in sprints]
             states = arguments.get("states")
             return [
                 dict(row) for row in CARDS if not row["closed"] and (not states or row["state"] in states)
@@ -99,28 +98,35 @@ class OneListingTests(unittest.TestCase):
         )
         self.app = WebApp(self.reads, Recording(), sprint_reads, *(Recording() for _ in range(5)))
 
-    def get(self, path: str) -> int:
+    def listed(self, path: str) -> list[dict[str, Any]]:
         self.listings.clear()
         response = self.app.handle("GET", path)
         self.assertEqual(response.status, 200, response.body[:400])
-        return len(self.listings)
+        return list(self.listings)
 
-    def test_the_dashboard_and_a_project_page_list_the_pipeline_once(self) -> None:
-        self.assertEqual(self.get("/"), 1, self.listings)
-        self.assertEqual(self.get("/projects/ummanu"), 1, self.listings)
+    def test_no_page_lists_the_whole_archive(self) -> None:
+        current = {"states": set(CURRENT_TASK_STATES)}
+        # No sprint row is readable here, so the slice names no sprint and is still asked for.
+        shown = {"of_sprints": set()}
+        for path, expected in (
+            ("/", [current, shown]),
+            ("/sprints", [shown]),
+            ("/projects", [current]),
+            ("/projects/ummanu", [current, shown]),
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(self.listed(path), expected)
 
-    def test_pages_with_one_reader_keep_their_own_listing(self) -> None:
-        self.assertEqual(self.get("/sprints"), 1, self.listings)
-        self.assertEqual(self.get("/projects"), 1, self.listings)
-        self.assertEqual(self.listings, [{"states": mock.ANY}])
+    def test_a_snapshot_carries_only_the_open_current_cards(self) -> None:
+        items = self.reads.system_snapshot()["tasks"]["items"]
+        self.assertEqual([item["ref"] for item in items], ["ummanu-1", "ummanu-3"])
 
-    def test_a_pinned_snapshot_carries_only_the_open_current_cards(self) -> None:
-        unpinned = self.reads.system_snapshot()["tasks"]["items"]
-        with one_listing():
-            pinned = self.reads.system_snapshot()["tasks"]["items"]
-        self.assertEqual(pinned, unpinned)
-        self.assertEqual([item["ref"] for item in pinned], ["ummanu-1", "ummanu-3"])
-
-    def test_each_request_lists_afresh(self) -> None:
-        self.get("/")
-        self.assertEqual(self.get("/"), 1, self.listings)
+    def test_the_sprint_listing_asks_for_the_cards_of_the_listed_sprints(self) -> None:
+        dod = {"structured": False}
+        rows = [
+            {"ref": ref, "status": "open", "current_tasks": [], "dod": dod}
+            for ref in ("sprint:7", "sprint:8")
+        ]
+        with mock.patch.object(SprintReader, "list", autospec=True, return_value=rows):
+            self.listed("/sprints")
+        self.assertEqual(self.listings, [{"of_sprints": {"sprint:7", "sprint:8"}}])

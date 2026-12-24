@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -52,7 +53,7 @@ def validate_card_records(
     """Validate the record-level contract when only canonical NDJSON is present."""
     refs = [card.get("reference") for card in cards]
     invalid = [ref for ref in refs if not isinstance(ref, str) or not ref]
-    duplicates = sorted({str(ref) for ref in refs if refs.count(ref) > 1})
+    duplicates = sorted(ref for ref, count in Counter(map(str, refs)).items() if count > 1)
     if invalid or duplicates:
         detail = f": duplicate references {', '.join(duplicates)}" if duplicates else ""
         raise NormalizedBoardError(f"normalized board export has invalid references{detail}")
