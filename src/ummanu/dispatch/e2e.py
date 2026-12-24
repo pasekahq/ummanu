@@ -1,6 +1,6 @@
 """The adapter's `validation.e2e` declaration, and the GitHub calls that dispatch and identify its run.
 
-The declaration, its placements and the recovery rules are in docs/PROTOCOLS.md. A malformed declaration
+The declaration, its placements and the recovery rules are in docs/protocols/e2e.md. A malformed declaration
 fails the adapter read, so the gate fails with the reason and the stage is never skipped. A question
 GitHub did not answer is a `GateTransportError`, never a verdict; the stages decide what an answer means.
 """

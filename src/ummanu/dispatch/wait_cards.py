@@ -7,7 +7,7 @@ process continues it. The first terminal fact is frozen there before any deliver
 A delivery is recorded only after the receiver accepted it, keyed by card, address and frozen result, so
 the receiver makes a repeat a no-op. The terminal move comes last and is the observer's delivery. That move
 and a dependent's Blocked carry `wait_outcome`, which keeps them off the sprint budget. Outcomes and return
-addresses are in docs/PROTOCOLS.md, "Wait cards".
+addresses are in docs/protocols/tasks.md, "Wait cards".
 """
 
 from __future__ import annotations

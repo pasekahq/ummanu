@@ -4,7 +4,7 @@ It binds to the SHA the merge gate's receipt validated, never to HEAD, and stand
 Assessment and again in the release audit. The card's `e2e` field is its record: an intent is written, and
 charged to the budget, before the dispatch, and a recorded run is continued, never dispatched again. The
 run's wait card is the only poller; the stage reads its frozen result. Placement, recovery, outcomes and
-the run budget are in docs/PROTOCOLS.md; `after_merge` projects use `dispatch/e2e_after_merge.py`.
+the run budget are in docs/protocols/e2e.md; `after_merge` projects use `dispatch/e2e_after_merge.py`.
 """
 
 from __future__ import annotations

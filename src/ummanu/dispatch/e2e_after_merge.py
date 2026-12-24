@@ -7,7 +7,7 @@ card, the carrier, holds the run record. The queues live in the dispatcher's pro
 board's marks and run records are authoritative and rebuild them.
 
 The intent and its charge commit before anything reaches GitHub, and a dispatch is never repeated. Queue
-shape, budget, recovery and outcomes are in docs/PROTOCOLS.md, "After merge".
+shape, budget, recovery and outcomes are in docs/protocols/e2e.md, "After merge".
 """
 
 from __future__ import annotations
