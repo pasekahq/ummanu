@@ -24,10 +24,13 @@ def automatic_assessment_origin(events: Iterable[dict[str, Any]]) -> bool:
         actor = event.get("actor")
         transition = event.get("transition")
         return bool(
-            is_protocol_event(event) and event.get("kind") == "card.assessed"
+            is_protocol_event(event)
+            and event.get("kind") == "card.assessed"
             and event.get("request_id")
-            and isinstance(actor, dict) and actor.get("role") == "dispatcher"
-            and isinstance(transition, dict) and transition.get("source") in {"ci", "review"}
+            and isinstance(actor, dict)
+            and actor.get("role") == "dispatcher"
+            and isinstance(transition, dict)
+            and transition.get("source") in {"ci", "review"}
             and transition.get("target") == "assessment"
             and event.get("reason") == AUTOMATIC_ASSESSMENT_REASON
         )

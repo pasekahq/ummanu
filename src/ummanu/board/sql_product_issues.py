@@ -125,9 +125,7 @@ class ProductIssueRecords:
     def identifier_for(self, kind: str, task_id: int) -> str:
         """Resolve through the indexed stored key and verify its deterministic identity."""
         column, table = ("product_id", "products") if kind == "product" else ("issue_id", "issues")
-        matches = self.client._query(
-            f"SELECT {column} FROM {table} WHERE board_key = %s", (int(task_id),)
-        )
+        matches = self.client._query(f"SELECT {column} FROM {table} WHERE board_key = %s", (int(task_id),))
         if not matches:
             raise self._error(f"no {kind} carries the board key {task_id}")
         identifier = str(matches[0][0])
@@ -155,14 +153,20 @@ class ProductIssueRecords:
     def rows(self) -> list[dict[str, Any]]:
         """Every Product and Issue row the store holds, plus the staged creates of this
         transaction, in reference order."""
-        result = [self._product_row(values) for values in self.client._query(
-            "SELECT product_id, board_key, title, description, state, created_at, updated_at "
-            "FROM products ORDER BY product_id"
-        )]
-        result += [self._issue_row(values) for values in self.client._query(
-            "SELECT issue_id, board_key, product_id, title, description, state, created_at, updated_at "
-            "FROM issues ORDER BY issue_id"
-        )]
+        result = [
+            self._product_row(values)
+            for values in self.client._query(
+                "SELECT product_id, board_key, title, description, state, created_at, updated_at "
+                "FROM products ORDER BY product_id"
+            )
+        ]
+        result += [
+            self._issue_row(values)
+            for values in self.client._query(
+                "SELECT issue_id, board_key, product_id, title, description, state, created_at, updated_at "
+                "FROM issues ORDER BY issue_id"
+            )
+        ]
         result += [self._staged_row(key) for key in sorted(self.staged)]
         return result
 
@@ -244,13 +248,9 @@ class ProductIssueRecords:
             raise self._error(f"{reference} already exists")
         key = record_key(kind, identifier)
         column, table = ("product_id", "products") if kind == "product" else ("issue_id", "issues")
-        collision = self.client._query(
-            f"SELECT {column} FROM {table} WHERE board_key = %s", (key,)
-        )
+        collision = self.client._query(f"SELECT {column} FROM {table} WHERE board_key = %s", (key,))
         if collision:
-            raise self._error(
-                f"{kind} board-key collision between {identifier!r} and {collision[0][0]!r}"
-            )
+            raise self._error(f"{kind} board-key collision between {identifier!r} and {collision[0][0]!r}")
         lane = identifier if kind == "product" else None
         self.client._staged("records")[key] = {
             "reference": reference,
@@ -280,9 +280,7 @@ class ProductIssueRecords:
         if "reference" in fields and str(fields["reference"]) != (
             f"product:{identifier}" if kind == "product" else f"issue:{identifier}"
         ):
-            raise self._error(
-                "a Product/Issue reference is its identity (§9) and the store has no rename"
-            )
+            raise self._error("a Product/Issue reference is its identity (§9) and the store has no rename")
         assignments, params = [], []
         for name in ("title", "description"):
             if name in fields:
@@ -312,9 +310,9 @@ class ProductIssueRecords:
                 (_now(), identifier),
             )
             return True
-        reason = self.client._query(
-            "SELECT close_reason FROM issues WHERE issue_id = %s", (identifier,)
-        )[0][0]
+        reason = self.client._query("SELECT close_reason FROM issues WHERE issue_id = %s", (identifier,))[0][
+            0
+        ]
         if reason is None:
             raise self._error(
                 "an Issue is closed with its reason: issue_close_reason_matches_state (§3.2) "
@@ -332,8 +330,7 @@ class ProductIssueRecords:
         rows = {
             int(values[0]): values[1:]
             for values in self.client._query(
-                f"SELECT board_key, {column}, {columns} FROM {table} "
-                "WHERE board_key = ANY(%s::bigint[])",
+                f"SELECT board_key, {column}, {columns} FROM {table} WHERE board_key = ANY(%s::bigint[])",
                 (keys,),
             )
         }
@@ -363,20 +360,20 @@ class ProductIssueRecords:
         result: dict[int, dict[str, str]] = {key: {} for key in staged}
         if stored["product"]:
             products = self._stored("product", stored["product"], "extensions")
-            projects = _grouped(self.client._query(
-                "SELECT product_id, project_id FROM product_projects "
-                "WHERE product_id = ANY(%s::text[]) ORDER BY product_id, project_id",
-                ([str(products[key][0]) for key in stored["product"]],),
-            ))
+            projects = _grouped(
+                self.client._query(
+                    "SELECT product_id, project_id FROM product_projects "
+                    "WHERE product_id = ANY(%s::text[]) ORDER BY product_id, project_id",
+                    ([str(products[key][0]) for key in stored["product"]],),
+                )
+            )
             for key in stored["product"]:
                 identifier, extensions = products[key]
                 identifier = str(identifier)
                 meta = {
                     "record_type": "product",
                     "product_id": identifier,
-                    "product_projects": json.dumps(
-                        projects.get(identifier, []), separators=(",", ":")
-                    ),
+                    "product_projects": json.dumps(projects.get(identifier, []), separators=(",", ":")),
                 }
                 bag = json_document(extensions)
                 for name, value in (bag.get(EXTENSION_BAG) or {}).items():
@@ -390,8 +387,16 @@ class ProductIssueRecords:
                 "product_id, issue_kind, priority, close_reason, github_repository, github_number, extensions",
             )
             for key in stored["issue"]:
-                (_identifier, product_id, issue_kind, priority, close_reason,
-                 repository, number, extensions) = issues[key]
+                (
+                    _identifier,
+                    product_id,
+                    issue_kind,
+                    priority,
+                    close_reason,
+                    repository,
+                    number,
+                    extensions,
+                ) = issues[key]
                 meta = {
                     "record_type": "issue",
                     "issue_product": _text(product_id),
@@ -442,9 +447,15 @@ class ProductIssueRecords:
             self.client._execute(
                 "INSERT INTO products (product_id, board_key, title, description, state, extensions, "
                 "created_at, updated_at) VALUES (%s, %s, %s, %s, 'active', %s::jsonb, %s, %s)",
-                (product_id, key, staged["title"], staged["description"],
-                 json.dumps({EXTENSION_BAG: self._extension_bag(values, PRODUCT_KEYS)}),
-                 staged["created_at"], now),
+                (
+                    product_id,
+                    key,
+                    staged["title"],
+                    staged["description"],
+                    json.dumps({EXTENSION_BAG: self._extension_bag(values, PRODUCT_KEYS)}),
+                    staged["created_at"],
+                    now,
+                ),
             )
             self._write_projects(product_id, values.get("product_projects"))
             self.client._lane_added(product_id)
@@ -571,27 +582,18 @@ class ProductIssueRecords:
     def _close_issue_with_reason(self, issue_id: str, reason: str) -> None:
         """The reason and the closed state, written together because §3.2 makes them one fact."""
         self.client._execute(
-            "UPDATE issues SET close_reason = %s, state = 'closed', updated_at = %s "
-            "WHERE issue_id = %s",
+            "UPDATE issues SET close_reason = %s, state = 'closed', updated_at = %s WHERE issue_id = %s",
             (reason, _now(), issue_id),
         )
 
     def _extension_bag(self, values: dict[str, Any], modelled: tuple[str, ...]) -> dict[str, str]:
         """§8.2: the keys the model does not name, kept rather than dropped."""
-        return {
-            key: _text(value)
-            for key, value in values.items()
-            if key not in modelled
-        }
+        return {key: _text(value) for key, value in values.items() if key not in modelled}
 
     # --- comments --------------------------------------------------------------------
 
     def _comment_table(self, kind: str) -> tuple[str, str]:
-        return (
-            ("product_comments", "product_id")
-            if kind == "product"
-            else ("issue_comments", "issue_id")
-        )
+        return ("product_comments", "product_id") if kind == "product" else ("issue_comments", "issue_id")
 
     @staticmethod
     def _comment_request_id(content: str) -> str | None:
@@ -611,11 +613,13 @@ class ProductIssueRecords:
                 continue
             identifiers = {key: str(values[0]) for key, values in self._stored(kind, keys, "1").items()}
             table, column = self._comment_table(kind)
-            comments = _grouped(self.client._query(
-                f"SELECT {column}, comment_id, body, created_at FROM {table} "
-                f"WHERE {column} = ANY(%s::text[]) ORDER BY {column}, created_at, comment_id",
-                ([identifiers[key] for key in keys],),
-            ))
+            comments = _grouped(
+                self.client._query(
+                    f"SELECT {column}, comment_id, body, created_at FROM {table} "
+                    f"WHERE {column} = ANY(%s::text[]) ORDER BY {column}, created_at, comment_id",
+                    ([identifiers[key] for key in keys],),
+                )
+            )
             for key in keys:
                 result[key] = [
                     comment_row(identifier_value, body, created)

@@ -102,7 +102,11 @@ def batch_decision_cards(request_id: str) -> list[str]:
 def budget_view(budget: int, used: int, charges: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
     """The `e2e` block `sprint show` and `sprint status` carry."""
     listed = [
-        {"card": str(item.get("card") or ""), "dispatch_id": str(item.get("dispatch_id") or ""), "at": str(item.get("at") or "")}
+        {
+            "card": str(item.get("card") or ""),
+            "dispatch_id": str(item.get("dispatch_id") or ""),
+            "at": str(item.get("at") or ""),
+        }
         for item in charges
         if isinstance(item, Mapping)
     ]
@@ -114,7 +118,8 @@ def budget_view(budget: int, used: int, charges: Iterable[Mapping[str, Any]]) ->
     return {
         "budget": int(budget),
         "used": int(used),
-        "summary": f"e2e: {int(used)} of {int(budget)}" + (f" ({after_merge} after merge)" if after_merge else ""),
+        "summary": f"e2e: {int(used)} of {int(budget)}"
+        + (f" ({after_merge} after merge)" if after_merge else ""),
         # Of the runs used, those an after-merge run spent (secretary-1807).
         "after_merge": after_merge,
         "cards": cards,
@@ -254,7 +259,9 @@ def _comment_body(reader: Any, decision: str, digest: str) -> str | None:
     return None
 
 
-def authorized_raise(audit: Any, reader: Any, event_id: str, scope_ref: str, add: int | None) -> tuple[str, int]:
+def authorized_raise(
+    audit: Any, reader: Any, event_id: str, scope_ref: str, add: int | None
+) -> tuple[str, int]:
     """`(decision card, N)`: the raise of `scope_ref` the owner's comment `event_id` authorizes.
 
     The event has to be a committed owner-role comment on a decision card the dispatcher cut for this
@@ -274,7 +281,9 @@ def authorized_raise(audit: Any, reader: Any, event_id: str, scope_ref: str, add
         raise _refused(f"--authorized-by {event_id} names no committed event")
     payload = event.get("payload") if isinstance(event.get("payload"), Mapping) else {}
     if event.get("kind") != "commented" or payload.get("marker") != OWNER_ROLE:
-        raise _refused(f"--authorized-by {event_id} is not an owner comment; only the owner raises an e2e budget")
+        raise _refused(
+            f"--authorized-by {event_id} is not an owner comment; only the owner raises an e2e budget"
+        )
     decision = str(event.get("ref") or "")
     events = audit.events(decision)
     created = next((item for item in events if item.get("kind") == "created"), None)

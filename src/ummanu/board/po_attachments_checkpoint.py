@@ -64,15 +64,18 @@ class CheckpointAttachments:
 
     def describe(self) -> str:
         if self.files:
-            return (f"{len(self.files)} PO image(s), {self.image_bytes()} byte(s) of "
-                    f"{len({item.session_id for item in self.files})} session(s) captured")
+            return (
+                f"{len(self.files)} PO image(s), {self.image_bytes()} byte(s) of "
+                f"{len({item.session_id for item in self.files})} session(s) captured"
+            )
         if self.directories:
             return f"the attachments directories of {self.directories} PO session(s) held no image"
         return "no PO session of the captured cut had an attachments directory"
 
 
-def attachments_coverage(inventory: AttachmentInventory, payload_bytes: int, sha256: str,
-                         po_sql_sha256: str) -> dict[str, Any]:
+def attachments_coverage(
+    inventory: AttachmentInventory, payload_bytes: int, sha256: str, po_sql_sha256: str
+) -> dict[str, Any]:
     """Bind the inventory's counts and the PO SQL cut to the exact payload bytes."""
     return {
         "version": 1,
@@ -86,8 +89,9 @@ def attachments_coverage(inventory: AttachmentInventory, payload_bytes: int, sha
     }
 
 
-def write_attachments_capture(directory: Path, data_dir: Path, inventory: AttachmentInventory,
-                              po_sql_sha256: str) -> dict[str, Any]:
+def write_attachments_capture(
+    directory: Path, data_dir: Path, inventory: AttachmentInventory, po_sql_sha256: str
+) -> dict[str, Any]:
     """Stage one line per inventoried image, read one at a time, and return the coverage that declares them.
 
     The bytes are hex, not base64, so the escaped file itself cannot match a credential shape.
@@ -98,8 +102,15 @@ def write_attachments_capture(directory: Path, data_dir: Path, inventory: Attach
         with (directory / ATTACHMENTS_CHECKPOINT_FILE).open("wb") as handle:
             for item in inventory.files:
                 data = read_inventoried(data_dir, item)
-                line = ndjson_line({"session_id": item.session_id, "name": item.name, "size": item.size,
-                                    "sha256": hashlib.sha256(data).hexdigest(), "data": data.hex()}).encode("utf-8")
+                line = ndjson_line(
+                    {
+                        "session_id": item.session_id,
+                        "name": item.name,
+                        "size": item.size,
+                        "sha256": hashlib.sha256(data).hexdigest(),
+                        "data": data.hex(),
+                    }
+                ).encode("utf-8")
                 handle.write(line)
                 digest.update(line)
                 size += len(line)
@@ -115,7 +126,9 @@ def _records(payload: bytes) -> Iterator[tuple[StoredAttachment, bytes]]:
         try:
             record = json.loads(line, object_pairs_hook=unique_json_fields)
         except (ValueError, RecursionError):
-            raise PoAttachmentsCheckpointError(f"PO attachment record {index} is not a captured image") from None
+            raise PoAttachmentsCheckpointError(
+                f"PO attachment record {index} is not a captured image"
+            ) from None
         if (
             type(record) is not dict
             or set(record) != _RECORD_FIELDS
@@ -130,9 +143,15 @@ def _records(payload: bytes) -> Iterator[tuple[StoredAttachment, bytes]]:
         try:
             attachments_dir(Path("/"), record["session_id"])
         except AttachmentRefused:
-            raise PoAttachmentsCheckpointError(f"PO attachment record {index} names an unsafe session") from None
-        if record["sha256"] != hashlib.sha256(data).hexdigest() or not stored_image_matches(record["name"], data):
-            raise PoAttachmentsCheckpointError(f"PO attachment record {index} bytes do not match its name or digest")
+            raise PoAttachmentsCheckpointError(
+                f"PO attachment record {index} names an unsafe session"
+            ) from None
+        if record["sha256"] != hashlib.sha256(data).hexdigest() or not stored_image_matches(
+            record["name"], data
+        ):
+            raise PoAttachmentsCheckpointError(
+                f"PO attachment record {index} bytes do not match its name or digest"
+            )
         item = StoredAttachment(record["session_id"], record["name"], record["size"])
         if previous is not None and (previous.session_id, previous.name) >= (item.session_id, item.name):
             raise PoAttachmentsCheckpointError(f"PO attachment record {index} is out of order or repeated")
@@ -159,20 +178,30 @@ def read_checkpoint_attachments(directory: Path) -> CheckpointAttachments | None
             raise PoAttachmentsCheckpointError("unsupported PO attachment coverage")
         po_sql = summary.get("po_sql")
         if not isinstance(po_sql, dict) or coverage.get("po_sql_sha256") != po_sql.get("sha256"):
-            raise PoAttachmentsCheckpointError("PO attachment coverage is not bound to this checkpoint's PO SQL cut")
+            raise PoAttachmentsCheckpointError(
+                "PO attachment coverage is not bound to this checkpoint's PO SQL cut"
+            )
         po_payload = board.read_bytes(PO_FILE)
         if hashlib.sha256(po_payload).hexdigest() != po_sql["sha256"]:
-            raise PoAttachmentsCheckpointError("PO attachment coverage is not bound to this checkpoint's PO SQL cut")
+            raise PoAttachmentsCheckpointError(
+                "PO attachment coverage is not bound to this checkpoint's PO SQL cut"
+            )
         sessions = {row["session_id"] for row in json.loads(po_payload)["po_sessions"]}
         # A split checkpoint stores an empty payload as no parts; the digest proves which was declared.
-        payload = board.read_bytes(ATTACHMENTS_CHECKPOINT_FILE) if board.has(ATTACHMENTS_CHECKPOINT_FILE) else b""
+        payload = (
+            board.read_bytes(ATTACHMENTS_CHECKPOINT_FILE) if board.has(ATTACHMENTS_CHECKPOINT_FILE) else b""
+        )
         files = tuple(item for item, _ in _records(payload))
         if any(item.session_id not in sessions for item in files):
-            raise PoAttachmentsCheckpointError("PO attachment record names a session the PO SQL cut does not hold")
+            raise PoAttachmentsCheckpointError(
+                "PO attachment record names a session the PO SQL cut does not hold"
+            )
         inventory = AttachmentInventory(len(sessions), coverage["directories"], files)
         if (
-            coverage != attachments_coverage(inventory, len(payload), hashlib.sha256(payload).hexdigest(),
-                                             po_sql["sha256"])
+            coverage
+            != attachments_coverage(
+                inventory, len(payload), hashlib.sha256(payload).hexdigest(), po_sql["sha256"]
+            )
             or coverage["directories"] > len(sessions)
             or len({item.session_id for item in files}) > coverage["directories"]
         ):
@@ -191,7 +220,9 @@ def scan_attachment_secrets(text: str, scrub: Callable[[str], str]) -> None:
             # Text metadata an image carries (PNG text chunks, EXIF) is scanned where its bytes hold it.
             decoded = data.decode("utf-8", errors="replace")
             if scrub(item.session_id) != item.session_id or scrub(decoded) != decoded:
-                raise PoAttachmentsCheckpointError(f"secret detected in PO attachment record {index} {item.name}")
+                raise PoAttachmentsCheckpointError(
+                    f"secret detected in PO attachment record {index} {item.name}"
+                )
     except UnicodeError:
         raise PoAttachmentsCheckpointError("PO attachment payload is unreadable") from None
     if scrub(text) != text:

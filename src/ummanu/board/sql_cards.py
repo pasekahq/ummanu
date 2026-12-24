@@ -108,7 +108,10 @@ def _state_column(ref: str, state: Any) -> int:
     try:
         return _COLUMN_ID_BY_STATE[state]
     except (KeyError, TypeError):
-        raise SqlCardError(f"card {ref} is in state {state!r}, which no Pipeline board column shows") from None
+        raise SqlCardError(
+            f"card {ref} is in state {state!r}, which no Pipeline board column shows"
+        ) from None
+
 
 #: The one virtual board this client serves.  The store has no second board; a name that is not
 #: this one (or the sprint board's) is not found.
@@ -422,7 +425,9 @@ class SqlCardClient:
         fails as `backend_unavailable`.
         """
         left = self._left("borrowing a board store connection")
-        deadline = time.monotonic() + (self.pool_wait_seconds if left is None else min(self.pool_wait_seconds, left))
+        deadline = time.monotonic() + (
+            self.pool_wait_seconds if left is None else min(self.pool_wait_seconds, left)
+        )
         with self._pool:
             while True:
                 while self._idle:
@@ -478,8 +483,9 @@ class SqlCardClient:
                 if left is None or left < 2:
                     self._left_refuse("opening a board store connection")
                 try:
-                    connection = psycopg.connect(make_conninfo("", **attempt), autocommit=False,
-                                                 connect_timeout=int(left))
+                    connection = psycopg.connect(
+                        make_conninfo("", **attempt), autocommit=False, connect_timeout=int(left)
+                    )
                     break
                 except psycopg.Error as exc:
                     failures.append(exc)
@@ -523,8 +529,11 @@ class SqlCardClient:
     def _refusal(self, what: str) -> BaseException:
         """The refusal raised once this thread's deadline is spent, marked as such."""
         refuse = self._local.refuse
-        error = (refuse(what) if refuse is not None else
-                 TaskError("backend_unavailable", f"the caller's deadline passed before {what}", 1))
+        error = (
+            refuse(what)
+            if refuse is not None
+            else TaskError("backend_unavailable", f"the caller's deadline passed before {what}", 1)
+        )
         error.deadline_refusal = True  # type: ignore[attr-defined]
         return error
 
@@ -570,8 +579,9 @@ class SqlCardClient:
             self._give_back(None)
 
     @contextlib.contextmanager
-    def within(self, remaining: Callable[[], float],
-               refuse: Callable[[str], BaseException] | None = None) -> Iterator[None]:
+    def within(
+        self, remaining: Callable[[], float], refuse: Callable[[str], BaseException] | None = None
+    ) -> Iterator[None]:
         """Bound every wait this thread's calls make by what is left of one caller's deadline.
 
         The pool wait, a new connection and its schema gate, the turn of `transaction()`, and every
@@ -604,8 +614,10 @@ class SqlCardClient:
         left = self._left(what)
         if left is not None:
             bound = f"{max(1, int(left * 1000))}ms"
-            cursor.execute("SELECT set_config('statement_timeout', %s, true), set_config('lock_timeout', %s, true)",
-                           (bound, bound))
+            cursor.execute(
+                "SELECT set_config('statement_timeout', %s, true), set_config('lock_timeout', %s, true)",
+                (bound, bound),
+            )
 
     @contextlib.contextmanager
     def _session(self) -> Iterator[None]:
@@ -927,8 +939,20 @@ class SqlCardClient:
             (list(blocking_markers), report_marker, done_since, project, project, sprint, sprint, no_sprint),
         )
         names = (
-            "ref", "title", "state", "type", "project", "sprint", "moved", "head_override",
-            "worker_head", "review_head_override", "review_head", "review", "extensions", "blocking_comment",
+            "ref",
+            "title",
+            "state",
+            "type",
+            "project",
+            "sprint",
+            "moved",
+            "head_override",
+            "worker_head",
+            "review_head_override",
+            "review_head",
+            "review",
+            "extensions",
+            "blocking_comment",
             "worker_report",
         )
         return [dict(zip(names, values, strict=True)) for values in rows]
@@ -1079,8 +1103,7 @@ class SqlCardClient:
             previous = seen.get(row["id"])
             if previous is not None:
                 raise SqlCardError(
-                    f"two cards carry transport key {row['id']}: "
-                    f"{previous} and {row['reference']}"
+                    f"two cards carry transport key {row['id']}: {previous} and {row['reference']}"
                 )
             seen[row["id"]] = row["reference"]
         return rows
@@ -1141,10 +1164,13 @@ class SqlCardClient:
         """
         from ummanu.board.task_routing import ACTIVE_STATES
 
-        return [row[0] for row in self._query(
-            "SELECT task_ref FROM tasks WHERE NOT archived AND state = ANY(%s) ORDER BY task_ref",
-            (list(ACTIVE_STATES),),
-        )]
+        return [
+            row[0]
+            for row in self._query(
+                "SELECT task_ref FROM tasks WHERE NOT archived AND state = ANY(%s) ORDER BY task_ref",
+                (list(ACTIVE_STATES),),
+            )
+        ]
 
     def _rpc_lockOwnershipReference(self, *, reference: str, observer: bool = False) -> bool:
         """Fence state/claim updates in the caller's cleanup/launch transaction.
@@ -1153,8 +1179,7 @@ class SqlCardClient:
         this before cleanup.lock, so a contended SQL row never holds the flock.
         """
         table, key = ("sprints", "ref") if observer else ("tasks", "task_ref")
-        return bool(self._query(f"SELECT {key} FROM {table} WHERE {key}=%s FOR NO KEY UPDATE",
-                                (reference,)))
+        return bool(self._query(f"SELECT {key} FROM {table} WHERE {key}=%s FOR NO KEY UPDATE", (reference,)))
 
     def _rpc_getNextTaskReference(self, *, project: str) -> str:
         # Products and issues have product:/issue: references, never project-N.
@@ -1208,15 +1233,11 @@ class SqlCardClient:
         reference: str = "",
     ) -> Any:
         if int(project_id) == SPRINT_BOARD_ID:
-            return self.sprints.create(
-                title=title, description=description, reference=reference
-            )
+            return self.sprints.create(title=title, description=description, reference=reference)
         if not reference:
             raise SqlCardError("the board store identifies a card by its reference (§9)")
         if self.records.kind_of_reference(reference) is not None:
-            return self.records.create(
-                title=title, description=description, reference=reference
-            )
+            return self.records.create(title=title, description=description, reference=reference)
         number = _task_number_of(reference)
         state = _column_state(column_id)
         lane = self._lane_name(swimlane_id)
@@ -1279,9 +1300,7 @@ class SqlCardClient:
         self, *, project_id: int, task_id: int, column_id: int, position: int, swimlane_id: int = 0
     ) -> bool:
         if record_key_kind(task_id) is not None:
-            raise SqlCardError(
-                "a Sprint, Product or Issue has no Pipeline card column to move to"
-            )
+            raise SqlCardError("a Sprint, Product or Issue has no Pipeline card column to move to")
         state = _column_state(column_id)
         ref = self._ref_of(task_id)
         lane = self._lane_name(swimlane_id)
@@ -1306,9 +1325,7 @@ class SqlCardClient:
             self._commit_unless_nested()
             return result
         ref = self._ref_of(task_id)
-        self._execute(
-            "UPDATE tasks SET archived = true, updated_at = %s WHERE task_ref = %s", (_now(), ref)
-        )
+        self._execute("UPDATE tasks SET archived = true, updated_at = %s WHERE task_ref = %s", (_now(), ref))
         self._commit_unless_nested()
         return True
 
@@ -1333,25 +1350,33 @@ class SqlCardClient:
         }
         self._missing_card(keys, rows)
         refs = [str(rows[key][0]) for key in keys]
-        heads = _grouped(self._query(
-            "SELECT task_ref, head FROM task_retry_heads WHERE task_ref = ANY(%s::text[]) "
-            "ORDER BY task_ref, ordinal",
-            (refs,),
-        ))
-        blocked = _grouped(self._query(
-            "SELECT task_ref, depends_on FROM task_dependencies WHERE task_ref = ANY(%s::text[]) "
-            "ORDER BY task_ref, depends_on",
-            (refs,),
-        ))
-        supersedes = _grouped(self._query(
-            "SELECT task_ref, supersedes FROM task_supersessions WHERE task_ref = ANY(%s::text[])",
-            (refs,),
-        ))
-        issues = _grouped(self._query(
-            "SELECT task_ref, issue_id FROM task_issues WHERE task_ref = ANY(%s::text[]) "
-            "ORDER BY task_ref, issue_id",
-            (refs,),
-        ))
+        heads = _grouped(
+            self._query(
+                "SELECT task_ref, head FROM task_retry_heads WHERE task_ref = ANY(%s::text[]) "
+                "ORDER BY task_ref, ordinal",
+                (refs,),
+            )
+        )
+        blocked = _grouped(
+            self._query(
+                "SELECT task_ref, depends_on FROM task_dependencies WHERE task_ref = ANY(%s::text[]) "
+                "ORDER BY task_ref, depends_on",
+                (refs,),
+            )
+        )
+        supersedes = _grouped(
+            self._query(
+                "SELECT task_ref, supersedes FROM task_supersessions WHERE task_ref = ANY(%s::text[])",
+                (refs,),
+            )
+        )
+        issues = _grouped(
+            self._query(
+                "SELECT task_ref, issue_id FROM task_issues WHERE task_ref = ANY(%s::text[]) "
+                "ORDER BY task_ref, issue_id",
+                (refs,),
+            )
+        )
         names = (
             "project",
             "task_type",
@@ -1511,12 +1536,9 @@ class SqlCardClient:
                 )
         elif key == "supersedes":
             self._execute("DELETE FROM task_supersessions WHERE task_ref = %s", (ref,))
-            if text and text != ref and self._query(
-                "SELECT 1 FROM tasks WHERE task_ref = %s", (text,)
-            ):
+            if text and text != ref and self._query("SELECT 1 FROM tasks WHERE task_ref = %s", (text,)):
                 self._execute(
-                    "INSERT INTO task_supersessions (task_ref, supersedes, recorded_at) "
-                    "VALUES (%s, %s, %s)",
+                    "INSERT INTO task_supersessions (task_ref, supersedes, recorded_at) VALUES (%s, %s, %s)",
                     (ref, text, _now()),
                 )
         elif key == "issues":
@@ -1534,7 +1556,9 @@ class SqlCardClient:
     def _rpc_getSprintE2eBudget(self, *, sprint_ref: str) -> dict[str, Any] | None:
         return self.sprints.e2e_budget(sprint_ref)
 
-    def _rpc_chargeSprintE2e(self, *, sprint_ref: str, task_ref: str, dispatch_id: str, at: str) -> dict[str, Any]:
+    def _rpc_chargeSprintE2e(
+        self, *, sprint_ref: str, task_ref: str, dispatch_id: str, at: str
+    ) -> dict[str, Any]:
         return self.sprints.charge_e2e(sprint_ref, task_ref=task_ref, dispatch_id=dispatch_id, at=at)
 
     # --- comments --------------------------------------------------------------------
@@ -1552,11 +1576,13 @@ class SqlCardClient:
             )
         }
         self._missing_card(keys, refs)
-        comments = _grouped(self._query(
-            "SELECT task_ref, comment_id, body, created_at FROM task_comments "
-            "WHERE task_ref = ANY(%s::text[]) ORDER BY task_ref, created_at, comment_id",
-            ([refs[key] for key in keys],),
-        ))
+        comments = _grouped(
+            self._query(
+                "SELECT task_ref, comment_id, body, created_at FROM task_comments "
+                "WHERE task_ref = ANY(%s::text[]) ORDER BY task_ref, created_at, comment_id",
+                ([refs[key] for key in keys],),
+            )
+        )
         return {
             key: [
                 comment_row(identifier, body, created)
@@ -1591,7 +1617,6 @@ class SqlCardClient:
         )
         self._commit_unless_nested()
         return int(rows[0][0])
-
 
     def _rpc_removeTask(self, *, task_id: int) -> bool:
         """Drop a Sprint row; the store removes nothing else (a card is closed, not removed)."""

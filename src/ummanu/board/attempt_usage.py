@@ -42,9 +42,7 @@ class TokenAccount:
     def __post_init__(self) -> None:
         for name in TOKEN_DIMENSIONS:
             value = getattr(self, name)
-            if value is not None and (
-                isinstance(value, bool) or not isinstance(value, int) or value < 0
-            ):
+            if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 0):
                 raise ValueError(
                     f"attempt usage token dimension {name} must be a non-negative integer or null"
                 )
@@ -151,9 +149,7 @@ class AttemptUsagePayload:
                         f"attempt usage dimension {name} attributes an interval with no session total"
                     )
                 if total < start:
-                    raise ValueError(
-                        f"attempt usage dimension {name} has a session total below its baseline"
-                    )
+                    raise ValueError(f"attempt usage dimension {name} has a session total below its baseline")
                 if owned != total - start:
                     raise ValueError(
                         f"attempt usage dimension {name} does not match its session-total interval"

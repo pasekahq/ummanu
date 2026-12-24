@@ -27,8 +27,15 @@ class SprintBudgetMixin:
     """Sprint budget writes: manual e2e charges, the e2e budget, recorded usage, the hard stop and resume."""
 
     def charge_manual_e2e(
-        self, *, role: str, actor: str, reference: str, card: str, run: str | None = None,
-        stand_intent: str | None = None, request_id: str | None = None,
+        self,
+        *,
+        role: str,
+        actor: str,
+        reference: str,
+        card: str,
+        run: str | None = None,
+        stand_intent: str | None = None,
+        request_id: str | None = None,
     ) -> dict[str, Any]:
         """PO only: charge a GitHub run or physical stand intent once against an open sprint.
         A stand intent binds permanently to one sprint/card and proves no provisioning or execution.
@@ -49,8 +56,11 @@ class SprintBudgetMixin:
             run_id=run_id,
             stand_intent=stand_intent,
             card=card,
-            request_id=request_id or (
-                f"e2e-charge-stand-intent-{stand_intent}" if stand_intent is not None else f"e2e-charge-{run_id}"
+            request_id=request_id
+            or (
+                f"e2e-charge-stand-intent-{stand_intent}"
+                if stand_intent is not None
+                else f"e2e-charge-{run_id}"
             ),
         )
 
@@ -318,12 +328,18 @@ class SprintBudgetMixin:
 
         try:
             return self._resume_atomic(
-                role=role, actor=actor, reference=reference, normalized=normalized,
-                request_id=request_id, delivery_id=delivery_id, through_event=through_event,
+                role=role,
+                actor=actor,
+                reference=reference,
+                normalized=normalized,
+                request_id=request_id,
+                delivery_id=delivery_id,
+                through_event=through_event,
             )
         except TaskError as exc:
-            self._channel_denial(exc, role, actor, reference, request_id,
-                                 json.dumps(normalized.to_document(), sort_keys=True))
+            self._channel_denial(
+                exc, role, actor, reference, request_id, json.dumps(normalized.to_document(), sort_keys=True)
+            )
             raise
 
     @_sql_atomic

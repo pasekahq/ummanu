@@ -61,9 +61,7 @@ def sprint_reference_number(identifier: object) -> int | None:
         return None
     number = int(match.group(1))
     if text != f"sprint:{number}":
-        raise BoardIdentityError(
-            f"a numbered Sprint reference must be canonical, not {text!r}"
-        )
+        raise BoardIdentityError(f"a numbered Sprint reference must be canonical, not {text!r}")
     return number
 
 

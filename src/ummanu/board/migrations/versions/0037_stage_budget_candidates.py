@@ -33,7 +33,9 @@ CANDIDATE_PREDICATE = (
 def upgrade() -> None:
     op.drop_index("requests_budget_candidates", table_name="requests")
     op.create_index(
-        "requests_budget_candidates", "requests", ["settled_at", "created_at", "request_id"],
+        "requests_budget_candidates",
+        "requests",
+        ["settled_at", "created_at", "request_id"],
         postgresql_where=sa.text("status = 'committed' AND " + CANDIDATE_PREDICATE),
     )
 
@@ -41,6 +43,10 @@ def upgrade() -> None:
 def downgrade() -> None:
     op.drop_index("requests_budget_candidates", table_name="requests")
     op.create_index(
-        "requests_budget_candidates", "requests", ["settled_at", "created_at", "request_id"],
-        postgresql_where=sa.text("status = 'committed' AND " + CANDIDATE_PREDICATE.replace(", 'ci', 'review'", "")),
+        "requests_budget_candidates",
+        "requests",
+        ["settled_at", "created_at", "request_id"],
+        postgresql_where=sa.text(
+            "status = 'committed' AND " + CANDIDATE_PREDICATE.replace(", 'ci', 'review'", "")
+        ),
     )

@@ -237,7 +237,11 @@ def read_export_summary(board: CheckpointBoard) -> dict:
         summary = json.loads(board.read_text("export.json"), object_pairs_hook=unique_json_fields)
     except (OSError, UnicodeError, ValueError):
         raise CheckpointLayoutError("board export.json is required and must be readable JSON") from None
-    if not isinstance(summary, dict) or type(summary.get("version", 1)) is not int or summary.get("version", 1) not in (1, 2):
+    if (
+        not isinstance(summary, dict)
+        or type(summary.get("version", 1)) is not int
+        or summary.get("version", 1) not in (1, 2)
+    ):
         raise CheckpointLayoutError("unsupported board export version")
     return summary
 
@@ -357,7 +361,9 @@ def segment_chunks(payload: bytes, limit: int, *, split_lines: bool = False) -> 
     segments: list[bytes] = []
     current = bytearray()
     for line in split_records(payload):
-        pieces = [line[start : start + limit] for start in range(0, len(line), limit)] if split_lines else [line]
+        pieces = (
+            [line[start : start + limit] for start in range(0, len(line), limit)] if split_lines else [line]
+        )
         for record in pieces:
             if current and len(current) + len(record) > limit:
                 segments.append(bytes(current))

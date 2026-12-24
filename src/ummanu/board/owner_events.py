@@ -187,7 +187,9 @@ def class_of(kind: str) -> str:
 def writable_class_of(kind: str) -> str:
     """The class of a kind a producer may write; a read-only or unknown kind is a programming error."""
     if kind in READ_ONLY_KINDS:
-        raise ValueError(f"{kind!r} is a read-only owner event kind; the writable kinds are {', '.join(WRITABLE_KINDS)}")
+        raise ValueError(
+            f"{kind!r} is a read-only owner event kind; the writable kinds are {', '.join(WRITABLE_KINDS)}"
+        )
     return class_of(kind)
 
 
@@ -305,7 +307,9 @@ class OwnerEventStore:
                 require(connection, OwnerEventsSchemaOwed)
                 yield connection
         except psycopg.Error as exc:
-            raise OwnerEventsUnavailable(f"the board store did not answer an owner event operation: {exc}") from exc
+            raise OwnerEventsUnavailable(
+                f"the board store did not answer an owner event operation: {exc}"
+            ) from exc
 
     def insert(self, kind: str, subject_ref: str | None, text: str, dedup_key: str) -> bool:
         """One new event, or nothing when `dedup_key` is already recorded; True when this call wrote it."""
@@ -386,9 +390,11 @@ class OwnerEventStore:
     def count_after(self, event_id: int, kinds: tuple[str, ...]) -> int:
         """How many events of `kinds` have an id above `event_id`."""
         with self._connection() as connection:
-            return int(connection.execute(
-                f"SELECT count(*) FROM {TABLE} WHERE id > %s AND kind = ANY(%s)", (event_id, list(kinds))
-            ).fetchone()[0])
+            return int(
+                connection.execute(
+                    f"SELECT count(*) FROM {TABLE} WHERE id > %s AND kind = ANY(%s)", (event_id, list(kinds))
+                ).fetchone()[0]
+            )
 
     def newest_id(self) -> int:
         """The highest event id, 0 for an empty table."""
@@ -397,7 +403,9 @@ class OwnerEventStore:
 
     def unread_count(self) -> int:
         with self._connection() as connection:
-            return int(connection.execute("SELECT count(*) FROM owner_events WHERE read_at IS NULL").fetchone()[0])
+            return int(
+                connection.execute("SELECT count(*) FROM owner_events WHERE read_at IS NULL").fetchone()[0]
+            )
 
     def snapshot(self) -> dict[str, Any]:
         """List, count and scoped open human waits at one SQL statement snapshot.
@@ -484,8 +492,11 @@ class OwnerEventStore:
 
 
 def _held_fact(kind: str, text: str) -> str:
-    return ("current handover has no recorded owner answer" if kind == CARD_HANDED_TO_OWNER
-            else "PO escalation remains unresolved: " + text)
+    return (
+        "current handover has no recorded owner answer"
+        if kind == CARD_HANDED_TO_OWNER
+        else "PO escalation remains unresolved: " + text
+    )
 
 
 def _held_refusal(event: OwnerEvent) -> str:

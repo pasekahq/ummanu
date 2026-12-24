@@ -47,9 +47,12 @@ def parse_decisions(value: Any) -> list[dict[str, Any]]:
             if scope != "sprint" and (not isinstance(scope, str) or not _PROJECT.fullmatch(scope)):
                 raise ValueError("advance_consent scope must be sprint or a registered project")
             if (
-                not isinstance(setting, dict) or set(setting) != {"action", "max_uses"}
-                or not isinstance(setting["action"], str) or not setting["action"].strip()
-                or type(setting["max_uses"]) is not int or not 1 <= setting["max_uses"] <= 2_147_483_647
+                not isinstance(setting, dict)
+                or set(setting) != {"action", "max_uses"}
+                or not isinstance(setting["action"], str)
+                or not setting["action"].strip()
+                or type(setting["max_uses"]) is not int
+                or not 1 <= setting["max_uses"] <= 2_147_483_647
             ):
                 raise ValueError("advance_consent needs explicit action and finite positive max_uses")
         else:
@@ -68,9 +71,11 @@ def stored_decisions(raw: Any) -> list[dict[str, Any]]:
         attribution = entry.get("recorded_by")
         if set(entry) != INPUT_FIELDS | {"recorded_by"} or not isinstance(attribution, dict):
             raise ValueError("stored owner decision needs audit attribution")
-        if set(attribution) != {"role", "actor", "request_id", "event_id", "at"} or any(
-            not isinstance(item, str) or not item.strip() for item in attribution.values()
-        ) or attribution["role"] != "po":
+        if (
+            set(attribution) != {"role", "actor", "request_id", "event_id", "at"}
+            or any(not isinstance(item, str) or not item.strip() for item in attribution.values())
+            or attribution["role"] != "po"
+        ):
             raise ValueError("stored owner decision has invalid audit attribution")
     return entries
 
@@ -78,9 +83,16 @@ def stored_decisions(raw: Any) -> list[dict[str, Any]]:
 def attributed(entries: list[dict[str, Any]], event: Mapping[str, Any]) -> list[dict[str, Any]]:
     actor = event["actor"]
     return [
-        {**entry, "recorded_by": {"role": actor["role"], "actor": actor["id"],
-                                 "request_id": event["request_id"], "event_id": event["event_id"],
-                                 "at": event["occurred_at"]}}
+        {
+            **entry,
+            "recorded_by": {
+                "role": actor["role"],
+                "actor": actor["id"],
+                "request_id": event["request_id"],
+                "event_id": event["event_id"],
+                "at": event["occurred_at"],
+            },
+        }
         for entry in entries
     ]
 
@@ -109,5 +121,7 @@ def e2e_refusal(entries: list[dict[str, Any]]) -> dict[str, Any] | None:
 
 
 def refusal_text(sprint: str, entry: Mapping[str, Any]) -> str:
-    return (f"No new e2e run is dispatched. Standing owner decision {sprint}/{entry['id']} "
-            f"refuses further e2e in this sprint.\n\nOwner quotation:\n\n{entry['quotation']}")
+    return (
+        f"No new e2e run is dispatched. Standing owner decision {sprint}/{entry['id']} "
+        f"refuses further e2e in this sprint.\n\nOwner quotation:\n\n{entry['quotation']}"
+    )

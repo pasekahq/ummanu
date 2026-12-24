@@ -18,9 +18,7 @@ class OutcomeRoundPhase(StrEnum):
     VERDICT = "verdict"
 
 
-_V1_PHASES = frozenset(
-    {OutcomeRoundPhase.WORKER, OutcomeRoundPhase.REVIEW, OutcomeRoundPhase.DECISION}
-)
+_V1_PHASES = frozenset({OutcomeRoundPhase.WORKER, OutcomeRoundPhase.REVIEW, OutcomeRoundPhase.DECISION})
 _V2_PHASES = frozenset(OutcomeRoundPhase)
 _V1_SOURCE_PHASES = frozenset({OutcomeRoundPhase.DECISION})
 _V2_SOURCE_PHASES = frozenset(
@@ -108,9 +106,7 @@ class OutcomeRoundContext:
         if not self.round_id.strip():
             raise ValueError("outcome round context needs a stable round id")
         if self.specification_revision is not None and not self.specification_revision.strip():
-            raise ValueError(
-                "outcome round context specification revision must be a string or null"
-            )
+            raise ValueError("outcome round context specification revision must be a string or null")
         if self.phase in _V2_SOURCE_PHASES and not self.marker:
             raise ValueError("source outcome round context needs its marker")
         if self.phase not in _V2_SOURCE_PHASES and self.marker:
@@ -138,30 +134,20 @@ class OutcomeRoundContext:
         specification_revision: str | None = None
         marker = ""
         if version == 2:
-            round_id = _string(
-                data.get("round_id"), "outcome round context needs a stable round id"
-            )
+            round_id = _string(data.get("round_id"), "outcome round context needs a stable round id")
             if not round_id.strip():
                 raise ValueError("outcome round context needs a stable round id")
             revision = data.get("specification_revision")
             if revision is not None and (not isinstance(revision, str) or not revision.strip()):
-                raise ValueError(
-                    "outcome round context specification revision must be a string or null"
-                )
+                raise ValueError("outcome round context specification revision must be a string or null")
             specification_revision = revision
-            marker = _string(
-                data.get("marker"), "outcome round context marker must be a string"
-            )
+            marker = _string(data.get("marker"), "outcome round context marker must be a string")
 
-        attempt_id = _string(
-            data.get("attempt_id"), "outcome round context needs an attempt id"
-        )
+        attempt_id = _string(data.get("attempt_id"), "outcome round context needs an attempt id")
         if not attempt_id.strip():
             raise ValueError("outcome round context needs an attempt id")
         attempt = _positive_int(data.get("attempt"), "attempt")
-        report_generation = _positive_int(
-            data.get("report_generation"), "report_generation"
-        )
+        report_generation = _positive_int(data.get("report_generation"), "report_generation")
 
         request_ids_value = data.get("request_ids")
         if not isinstance(request_ids_value, list):

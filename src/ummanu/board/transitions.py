@@ -126,9 +126,7 @@ TRANSITIONS: dict[EntityKind, dict[TransitionKey, Transition]] = {
         (CardState.IN_PROGRESS, CardState.CI): Transition(
             CardState.IN_PROGRESS, CardState.CI, EventKind.CARD_SUBMITTED
         ),
-        (CardState.CI, CardState.REVIEW): Transition(
-            CardState.CI, CardState.REVIEW, EventKind.CARD_MOVED
-        ),
+        (CardState.CI, CardState.REVIEW): Transition(CardState.CI, CardState.REVIEW, EventKind.CARD_MOVED),
         (CardState.CI, CardState.ASSESSMENT): Transition(
             CardState.CI, CardState.ASSESSMENT, EventKind.CARD_ASSESSED
         ),
@@ -141,9 +139,7 @@ TRANSITIONS: dict[EntityKind, dict[TransitionKey, Transition]] = {
         (CardState.REVIEW, CardState.IN_PROGRESS): Transition(
             CardState.REVIEW, CardState.IN_PROGRESS, EventKind.CARD_RETURNED
         ),
-        (CardState.CI, CardState.READY): Transition(
-            CardState.CI, CardState.READY, EventKind.CARD_RETURNED
-        ),
+        (CardState.CI, CardState.READY): Transition(CardState.CI, CardState.READY, EventKind.CARD_RETURNED),
         (CardState.REVIEW, CardState.READY): Transition(
             CardState.REVIEW, CardState.READY, EventKind.CARD_RETURNED
         ),

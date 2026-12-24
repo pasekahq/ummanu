@@ -26,10 +26,16 @@ from ummanu.kernel.errors import TaskError as TaskError
 
 
 class SprintGuardMixin:
-
     def bind_dod(
-        self, *, role: str, actor: str, reference: str, sprint: str, dod_item: str,
-        sprint_override: bool = False, sprint_override_reason: str = "",
+        self,
+        *,
+        role: str,
+        actor: str,
+        reference: str,
+        sprint: str,
+        dod_item: str,
+        sprint_override: bool = False,
+        sprint_override_reason: str = "",
         request_id: str | None = None,
     ) -> dict[str, Any]:
         """Bind an unlinked card of an open sprint once; a saved request replays its result."""
@@ -38,10 +44,15 @@ class SprintGuardMixin:
         if not sprint or not dod_item:
             raise TaskError("validation", "binding requires --sprint and one --dod-item d<N>", 2)
         reason = self._redact_for_board(sprint_override_reason.strip())
-        identity = {"sprint": sprint, "dod_item": dod_item, "sprint_override": sprint_override,
-                    "sprint_override_reason": reason}
-        self._guard_observer_identity(role=role, actor=actor, project="", card_sprint=sprint,
-                                      request_id=request_id, reference=reference)
+        identity = {
+            "sprint": sprint,
+            "dod_item": dod_item,
+            "sprint_override": sprint_override,
+            "sprint_override_reason": reason,
+        }
+        self._guard_observer_identity(
+            role=role, actor=actor, project="", card_sprint=sprint, request_id=request_id, reference=reference
+        )
 
         def payload(task: dict[str, Any]) -> dict[str, Any]:
             if task["sprint"] != sprint:
@@ -56,19 +67,31 @@ class SprintGuardMixin:
             if task["dod_item"] is not None and task["dod_item"] != dod_item:
                 raise TaskError("validation", "the card already links another Definition of Done item", 2)
             self._guard_sprint_write(
-                role=role, actor=actor, project=task["project"], card_sprint=sprint,
-                linked_sprint=entity, sprint_override=sprint_override,
-                sprint_override_reason=reason, request_id=request_id, reference=reference,
+                role=role,
+                actor=actor,
+                project=task["project"],
+                card_sprint=sprint,
+                linked_sprint=entity,
+                sprint_override=sprint_override,
+                sprint_override_reason=reason,
+                request_id=request_id,
+                reference=reference,
             )
             return identity
 
         def mutate(task: dict[str, Any]) -> None:
             if task["dod_item"] is None:
-                saved = self.client.call("saveTaskMetadata", task_id=_task_number(task), values={"dod_item": dod_item})
+                saved = self.client.call(
+                    "saveTaskMetadata", task_id=_task_number(task), values={"dod_item": dod_item}
+                )
                 if saved is not True or self.reader.show(reference)["dod_item"] != dod_item:
-                    raise TaskError("backend_error", "board store did not save the Definition of Done link", 1)
+                    raise TaskError(
+                        "backend_error", "board store did not save the Definition of Done link", 1
+                    )
 
-        return self._write("dod_item_bound", role, actor, reference, request_id, payload, mutate, identity=identity)
+        return self._write(
+            "dod_item_bound", role, actor, reference, request_id, payload, mutate, identity=identity
+        )
 
     def _sprint_holds_project(self, project: str) -> bool:
         """Whether an open sprint reserves this card's project."""

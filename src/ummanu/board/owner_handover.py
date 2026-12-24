@@ -53,6 +53,7 @@ def po_episode(events: Iterable[Mapping[str, Any]]) -> Mapping[str, Any] | None:
             found = event
     return found
 
+
 #: The one recipient a card is handed to today.
 OWNER = "owner"
 #: The comment role, and actor, of the owner's answer on a card (`task comment --role owner`).
@@ -127,8 +128,13 @@ def owner_answer_event_ids(events: Iterable[Mapping[str, Any]]) -> list[str]:
             handed = True
             continue
         payload = event.get("payload") if isinstance(event.get("payload"), Mapping) else {}
-        if handed and ((kind == "commented" and payload.get("marker") == OWNER_ROLE)
-                       or kind == OWNER_ANSWER_RECORDED) and event.get("event_id"):
+        if (
+            handed
+            and (
+                (kind == "commented" and payload.get("marker") == OWNER_ROLE) or kind == OWNER_ANSWER_RECORDED
+            )
+            and event.get("event_id")
+        ):
             found.append(str(event["event_id"]))
     return found
 

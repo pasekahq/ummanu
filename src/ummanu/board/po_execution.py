@@ -33,11 +33,17 @@ class PoExecution:
         if not isinstance(value, Mapping):
             raise TypeError("PO execution assignment must be an object")
         request, purpose, sources = value.get("request"), value.get("purpose"), value.get("sources")
-        if (not isinstance(request, str) or not request.strip()
-                or not isinstance(purpose, str) or purpose not in PURPOSES):
+        if (
+            not isinstance(request, str)
+            or not request.strip()
+            or not isinstance(purpose, str)
+            or purpose not in PURPOSES
+        ):
             raise ValueError("PO execution assignment needs a request and supported e2e purpose")
-        if not isinstance(sources, list) or not sources or any(
-            not isinstance(ref, str) or not ref.strip() for ref in sources
+        if (
+            not isinstance(sources, list)
+            or not sources
+            or any(not isinstance(ref, str) or not ref.strip() for ref in sources)
         ):
             raise ValueError("PO execution assignment needs source card references")
         initial = value.get("initial", {})
@@ -50,22 +56,40 @@ class PoExecution:
         if set(value) - {"request", "purpose", "sources", "initial", "executor", "successors"}:
             raise ValueError("unknown PO execution assignment fields")
         records = [initial, *successors.values()]
-        if any(not isinstance(row, dict) or set(row) - {"replaces", "via", "session", "cli", "model", "effort"}
-               or any(not isinstance(item, str) for item in row.values()) for row in records):
+        if any(
+            not isinstance(row, dict)
+            or set(row) - {"replaces", "via", "session", "cli", "model", "effort"}
+            or any(not isinstance(item, str) for item in row.values())
+            for row in records
+        ):
             raise ValueError("malformed PO execution service session record")
-        if any(not isinstance(key, str) or not key or row.get("replaces") != key
-               for key, row in successors.items()):
+        if any(
+            not isinstance(key, str) or not key or row.get("replaces") != key
+            for key, row in successors.items()
+        ):
             raise ValueError("PO execution successor must name the session it replaces")
         if any(row and row.get("via") != "create_session" for row in records):
             raise ValueError("standalone PO execution uses native create_session resolution")
         if initial and initial.get("replaces") != "":
             raise ValueError("initial PO assignment cannot replace an unrelated session")
-        return cls(request.strip(), purpose, tuple(dict.fromkeys(ref.strip() for ref in sources)), dict(initial),
-                   executor, {key: dict(row) for key, row in successors.items()})
+        return cls(
+            request.strip(),
+            purpose,
+            tuple(dict.fromkeys(ref.strip() for ref in sources)),
+            dict(initial),
+            executor,
+            {key: dict(row) for key, row in successors.items()},
+        )
 
     def to_document(self) -> dict[str, Any]:
-        return {"request": self.request, "purpose": self.purpose, "sources": list(self.sources),
-                "initial": self.initial, "executor": self.executor, "successors": self.successors}
+        return {
+            "request": self.request,
+            "purpose": self.purpose,
+            "sources": list(self.sources),
+            "initial": self.initial,
+            "executor": self.executor,
+            "successors": self.successors,
+        }
 
     def text(self) -> str:
         return json.dumps(self.to_document(), sort_keys=True, separators=(",", ":"))
@@ -79,4 +103,6 @@ def assignment(task: Mapping[str, Any]) -> PoExecution | None:
 
 
 def create_assignment(request: str, purpose: str, sources: list[str]) -> dict[str, Any]:
-    return PoExecution.from_document({"request": request, "purpose": purpose, "sources": sources}).to_document()
+    return PoExecution.from_document(
+        {"request": request, "purpose": purpose, "sources": sources}
+    ).to_document()

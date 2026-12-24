@@ -235,9 +235,15 @@ class Sprint(Base):
         sa.CheckConstraint("status IN ('open','closed','stopped')"),
         sa.CheckConstraint("(status = 'open') = (closed_at IS NULL)", name="sprint_closed_has_time"),
         sa.CheckConstraint("e2e_budget >= 0 AND e2e_used >= 0", name="sprint_e2e_counts_are_not_negative"),
-        sa.CheckConstraint("jsonb_typeof(owner_decisions) = 'array'", name="sprint_owner_decisions_are_array"),
-        sa.CheckConstraint("jsonb_typeof(local_run_exceptions) = 'array'", name="sprint_local_runs_are_array"),
-        sa.CheckConstraint("dod_items IS NULL OR jsonb_typeof(dod_items) = 'array'", name="sprint_dod_items_are_array"),
+        sa.CheckConstraint(
+            "jsonb_typeof(owner_decisions) = 'array'", name="sprint_owner_decisions_are_array"
+        ),
+        sa.CheckConstraint(
+            "jsonb_typeof(local_run_exceptions) = 'array'", name="sprint_local_runs_are_array"
+        ),
+        sa.CheckConstraint(
+            "dod_items IS NULL OR jsonb_typeof(dod_items) = 'array'", name="sprint_dod_items_are_array"
+        ),
         # §3.13 step 2: `tasks` and `sprint_resumes` do not exist yet, and both relations are
         # mutual, so these are emitted as ALTER TABLE after every table is created.
         sa.ForeignKeyConstraint(
@@ -316,8 +322,10 @@ class SprintResume(Base):
     # The target a scoped foreign key needs; redundant with the primary key by design.
     __table_args__ = (
         sa.UniqueConstraint("resume_id", "sprint_ref"),
-        sa.CheckConstraint("po_request IS NULL OR jsonb_typeof(po_request) = 'object'",
-                           name="sprint_resume_po_request_is_object"),
+        sa.CheckConstraint(
+            "po_request IS NULL OR jsonb_typeof(po_request) = 'object'",
+            name="sprint_resume_po_request_is_object",
+        ),
     )
 
 
@@ -935,7 +943,9 @@ class PoFeedEntry(Base):
     input_metadata = sa.Column("metadata", JSONB, nullable=True)
 
     __table_args__ = (
-        sa.CheckConstraint("metadata IS NULL OR jsonb_typeof(metadata) = 'object'", name="po_feed_metadata_is_object"),
+        sa.CheckConstraint(
+            "metadata IS NULL OR jsonb_typeof(metadata) = 'object'", name="po_feed_metadata_is_object"
+        ),
         sa.CheckConstraint("role IN ('owner','agent')", name="po_feed_role_in_vocabulary"),
         sa.ForeignKeyConstraint(
             ["session_id", "turn_seq"],
@@ -980,7 +990,6 @@ class PoRequest(Base):
     )
 
 
-
 class OwnerEvent(Base):
     """What needs the owner, and what the owner should know (revision 0018; 0021 adds a kind; `board.owner_events`).
 
@@ -1009,7 +1018,9 @@ class OwnerEvent(Base):
             "'po_session_moved','po_session_moved_account','sprint_stalled')",
             name="owner_event_kind_in_vocabulary",
         ),
-        sa.CheckConstraint("class IN ('needs_owner','notice','stall')", name="owner_event_class_in_vocabulary"),
+        sa.CheckConstraint(
+            "class IN ('needs_owner','notice','stall')", name="owner_event_class_in_vocabulary"
+        ),
         sa.CheckConstraint(
             "(class = 'needs_owner') = (kind IN ('card_handed_to_owner','steward_needs_human','po_card_escalated',"
             "'po_session_moved_account')) AND (class = 'stall') = (kind IN ('sprint_stalled'))",
@@ -1018,6 +1029,7 @@ class OwnerEvent(Base):
         sa.UniqueConstraint("dedup_key", name="owner_event_dedup_key_is_unique"),
         sa.Index("owner_events_by_subject", "subject_ref"),
     )
+
 
 class OriginReturn(Base):
     """What a delegated card owes its PO session (revision 0022, `board.origin_outbox`).

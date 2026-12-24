@@ -30,8 +30,14 @@ _CARD_STATES = tuple(CardState)
 
 #: The stages of a round. Only the dispatcher moves a card into one.
 DISPATCHER_STAGES: frozenset[CardState] = frozenset(
-    {CardState.IN_PROGRESS, CardState.VALIDATE, CardState.CI, CardState.REVIEW, CardState.ASSESSMENT,
-     CardState.POST_MERGE_CI}
+    {
+        CardState.IN_PROGRESS,
+        CardState.VALIDATE,
+        CardState.CI,
+        CardState.REVIEW,
+        CardState.ASSESSMENT,
+        CardState.POST_MERGE_CI,
+    }
 )
 
 #: Roles whose exits out of Assessment require a recorded decision.
@@ -46,9 +52,11 @@ CARD_TRANSITIONS: dict[Role, frozenset[CardTransitionKey]] = {
         (source, target)
         for source in _CARD_STATES
         for target in _CARD_STATES
-        if (source, target) in TRANSITIONS[EntityKind.CARD] and target not in DISPATCHER_STAGES
+        if (source, target) in TRANSITIONS[EntityKind.CARD]
+        and target not in DISPATCHER_STAGES
         and source is not CardState.POST_MERGE_CI
-    ) | _POST_MERGE_DISPOSITION,
+    )
+    | _POST_MERGE_DISPOSITION,
     Role.DISPATCHER: frozenset(
         {
             (CardState.READY, CardState.IN_PROGRESS),
@@ -93,7 +101,8 @@ CARD_TRANSITIONS: dict[Role, frozenset[CardTransitionKey]] = {
         and source is not CardState.ASSESSMENT
         and source is not CardState.POST_MERGE_CI
         and target not in DISPATCHER_STAGES
-    ) | _POST_MERGE_DISPOSITION,
+    )
+    | _POST_MERGE_DISPOSITION,
     Role.WORKER: frozenset(),
     Role.REVIEWER: frozenset(),
     Role.RETRO: frozenset(),
@@ -184,7 +193,9 @@ def forbidden_move_message(role: str, source: str, target: str) -> str:
     if role == Role.DISPATCHER.value:
         return edge
     if source == CardState.ASSESSMENT.value:
-        return f"{edge}: the card is parked; record a decision with `task decide` and the dispatcher performs it"
+        return (
+            f"{edge}: the card is parked; record a decision with `task decide` and the dispatcher performs it"
+        )
     if target not in {stage.value for stage in DISPATCHER_STAGES}:
         return edge
     only = f"{edge}: only the dispatcher moves a card into In progress, Validate, CI, Review or Assessment"

@@ -16,14 +16,21 @@ release_safety = "additive"
 
 
 def upgrade() -> None:
-    op.add_column("sprints", sa.Column("owner_decisions", JSONB(), nullable=False,
-                                      server_default=sa.text("'[]'::jsonb")))
-    op.create_check_constraint("sprint_owner_decisions_are_array", "sprints",
-                               "jsonb_typeof(owner_decisions) = 'array'")
+    op.add_column(
+        "sprints",
+        sa.Column("owner_decisions", JSONB(), nullable=False, server_default=sa.text("'[]'::jsonb")),
+    )
+    op.create_check_constraint(
+        "sprint_owner_decisions_are_array", "sprints", "jsonb_typeof(owner_decisions) = 'array'"
+    )
 
 
 def downgrade() -> None:
-    if op.get_bind().exec_driver_sql("SELECT 1 FROM sprints WHERE owner_decisions <> '[]'::jsonb LIMIT 1").first():
+    if (
+        op.get_bind()
+        .exec_driver_sql("SELECT 1 FROM sprints WHERE owner_decisions <> '[]'::jsonb LIMIT 1")
+        .first()
+    ):
         raise RuntimeError("a sprint has quoted owner decisions; 0027 cannot be downgraded")
     op.drop_constraint("sprint_owner_decisions_are_array", "sprints", type_="check")
     op.drop_column("sprints", "owner_decisions")

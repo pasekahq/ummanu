@@ -23,7 +23,9 @@ EXIT_UNAVAILABLE = 1
 def add_owner_event_subcommands(subparsers) -> None:
     command = add_command_parser(subparsers, "owner-events")
     verbs = command.add_subparsers(dest="owner_events_command", required=True)
-    listing = verbs.add_parser("list", help="list owner events: what needs the owner first, then newest first")
+    listing = verbs.add_parser(
+        "list", help="list owner events: what needs the owner first, then newest first"
+    )
     add_instance_argument(listing, help="path to an instance dir or instance.yaml")
     listing.add_argument("--unread", action="store_true", help="only the events nobody has read")
     listing.add_argument("--limit", type=int, default=100, help="the most events to print (default 100)")
@@ -49,9 +51,7 @@ def run_owner_events_list(args: argparse.Namespace) -> int:
     for event in events:
         mark = "*" if event.unread else " "
         subject = event.subject_ref or "-"
-        print(
-            f"{mark} #{event.id} {rfc3339(event.created_at)} {event.event_class} {event.kind} {subject}"
-        )
+        print(f"{mark} #{event.id} {rfc3339(event.created_at)} {event.event_class} {event.kind} {subject}")
         for line in event.text.splitlines() or [""]:
             print(f"    {line}")
     return 0

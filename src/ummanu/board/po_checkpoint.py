@@ -14,7 +14,9 @@ from ummanu.board.sql_rows import parse_rfc3339, rfc3339
 from ummanu.po.store import REQUEST_OPERATIONS
 
 PO_FILE = "po_sql.json"
-LEGACY_PO_COVERAGE = "checkpoint has no PO SQL coverage; sessions, turns, feed and request bindings are unavailable"
+LEGACY_PO_COVERAGE = (
+    "checkpoint has no PO SQL coverage; sessions, turns, feed and request bindings are unavailable"
+)
 RESTORED_PO_COVERAGE = (
     "PO SQL imported at parity, restored contexts prepared and recovery admission finished; "
     "queue, attachments and provider readiness are not restored"
@@ -23,21 +25,52 @@ RESTORED_PO_COVERAGE = (
 # Explicit SQL columns, including nullable values; no display projections or read limits.
 PO_COLUMNS = {
     "po_sessions": (
-        "session_id", "cli", "model", "cwd", "created_at", "state", "cli_session_id",
-        "closed_at", "closed_by", "effort", "title",
+        "session_id",
+        "cli",
+        "model",
+        "cwd",
+        "created_at",
+        "state",
+        "cli_session_id",
+        "closed_at",
+        "closed_by",
+        "effort",
+        "title",
     ),
     "po_turns": (
-        "session_id", "seq", "started_at", "finished_at", "state", "stdout_path", "pid",
-        "process_identity", "reason", "resolved_model",
+        "session_id",
+        "seq",
+        "started_at",
+        "finished_at",
+        "state",
+        "stdout_path",
+        "pid",
+        "process_identity",
+        "reason",
+        "resolved_model",
     ),
     "po_feed": ("entry_id", "session_id", "turn_seq", "role", "text", "created_at", "metadata"),
     "po_requests": ("request_id", "operation", "fingerprint", "session_id", "seq", "created_at"),
 }
-_ORDER = {"po_sessions": "session_id COLLATE \"C\"", "po_turns": "session_id COLLATE \"C\", seq",
-          "po_feed": "entry_id", "po_requests": "request_id COLLATE \"C\""}
+_ORDER = {
+    "po_sessions": 'session_id COLLATE "C"',
+    "po_turns": 'session_id COLLATE "C", seq',
+    "po_feed": "entry_id",
+    "po_requests": 'request_id COLLATE "C"',
+}
 _TIMES = {"created_at", "closed_at", "started_at", "finished_at"}
-_NULLABLE = {"cli_session_id", "closed_at", "closed_by", "title", "finished_at", "pid",
-             "process_identity", "reason", "resolved_model", "metadata"}
+_NULLABLE = {
+    "cli_session_id",
+    "closed_at",
+    "closed_by",
+    "title",
+    "finished_at",
+    "pid",
+    "process_identity",
+    "reason",
+    "resolved_model",
+    "metadata",
+}
 
 
 class PoCheckpointError(ValueError):
@@ -54,8 +87,10 @@ def export_po_records(client: Any) -> dict[str, list[dict[str, Any]]]:
     for table, columns in PO_COLUMNS.items():
         rows = client._query(f"SELECT {', '.join(columns)} FROM {table} ORDER BY {_ORDER[table]}")
         result[table] = [
-            {field: rfc3339(value, microseconds=True) if field in _TIMES and value is not None else value
-             for field, value in zip(columns, values, strict=True)}
+            {
+                field: rfc3339(value, microseconds=True) if field in _TIMES and value is not None else value
+                for field, value in zip(columns, values, strict=True)
+            }
             for values in rows
         ]
     return result
@@ -156,8 +191,11 @@ def validate_po_records(records: Any) -> None:
 
 def po_coverage(records: dict[str, list[dict[str, Any]]], payload: bytes) -> dict[str, Any]:
     """Bind explicit complete table counts to the exact PO file bytes, including empty tables."""
-    return {"version": 1, "counts": {table: len(rows) for table, rows in records.items()},
-            "sha256": hashlib.sha256(payload).hexdigest()}
+    return {
+        "version": 1,
+        "counts": {table: len(rows) for table, rows in records.items()},
+        "sha256": hashlib.sha256(payload).hexdigest(),
+    }
 
 
 def read_checkpoint_po(directory: Path) -> dict[str, list[dict[str, Any]]] | None:
@@ -170,7 +208,11 @@ def read_checkpoint_po(directory: Path) -> dict[str, list[dict[str, Any]]] | Non
                 raise PoCheckpointError("undeclared PO SQL coverage")
             return None
         coverage = summary["po_sql"]
-        if not isinstance(coverage, dict) or type(coverage.get("version")) is not int or coverage["version"] != 1:
+        if (
+            not isinstance(coverage, dict)
+            or type(coverage.get("version")) is not int
+            or coverage["version"] != 1
+        ):
             raise PoCheckpointError("unsupported PO SQL coverage")
         payload = board.read_bytes(PO_FILE)
         records = json.loads(payload)

@@ -357,8 +357,7 @@ def _latest_park(ordered: list[dict[str, Any]]) -> int:
         payload = _event_payload(event)
         lifecycle = event.get("transition") if isinstance(event.get("transition"), dict) else {}
         if (event.get("kind") == "moved" and str(payload.get("to") or "") == "assessment") or (
-            is_protocol_event(event)
-            and str(lifecycle.get("target") or "") == "assessment"
+            is_protocol_event(event) and str(lifecycle.get("target") or "") == "assessment"
         ):
             latest_park = index
     return latest_park
@@ -589,7 +588,9 @@ def next_project_reference(client: SqlCardClient, project_id: int, project: str)
 
     if isinstance(client, SqlCardClient):
         reference = client.call("getNextTaskReference", project=project)
-        if not isinstance(reference, str) or not re.fullmatch(re.escape(project) + r"-[1-9][0-9]*", reference):
+        if not isinstance(reference, str) or not re.fullmatch(
+            re.escape(project) + r"-[1-9][0-9]*", reference
+        ):
             raise TaskError("backend_error", "board store returned an invalid task reference", 1)
         return reference
     return next_reference(all_project_cards(client, project_id), f"{project}-")
@@ -601,8 +602,6 @@ def assessment_decision_lock(data_dir: Path, reference: str) -> Iterator[None]:
     name = hashlib.sha256(reference.encode("utf-8")).hexdigest() + ".lock"
     with file_lock(data_dir / "board" / "assessment-decisions" / name):
         yield
-
-
 
 
 def _target_column_id(columns: dict[int, str], target: str) -> int | None:
@@ -680,18 +679,6 @@ def _charge_time() -> str:
 
 def _revision(task: dict[str, Any]) -> str:
     return "updated_at:" + str(task.get("audit", {}).get("updated_at") or "unknown")
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 def _matching_swimlane(swimlanes: dict[int, str], project: str) -> int | None:
@@ -820,7 +807,9 @@ def _create_metadata_values(payload: dict[str, Any]) -> dict[str, str]:
         review=_text(payload.get("review")),
         live_impact=payload.get("live_impact") is True,
         touches_production=_text(payload.get("touches_production")),
-        estimate_minutes=payload.get("estimate_minutes") if type(payload.get("estimate_minutes")) is int else None,
+        estimate_minutes=payload.get("estimate_minutes")
+        if type(payload.get("estimate_minutes")) is int
+        else None,
         wait_spec=_text(payload.get("wait_spec")),
         po_origin=(
             origin_field.origin_text(_text(origin.get("session")), _text(origin.get("request")))

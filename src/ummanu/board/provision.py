@@ -85,7 +85,9 @@ class ComposeInstallation:
         return f"{self.path} could not be inspected: {self.detail}"
 
 
-def inspect_compose(path: Path = DEFAULT_COMPOSE_PATH, *, expected_text: str = COMPOSE_TEXT) -> ComposeInstallation:
+def inspect_compose(
+    path: Path = DEFAULT_COMPOSE_PATH, *, expected_text: str = COMPOSE_TEXT
+) -> ComposeInstallation:
     """Answer whether the installed Compose definition is the shipped one, without writing."""
     try:
         if path.is_symlink() or (path.exists() and not path.is_file()):
@@ -94,7 +96,9 @@ def inspect_compose(path: Path = DEFAULT_COMPOSE_PATH, *, expected_text: str = C
             return ComposeInstallation(path, "missing")
         mode = stat.S_IMODE(path.stat().st_mode)
         content = path.read_text(encoding="utf-8")
-        if content != expected_text and not (expected_text == COMPOSE_TEXT and content == LEGACY_COMPOSE_TEXT):
+        if content != expected_text and not (
+            expected_text == COMPOSE_TEXT and content == LEGACY_COMPOSE_TEXT
+        ):
             return ComposeInstallation(path, "drift", mode)
         if mode & 0o077:
             return ComposeInstallation(path, "permissions", mode)
@@ -175,7 +179,10 @@ def _exists(kind: str, name: str) -> bool:
 
 
 def _write_compose(
-    path: Path, *, dry_run: bool, expected_text: str = COMPOSE_TEXT,
+    path: Path,
+    *,
+    dry_run: bool,
+    expected_text: str = COMPOSE_TEXT,
     privileged_argv: Callable[[list[str]], list[str]] | None = None,
 ) -> bool:
     installed = inspect_compose(path, expected_text=expected_text)
@@ -198,8 +205,10 @@ def _write_compose(
                 # Replacing a user-owned file still requires write access to its root-owned
                 # parent. Preserve its owner; the invoking installation account owns a new file
                 # so it can inspect the definition on the next upgrade.
-                owner = (os.getuid(), os.getgid()) if installed.status == "missing" else (
-                    path.stat().st_uid, path.stat().st_gid
+                owner = (
+                    (os.getuid(), os.getgid())
+                    if installed.status == "missing"
+                    else (path.stat().st_uid, path.stat().st_gid)
                 )
                 write_private_text_atomic_privileged(
                     path, expected_text, owner=owner, privileged_argv=privileged_argv
@@ -210,8 +219,13 @@ def _write_compose(
 
 
 def _inspect_container(
-    container: str, *, volume_name: str, host_port: int = 5432,
-    project: str = PROJECT, owner_pid: int | None = None, legacy: bool = False,
+    container: str,
+    *,
+    volume_name: str,
+    host_port: int = 5432,
+    project: str = PROJECT,
+    owner_pid: int | None = None,
+    legacy: bool = False,
 ) -> None:
     try:
         payload = json.loads(_run(["docker", "inspect", container], timeout=30))[0]
@@ -228,7 +242,10 @@ def _inspect_container(
     labels = payload.get("Config", {}).get("Labels") or {}
     if not isinstance(labels, dict):
         labels = {}
-    if labels.get("com.docker.compose.project") != project or labels.get("com.docker.compose.service") != "postgres":
+    if (
+        labels.get("com.docker.compose.project") != project
+        or labels.get("com.docker.compose.service") != "postgres"
+    ):
         problems.append("Compose project or service does not match")
     if owner_pid is not None:
         if labels.get(TEST_BOARD_LABEL) != str(owner_pid) or PRODUCTION_BOARD_LABEL in labels:
@@ -314,18 +331,26 @@ def provision(
         )
     installed = inspect_compose(compose_path, expected_text=expected_text)
     if installed.status == "legacy" and present and not dry_run:
-        old_container = _run(_compose_argv(compose_path, project, config_path, "ps", "--all", "--quiet", "postgres"))
+        old_container = _run(
+            _compose_argv(compose_path, project, config_path, "ps", "--all", "--quiet", "postgres")
+        )
         if old_container:
             if len(old_container.splitlines()) != 1:
                 raise BoardStoreError("ambiguous legacy board store containers")
-            _inspect_container(old_container, volume_name=volume_name, host_port=config.port,
-                               project=project, legacy=True)
+            _inspect_container(
+                old_container, volume_name=volume_name, host_port=config.port, project=project, legacy=True
+            )
     if _write_compose(
-        compose_path, dry_run=dry_run, expected_text=expected_text,
+        compose_path,
+        dry_run=dry_run,
+        expected_text=expected_text,
         privileged_argv=privileged_argv,
     ):
-        actions.append("upgrade legacy PostgreSQL compose definition" if installed.status == "legacy"
-                       else "materialize PostgreSQL compose definition")
+        actions.append(
+            "upgrade legacy PostgreSQL compose definition"
+            if installed.status == "legacy"
+            else "materialize PostgreSQL compose definition"
+        )
         if installed.status == "legacy":
             actions.append("reconcile PostgreSQL container with production ownership marker")
     if not present:
@@ -340,8 +365,14 @@ def provision(
     if container:
         if len(container.splitlines()) != 1:
             raise BoardStoreError("ambiguous board store containers")
-        _inspect_container(container, volume_name=volume_name, host_port=config.port,
-                           project=project, owner_pid=test_owner_pid, legacy=installed.status == "legacy")
+        _inspect_container(
+            container,
+            volume_name=volume_name,
+            host_port=config.port,
+            project=project,
+            owner_pid=test_owner_pid,
+            legacy=installed.status == "legacy",
+        )
     else:
         actions.append("create PostgreSQL container and volume")
     _run(_compose_argv(compose_path, project, config_path, "up", "--detach", "postgres"))
@@ -350,8 +381,9 @@ def provision(
         raise BoardStoreError("Docker Compose did not create the board store container")
     if len(container.splitlines()) != 1:
         raise BoardStoreError("ambiguous board store containers")
-    _inspect_container(container, volume_name=volume_name, host_port=config.port,
-                       project=project, owner_pid=test_owner_pid)
+    _inspect_container(
+        container, volume_name=volume_name, host_port=config.port, project=project, owner_pid=test_owner_pid
+    )
     _wait_ready(config)
     return ProvisionOutcome(tuple(actions))
 

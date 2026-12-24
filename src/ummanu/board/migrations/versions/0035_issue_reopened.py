@@ -31,9 +31,11 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    if op.get_bind().exec_driver_sql(
-        "SELECT 1 FROM board_events WHERE kind = 'issue.reopened' LIMIT 1"
-    ).first():
+    if (
+        op.get_bind()
+        .exec_driver_sql("SELECT 1 FROM board_events WHERE kind = 'issue.reopened' LIMIT 1")
+        .first()
+    ):
         raise RuntimeError("issue.reopened events exist; downgrade cannot drop their kind")
     op.drop_constraint(NAMED_CHECK, "board_events", type_="check")
     op.create_check_constraint(GENERATED_NAME, "board_events", f"kind IN ({_KINDS})")

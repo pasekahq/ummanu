@@ -236,8 +236,11 @@ class E2eRun:
                 if isinstance(result, Mapping) and result.get("outcome")
                 else None
             ),
-            disposition_result=(dict(payload["disposition_result"])
-                                if isinstance(payload.get("disposition_result"), Mapping) else None),
+            disposition_result=(
+                dict(payload["disposition_result"])
+                if isinstance(payload.get("disposition_result"), Mapping)
+                else None
+            ),
         )
 
 
@@ -334,14 +337,17 @@ class HotfixRoute:
         if not isinstance(value, Mapping) or set(value) != {"carrier", "run", "result"}:
             return None
         result = value.get("result")
-        if (not all(isinstance(value.get(key), str) and value[key] for key in ("carrier", "run"))
-                or not isinstance(result, Mapping)
-                or not {"operation", "status", "action", "holder", "reason"} <= set(result)
-                or set(result) - {"operation", "status", "action", "holder", "reason", "completion"}
-                or any(not isinstance(item, str) for item in result.values())
-                or result.get("status") not in {"waiting", "neutral", "follow_up", "settled"}
-                or result.get("action") not in {"", "retry", "decline", "follow_up"}
-                or not result.get("operation") or not result.get("reason")):
+        if (
+            not all(isinstance(value.get(key), str) and value[key] for key in ("carrier", "run"))
+            or not isinstance(result, Mapping)
+            or not {"operation", "status", "action", "holder", "reason"} <= set(result)
+            or set(result) - {"operation", "status", "action", "holder", "reason", "completion"}
+            or any(not isinstance(item, str) for item in result.values())
+            or result.get("status") not in {"waiting", "neutral", "follow_up", "settled"}
+            or result.get("action") not in {"", "retry", "decline", "follow_up"}
+            or not result.get("operation")
+            or not result.get("reason")
+        ):
             return None
         return cls(value["carrier"], value["run"], dict(result))
 
@@ -409,8 +415,10 @@ class E2eState:
         raw_after = mapping.get("after_merge_runs")
         after = [E2eRun.from_json(run) for run in raw_after] if isinstance(raw_after, list) else []
         decline = mapping.get("budget_decline")
-        if not isinstance(decline, Mapping) or set(decline) != {"decision", "request_id"} or any(
-            not isinstance(value, str) or not value.strip() for value in decline.values()
+        if (
+            not isinstance(decline, Mapping)
+            or set(decline) != {"decision", "request_id"}
+            or any(not isinstance(value, str) or not value.strip() for value in decline.values())
         ):
             decline = None
         return cls(
@@ -504,7 +512,10 @@ def _after_merge_view(state: E2eState) -> dict[str, Any]:
                 **({"decision": mark.decision} if mark.decision else {}),
                 **({"note": mark.note} if mark.note else {}),
                 **(
-                    {"mark": mark.note or mark.label(), "waiting_on": mark.holder if mark.holder is not None else mark.decision}
+                    {
+                        "mark": mark.note or mark.label(),
+                        "waiting_on": mark.holder if mark.holder is not None else mark.decision,
+                    }
                     if (mark.holder if mark.holder is not None else mark.decision)
                     and mark.state in {AM_BUDGET_WAIT, AM_RED, AM_BLOCKED}
                     else {}
@@ -527,7 +538,11 @@ def _after_merge_view(state: E2eState) -> dict[str, Any]:
                 "dispatched_at": run.intent_at,
                 **({"hotfix": run.hotfix} if run.hotfix else {}),
                 **({"disposition": run.disposition} if run.disposition else {}),
-                **({"disposition_result": dict(run.disposition_result)} if run.disposition_result is not None else {}),
+                **(
+                    {"disposition_result": dict(run.disposition_result)}
+                    if run.disposition_result is not None
+                    else {}
+                ),
                 **({"reason": run.closing_reason} if run.closing_reason else {}),
                 "result": (
                     {key: run.result.get(key) for key in ("outcome", "conclusion", "summary")}

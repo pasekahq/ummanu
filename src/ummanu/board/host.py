@@ -76,8 +76,10 @@ class DescriptionEdit:
                 raise ValueError("description edit evidence must be SHA-256 hex digests")
 
     def event_data(self) -> dict[str, str]:
-        return {"description_sha256_was": self.description_sha256_was,
-                "description_sha256": self.description_sha256}
+        return {
+            "description_sha256_was": self.description_sha256_was,
+            "description_sha256": self.description_sha256,
+        }
 
     @classmethod
     def from_event_data(cls, data: object) -> DescriptionEdit:
@@ -98,7 +100,9 @@ class FieldEdit:
 
     def __post_init__(self) -> None:
         if not self.fields or self.fields != tuple(name for name in ISSUE_EDIT_FIELDS if name in self.fields):
-            raise ValueError("field edit names github_issue, issue_kind or title, once each and in that order")
+            raise ValueError(
+                "field edit names github_issue, issue_kind or title, once each and in that order"
+            )
 
     def event_data(self) -> list[str]:
         return list(self.fields)

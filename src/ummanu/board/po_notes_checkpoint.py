@@ -22,9 +22,7 @@ from ummanu.po.workspace import NOTES_FILE, WORKSPACE_NAME
 NOTES_CHECKPOINT_FILE = "po_notes.json"
 COVERAGE_FIELD = "po_notes"
 LEGACY_NOTES_COVERAGE = "checkpoint has no PO notes coverage; the PO workspace notes file is unavailable"
-ABSENT_NOTES_COVERAGE = (
-    "checkpoint captured no PO notes file; nothing was restored and a target notes file is not checkpoint content"
-)
+ABSENT_NOTES_COVERAGE = "checkpoint captured no PO notes file; nothing was restored and a target notes file is not checkpoint content"
 RESTORED_NOTES_COVERAGE = "PO notes restored at byte parity into the PO workspace before admission"
 # A crash between staging and linking leaves this name; only this module writes it.
 _STAGED_NAME = f".{NOTES_FILE}.restore.tmp"
@@ -47,7 +45,12 @@ def notes_coverage(content: bytes | None) -> dict[str, Any]:
     """Bind a present file, including an empty one, to its exact size and digest."""
     if content is None:
         return {"version": 1, "state": "absent"}
-    return {"version": 1, "state": "present", "bytes": len(content), "sha256": hashlib.sha256(content).hexdigest()}
+    return {
+        "version": 1,
+        "state": "present",
+        "bytes": len(content),
+        "sha256": hashlib.sha256(content).hexdigest(),
+    }
 
 
 def _open_entry(directory: int, name: str, *, as_directory: bool) -> int | None:
@@ -65,7 +68,9 @@ def _open_data_dir(data_dir: Path) -> int:
     try:
         return os.open(data_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     except OSError as exc:
-        raise PoNotesError(f"PO notes cannot open the data directory: {exc.strerror or type(exc).__name__}") from None
+        raise PoNotesError(
+            f"PO notes cannot open the data directory: {exc.strerror or type(exc).__name__}"
+        ) from None
 
 
 def _read_all(descriptor: int) -> bytes:
@@ -158,7 +163,11 @@ def read_checkpoint_notes(directory: Path) -> NotesCapture | None:
                 raise PoNotesError("undeclared PO notes coverage")
             return None
         coverage = summary[COVERAGE_FIELD]
-        if not isinstance(coverage, dict) or type(coverage.get("version")) is not int or coverage["version"] != 1:
+        if (
+            not isinstance(coverage, dict)
+            or type(coverage.get("version")) is not int
+            or coverage["version"] != 1
+        ):
             raise PoNotesError("unsupported PO notes coverage")
         if coverage.get("state") == "absent":
             if coverage != notes_coverage(None):
@@ -244,7 +253,9 @@ def _publish_beneath(workspace: int, content: bytes) -> bool:
         finally:
             os.close(staged)
         try:
-            os.link(_STAGED_NAME, NOTES_FILE, src_dir_fd=workspace, dst_dir_fd=workspace, follow_symlinks=False)
+            os.link(
+                _STAGED_NAME, NOTES_FILE, src_dir_fd=workspace, dst_dir_fd=workspace, follow_symlinks=False
+            )
             created = True
         except FileExistsError:
             pass
@@ -252,7 +263,9 @@ def _publish_beneath(workspace: int, content: bytes) -> bool:
     # A retry that finds the name an interrupted run linked still owes that run's directory sync.
     os.fsync(workspace)
     if _read_notes(workspace, stable=False) != content:
-        raise _conflict() if not created else PoNotesError("PO notes target parity mismatch after publication")
+        raise (
+            _conflict() if not created else PoNotesError("PO notes target parity mismatch after publication")
+        )
     return created
 
 

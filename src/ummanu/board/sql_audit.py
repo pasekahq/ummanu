@@ -423,9 +423,7 @@ class SqlTaskAudit:
             committed, pending, _replace = self._pending_owner(request_id, event, operation="discard")
             if committed is not None or pending is None:
                 return
-            self._execute(
-                "DELETE FROM requests WHERE request_id = %s AND status = 'staged'", (request_id,)
-            )
+            self._execute("DELETE FROM requests WHERE request_id = %s AND status = 'staged'", (request_id,))
             self._commit()
 
     def reconcile(self) -> tuple[int, int]:

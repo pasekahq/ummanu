@@ -201,7 +201,9 @@ class GitHubIssueLink:
 
     def __post_init__(self) -> None:
         if not isinstance(self.repository, str) or not _GITHUB_REPOSITORY.fullmatch(self.repository):
-            raise ValueError(f"GitHub repository must be owner/repo of [A-Za-z0-9_.-], not {self.repository!r}")
+            raise ValueError(
+                f"GitHub repository must be owner/repo of [A-Za-z0-9_.-], not {self.repository!r}"
+            )
         if type(self.number) is not int or self.number <= 0:
             raise ValueError(f"GitHub issue number must be a positive integer, not {self.number!r}")
 
@@ -578,8 +580,10 @@ def _validate_control_marker_event(
         if revision is not None and (not isinstance(revision, str) or not revision):
             raise ValueError("Card decision refusal needs a specification revision or null")
         prerequisites = data.get("protocol_prerequisites")
-        if not isinstance(prerequisites, list) or not prerequisites or any(
-            not isinstance(value, str) or not value for value in prerequisites
+        if (
+            not isinstance(prerequisites, list)
+            or not prerequisites
+            or any(not isinstance(value, str) or not value for value in prerequisites)
         ):
             raise ValueError("Card decision refusal needs declared protocol prerequisites")
         return
@@ -615,7 +619,9 @@ def _validate_control_marker_event(
     # The field was added after `card.decided` was released. Historical records declare no
     # protocol prerequisite, while every newly written value remains shape-checked below.
     prerequisites = data.get("protocol_prerequisites", [])
-    if not isinstance(prerequisites, list) or any(not isinstance(value, str) or not value for value in prerequisites):
+    if not isinstance(prerequisites, list) or any(
+        not isinstance(value, str) or not value for value in prerequisites
+    ):
         raise ValueError("Card decision event has invalid protocol prerequisites")
     if len(set(prerequisites)) != len(prerequisites):
         raise ValueError("Card decision event has duplicate protocol prerequisites")

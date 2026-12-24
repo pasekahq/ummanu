@@ -47,7 +47,9 @@ class TickSnapshot:
         from ummanu.kernel.errors import TaskError
 
         if sprints and self.sprints is None:
-            self.sprints = {sprint["ref"]: sprint for sprint in reader.list(create=filters.get("create", True))}
+            self.sprints = {
+                sprint["ref"]: sprint for sprint in reader.list(create=filters.get("create", True))
+            }
             for sprint in self.sprints.values():
                 self.remember(sprint)
         entries = self.sprints if sprints else self.cards
@@ -74,10 +76,21 @@ class TickSnapshot:
                     continue
                 if filters.get("states") and card["state"] not in filters["states"]:
                     continue
-                if any(filters.get(key) is not None and card.get(key) != filters[key] for key in ("project", "sprint")):
+                if any(
+                    filters.get(key) is not None and card.get(key) != filters[key]
+                    for key in ("project", "sprint")
+                ):
                     continue
             result.append(copy.deepcopy(card))
-        return sorted(result, key=lambda card: (card.get("status", card.get("state", "")), card.get("position", 0), card["ref"], card.get("id", "")))
+        return sorted(
+            result,
+            key=lambda card: (
+                card.get("status", card.get("state", "")),
+                card.get("position", 0),
+                card["ref"],
+                card.get("id", ""),
+            ),
+        )
 
     def changed(self, params: dict[str, Any]) -> None:
         reference = params.get("reference") or params.get("task_ref")
@@ -92,7 +105,9 @@ class TickSnapshot:
             (self.stale_sprints if ref.startswith("sprint:") else self.stale).add(ref)
 
 
-_CURRENT: contextvars.ContextVar[TickSnapshot | None] = contextvars.ContextVar("tick_board_snapshot", default=None)
+_CURRENT: contextvars.ContextVar[TickSnapshot | None] = contextvars.ContextVar(
+    "tick_board_snapshot", default=None
+)
 
 
 @contextlib.contextmanager
@@ -117,7 +132,9 @@ def select_cards(reader: Any, **filters: Any) -> list[dict[str, Any]]:
 
 def select_sprints(reader: Any, **filters: Any) -> list[dict[str, Any]]:
     snapshot = current_snapshot(reader)
-    return snapshot.select(reader, sprints=True, **filters) if snapshot is not None else reader.list(**filters)
+    return (
+        snapshot.select(reader, sprints=True, **filters) if snapshot is not None else reader.list(**filters)
+    )
 
 
 def board_write(client: Any, params: dict[str, Any]) -> None:

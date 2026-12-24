@@ -16,8 +16,9 @@ release_safety = "additive"
 
 def upgrade() -> None:
     op.add_column("po_feed", sa.Column("metadata", JSONB(), nullable=True))
-    op.create_check_constraint("po_feed_metadata_is_object", "po_feed",
-                               "metadata IS NULL OR jsonb_typeof(metadata) = 'object'")
+    op.create_check_constraint(
+        "po_feed_metadata_is_object", "po_feed", "metadata IS NULL OR jsonb_typeof(metadata) = 'object'"
+    )
 
 
 def downgrade() -> None:

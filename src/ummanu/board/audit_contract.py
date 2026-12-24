@@ -48,6 +48,7 @@ def card_transition_of(event: dict[str, Any]) -> tuple[str, str] | None:
     target = str(payload.get("to") or "")
     return (str(payload.get("from") or ""), target) if target else None
 
+
 def require_claim(
     existing: dict[str, Any],
     *,
