@@ -26,7 +26,8 @@ from unittest import mock
 
 from tests.sql_backend_fixtures import PostgresBoard
 from ummanu.board.backend import record_key
-from ummanu.board.sql_cards import SqlCardClient, SqlCardError
+from ummanu.board.sql_cards import SqlCardClient
+from ummanu.board.sql_connection import SqlCardError
 from ummanu.board.sql_sprints import sprint_key
 
 BOARD: PostgresBoard
@@ -65,10 +66,13 @@ def _seed(client: SqlCardClient, n: int) -> None:
                 "INSERT INTO products (product_id, board_key, title, description, state, extensions, "
                 "created_at, updated_at) VALUES (%s,%s,%s,'',%s,%s::jsonb,%s,%s)",
                 (
-                    product, record_key("product", product), product.title(),
+                    product,
+                    record_key("product", product),
+                    product.title(),
                     "archived" if product == "zeta" else "active",
                     json.dumps({"extra": {"legacy": "kept", "product_id": "shadowed"}}),
-                    _at(0), _at(1),
+                    _at(0),
+                    _at(1),
                 ),
             )
             for project in ("zeta", "ummanu"):
@@ -85,12 +89,18 @@ def _seed(client: SqlCardClient, n: int) -> None:
                 "priority, state, close_reason, extensions, created_at, updated_at) "
                 "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s)",
                 (
-                    issue, record_key("issue", issue), "ummanu" if index % 2 else "zeta",
-                    f"Issue {index}", f"body {index}", ("bug", "feature", "question")[index % 3],
-                    f"P{index % 4}", "closed" if closed else "open",
+                    issue,
+                    record_key("issue", issue),
+                    "ummanu" if index % 2 else "zeta",
+                    f"Issue {index}",
+                    f"body {index}",
+                    ("bug", "feature", "question")[index % 3],
+                    f"P{index % 4}",
+                    "closed" if closed else "open",
                     "resolved" if closed else None,
                     json.dumps({"extra": {"swimlane": "x", "note": str(index), "issue_kind": "no"}}),
-                    _at(index), _at(index + 1),
+                    _at(index),
+                    _at(index + 1),
                 ),
             )
             # Two comments at the same instant: the id breaks the tie, as before.
@@ -108,14 +118,31 @@ def _seed(client: SqlCardClient, n: int) -> None:
                 "created_at, updated_at, closed_at) "
                 "VALUES (%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,%s::jsonb,%s::jsonb,%s,%s,%s)",
                 (
-                    ref, sprint_key(ref), number, f"Goal {number}", f"DoD {number}",
-                    "ummanu" if number % 2 else None, status,
+                    ref,
+                    sprint_key(ref),
+                    number,
+                    f"Goal {number}",
+                    f"DoD {number}",
+                    "ummanu" if number % 2 else None,
+                    status,
                     json.dumps({"profile": "claude-observer", "b": 1}) if number % 2 else None,
-                    "codex-high" if number % 2 else None, "claude-opus" if number % 4 == 1 else None,
+                    "codex-high" if number % 2 else None,
+                    "claude-opus" if number % 4 == 1 else None,
                     json.dumps({"z": 1, "a": [number]}) if number % 3 == 0 else None,
-                    json.dumps([{"project": f"held-{number}", "argv": ["probe", "two words", ""],
-                                 "rationale": "owner's exact probe"}] if number % 2 else []),
-                    _at(number), _at(number + 1), None if status == "open" else _at(number + 2),
+                    json.dumps(
+                        [
+                            {
+                                "project": f"held-{number}",
+                                "argv": ["probe", "two words", ""],
+                                "rationale": "owner's exact probe",
+                            }
+                        ]
+                        if number % 2
+                        else []
+                    ),
+                    _at(number),
+                    _at(number + 1),
+                    None if status == "open" else _at(number + 2),
                 ),
             )
             # Tied ordinals, as imported Sprints carry them: storage order is the answer's order.
@@ -179,12 +206,26 @@ def _seed(client: SqlCardClient, n: int) -> None:
                 "quota_snapshot_at, sprint_ref, extensions, created_at, updated_at, date_moved) "
                 "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,%s)",
                 (
-                    ref, index + 1, "ummanu", f"Card {index}", "", "research" if index % 3 == 0 else "code",
-                    states[index % 4], index % 5 == 4, index, "required" if index % 2 else None,
-                    index % 3 == 0, "worker" if index % 2 else None, f"slug-{index}", index % 3,
-                    _at(index) if index % 2 else None, "sprint:1" if index % 2 else None,
+                    ref,
+                    index + 1,
+                    "ummanu",
+                    f"Card {index}",
+                    "",
+                    "research" if index % 3 == 0 else "code",
+                    states[index % 4],
+                    index % 5 == 4,
+                    index,
+                    "required" if index % 2 else None,
+                    index % 3 == 0,
+                    "worker" if index % 2 else None,
+                    f"slug-{index}",
+                    index % 3,
+                    _at(index) if index % 2 else None,
+                    "sprint:1" if index % 2 else None,
                     json.dumps({"extra": {"swimlane": "ummanu", "extra": str(index)}}),
-                    _at(index), _at(index + 1), _at(index + 2),
+                    _at(index),
+                    _at(index + 1),
+                    _at(index + 2),
                 ),
             )
         for index, ref in enumerate(refs):
@@ -206,7 +247,10 @@ def _seed(client: SqlCardClient, n: int) -> None:
                     (ref, refs[index - 1], _at(index)),
                 )
             for issue in (issues[-1], issues[0]):
-                q("INSERT INTO task_issues (task_ref, issue_id) VALUES (%s,%s) ON CONFLICT DO NOTHING", (ref, issue))
+                q(
+                    "INSERT INTO task_issues (task_ref, issue_id) VALUES (%s,%s) ON CONFLICT DO NOTHING",
+                    (ref, issue),
+                )
             for body, minute in (("b", 3), ("a", 3), ("c", 1)):
                 q(
                     "INSERT INTO task_comments (task_ref, marker, body, created_at) VALUES (%s,NULL,%s,%s)",
@@ -225,7 +269,7 @@ class _PerRecordOracle:
         self.q = client._query
 
     def card_metadata(self, key: int) -> dict[str, str]:
-        from ummanu.board.sql_cards import _rfc3339, _text
+        from ummanu.board.sql_card_metadata import _rfc3339, _text
 
         ref = self.q("SELECT task_ref FROM tasks WHERE board_key = %s", (key,))[0][0]
         values = self.q(
@@ -237,9 +281,21 @@ class _PerRecordOracle:
             (ref,),
         )[0]
         names = (
-            "project", "task_type", "claim", "slug", "base_branch", "seed_ref", "complexity",
-            "family_preference", "head", "review_head", "resolved_head", "resolved_review_head",
-            "routing_reason", "codex_launch_mode", "sprint_ref",
+            "project",
+            "task_type",
+            "claim",
+            "slug",
+            "base_branch",
+            "seed_ref",
+            "complexity",
+            "family_preference",
+            "head",
+            "review_head",
+            "resolved_head",
+            "resolved_review_head",
+            "routing_reason",
+            "codex_launch_mode",
+            "sprint_ref",
         )
         meta: dict[str, str] = {}
         for name, value in zip(names, values[: len(names)], strict=True):
@@ -254,14 +310,20 @@ class _PerRecordOracle:
             meta["review"] = _text(values[19])
         if values[20]:
             meta["live_impact"] = "1"
-        heads = [row[0] for row in self.q(
-            "SELECT head FROM task_retry_heads WHERE task_ref = %s ORDER BY ordinal", (ref,)
-        )]
+        heads = [
+            row[0]
+            for row in self.q(
+                "SELECT head FROM task_retry_heads WHERE task_ref = %s ORDER BY ordinal", (ref,)
+            )
+        ]
         if heads:
             meta["retry_heads"] = ",".join(heads)
-        blocked = [row[0] for row in self.q(
-            "SELECT depends_on FROM task_dependencies WHERE task_ref = %s ORDER BY depends_on", (ref,)
-        )]
+        blocked = [
+            row[0]
+            for row in self.q(
+                "SELECT depends_on FROM task_dependencies WHERE task_ref = %s ORDER BY depends_on", (ref,)
+            )
+        ]
         if blocked:
             meta["blocked_by"] = ",".join(blocked)
         supersedes = self.q("SELECT supersedes FROM task_supersessions WHERE task_ref = %s", (ref,))
@@ -297,10 +359,13 @@ class _PerRecordOracle:
         if kind == "product":
             identifier = self.q("SELECT product_id FROM products WHERE board_key = %s", (key,))[0][0]
             rows = self.q("SELECT extensions FROM products WHERE product_id = %s", (identifier,))
-            projects = [row[0] for row in self.q(
-                "SELECT project_id FROM product_projects WHERE product_id = %s ORDER BY project_id",
-                (identifier,),
-            )]
+            projects = [
+                row[0]
+                for row in self.q(
+                    "SELECT project_id FROM product_projects WHERE product_id = %s ORDER BY project_id",
+                    (identifier,),
+                )
+            ]
             meta = {
                 "record_type": "product",
                 "product_id": identifier,
@@ -334,7 +399,9 @@ class _PerRecordOracle:
     def record_comments(self, kind: str, key: int) -> list[dict[str, Any]]:
         from ummanu.board.sql_cards import _epoch
 
-        table, column = ("product_comments", "product_id") if kind == "product" else ("issue_comments", "issue_id")
+        table, column = (
+            ("product_comments", "product_id") if kind == "product" else ("issue_comments", "issue_id")
+        )
         identifier = self.q(
             f"SELECT {column} FROM {'products' if kind == 'product' else 'issues'} WHERE board_key = %s",
             (key,),
@@ -354,29 +421,42 @@ class _PerRecordOracle:
         reference = self.q("SELECT ref FROM sprints WHERE board_key = %s", (key,))[0][0]
         goal, dod, product, status, observer, worker, reviewer, current, source, exceptions = self.q(
             "SELECT goal, definition_of_done, product_id, status, observer, worker_pin, reviewer_pin, "
-            "current_task_ref, source_audit, local_run_exceptions FROM sprints WHERE ref = %s", (reference,)
+            "current_task_ref, source_audit, local_run_exceptions FROM sprints WHERE ref = %s",
+            (reference,),
         )[0]
         values: dict[str, str] = {
-            "sprint_goal": str(goal), "sprint_definition_of_done": str(dod),
-            "sprint_status": str(status), "sprint_current_task": str(current or ""),
+            "sprint_goal": str(goal),
+            "sprint_definition_of_done": str(dod),
+            "sprint_status": str(status),
+            "sprint_current_task": str(current or ""),
         }
-        repositories = [r[0] for r in self.q(
-            "SELECT r.path FROM sprint_repositories sr JOIN repositories r USING (repository_id) "
-            "WHERE sr.sprint_ref = %s ORDER BY sr.ordinal", (reference,)
-        )]
+        repositories = [
+            r[0]
+            for r in self.q(
+                "SELECT r.path FROM sprint_repositories sr JOIN repositories r USING (repository_id) "
+                "WHERE sr.sprint_ref = %s ORDER BY sr.ordinal",
+                (reference,),
+            )
+        ]
         values["sprint_repositories"] = json.dumps(repositories, separators=(",", ":"))
         if product is not None:
             values["sprint_product"] = str(product)
-        issues = [f"issue:{r[0]}" for r in self.q(
-            "SELECT issue_id FROM sprint_issues WHERE sprint_ref = %s ORDER BY ordinal", (reference,)
-        )]
+        issues = [
+            f"issue:{r[0]}"
+            for r in self.q(
+                "SELECT issue_id FROM sprint_issues WHERE sprint_ref = %s ORDER BY ordinal", (reference,)
+            )
+        ]
         if product is not None or issues:
             values["sprint_issues"] = json.dumps(issues, separators=(",", ":"))
-        projects = [r[0] for r in self.q(
-            "SELECT project_id FROM sprint_projects WHERE sprint_ref = %s "
-            "AND (%s <> 'open' OR reserved) ORDER BY ordinal, project_id",
-            (reference, str(status)),
-        )]
+        projects = [
+            r[0]
+            for r in self.q(
+                "SELECT project_id FROM sprint_projects WHERE sprint_ref = %s "
+                "AND (%s <> 'open' OR reserved) ORDER BY ordinal, project_id",
+                (reference, str(status)),
+            )
+        ]
         if product is not None or projects:
             values["sprint_reservations"] = json.dumps(projects, separators=(",", ":"))
         if observer is not None:
@@ -391,10 +471,18 @@ class _PerRecordOracle:
         resume = self.q(
             "SELECT selected_step, selected_why, rejected_alternatives, current_task, dod_state, "
             "next_safe_step, recorded_at, recorded_at_source, po_request FROM sprint_resumes WHERE resume_id = "
-            "(SELECT resume_id FROM sprints WHERE ref = %s)", (reference,)
+            "(SELECT resume_id FROM sprints WHERE ref = %s)",
+            (reference,),
         )
         if resume:
-            names = ("selected_step", "selected_why", "rejected_alternatives", "current_task", "dod_state", "next_safe_step")
+            names = (
+                "selected_step",
+                "selected_why",
+                "rejected_alternatives",
+                "current_task",
+                "dod_state",
+                "next_safe_step",
+            )
             document = dict(zip(names, resume[0][:6], strict=True))
             document["recorded_at"] = str(resume[0][7] or _rfc3339(resume[0][6]))
             if resume[0][8] is not None:
@@ -402,15 +490,23 @@ class _PerRecordOracle:
             values["sprint_resume"] = json.dumps(document, separators=(",", ":"))
         else:
             values["sprint_resume"] = ""
-        counts = {str(kind): int(count) for kind, count in self.q(
-            "SELECT event_type, count(*) FROM sprint_budget_events WHERE sprint_ref = %s AND charged "
-            "GROUP BY event_type", (reference,)
-        )}
+        counts = {
+            str(kind): int(count)
+            for kind, count in self.q(
+                "SELECT event_type, count(*) FROM sprint_budget_events WHERE sprint_ref = %s AND charged "
+                "GROUP BY event_type",
+                (reference,),
+            )
+        }
         values["sprint_budget"] = json.dumps({"by_type": counts}, separators=(",", ":"))
-        uncharged = {str(kind): int(count) for kind, count in self.q(
-            "SELECT event_type, count(*) FROM sprint_budget_events WHERE sprint_ref = %s AND NOT charged "
-            "GROUP BY event_type", (reference,)
-        )}
+        uncharged = {
+            str(kind): int(count)
+            for kind, count in self.q(
+                "SELECT event_type, count(*) FROM sprint_budget_events WHERE sprint_ref = %s AND NOT charged "
+                "GROUP BY event_type",
+                (reference,),
+            )
+        }
         if uncharged:
             values["sprint_budget_uncharged"] = json.dumps(uncharged, separators=(",", ":"))
         return values
@@ -522,9 +618,7 @@ class StatementCountTests(_Case):
         def batch(client: SqlCardClient) -> list[Any]:
             keys = [key for group in self.keys(client).values() for key in group]
             return client.call_batch(
-                (method, {"task_id": key})
-                for key in keys
-                for method in ("getTaskMetadata", "getAllComments")
+                (method, {"task_id": key}) for key in keys for method in ("getTaskMetadata", "getAllComments")
             )
 
         self.assert_bounded(self.listed(batch))

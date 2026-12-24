@@ -222,9 +222,7 @@ class CommandReadTests(SqlAuditCase):
         self.stale_projection()
         self.commit("req-1", event_id="evt_1")
 
-        self.assertEqual(
-            self.layer().command_request("stale-request")["operation"]["state"], STATE_NOT_FOUND
-        )
+        self.assertEqual(self.layer().command_request("stale-request")["operation"]["state"], STATE_NOT_FOUND)
         broken = self.layer(board_client=_RefusingClient())
         document = broken.command_request("req-1")
         self.assertEqual(document["sources"]["audit"]["source"]["state"], "unavailable")
@@ -242,7 +240,7 @@ class CommandReadTests(SqlAuditCase):
 
 
 #: What a store that will not answer says, in the vocabulary `SqlCardClient` translates psycopg
-#: into (`board/sql_cards.py:_driver_error`): the reason without the connection string.
+#: into (`board/sql_connection.py:_driver_error`): the reason without the connection string.
 STORE_REFUSAL = "the board store could not answer a read: connection refused"
 
 
@@ -333,9 +331,7 @@ class VerifyAuditCommandTests(SqlAuditCase):
         self.commit("req-1", event_id="evt_1")
         self.stale_projection()
         (self.data_dir / "board" / "pending-audit").mkdir(parents=True)
-        (self.data_dir / "board" / "pending-audit" / "v2-0123.json").write_text(
-            "{}", encoding="utf-8"
-        )
+        (self.data_dir / "board" / "pending-audit" / "v2-0123.json").write_text("{}", encoding="utf-8")
 
         code, document = self._run()
 
@@ -373,9 +369,7 @@ class ProductRunPublicationTests(SqlAuditCase):
         )
 
     def test_the_layer_publishes_through_the_audit_its_client_names(self) -> None:
-        layer = OperationLayer(
-            self.instance_dir, data_dir=self.data_dir, board_client=self.client
-        )
+        layer = OperationLayer(self.instance_dir, data_dir=self.data_dir, board_client=self.client)
         self.assertIsInstance(layer._audit(self.data_dir), SqlTaskAudit)
 
     def test_a_published_run_event_is_in_sql_and_not_in_the_file_journal(self) -> None:
@@ -383,9 +377,9 @@ class ProductRunPublicationTests(SqlAuditCase):
         run = self._run_record()
 
         published = publish_started(
-            OperationLayer(
-                self.instance_dir, data_dir=self.data_dir, board_client=self.client
-            )._audit(self.data_dir),
+            OperationLayer(self.instance_dir, data_dir=self.data_dir, board_client=self.client)._audit(
+                self.data_dir
+            ),
             run,
         )
 
@@ -398,9 +392,9 @@ class ProductRunPublicationTests(SqlAuditCase):
 
     def test_republishing_the_same_run_writes_no_second_record(self) -> None:
         run = self._run_record()
-        audit = OperationLayer(
-            self.instance_dir, data_dir=self.data_dir, board_client=self.client
-        )._audit(self.data_dir)
+        audit = OperationLayer(self.instance_dir, data_dir=self.data_dir, board_client=self.client)._audit(
+            self.data_dir
+        )
         publish_started(audit, run)
         publish_started(audit, run)
 
@@ -491,9 +485,7 @@ class CardHistoryReadTests(SqlAuditCase):
         self.assertEqual([row["event_id"] for row in page["items"]], ["evt_1"])
         self.assertNotIn(STALE_JOURNAL_REF, [row["ref"] for row in page["items"]])
         self.assertEqual([row["event_id"] for row in snapshot["items"]], ["evt_1"])
-        self.assertEqual(
-            self.layer().task_events(STALE_JOURNAL_REF, None, limit=10)["items"], []
-        )
+        self.assertEqual(self.layer().task_events(STALE_JOURNAL_REF, None, limit=10)["items"], [])
 
     def test_a_page_continues_once_and_repeats_the_same_page(self) -> None:
         self.no_projection()

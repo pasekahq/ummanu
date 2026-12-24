@@ -23,7 +23,7 @@ from ummanu.board.local_run import (
     parse_local_run_exceptions,
     stored_local_run_exceptions,
 )
-from ummanu.board.models import SprintState
+from ummanu.board.models import CardState, SprintState
 from ummanu.board.roles import Role
 from ummanu.board.sprint_admission import SprintAdmission
 from ummanu.board.sprint_protocol.budget import SprintBudgetMixin
@@ -1679,7 +1679,7 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
             card.get("record_type") != "task"
             or card.get("type") not in {"decision", "operation"}
             or card.get("sprint") != reference
-            or card.get("state") not in {"ready", "in_progress"}
+            or card.get("state") not in {CardState.READY, CardState.IN_PROGRESS}
             or card.get("closed")
             or self.client._query("SELECT 1 FROM task_supersessions WHERE supersedes=%s", (request.card,))
         ):

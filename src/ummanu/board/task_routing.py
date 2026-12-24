@@ -14,6 +14,7 @@ from enum import StrEnum
 from typing import Any
 
 from ummanu.board.legacy_codec import nonnegative_int, null_if_empty, split_heads, text
+from ummanu.board.marker_payload import TaskDecision
 from ummanu.board.models import CardState
 
 
@@ -111,23 +112,10 @@ class RoutingPhase(StrEnum):
     VERDICT = "verdict"
 
 
-class BlockClassification(StrEnum):
-    EXTERNAL_FACT = "external_fact"
-    WRONG_TASK_DEFINITION = "wrong_task_definition"
-
-
-class TaskDecision(StrEnum):
-    ACCEPT = "accept"
-    REWORK = "rework"
-    RESLICE = "reslice"
-
-
 TASK_TYPE_VALUES: frozenset[str] = frozenset(member.value for member in TaskType)
 TASK_COMPLEXITY_VALUES: frozenset[str] = frozenset(member.value for member in TaskComplexity)
 FAMILY_PREFERENCE_VALUES: frozenset[str] = frozenset(member.value for member in FamilyPreference)
 ROUTING_PHASE_VALUES: frozenset[str] = frozenset(member.value for member in RoutingPhase)
-BLOCK_CLASSIFICATION_VALUES: tuple[str, ...] = tuple(member.value for member in BlockClassification)
-DECISION_VALUES: frozenset[str] = frozenset(member.value for member in TaskDecision)
 
 EDITABLE_STATES: frozenset[CardState] = frozenset({CardState.ISSUES, CardState.READY, CardState.BLOCKED})
 ACTIVE_STATES: frozenset[CardState] = frozenset(
@@ -303,10 +291,8 @@ class TaskMetadata:
 
 __all__ = [
     "ACTIVE_STATES",
-    "BLOCK_CLASSIFICATION_VALUES",
     "DECIDED_TARGETS",
     "DECISION_TARGETS",
-    "DECISION_VALUES",
     "EDITABLE_STATES",
     "FAMILY_PREFERENCE_VALUES",
     "IMPACT_BOUNDS_PARTS",
@@ -316,11 +302,9 @@ __all__ = [
     "TASK_COMPLEXITY_VALUES",
     "TASK_TYPE_VALUES",
     "UNDECIDED_EXITS",
-    "BlockClassification",
     "FamilyPreference",
     "RoutingPhase",
     "TaskComplexity",
-    "TaskDecision",
     "TaskMetadata",
     "TaskReview",
     "TaskRouting",

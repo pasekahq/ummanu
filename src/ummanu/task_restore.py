@@ -89,7 +89,7 @@ def refused_in_transaction(client: Any, error: BaseException) -> bool:
     included, answers only "current transaction is aborted". So a refusal there is definite, and
     re-reading to prove what landed would replace what the store said with that echo -- the
     ummanu-45 drill saw a foreign-key refusal as "batched comment write is uncertain". Only
-    transport loss (`backend_unavailable`, `sql_cards._driver_error`) leaves an outcome unknown,
+    transport loss (`backend_unavailable`, `sql_connection._driver_error`) leaves an outcome unknown,
     and only it, or a refusal outside a transaction, takes the ambiguity path.
     """
     from ummanu.kernel.errors import TaskError

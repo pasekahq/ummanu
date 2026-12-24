@@ -31,7 +31,7 @@ SCHEMA_VERSION = 1
 
 #: Request vocabulary for spelling validation only; forms use role/state edges from CARD_TRANSITIONS.
 #: The writer decides whether a requested move is authorized.
-MOVE_TARGETS = ("issues", "ready", "in_progress", "validate", "ci", "review", "assessment", "blocked", "done")
+MOVE_TARGETS = tuple(state.value for state in CardState if state is not CardState.POST_MERGE_CI)
 
 #: The writer's codes as typed failures. `transition_forbidden` refuses on card state, not request
 #: shape, hence `owner_conflict`.

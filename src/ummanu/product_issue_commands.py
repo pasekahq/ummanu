@@ -6,6 +6,7 @@ import argparse
 import os
 
 from ummanu.board.backend import PRODUCT_ISSUE, board_client
+from ummanu.board.models import IssueCloseReason, IssueKind, IssuePriority
 from ummanu.cli_output import usage_handler
 from ummanu.kernel.errors import TaskError
 from ummanu.product_issues import ISSUE_WRITE_ROLES, ProductIssueStore
@@ -107,8 +108,8 @@ def add_product_issue_subcommands(subparsers) -> None:
     create.add_argument(
         "--product", default="", help="required for the PO; the observer files for its sprint's product"
     )
-    create.add_argument("--kind", required=True, choices=("bug", "feature", "question", "improvement"))
-    create.add_argument("--priority", required=True, choices=("P0", "P1", "P2", "P3"))
+    create.add_argument("--kind", required=True, choices=tuple(member.value for member in IssueKind))
+    create.add_argument("--priority", required=True, choices=tuple(member.value for member in IssuePriority))
     create.add_argument("--title", required=True)
     create.add_argument("--description", default="")
     create.add_argument("--github-issue", help="the GitHub issue this Issue mirrors, as owner/repo#N")
@@ -127,7 +128,9 @@ def add_product_issue_subcommands(subparsers) -> None:
     priority = issue_sub.add_parser("update-priority")
     _common(priority, write=True, roles=("po",))
     priority.add_argument("--ref", required=True)
-    priority.add_argument("--priority", required=True, choices=("P0", "P1", "P2", "P3"))
+    priority.add_argument(
+        "--priority", required=True, choices=tuple(member.value for member in IssuePriority)
+    )
     priority.add_argument("--reason", required=True)
     priority.set_defaults(handler=run_issue_priority)
     append = issue_sub.add_parser("append", help="add a dated block after the description of an open issue")
@@ -147,7 +150,7 @@ def add_product_issue_subcommands(subparsers) -> None:
     content.add_argument("--description", help="full replacement description, verbatim")
     content.add_argument("--body-file", help="full replacement description, read as UTF-8")
     edit.add_argument("--title", help="new title")
-    edit.add_argument("--kind", choices=("bug", "feature", "question", "improvement"), help="new kind")
+    edit.add_argument("--kind", choices=tuple(member.value for member in IssueKind), help="new kind")
     github = edit.add_mutually_exclusive_group()
     github.add_argument("--github-issue", help="set or replace the mirrored GitHub issue, as owner/repo#N")
     github.add_argument("--clear-github-issue", action="store_true", help="remove the mirrored GitHub issue")
@@ -155,7 +158,7 @@ def add_product_issue_subcommands(subparsers) -> None:
     close = issue_sub.add_parser("close")
     _common(close, write=True, roles=("po",))
     close.add_argument("--ref", required=True)
-    close.add_argument("--reason", required=True, choices=("resolved", "invalid", "duplicate", "wont_do"))
+    close.add_argument("--reason", required=True, choices=tuple(member.value for member in IssueCloseReason))
     close.set_defaults(handler=run_issue_close)
     reopen = issue_sub.add_parser("reopen", help="PO only: return a closed issue to open, with native audit")
     _common(reopen, write=True, roles=("po",))

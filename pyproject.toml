@@ -171,7 +171,7 @@ dependencies = [
     # and no apt step. A floor, not an equality pin, like the three above; ruff is equality-pinned
     # because a linter's version is part of a gate's meaning and a driver's is not. 3.3.6 is the
     # first release whose `Connection.wait` takes a `timeout`: the board client passes it on every
-    # exchange, so one caller deadline bounds the driver's own waits (ummanu/board/sql_cards.py).
+    # exchange, so one caller deadline bounds the driver's own waits (ummanu/board/sql_connection.py).
     "psycopg[binary]>=3.3.6",
     # The board store's schema is SQLAlchemy models and its migrations are Alembic's, by the
     # owner's decision of 2026-09-07 (docs/BOARD_STORE.md §7.4). Both are core for the same

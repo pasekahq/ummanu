@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from ummanu.board.legacy_codec import TASK_STATE_BY_COLUMN
+from ummanu.board.models import CardState
 from ummanu.dispatch.gate_receipt import is_exact_sha
 from ummanu.dispatch.state import REVIEW_REJECTION_REASON, DispatcherRecord
 from ummanu.webproto import sources
@@ -57,15 +58,15 @@ def pipeline_summary(
             ci["reason"] = transport or "The gate backend did not answer"
         elif (
             previous
-            and stage == "ci"
+            and stage == CardState.CI
             and record.worker_continuation.red_transition_pending
             and record.worker_continuation.verdict_outcome == "gate_red"
         ):
             ci.update({key: previous[key] for key in ci})
             result["previous"] = None
-        elif stage == "ci":
+        elif stage == CardState.CI:
             ci["status"] = "pending" if record.gate_pending_since else "waiting"
-        elif stage in {"review", "assessment", "done", "post_merge_ci"}:
+        elif stage in {CardState.REVIEW, CardState.ASSESSMENT, CardState.DONE, CardState.POST_MERGE_CI}:
             receipt = record.gate_attestation.receipt
             if (
                 record.gate_state == "green"
@@ -75,11 +76,11 @@ def pipeline_summary(
                 ci.update(status="green", sha=receipt.validated_sha)
             else:
                 ci["reason"] = "No matching executed exact-SHA gate receipt is recorded"
-        elif stage == "in_progress" and previous:
+        elif stage == CardState.IN_PROGRESS and previous:
             ci["reason"] = "The worker is preparing a new report"
 
     status = ci["status"]
-    if stage == "ci":
+    if stage == CardState.CI:
         result["label"] = {
             "waiting": "CI waiting",
             "pending": "CI pending",
@@ -87,7 +88,7 @@ def pipeline_summary(
             "not_run": "Publication failed; CI did not run",
         }.get(status, "CI status unknown")
         result["tone"] = "bad" if status in {"red", "not_run"} else "warn"
-    elif stage == "review":
+    elif stage == CardState.REVIEW:
         result["label"] = "Review" + ("; CI passed" if status == "green" else "; CI status unknown")
         result["tone"] = "accent"
     return result

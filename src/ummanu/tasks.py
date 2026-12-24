@@ -59,6 +59,21 @@ from ummanu.board.legacy_codec import (
     positive_int as _positive_int,
     text as _text,
 )
+from ummanu.board.marker_payload import (
+    BLOCK_CLASSIFICATION_VALUES,
+    DECISION_VALUES,
+    REPORT_DONE,
+    REPORT_STATUSES,
+    REVIEW_GREEN,
+    VERDICT_STATUSES,
+    BlockClassification,
+    ReportStatus,
+    TaskDecision,
+    VerdictStatus,
+    decision_marker,
+    report_marker,
+    review_marker,
+)
 from ummanu.board.models import Actor, CardState, EntityKind, EventKind, RelatedRefs
 from ummanu.board.owner_handover import (
     CLEAR_MARK,
@@ -91,14 +106,10 @@ from ummanu.board.roles import (
 )
 from ummanu.board.task_routing import (
     ACTIVE_STATES,
-    BLOCK_CLASSIFICATION_VALUES,
     DECIDED_TARGETS,
     DECISION_TARGETS,
-    DECISION_VALUES,
     EDITABLE_STATES,
     UNDECIDED_EXITS,
-    BlockClassification,
-    TaskDecision,
     TaskMetadata,
     TaskReview,
     impact_bounds_refusal,
@@ -785,7 +796,7 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
         if (
             mark is None
             or occurrence is None
-            or task.get("state") != "in_progress"
+            or task.get("state") != CardState.IN_PROGRESS
             or task.get("closed")
             or self._card_superseded(task["ref"])
         ):
@@ -842,7 +853,7 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
                 )
             if (
                 task.get("closed")
-                or task.get("state") != "in_progress"
+                or task.get("state") != CardState.IN_PROGRESS
                 or handover is None
                 or handover["event_id"] != handover_event
             ):
@@ -934,7 +945,7 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
                 self._card_superseded(reference)
                 or not is_po_executed(task)
                 or task.get("closed")
-                or task.get("state") != "in_progress"
+                or task.get("state") != CardState.IN_PROGRESS
                 or waiting_owner(task) is not None
                 or expected != episode
             ):
@@ -1069,16 +1080,16 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
         """
         role = self._role(role, {Role.WORKER}, actor=actor)
         body = self._redact_for_board(body)
-        if kind not in {"done", "blocked", "partial"} or not body.strip():
+        if kind not in REPORT_STATUSES or not body.strip():
             raise TaskError("validation", "reports require a non-empty body", 2)
         classification = classification.strip()
-        if kind == "blocked" and classification not in BLOCK_CLASSIFICATION_VALUES:
+        if kind == ReportStatus.BLOCKED and classification not in BLOCK_CLASSIFICATION_VALUES:
             raise TaskError(
                 "validation",
                 "blocked reports require --classification, one of " + ", ".join(BLOCK_CLASSIFICATION_VALUES),
                 2,
             )
-        if kind in {"done", "partial"} and classification:
+        if kind in {ReportStatus.DONE, ReportStatus.PARTIAL} and classification:
             raise TaskError("validation", f"a {kind} report carries no classification", 2)
         if kind == "partial":
             _fields, refusal = partial_report_fields(body)
@@ -1108,7 +1119,7 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
             # than asking a later terminal projection to guess from a mutable
             # card description.
             current = self.reader.show(reference)
-            if kind == "done":
+            if kind == ReportStatus.DONE:
                 if has_candidate(current):
                     self._require_committed_workspace()
                     from ummanu.broad_check import BroadCheckError
@@ -1167,7 +1178,7 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
             reason=body,
             request_id=request_id,
             data={
-                "marker": f"report:{kind}",
+                "marker": report_marker(kind),
                 "status": kind,
                 "body": body,
                 "body_sha256": _digest(body),
@@ -1225,7 +1236,7 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
                 # A replay repeats the recorded completion, whichever session repeats it.
                 po_session=str((getattr(existing, "data", None) or {}).get(PO_SESSION_KEY) or ""),
                 finish=self._transition_cleanup(
-                    task, source=str(existing.source_state or ""), target="done", reason="", role=role
+                    task, source=str(existing.source_state or ""), target=CardState.DONE, reason="", role=role
                 ),
             )
             return {
@@ -1258,7 +1269,7 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
             request_id=request_id,
             po_session=po_session.strip(),
             finish=self._transition_cleanup(
-                task, source=task["state"], target="done", reason=record, role=role
+                task, source=task["state"], target=CardState.DONE, reason=record, role=role
             ),
         )
         return {
@@ -1415,14 +1426,14 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
     ) -> dict[str, Any]:
         role = self._role(role, {Role.REVIEWER}, actor=actor)
         body = self._redact_for_board(body)
-        if kind == "red" and open_blockers(body) is None:
+        if kind == VerdictStatus.RED and open_blockers(body) is None:
             raise TaskError(
                 "validation",
                 "a red verdict requires exactly one line listing at least one open blocker: "
                 "Open blockers: BLOCKER-a, BLOCKER-b",
                 2,
             )
-        if kind not in {"green", "red"} or not body.strip():
+        if kind not in VERDICT_STATUSES or not body.strip():
             raise TaskError("validation", "verdicts require a non-empty body", 2)
         current = self.reader.show(reference)
         revision = specification_revision(self.audit.events(reference), current["description"])
@@ -1435,7 +1446,7 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
             reason=body,
             request_id=request_id,
             data={
-                "marker": f"review:{kind}",
+                "marker": review_marker(kind),
                 "status": kind,
                 "body": body,
                 "body_sha256": _digest(body),
@@ -1487,7 +1498,7 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
                 if tuple(owned_data.get("protocol_prerequisites") or ()) != declared_prerequisites:
                     raise TaskError("validation", "request id belongs to another operation or payload", 2)
                 replay_data = {
-                    "marker": f"decision:{kind}",
+                    "marker": decision_marker(kind),
                     "decision": kind,
                     "body": body,
                     "body_sha256": _digest(body),
@@ -1541,14 +1552,14 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
                 for event in self.audit.pending_events()
                 if str(event.get("ref") or "") == reference and _event_action(event) == "decided"
             ]
-            blocked = current["state"] == "blocked"
+            blocked = current["state"] == CardState.BLOCKED
             visit, existing = (
                 (blocked_rework(committed_events)[0], None)
                 if blocked
                 else assessment_resolution([*committed_events, *pending_decisions])
             )
             marker_data = {
-                "marker": f"decision:{kind}",
+                "marker": decision_marker(kind),
                 "decision": kind,
                 "body": body,
                 "body_sha256": _digest(body),
@@ -1845,78 +1856,55 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
                     forbidden_move_message(role, task["state"], target),
                     3,
                 ) from None
+            source = str(existing.source_state or "")
             # A replay repeats no admission check and no backend move, but it does finish the
             # idempotent board cleanup the first attempt may have lost. The comment is the one
             # follow-up it never repeats: it is not idempotent, and the released reconciliation
             # never recreated one either.
-            result = self._transition_card(
-                reference=reference,
-                target=target_state,
+            comment = ""
+        else:
+            override_payload = self._guard_sprint_write(
                 role=role,
                 actor=actor,
-                reason=_transition_reason(reason, target),
+                project=task["project"],
+                card_sprint=str(task.get("sprint") or ""),
+                linked_sprint=None,
+                sprint_override=sprint_override,
+                sprint_override_reason=sprint_override_reason.strip(),
                 request_id=request_id,
-                outcome_owed=outcome_owed,
-                terminal_taxonomy=terminal_taxonomy,
-                release_merge=release_merge,
-                wait_outcome=wait_outcome,
-                rejected_candidate=rejected_candidate,
-                finish=self._transition_cleanup(
-                    task,
-                    source=str(existing.source_state or ""),
-                    target=target,
-                    reason="",
-                    role=role,
-                    release_claim=release_claim,
-                ),
+                reference=reference,
+                steward_report=_is_steward_report_card(task),
             )
-            replay = {
-                "action": "moved",
-                "task": self.reader.show(reference),
-                "event_id": result.event.event_id,
-                "replayed": True,
-            }
-            if outcome_owed is not None:
-                replay["outcome_owed"] = outcome_owed
-            self._steward_needs_human(task, role=role, target=target, reason=reason, moved=replay)
-            return replay
-        override_payload = self._guard_sprint_write(
-            role=role,
-            actor=actor,
-            project=task["project"],
-            card_sprint=str(task.get("sprint") or ""),
-            linked_sprint=None,
-            sprint_override=sprint_override,
-            sprint_override_reason=sprint_override_reason.strip(),
-            request_id=request_id,
-            reference=reference,
-            steward_report=_is_steward_report_card(task),
-        )
-        source = task["state"]
-        _check_execution_record(task)
-        if source == "post_merge_ci" or (target == "post_merge_ci" and source != "assessment"):
-            raise TaskError(
-                "transition_forbidden",
-                "the post-merge watch owns this transition; a non-green "
-                "result is closed only by `task dispose-post-merge`",
-                3,
-            )
-        if target == "post_merge_ci":
-            if task.get("type") != "code" or release_merge is None:
-                raise TaskError("transition_forbidden", "Post-merge CI requires a code release merge", 3)
-            self._check_release_merge(release_merge)
-        elif release_merge is not None:
-            raise TaskError("transition_forbidden", "a merged release must enter Post-merge CI", 3)
-        if role == "observer" and not override_payload and not self._sprint_holds_project(task["project"]):
-            raise TaskError("role_forbidden", "role is not permitted for this operation", 3)
-        try:
-            admit_card_move(role, source, target, self._move_facts(task, reason))
-        except CardMoveReasonRequired as exc:
-            raise TaskError("validation", str(exc), 2) from None
-        except CardTransitionForbidden as exc:
-            raise TaskError("transition_forbidden", str(exc), 3) from None
-        target_state = CardState(target)
-        self._check_decision(task, source, target, decision, role, automatic_release=automatic_release)
+            source = task["state"]
+            _check_execution_record(task)
+            if source == "post_merge_ci" or (target == "post_merge_ci" and source != "assessment"):
+                raise TaskError(
+                    "transition_forbidden",
+                    "the post-merge watch owns this transition; a non-green "
+                    "result is closed only by `task dispose-post-merge`",
+                    3,
+                )
+            if target == "post_merge_ci":
+                if task.get("type") != "code" or release_merge is None:
+                    raise TaskError("transition_forbidden", "Post-merge CI requires a code release merge", 3)
+                self._check_release_merge(release_merge)
+            elif release_merge is not None:
+                raise TaskError("transition_forbidden", "a merged release must enter Post-merge CI", 3)
+            if (
+                role == "observer"
+                and not override_payload
+                and not self._sprint_holds_project(task["project"])
+            ):
+                raise TaskError("role_forbidden", "role is not permitted for this operation", 3)
+            try:
+                admit_card_move(role, source, target, self._move_facts(task, reason))
+            except CardMoveReasonRequired as exc:
+                raise TaskError("validation", str(exc), 2) from None
+            except CardTransitionForbidden as exc:
+                raise TaskError("transition_forbidden", str(exc), 3) from None
+            target_state = CardState(target)
+            self._check_decision(task, source, target, decision, role, automatic_release=automatic_release)
+            comment = reason
         result = self._transition_card(
             reference=reference,
             target=target_state,
@@ -1933,7 +1921,7 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
                 task,
                 source=source,
                 target=target,
-                reason=reason,
+                reason=comment,
                 role=role,
                 release_claim=release_claim,
             ),
@@ -1942,7 +1930,7 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
             "action": "moved",
             "task": self.reader.show(reference),
             "event_id": result.event.event_id,
-            "replayed": False,
+            "replayed": existing is not None,
         }
         if outcome_owed is not None:
             moved["outcome_owed"] = outcome_owed
@@ -2040,20 +2028,25 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
         """
         # A card handed to the owner waits for the owner only while it is In progress: whatever
         # moves it on (`task complete` above all) takes the mark off in the same transaction.
-        clear_mark = CLEAR_MARK if source == "in_progress" and carries_mark_fields(task) else {}
+        clear_mark = CLEAR_MARK if source == CardState.IN_PROGRESS and carries_mark_fields(task) else {}
         if attention_record(task, OWNER_ESCALATION):
             clear_mark = {**clear_mark, OWNER_ESCALATION: ""}
-        if target == "ready" and attention_record(task, OWNER_ANSWER):
+        if target == CardState.READY and attention_record(task, OWNER_ANSWER):
             clear_mark = {**clear_mark, OWNER_ANSWER: ""}
         if clear_mark:
             owner_events.settle_required_wait(str(task.get("ref") or ""), to=self.client)
-        if target in {"ready", "done", "post_merge_ci"} or release_claim:
+        if target in {CardState.READY, CardState.DONE, CardState.POST_MERGE_CI} or release_claim:
             self.client.call(
                 "saveTaskMetadata", task_id=_task_number(task), values={**_READY_RESET_METADATA, **clear_mark}
             )
         elif clear_mark:
             self.client.call("saveTaskMetadata", task_id=_task_number(task), values=clear_mark)
-        if source in {"validate", "review"} and target not in {"ready", "done", "ci", "review"}:
+        if source in {CardState.VALIDATE, CardState.REVIEW} and target not in {
+            CardState.READY,
+            CardState.DONE,
+            CardState.CI,
+            CardState.REVIEW,
+        }:
             self.client.call(
                 "saveTaskMetadata", task_id=_task_number(task), values={"resolved_review_head": ""}
             )
@@ -2179,7 +2172,7 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
         if decision and decision not in DECISION_VALUES:
             raise TaskError("validation", f"decision must be one of {', '.join(sorted(DECISION_VALUES))}", 2)
         decision_kind = TaskDecision(decision) if decision else None
-        if decision_kind is not None and source != "assessment":
+        if decision_kind is not None and source != CardState.ASSESSMENT:
             raise TaskError("validation", "a decision is only carried by a move out of Assessment", 2)
         if decision_kind is not None and target not in DECISION_TARGETS[decision_kind]:
             raise TaskError(
@@ -2189,12 +2182,13 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
                 3,
             )
         if (
-            source == "assessment"
+            source == CardState.ASSESSMENT
             and target in DECIDED_TARGETS
             and decision_kind is None
             and role in DECISION_BOUND_ROLES
             and not (
-                target in {"done", "post_merge_ci"} and self._automatic_code_release(task, automatic_release)
+                target in {CardState.DONE, CardState.POST_MERGE_CI}
+                and self._automatic_code_release(task, automatic_release)
             )
         ):
             raise TaskError(
@@ -2203,7 +2197,7 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
                 "`task decide` and pass it as --decision",
                 3,
             )
-        if source == "assessment" and target in UNDECIDED_EXITS and role in DECISION_BOUND_ROLES:
+        if source == CardState.ASSESSMENT and target in UNDECIDED_EXITS and role in DECISION_BOUND_ROLES:
             raise TaskError(
                 "decision_required",
                 f"{role} may not move a parked card to {target}: that leaves Assessment with "
@@ -2241,7 +2235,7 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
                 report, verdict = marker, ""
             elif event.get("kind") in {"verdict", "card.verdict"} and event_role == "reviewer":
                 verdict = marker
-        return report == "report:done" and (not review_required(task) or verdict == "review:green")
+        return report == REPORT_DONE and (not review_required(task) or verdict == REVIEW_GREEN)
 
     def admit_release(
         self,
@@ -2255,9 +2249,11 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
         """Check terminal authority before a release merges or tears down its workspace."""
         self._role(role, {Role.DISPATCHER}, actor=actor)
         task = self.reader.show(reference)
-        if task.get("type") == "code" and task["state"] != "assessment":
+        if task.get("type") == "code" and task["state"] != CardState.ASSESSMENT:
             raise TaskError("transition_forbidden", "code release requires Assessment", 3)
-        self._check_decision(task, task["state"], "done", decision, role, automatic_release=automatic_release)
+        self._check_decision(
+            task, task["state"], CardState.DONE, decision, role, automatic_release=automatic_release
+        )
 
     def _decision_recorded(self, reference: str, decision: str) -> bool:
         return standing_decision(self.audit.events(reference)) == decision

@@ -25,7 +25,8 @@ from unittest import mock
 
 from tests.sql_backend_fixtures import PostgresBoard
 from ummanu.board.backend import record_key
-from ummanu.board.sql_cards import SqlCardClient, SqlCardError
+from ummanu.board.sql_cards import SqlCardClient
+from ummanu.board.sql_connection import SqlCardError
 from ummanu.board.sql_sprints import sprint_key
 
 _AT = datetime(2026, 10, 1, tzinfo=UTC)
@@ -104,20 +105,26 @@ class CardLinkWriteTests(_Case):
         client = self.client()
         key = self.card_key(client, "ummanu-1")
         client.call("saveTaskMetadata", task_id=key, values={"note": "kept", "gone": "x", "also": "y"})
-        client.call("saveTaskMetadata", task_id=key, values={
-            "retry_heads": " codex-high, ,claude-opus ",
-            "blocked_by": "ummanu-3,other-9,ummanu-1,ummanu-2",
-            "issues": "issue:i2,issue:missing,i1",
-            "gone": "",
-            "also": "",
-        })
+        client.call(
+            "saveTaskMetadata",
+            task_id=key,
+            values={
+                "retry_heads": " codex-high, ,claude-opus ",
+                "blocked_by": "ummanu-3,other-9,ummanu-1,ummanu-2",
+                "issues": "issue:i2,issue:missing,i1",
+                "gone": "",
+                "also": "",
+            },
+        )
         q = client._query
         self.assertEqual(
             q("SELECT ordinal, head FROM task_retry_heads WHERE task_ref = 'ummanu-1' ORDER BY ordinal"),
             [(0, "codex-high"), (1, "claude-opus")],
         )
         self.assertEqual(
-            sorted(q("SELECT depends_on, depends_on_task FROM task_dependencies WHERE task_ref = 'ummanu-1'")),
+            sorted(
+                q("SELECT depends_on, depends_on_task FROM task_dependencies WHERE task_ref = 'ummanu-1'")
+            ),
             [("other-9", None), ("ummanu-2", "ummanu-2"), ("ummanu-3", "ummanu-3")],
         )
         self.assertEqual(
@@ -130,13 +137,17 @@ class CardLinkWriteTests(_Case):
 
     def test_the_statement_count_does_not_grow_with_the_lists(self) -> None:
         def write(client: SqlCardClient, n: int) -> None:
-            client.call("saveTaskMetadata", task_id=self.card_key(client, "ummanu-1"), values={
-                "retry_heads": ",".join(f"head-{i}" for i in range(n)),
-                "blocked_by": ",".join(f"ummanu-{i + 2}" for i in range(n)),
-                # An issue the store lacks is skipped by the same INSERT, so the list can grow freely.
-                "issues": ",".join(f"issue:x{i}" for i in range(n)),
-                **{f"note-{i}": "" for i in range(n)},
-            })
+            client.call(
+                "saveTaskMetadata",
+                task_id=self.card_key(client, "ummanu-1"),
+                values={
+                    "retry_heads": ",".join(f"head-{i}" for i in range(n)),
+                    "blocked_by": ",".join(f"ummanu-{i + 2}" for i in range(n)),
+                    # An issue the store lacks is skipped by the same INSERT, so the list can grow freely.
+                    "issues": ",".join(f"issue:x{i}" for i in range(n)),
+                    **{f"note-{i}": "" for i in range(n)},
+                },
+            )
 
         self.assert_constant(write)
 
@@ -158,15 +169,21 @@ class SprintRelationWriteTests(_Case):
     def test_relations_keep_their_order_and_a_known_repository(self) -> None:
         client = self.client()
         known = client._query("INSERT INTO repositories (path) VALUES ('/r/a') RETURNING repository_id")[0][0]
-        client.call("saveTaskMetadata", task_id=sprint_key("sprint:1"), values={
-            "sprint_repositories": json.dumps(["/r/b", "/r/a", "/r/c"]),
-            "sprint_issues": json.dumps(["issue:i2", "i1"]),
-            "sprint_reservations": json.dumps(["ummanu", "fresh", "ummanu"]),
-        })
+        client.call(
+            "saveTaskMetadata",
+            task_id=sprint_key("sprint:1"),
+            values={
+                "sprint_repositories": json.dumps(["/r/b", "/r/a", "/r/c"]),
+                "sprint_issues": json.dumps(["issue:i2", "i1"]),
+                "sprint_reservations": json.dumps(["ummanu", "fresh", "ummanu"]),
+            },
+        )
         q = client._query
         self.assertEqual(
-            q("SELECT r.path, sr.ordinal FROM sprint_repositories sr JOIN repositories r USING (repository_id) "
-              "WHERE sr.sprint_ref = 'sprint:1' ORDER BY sr.ordinal"),
+            q(
+                "SELECT r.path, sr.ordinal FROM sprint_repositories sr JOIN repositories r USING (repository_id) "
+                "WHERE sr.sprint_ref = 'sprint:1' ORDER BY sr.ordinal"
+            ),
             [("/r/b", 0), ("/r/a", 1), ("/r/c", 2)],
         )
         self.assertEqual(q("SELECT repository_id FROM repositories WHERE path = '/r/a'"), [(known,)])
@@ -175,8 +192,10 @@ class SprintRelationWriteTests(_Case):
             [("i2", 0), ("i1", 1)],
         )
         self.assertEqual(
-            q("SELECT project_id, ordinal, reserved, released_at IS NULL FROM sprint_projects "
-              "WHERE sprint_ref = 'sprint:1' ORDER BY ordinal"),
+            q(
+                "SELECT project_id, ordinal, reserved, released_at IS NULL FROM sprint_projects "
+                "WHERE sprint_ref = 'sprint:1' ORDER BY ordinal"
+            ),
             [("fresh", 1, True, True), ("ummanu", 2, True, True)],
         )
         self.assertEqual(q("SELECT count(*) FROM projects WHERE project_id = 'fresh'"), [(1,)])
@@ -188,10 +207,14 @@ class SprintRelationWriteTests(_Case):
             "VALUES ('restore-1', 'restored', '{}'::jsonb, 'staged', 'sprint', 'sprint:1', %s)",
             (_AT,),
         )
-        client.call("saveTaskMetadata", task_id=sprint_key("sprint:1"), values={
-            "sprint_budget": json.dumps({"by_type": {"red_review": 2, "blocked": 1}}),
-            "sprint_budget_uncharged": json.dumps({"infrastructure_blocked": 1}),
-        })
+        client.call(
+            "saveTaskMetadata",
+            task_id=sprint_key("sprint:1"),
+            values={
+                "sprint_budget": json.dumps({"by_type": {"red_review": 2, "blocked": 1}}),
+                "sprint_budget_uncharged": json.dumps({"infrastructure_blocked": 1}),
+            },
+        )
         self.assertEqual(
             client._query(
                 "SELECT event_type, charged, reason, request_id FROM sprint_budget_events "
@@ -212,13 +235,17 @@ class SprintRelationWriteTests(_Case):
                 "VALUES ('restore-1', 'restored', '{}'::jsonb, 'staged', 'sprint', 'sprint:1', %s)",
                 (_AT,),
             )
-            client.call("saveTaskMetadata", task_id=sprint_key("sprint:1"), values={
-                "sprint_repositories": json.dumps([f"/r/{i}" for i in range(n)]),
-                "sprint_issues": json.dumps(["issue:i1", "issue:i2", "issue:i3"][: min(n, 3)]),
-                "sprint_reservations": json.dumps([f"project-{i}" for i in range(n)]),
-                "sprint_budget": json.dumps({"by_type": {"red_review": n}}),
-                "sprint_budget_uncharged": json.dumps({"infrastructure_blocked": n}),
-            })
+            client.call(
+                "saveTaskMetadata",
+                task_id=sprint_key("sprint:1"),
+                values={
+                    "sprint_repositories": json.dumps([f"/r/{i}" for i in range(n)]),
+                    "sprint_issues": json.dumps(["issue:i1", "issue:i2", "issue:i3"][: min(n, 3)]),
+                    "sprint_reservations": json.dumps([f"project-{i}" for i in range(n)]),
+                    "sprint_budget": json.dumps({"by_type": {"red_review": n}}),
+                    "sprint_budget_uncharged": json.dumps({"infrastructure_blocked": n}),
+                },
+            )
 
         self.assert_constant(write)
 
@@ -227,7 +254,11 @@ class ProductProjectWriteTests(_Case):
     def test_a_project_set_is_written_whole(self) -> None:
         client = self.client()
         key = record_key("product", "ummanu")
-        client.call("saveTaskMetadata", task_id=key, values={"product_projects": json.dumps(["zeta", "ummanu", "zeta"])})
+        client.call(
+            "saveTaskMetadata",
+            task_id=key,
+            values={"product_projects": json.dumps(["zeta", "ummanu", "zeta"])},
+        )
         q = client._query
         self.assertEqual(
             q("SELECT project_id FROM product_projects WHERE product_id = 'ummanu' ORDER BY project_id"),
@@ -239,8 +270,11 @@ class ProductProjectWriteTests(_Case):
 
     def test_the_statement_count_does_not_grow_with_the_set(self) -> None:
         def write(client: SqlCardClient, n: int) -> None:
-            client.call("saveTaskMetadata", task_id=record_key("product", "ummanu"),
-                        values={"product_projects": json.dumps([f"project-{i}" for i in range(n)])})
+            client.call(
+                "saveTaskMetadata",
+                task_id=record_key("product", "ummanu"),
+                values={"product_projects": json.dumps([f"project-{i}" for i in range(n)])},
+            )
 
         self.assert_constant(write)
 

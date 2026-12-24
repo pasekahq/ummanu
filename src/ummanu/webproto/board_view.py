@@ -15,6 +15,7 @@ from typing import Any
 from ummanu.board.card_transitions import CARD_TRANSITIONS
 from ummanu.board.completion_evidence import review_required
 from ummanu.board.legacy_codec import TASK_STATE_BY_COLUMN
+from ummanu.board.marker_payload import REPORT_BLOCKED
 from ummanu.board.models import CardState
 from ummanu.board.owner_handover import waiting_owner
 from ummanu.board.sql_rows import comment_marker
@@ -41,9 +42,6 @@ BLOCKING_MARKERS: tuple[str, ...] = tuple(
     )
 )
 
-#: The marker of the worker's own block report, whose body holds the reason a relay only names.
-WORKER_BLOCKED_REPORT = "report:blocked"
-
 #: What a reason line may start with that says nothing yet: a heading's marks, a `Blocker:` label
 #: and a `classification: <value>` clause.
 _HEADING = re.compile(r"#+\s*")
@@ -52,9 +50,9 @@ _CLASSIFICATION = re.compile(r"\Aclassification\s*:\s*[^\s.,;]+[.,;]?\s*", re.IG
 
 #: Whose head a tile names in a column: the chosen head first, then the resolved one.
 HEAD_FIELDS: dict[str, tuple[str, str]] = {
-    "in_progress": ("head_override", "worker_head"),
-    "validate": ("review_head_override", "review_head"),
-    "review": ("review_head_override", "review_head"),
+    CardState.IN_PROGRESS: ("head_override", "worker_head"),
+    CardState.VALIDATE: ("review_head_override", "review_head"),
+    CardState.REVIEW: ("review_head_override", "review_head"),
 }
 
 LINKED = "linked"
@@ -73,7 +71,7 @@ def board_document(
     rows = client.board_cards(
         done_since=datetime.fromtimestamp(now - DONE_WINDOW_HOURS * 3600, UTC),
         blocking_markers=BLOCKING_MARKERS,
-        report_marker=WORKER_BLOCKED_REPORT,
+        report_marker=REPORT_BLOCKED,
         project=project,
         sprint=None if sprint == NO_SPRINT else sprint,
         no_sprint=sprint == NO_SPRINT,
@@ -86,7 +84,9 @@ def board_document(
         tile = _tile(row, state, now=now)
         record = records.value.get(row.get("ref")) if records.answered else None
         tile["pipeline"] = pipeline_summary(row, record, records.source)
-        tile["ready_skip"] = skips.value.get(row.get("ref")) if state == "ready" and skips.answered else None
+        tile["ready_skip"] = (
+            skips.value.get(row.get("ref")) if state == CardState.READY and skips.answered else None
+        )
         placed[state].append(tile)
     return _document(
         now,
@@ -150,7 +150,7 @@ def _tile(row: dict[str, Any], state: str, *, now: float) -> dict[str, Any]:
         "sprint": _sprint(row.get("sprint")),
         "head": _head(row, state),
         "moved": _moved(row.get("moved"), now=now),
-        "blocked_reason": _blocked_reason(row) if state == "blocked" else None,
+        "blocked_reason": _blocked_reason(row) if state == CardState.BLOCKED else None,
         "waiting_owner": waiting_owner({"extensions": row.get("extensions")}),
         "review_required": review_required(row),
     }

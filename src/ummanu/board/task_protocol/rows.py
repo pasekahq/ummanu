@@ -23,6 +23,7 @@ from ummanu.board.legacy_codec import (
     positive_int as _positive_int,
     text as _text,
 )
+from ummanu.board.marker_payload import REPORT_PARTIAL
 from ummanu.board.models import EventKind
 from ummanu.board.production_rights import TOUCHES_PRODUCTION
 from ummanu.board.protocol_artifacts import ArtifactOwnershipViolation
@@ -385,7 +386,7 @@ def partial_report_park(events: Iterable[dict[str, Any]]) -> bool:
     ordered = list(events)
     for event in reversed(ordered[: max(_latest_park(ordered), 0)]):
         if _event_action(event) == "reported":
-            return str(_event_payload(event).get("marker") or "") == "report:partial"
+            return str(_event_payload(event).get("marker") or "") == REPORT_PARTIAL
     return False
 
 

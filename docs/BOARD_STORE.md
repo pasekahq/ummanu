@@ -38,8 +38,11 @@ outside it (§3.11).
 | `board/provision.py` | Compose definition, container/volume reconciliation, role verification (§5.1–§5.5) |
 | `board/backend.py` | `board_client`, entity identities and record keys (§2.2) |
 | `board/sql_cards.py` | `SqlCardClient`: the board vocabulary over cards (§7.1) |
+| `board/sql_connection.py` | the client's connection pool, deadlines, transactions and driver refusals (§5.6) |
+| `board/sql_card_metadata.py` | card metadata over the `tasks` columns, satellites and extension bag (§8.1) |
 | `board/sql_product_issues.py`, `board/sql_sprints.py` | Product/Issue and Sprint rows over the same client |
 | `board/sql_audit.py` | `SqlTaskAudit`: the audit owner over `requests`/`board_events` (§7.3) |
+| `board/sql_host.py`, `board/host_protocol/` | `SqlBoardHost`: entity reads and Card transitions; the package holds its Product/Issue mutations, Sprint transitions and Card markers |
 | `board/postgres_recovery.py` | PostgreSQL archive restore helpers (see RECOVERY.md) |
 
 ### 2.2 Client construction
@@ -767,9 +770,9 @@ an Alembic revision shipped with the code that emits the new value.
 |---|---|---|
 | `products.state` | `active`, `archived` | `ProductState` |
 | `issues.state` | `open`, `closed` | `IssueState` |
-| `issues.issue_kind` | `bug`, `feature`, `question`, `improvement` | `product_issues.ISSUE_KINDS` |
-| `issues.priority` | `P0`–`P3` | `product_issues.ISSUE_PRIORITIES` |
-| `issues.close_reason` | `resolved`, `invalid`, `duplicate`, `wont_do` | `product_issues.ISSUE_CLOSE_REASONS` |
+| `issues.issue_kind` | `bug`, `feature`, `question`, `improvement` | `IssueKind` |
+| `issues.priority` | `P0`–`P3` | `IssuePriority` |
+| `issues.close_reason` | `resolved`, `invalid`, `duplicate`, `wont_do` | `IssueCloseReason` |
 | `sprints.status` | `open`, `closed`, `stopped` | `SprintState` |
 | `tasks.state` | the ten card states | `CardState` |
 | `tasks.task_type` | `code`, `research`, `infra`, `decision`, `operation`, `wait`, or NULL | `board.task_routing.TaskType` |
@@ -1321,9 +1324,9 @@ not checked against a vocabulary (§3.12). Otherwise `marker` is NULL; the body 
 
 Card, Issue and Product metadata keys outside `_KNOWN_METADATA` are stored under one fixed
 top-level key of the row's `extensions` column (`tasks`/`issues`/`products`): `extra`, defined once
-as `EXTENSION_BAG` in `board/extension_bag.py` and read and written by `board/sql_cards.py` and
-`board/sql_product_issues.py`. A card document read through `TaskReader` carries the same bag as
-`extensions.extra`. It also holds the card's observed swimlane, which never overrides the lane
+as `EXTENSION_BAG` in `board/extension_bag.py` and read and written by `board/sql_cards.py`,
+`board/sql_card_metadata.py` and `board/sql_product_issues.py`. A card document read through `TaskReader` carries the same bag
+as `extensions.extra`. It also holds the card's observed swimlane, which never overrides the lane
 derived from the product. A key on many rows indicates a missing column.
 
 Three typed keys live here on purpose, with no column: the owner-handover mark of a `decision` or

@@ -1,8 +1,8 @@
 """The row and time helpers the SQL board modules share, with nothing heavier than the stdlib.
 
-`sql_cards`, `sql_sprints` and `sql_product_issues` read and write the same `timestamptz` columns
-and group the same `(owner, value)` rows, so the helpers live once, here, where each of them can
-import them without importing another.
+`sql_cards`, `sql_card_metadata`, `sql_sprints` and `sql_product_issues` read and write the same
+`timestamptz` columns and group the same `(owner, value)` rows, so the helpers live once, here,
+where each of them can import them without importing another.
 
 Time has one written spelling: RFC 3339 UTC with a `Z`, to the second (`rfc3339`).  A field whose
 stored order depends on sub-second precision asks for `microseconds=True` and keeps the same `Z`
@@ -51,6 +51,14 @@ def parse_rfc3339(value: Any) -> datetime | None:
         return datetime.fromisoformat(text)
     except ValueError:
         return None
+
+
+def timestamp(value: Any) -> datetime | None:
+    """A written time as an aware UTC moment; one that names no zone is read as UTC."""
+    parsed = parse_rfc3339(value)
+    if parsed is None:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
 def epoch(value: datetime | None) -> str:
@@ -105,6 +113,10 @@ def board_row(
     return row
 
 
+def text(value: Any) -> str:
+    return "" if value is None else str(value)
+
+
 def comment_row(identifier: Any, body: Any, created: datetime | None) -> dict[str, Any]:
     """A comment in board order, retaining the supplied id and body."""
     return {"id": identifier, "date_creation": epoch(created), "comment": body}
@@ -134,4 +146,6 @@ __all__ = [
     "now",
     "parse_rfc3339",
     "rfc3339",
+    "text",
+    "timestamp",
 ]

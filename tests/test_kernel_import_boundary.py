@@ -21,8 +21,22 @@ class KernelImportBoundaryTests(unittest.TestCase):
     def test_config_has_no_domain_imports(self) -> None:
         path = PRODUCT / "config.py"
         targets = config_dependencies.dependencies("ummanu.config", path, path.read_text())
-        forbidden = ("ummanu.tasks", "ummanu.sprints", "ummanu.onboarding", "ummanu.head_registry", "ummanu.po", "ummanu.runtime.heads")
-        self.assertEqual(sorted(target for target in targets if any(target == prefix or target.startswith(prefix + ".") for prefix in forbidden)), [])
+        forbidden = (
+            "ummanu.tasks",
+            "ummanu.sprints",
+            "ummanu.onboarding",
+            "ummanu.head_registry",
+            "ummanu.po",
+            "ummanu.runtime.heads",
+        )
+        self.assertEqual(
+            sorted(
+                target
+                for target in targets
+                if any(target == prefix or target.startswith(prefix + ".") for prefix in forbidden)
+            ),
+            [],
+        )
 
     def test_config_cold_import_excludes_domain_owners(self) -> None:
         with mock.patch.dict(sys.modules):
@@ -30,8 +44,22 @@ class KernelImportBoundaryTests(unittest.TestCase):
                 if name == "ummanu" or name.startswith("ummanu."):
                     del sys.modules[name]
             importlib.import_module("ummanu.config")
-            forbidden = ("ummanu.tasks", "ummanu.sprints", "ummanu.onboarding", "ummanu.head_registry", "ummanu.po", "ummanu.runtime.heads")
-            self.assertEqual([name for name in sys.modules if any(name == prefix or name.startswith(prefix + ".") for prefix in forbidden)], [])
+            forbidden = (
+                "ummanu.tasks",
+                "ummanu.sprints",
+                "ummanu.onboarding",
+                "ummanu.head_registry",
+                "ummanu.po",
+                "ummanu.runtime.heads",
+            )
+            self.assertEqual(
+                [
+                    name
+                    for name in sys.modules
+                    if any(name == prefix or name.startswith(prefix + ".") for prefix in forbidden)
+                ],
+                [],
+            )
 
     def test_config_actual_selector_dependency_closure_is_at_most_ten_modules(self) -> None:
         reached = config_dependencies.closure(PRODUCT)
@@ -55,9 +83,17 @@ class KernelImportBoundaryTests(unittest.TestCase):
                 "runtime/paths.py": "from .. import tasks as owner\n",
             }.items():
                 (product / relative).write_text(source)
-            self.assertEqual(config_dependencies.closure(product), {
-                "ummanu", "ummanu.config", "ummanu.tasks", "ummanu.sprints", "ummanu.runtime", "ummanu.runtime.paths",
-            })
+            self.assertEqual(
+                config_dependencies.closure(product),
+                {
+                    "ummanu",
+                    "ummanu.config",
+                    "ummanu.tasks",
+                    "ummanu.sprints",
+                    "ummanu.runtime",
+                    "ummanu.runtime.paths",
+                },
+            )
         for source in (
             "def f():\n    from .sprints import budget_thresholds\n",
             "from . import sprints as s\nx = s.budget_thresholds\n",
@@ -68,19 +104,31 @@ class KernelImportBoundaryTests(unittest.TestCase):
                 targets = config_dependencies.dependencies("ummanu.config", PRODUCT / "config.py", source)
                 self.assertTrue(any(target.startswith("ummanu.sprints") for target in targets))
         with self.assertRaisesRegex(AssertionError, "nonliteral dynamic import"):
-            config_dependencies.dependencies("ummanu.config", PRODUCT / "config.py", "from importlib import import_module as load\nload(target)\n")
+            config_dependencies.dependencies(
+                "ummanu.config",
+                PRODUCT / "config.py",
+                "from importlib import import_module as load\nload(target)\n",
+            )
 
     def test_task_error_has_one_leaf_definition_without_domain_dependencies(self) -> None:
         self.assertTrue(LEAF.is_file(), "TaskError must have a leaf owner")
         tree = source_trees.parse(LEAF.read_text(), filename=str(LEAF))
         imports = source_trees.imports(tree)
         for node in imports:
-            names = [node.module or ""] if isinstance(node, ast.ImportFrom) else [alias.name for alias in node.names]
+            names = (
+                [node.module or ""]
+                if isinstance(node, ast.ImportFrom)
+                else [alias.name for alias in node.names]
+            )
             self.assertFalse(getattr(node, "level", 0))
             self.assertTrue(all(name.split(".")[0] in sys.stdlib_module_names for name in names), names)
         definitions = []
         for path, module in source_trees.modules(PRODUCT, naming=("class TaskError",)):
-            definitions.extend(path.relative_to(ROOT).as_posix() for node in source_trees.walk(module) if isinstance(node, ast.ClassDef) and node.name == "TaskError")
+            definitions.extend(
+                path.relative_to(ROOT).as_posix()
+                for node in source_trees.walk(module)
+                if isinstance(node, ast.ClassDef) and node.name == "TaskError"
+            )
         self.assertEqual(definitions, ["src/ummanu/kernel/errors.py"])
 
     def test_board_package_has_no_symbol_barrel_or_import_hooks(self) -> None:
@@ -97,10 +145,33 @@ class KernelImportBoundaryTests(unittest.TestCase):
                 if name == "ummanu" or name.startswith("ummanu."):
                     del sys.modules[name]
             leaf = importlib.import_module("ummanu.kernel.errors")
-            self.assertEqual({name for name in sys.modules if name.startswith("ummanu.")}, {"ummanu.kernel", leaf.__name__})
+            self.assertEqual(
+                {name for name in sys.modules if name.startswith("ummanu.")}, {"ummanu.kernel", leaf.__name__}
+            )
             importlib.import_module("ummanu.board.models")
-            forbidden = ("ummanu.tasks", "ummanu.sprints", "ummanu.dispatch", "ummanu.board.host", "ummanu.board.events", "ummanu.board.fake", "ummanu.board.sql_host", "ummanu.board.sql_cards", "ummanu.board.sql_audit", "ummanu.board.sql_sprints", "ummanu.board.sql_product_issues")
-            self.assertEqual([name for name in sys.modules if any(name == prefix or name.startswith(prefix + ".") for prefix in forbidden)], [])
+            forbidden = (
+                "ummanu.tasks",
+                "ummanu.sprints",
+                "ummanu.dispatch",
+                "ummanu.board.host",
+                "ummanu.board.events",
+                "ummanu.board.fake",
+                "ummanu.board.sql_host",
+                "ummanu.board.sql_cards",
+                "ummanu.board.sql_connection",
+                "ummanu.board.sql_card_metadata",
+                "ummanu.board.sql_audit",
+                "ummanu.board.sql_sprints",
+                "ummanu.board.sql_product_issues",
+            )
+            self.assertEqual(
+                [
+                    name
+                    for name in sys.modules
+                    if any(name == prefix or name.startswith(prefix + ".") for prefix in forbidden)
+                ],
+                [],
+            )
 
     def test_error_identity_contract_and_real_role_refusal(self) -> None:
         from ummanu.board.backend import _store_refusal
@@ -108,7 +179,9 @@ class KernelImportBoundaryTests(unittest.TestCase):
         from ummanu.tasks import ArtifactOwnershipTaskError, TaskError as LegacyTaskError, admit_role
 
         self.assertIs(LegacyTaskError, TaskError)
-        self.assertEqual(str(inspect.signature(TaskError)), "(code: 'str', message: 'str', exit_code: 'int') -> 'None'")
+        self.assertEqual(
+            str(inspect.signature(TaskError)), "(code: 'str', message: 'str', exit_code: 'int') -> 'None'"
+        )
         error = TaskError("refused", "safe message", 3)
         self.assertEqual((error.code, error.message, error.exit_code), ("refused", "safe message", 3))
         self.assertEqual(error.args, ("safe message",))
@@ -117,9 +190,14 @@ class KernelImportBoundaryTests(unittest.TestCase):
         self.assertTrue(issubclass(ArtifactOwnershipTaskError, TaskError))
         refusal = _store_refusal(RuntimeError("missing configuration"))
         self.assertIsInstance(refusal, LegacyTaskError)
-        self.assertEqual((refusal.code, refusal.message, refusal.exit_code), ("backend_unavailable", "board store is not usable: missing configuration", 1))
+        self.assertEqual(
+            (refusal.code, refusal.message, refusal.exit_code),
+            ("backend_unavailable", "board store is not usable: missing configuration", 1),
+        )
+
         class DerivedError(TaskError):
             pass
+
         self.assertIsInstance(DerivedError("refused", "safe message", 3), LegacyTaskError)
         with self.assertRaises(LegacyTaskError) as caught:
             admit_role("po", "observer", {"po"})

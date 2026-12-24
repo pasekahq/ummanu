@@ -19,8 +19,13 @@ from ummanu.dispatch.watchdog import wait_cycle_token
 class ClaimAuditContractTests(DispatcherRuntimeFixture, unittest.TestCase):
     def move_ready(self):
         self.writer.move(
-            role="po", actor="operator", reference=CARD_REF, target="ready", reason="retry",
-            sprint_override=True, sprint_override_reason="operator-approved retry",
+            role="po",
+            actor="operator",
+            reference=CARD_REF,
+            target="ready",
+            reason="retry",
+            sprint_override=True,
+            sprint_override_reason="operator-approved retry",
             request_id="fixture-requeue",
         )
 
@@ -49,21 +54,43 @@ class ClaimAuditContractTests(DispatcherRuntimeFixture, unittest.TestCase):
                 stack.enter_context(mock.patch.object(module, "_wait_cycle_token", return_value=""))
             if action.endswith("wait-stall"):
                 result = wait_vitality._escalate_wait(
-                    self.runtime, task, record, records, payload, record.attempt_id,
-                    kind=action.split("-")[0], stall=1, cause="stall", trigger="confirmed stall",
+                    self.runtime,
+                    task,
+                    record,
+                    records,
+                    payload,
+                    record.attempt_id,
+                    kind=action.split("-")[0],
+                    stall=1,
+                    cause="stall",
+                    trigger="confirmed stall",
                 )
             elif action == "worker-respawn-blocked":
                 self.host.fail_restart_error = HostError("respawn refused", bring_up_cause=cause)
                 result = wait_vitality._respawn_wait(
-                    self.runtime, task, record, records, payload, record.attempt_id,
-                    kind="worker", now=1.0, cause="head_exit", trigger="confirmed dead head",
+                    self.runtime,
+                    task,
+                    record,
+                    records,
+                    payload,
+                    record.attempt_id,
+                    kind="worker",
+                    now=1.0,
+                    cause="head_exit",
+                    trigger="confirmed dead head",
                 )
                 self.host.fail_restart_error = None
             else:
                 record.review_infra_failures = 100
                 result = review.review_infrastructure_failure(
-                    self.runtime, task, records, record, record.attempt_id, payload=payload,
-                    reason="review refused", outcome_reason="host review failed",
+                    self.runtime,
+                    task,
+                    records,
+                    record,
+                    record.attempt_id,
+                    payload=payload,
+                    reason="review refused",
+                    outcome_reason="host review failed",
                     exc=HostError("review refused", bring_up_cause=cause),
                 )
         self.assertTrue(result.get("to") == "blocked" or result["status"] == "blocked", result)
@@ -72,8 +99,12 @@ class ClaimAuditContractTests(DispatcherRuntimeFixture, unittest.TestCase):
         self.assertEqual(event["transition"]["target"], "blocked")
         before = self.runtime.audit.events(CARD_REF)
         replay = self.writer.move(
-            role="dispatcher", actor=self.runtime.owner, reference=CARD_REF, target="blocked",
-            reason=event["reason"], request_id=request_id,
+            role="dispatcher",
+            actor=self.runtime.owner,
+            reference=CARD_REF,
+            target="blocked",
+            reason=event["reason"],
+            request_id=request_id,
             outcome_owed=event["data"].get("attempt_outcome_owed"),
             terminal_taxonomy=event["data"].get("terminal_taxonomy"),
         )
@@ -89,9 +120,9 @@ class ClaimAuditContractTests(DispatcherRuntimeFixture, unittest.TestCase):
         self.assertEqual(records[CARD_REF].workspace, workspace)
         self.assertEqual(self.reader.show(CARD_REF)["state"], "in_progress")
         self.assertEqual(len(payload["attempts"]), 1)
-        self.assertIsNotNone(self.runtime.audit.committed_event(
-            attempt_request_id(retried["attempt_id"], "claim", CARD_REF)
-        ))
+        self.assertIsNotNone(
+            self.runtime.audit.committed_event(attempt_request_id(retried["attempt_id"], "claim", CARD_REF))
+        )
 
     def test_worker_wait_cycle_retry(self):
         self.cycle_retry("worker-wait-stall")
@@ -135,38 +166,65 @@ class ClaimAuditContractTests(DispatcherRuntimeFixture, unittest.TestCase):
         with (
             mock.patch.object(audit, "committed_event", wraps=audit.committed_event) as committed,
             mock.patch.object(audit, "pending_event", wraps=audit.pending_event) as pending,
+            mock.patch.object(audit, "_owner_row", wraps=audit._owner_row) as owner,
             mock.patch.object(audit, "events", wraps=audit.events) as history,
         ):
-            result = production._production_claim_ready(self.runtime, {}, self.runtime.production_state.load())
+            result = production._production_claim_ready(
+                self.runtime, {}, self.runtime.production_state.load()
+            )
         request_id = attempt_request_id(result["attempt_id"], "claim", CARD_REF)
-        preflight = [call for call in committed.call_args_list
-                     if "blocked" in call.args[0] or "wait-stall" in call.args[0] or "pending-stall" in call.args[0]]
+        preflight = [
+            call
+            for call in committed.call_args_list + owner.call_args_list
+            if "blocked" in call.args[0] or "wait-stall" in call.args[0] or "pending-stall" in call.args[0]
+        ]
         writer = [call for call in committed.call_args_list if call.args[0] == request_id]
         writer_pending = [call for call in pending.call_args_list if call.args[0] == request_id]
+        writer_owner = [call for call in owner.call_args_list if call.args[0] == request_id]
         events = [event for event in audit.events(CARD_REF) if event not in before]
         protocols = [event for event in events if event.get("record_type") == Event.RECORD_TYPE]
         counts = {
-            "committed": committed.call_count, "pending": pending.call_count,
-            "history": history.call_count, "total": committed.call_count + pending.call_count + history.call_count,
-            "terminal_preflight": len(preflight), "claim_writer_committed": len(writer),
-            "claim_writer_pending": len(writer_pending), "claim_writer_total": len(writer) + len(writer_pending),
-            "protocol_events": len(protocols), "all_events": len(events),
+            "committed": committed.call_count,
+            "pending": pending.call_count,
+            "owner": owner.call_count,
+            "history": history.call_count,
+            "total": committed.call_count + pending.call_count + owner.call_count + history.call_count,
+            "terminal_preflight": len(preflight),
+            "claim_writer_committed": len(writer),
+            "claim_writer_pending": len(writer_pending),
+            "claim_writer_owner": len(writer_owner),
+            "claim_writer_total": len(writer) + len(writer_pending) + len(writer_owner),
+            "protocol_events": len(protocols),
+            "all_events": len(events),
         }
         print("CLAIM_COUNTS " + json.dumps(counts, sort_keys=True), flush=True)
         self.assertEqual(result["status"], "ok")
-        self.assertEqual(counts, {
-            "committed": 22, "pending": 19, "history": 6, "total": 47,
-            "terminal_preflight": 0, "claim_writer_committed": 8,
-            "claim_writer_pending": 7, "claim_writer_total": 15,
-            "protocol_events": 1, "all_events": 4,
-        })
+        self.assertEqual(
+            counts,
+            {
+                "committed": 7,
+                "pending": 4,
+                "owner": 15,
+                "history": 6,
+                "total": 32,
+                "terminal_preflight": 0,
+                "claim_writer_committed": 2,
+                "claim_writer_pending": 1,
+                "claim_writer_owner": 6,
+                "claim_writer_total": 9,
+                "protocol_events": 1,
+                "all_events": 4,
+            },
+        )
         self.assertEqual(len([event for event in protocols if event["kind"] == "card.started"]), 1)
 
     def test_committed_claim_without_record_still_reports_live_divergence(self):
         payload = self.runtime.production_state.load()
         records = {}
         claim.claim_ready_task(self.runtime, self.reader.show(CARD_REF), records, payload, "old-attempt")
-        self.runtime._stop_worker_confirmed(records[CARD_REF], CARD_REF, step="claim", attempt_id="old-attempt")
+        self.runtime._stop_worker_confirmed(
+            records[CARD_REF], CARD_REF, step="claim", attempt_id="old-attempt"
+        )
         self.move_ready()
         prepared = len(self.host.prepared)
         result = claim.claim_ready_task(self.runtime, self.reader.show(CARD_REF), {}, payload, "old-attempt")
@@ -177,7 +235,9 @@ class ClaimAuditContractTests(DispatcherRuntimeFixture, unittest.TestCase):
     def test_admission_refused_without_workspace_returns_through_fresh_bringup(self):
         payload = self.runtime.production_state.load()
         records = {}
-        with mock.patch.object(claim, "live_root_project_refusal", return_value="live root cannot be claimed"):
+        with mock.patch.object(
+            claim, "live_root_project_refusal", return_value="live root cannot be claimed"
+        ):
             refused = claim.claim_ready_task(
                 self.runtime, self.reader.show(CARD_REF), records, payload, "old-attempt"
             )
@@ -185,7 +245,9 @@ class ClaimAuditContractTests(DispatcherRuntimeFixture, unittest.TestCase):
         self.assertEqual(records, {})
         self.assertEqual(self.host.prepared, [])
         self.move_ready()
-        retried = claim.claim_ready_task(self.runtime, self.reader.show(CARD_REF), records, payload, "old-attempt")
+        retried = claim.claim_ready_task(
+            self.runtime, self.reader.show(CARD_REF), records, payload, "old-attempt"
+        )
         self.assertEqual(retried["status"], "ok")
         self.assertNotEqual(retried["attempt_id"], "old-attempt")
         self.assertFalse(self.host.prepare_requires_existing[-1])

@@ -10,24 +10,71 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import Any, TypeAlias
 
 WireItems: TypeAlias = tuple[tuple[str, object], ...]
 
-REPORT_STATUSES = frozenset({"done", "blocked", "partial"})
+
+class ReportStatus(StrEnum):
+    DONE = "done"
+    BLOCKED = "blocked"
+    PARTIAL = "partial"
+
+
+class VerdictStatus(StrEnum):
+    GREEN = "green"
+    RED = "red"
+
+
+class TaskDecision(StrEnum):
+    ACCEPT = "accept"
+    REWORK = "rework"
+    RESLICE = "reslice"
+
+
+class BlockClassification(StrEnum):
+    EXTERNAL_FACT = "external_fact"
+    WRONG_TASK_DEFINITION = "wrong_task_definition"
+
+
+REPORT_STATUSES: frozenset[str] = frozenset(member.value for member in ReportStatus)
+VERDICT_STATUSES: frozenset[str] = frozenset(member.value for member in VerdictStatus)
+DECISION_VALUES: frozenset[str] = frozenset(member.value for member in TaskDecision)
+BLOCK_CLASSIFICATION_VALUES: tuple[str, ...] = tuple(member.value for member in BlockClassification)
+
+
+def report_marker(status: str) -> str:
+    return f"report:{status}"
+
+
+def review_marker(status: str) -> str:
+    return f"review:{status}"
+
+
+def decision_marker(decision: str) -> str:
+    return f"decision:{decision}"
+
+
+REPORT_DONE = report_marker(ReportStatus.DONE)
+REPORT_BLOCKED = report_marker(ReportStatus.BLOCKED)
+REPORT_PARTIAL = report_marker(ReportStatus.PARTIAL)
+REVIEW_GREEN = review_marker(VerdictStatus.GREEN)
+REVIEW_RED = review_marker(VerdictStatus.RED)
+
 _FULL_COMMIT = re.compile(r"^[0-9a-f]{40}$")
 
 
 def check_report_fields(status: str, classification: object, partial_commit: object) -> None:
     """A report's status-dependent fields: a blocked one is classified, only a partial one names a commit."""
-    if status == "blocked":
-        if classification not in {"external_fact", "wrong_task_definition"}:
+    if status == ReportStatus.BLOCKED:
+        if classification not in BLOCK_CLASSIFICATION_VALUES:
             raise ValueError("blocked Card report requires a supported classification")
     elif classification is not None:
         raise ValueError(f"{status} Card report carries no classification")
     if partial_commit is None:
         return
-    if status != "partial":
+    if status != ReportStatus.PARTIAL:
         raise ValueError(f"{status} Card report carries no partial_commit")
     if not isinstance(partial_commit, str) or not _FULL_COMMIT.match(partial_commit):
         raise ValueError("partial Card report partial_commit must be a full 40-character commit id")
@@ -50,7 +97,7 @@ class ReportPayload:
 
     @property
     def marker(self) -> str:
-        return f"report:{self.status}"
+        return report_marker(self.status)
 
     def to_event_data(self) -> dict[str, object]:
         if self.wire_items:
@@ -70,14 +117,14 @@ class VerdictPayload:
     wire_items: WireItems = ()
 
     def __post_init__(self) -> None:
-        if self.status not in {"green", "red"}:
+        if self.status not in VERDICT_STATUSES:
             raise ValueError("Card verdict status must be green or red")
         if not isinstance(self.body, str) or not self.body.strip():
             raise ValueError("Card verdict body must be non-empty")
 
     @property
     def marker(self) -> str:
-        return f"review:{self.status}"
+        return review_marker(self.status)
 
     def to_event_data(self) -> dict[str, object]:
         if self.wire_items:
@@ -93,7 +140,7 @@ class DecisionPayload:
     wire_items: WireItems = ()
 
     def __post_init__(self) -> None:
-        if self.decision not in {"accept", "rework", "reslice"}:
+        if self.decision not in DECISION_VALUES:
             raise ValueError("Card decision must be accept, rework or reslice")
         if not isinstance(self.body, str) or not self.body.strip():
             raise ValueError("Card decision body must be non-empty")
@@ -104,7 +151,7 @@ class DecisionPayload:
 
     @property
     def marker(self) -> str:
-        return f"decision:{self.decision}"
+        return decision_marker(self.decision)
 
     def to_event_data(self) -> dict[str, object]:
         if self.wire_items:
@@ -166,11 +213,26 @@ def marker_payload_from_data(kind: str, reason: str, data: Mapping[str, Any]) ->
 
 
 __all__ = [
+    "BLOCK_CLASSIFICATION_VALUES",
+    "DECISION_VALUES",
+    "REPORT_BLOCKED",
+    "REPORT_DONE",
+    "REPORT_PARTIAL",
     "REPORT_STATUSES",
+    "REVIEW_GREEN",
+    "REVIEW_RED",
+    "VERDICT_STATUSES",
+    "BlockClassification",
     "DecisionPayload",
     "MarkerPayload",
     "ReportPayload",
+    "ReportStatus",
+    "TaskDecision",
     "VerdictPayload",
+    "VerdictStatus",
     "check_report_fields",
+    "decision_marker",
     "marker_payload_from_data",
+    "report_marker",
+    "review_marker",
 ]

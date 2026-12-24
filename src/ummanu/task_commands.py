@@ -14,16 +14,15 @@ from typing import TYPE_CHECKING
 from ummanu.board.backend import card_client
 from ummanu.board.estimate import DEFAULT_ESTIMATE_MINUTES
 from ummanu.board.head_changes import HEAD_CHANGED_KIND, head_changes
+from ummanu.board.marker_payload import BlockClassification, ReportStatus, TaskDecision, VerdictStatus
 from ummanu.board.models import CardState
 from ummanu.board.owner_handover import OWNER, OWNER_ROLE
 from ummanu.board.roles import BOARD_ROLES, CREATE_ROLES, EDIT_ROLES, Role
 from ummanu.board.task_protocol.rows import POST_MERGE_DISPOSITIONS, admit_role
 from ummanu.board.task_routing import (
     PO_EXECUTED_TYPES,
-    BlockClassification,
     FamilyPreference,
     TaskComplexity,
-    TaskDecision,
     TaskReview,
     TaskType,
 )
@@ -264,14 +263,18 @@ def add_task_subcommands(subparsers) -> None:
         else:
             command.add_argument("--body-file")
         if name == "report":
-            command.add_argument("--kind", required=True, choices=("done", "blocked", "partial"))
+            command.add_argument(
+                "--kind", required=True, choices=tuple(status.value for status in ReportStatus)
+            )
             # Required with `--kind blocked`, refused otherwise; the writer holds both
             # rules so the protocol is the same from a script as from the CLI.
             command.add_argument(
                 "--classification", default="", choices=("", *(value.value for value in BlockClassification))
             )
         if name == "verdict":
-            command.add_argument("--kind", required=True, choices=("green", "red"))
+            command.add_argument(
+                "--kind", required=True, choices=tuple(status.value for status in VerdictStatus)
+            )
         if name == "decide":
             command.add_argument(
                 "--kind", required=True, choices=tuple(value.value for value in TaskDecision)

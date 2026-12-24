@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 
 from ummanu.board.marker_payload import MarkerPayload, marker_payload_from_data
 from ummanu.board.models import (
+    MARKER_EVENT_KINDS,
     Actor,
     BoardEntity,
     EntityKind,
@@ -215,7 +216,7 @@ class MarkerComment:
             raise ValueError("marker Card ref must be a non-empty string")
         if not isinstance(reason, str) or not reason.strip():
             raise ValueError("marker reason must be a non-empty string")
-        if kind not in {EventKind.CARD_REPORTED, EventKind.CARD_VERDICTED, EventKind.CARD_DECIDED}:
+        if kind not in MARKER_EVENT_KINDS:
             raise ValueError("marker comment kind must be a declared control-plane event kind")
         payload = data
         if isinstance(data, dict):

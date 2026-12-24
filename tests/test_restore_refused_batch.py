@@ -7,7 +7,7 @@ so the proving read the ambiguity path makes inside the import's one transaction
 "current transaction is aborted".
 
 `PoisoningStore` behaves that way: inside a transaction (`_depth`), the call it is told to refuse
-raises the store's refusal (`sql_cards._driver_error`'s `backend_error`), and every call after it
+raises the store's refusal (`sql_connection._driver_error`'s `backend_error`), and every call after it
 raises the aborted-transaction refusal. A transport loss (`backend_unavailable`) poisons nothing, and
 it still takes the ambiguity path, because there the outcome is unknown.
 """
@@ -156,7 +156,9 @@ class RefusedCommentBatchTests(unittest.TestCase):
         outcome = _comment(store)
         self.assertIsNotNone(outcome.error)
         self.assertEqual(outcome.error.code, "backend_error")
-        self.assertIn('violates foreign key constraint "issue_comment_claims_its_request"', outcome.error.message)
+        self.assertIn(
+            'violates foreign key constraint "issue_comment_claims_its_request"', outcome.error.message
+        )
         self.assertNotIn("uncertain", outcome.error.message)
         self.assertNotIn("aborted", outcome.error.message)
         # Nothing was read inside the aborted transaction after the refusal.
@@ -208,8 +210,13 @@ class RefusedCardBatchTests(unittest.TestCase):
                 writer = SimpleNamespace(client=store, audit=_Audit())
                 with self.assertRaisesRegex(TaskError, "different metadata"):
                     restore_cards_batched(
-                        writer, cards, board_id=BOARD, columns=COLUMNS, swimlanes={},
-                        existing=existing, request_prefix="restore:t:",
+                        writer,
+                        cards,
+                        board_id=BOARD,
+                        columns=COLUMNS,
+                        swimlanes={},
+                        existing=existing,
+                        request_prefix="restore:t:",
                     )
                 self.assertEqual(store.metadata["issue_priority"], "P2")
                 self.assertEqual(store.calls[-1], "getTaskMetadata")

@@ -1,10 +1,15 @@
 from __future__ import annotations
 
 import unittest
+from pathlib import Path
+from unittest import mock
 
+from tests.fakes.marker_audit import MarkerAudit
 from ummanu.board.host import MarkerComment
 from ummanu.board.marker_payload import DecisionPayload, ReportPayload, VerdictPayload
 from ummanu.board.models import Actor, EventKind
+from ummanu.board.sql_host import SqlBoardHost
+from ummanu.board.transitions import BoardProtocolError
 
 
 class MarkerPayloadTests(unittest.TestCase):
@@ -120,6 +125,68 @@ class MarkerPayloadTests(unittest.TestCase):
                 "checks passed",
                 {"marker": "review:red", "body": "checks passed", "status": "green"},
             )
+
+
+class _MarkerCard:
+    """One card behind both seams a marker comment uses: the client's write and the reader's show."""
+
+    def __init__(self, **fields: object) -> None:
+        self.task = {
+            "id": "task_postgres_468",
+            "ref": "ummanu-468",
+            "title": "Card",
+            "state": "validate",
+            "comments": [],
+            **fields,
+        }
+        self.reads = 0
+        self.written: list[dict] = []
+
+    def call(self, method: str, **params: object) -> int:
+        assert method == "createComment", method
+        self.written.append(params)
+        self.task["comments"].append({"body": params["content"]})
+        return len(self.written)
+
+    def show(self, reference: str) -> dict:
+        assert reference == "ummanu-468", reference
+        self.reads += 1
+        return self.task
+
+
+class MarkerCommentReadTests(unittest.TestCase):
+    def report(self, card: _MarkerCard, audit: MarkerAudit):
+        host = SqlBoardHost(card, data_dir="/data", audit=audit)  # type: ignore[arg-type]
+        operation = MarkerComment(
+            "ummanu-468",
+            EventKind.CARD_REPORTED,
+            Actor("worker", "worker-1"),
+            "complete",
+            ReportPayload("done", "complete"),
+            request_id="round-1",
+        )
+        with (
+            mock.patch("ummanu.board.sql_host.TaskReader", return_value=card),
+            mock.patch("ummanu.board.host_protocol.card_markers.TaskReader", return_value=card),
+        ):
+            return host.marker_comment(operation)
+
+    def test_a_marker_reads_the_card_once_per_step_and_its_replay_once(self) -> None:
+        card, audit = _MarkerCard(), MarkerAudit(Path("/data"))
+        self.assertFalse(self.report(card, audit).replayed)
+        # Admission, the occurrence count, the read before the write and the confirmation.
+        self.assertEqual(card.reads, 4)
+        self.assertEqual(card.written, [{"task_id": 468, "user_id": 0, "content": "[report:done]\ncomplete"}])
+        replay = self.report(card, audit)
+        self.assertTrue(replay.replayed)
+        self.assertEqual((card.reads, len(card.written)), (5, 1))
+
+    def test_a_card_without_a_number_is_refused_before_the_write(self) -> None:
+        card, audit = _MarkerCard(id="task-468"), MarkerAudit(Path("/data"))
+        with self.assertRaisesRegex(BoardProtocolError, "invalid Card"):
+            self.report(card, audit)
+        self.assertEqual(card.written, [])
+        self.assertIsNone(audit.event("round-1"))
 
 
 if __name__ == "__main__":

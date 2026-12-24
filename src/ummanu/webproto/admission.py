@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ummanu.board.models import CardState
 from ummanu.config import InstanceReport
 from ummanu.kernel.errors import TaskError
 from ummanu.tasks import ACTIVE_STATES, TaskReader
@@ -23,10 +24,10 @@ from ummanu.webproto.runs import ProductRun, RunStore
 
 #: The states in which a card belongs to the production pipeline: `ready` (claimed), `ACTIVE_STATES`
 #: (workspace, suspended worker or running head) and `blocked` (waiting on an observer decision).
-DISPATCHER_LANE = frozenset({"ready", "blocked"}) | ACTIVE_STATES
+DISPATCHER_LANE = frozenset({CardState.READY, CardState.BLOCKED}) | ACTIVE_STATES
 
 #: The states a product run may take a card from: the backlog, and only it.
-ADMISSIBLE_STATES = frozenset({"issues"})
+ADMISSIBLE_STATES = frozenset({CardState.ISSUES})
 
 
 @dataclass(frozen=True)

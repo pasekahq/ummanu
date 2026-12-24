@@ -14,7 +14,6 @@ from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 from typing import ClassVar
-from unittest import mock
 
 from tests.retired_board import RETIRED_STORE
 from ummanu.board import backend
@@ -84,11 +83,7 @@ class BoardHostIdentityTests(unittest.TestCase):
     def _host(self, identity: str):
         from ummanu.board.sql_host import SqlBoardHost
 
-        host = SqlBoardHost.__new__(SqlBoardHost)
-        host.client = object()
-        with mock.patch("ummanu.board.sql_host.TaskReader") as reader:
-            reader.return_value.show.return_value = {"id": identity, "ref": "ummanu-468"}
-            return host._card_task_id("ummanu-468")
+        return SqlBoardHost._card_task_id({"id": identity, "ref": "ummanu-468"})
 
     def test_a_card_minted_now_or_before_the_cutover_resolves_to_its_number(self) -> None:
         self.assertEqual(self._host(f"task_{RETIRED_STORE}_468"), 468)
@@ -142,9 +137,7 @@ class BoardClientTests(unittest.TestCase):
         stderr = StringIO()
         with redirect_stderr(stderr):
             code = task_commands.run_task_command(
-                lambda: TaskReader(
-                    backend.card_client(Path("/nonexistent-instance"))
-                ).list()
+                lambda: TaskReader(backend.card_client(Path("/nonexistent-instance"))).list()
             )
         document = json.loads(stderr.getvalue())
         self.assertEqual(code, 1)
@@ -155,19 +148,18 @@ class DriverRefusalTests(unittest.TestCase):
     """`psycopg`'s exceptions are translated where the adapter raises them, not above it."""
 
     def test_a_driver_that_is_not_installed_is_a_named_refusal(self) -> None:
-        from ummanu.board.sql_cards import _driver_error
+        from ummanu.board.sql_connection import _driver_error
 
         error = _driver_error("open a connection", ModuleNotFoundError("No module named 'psycopg'"))
         self.assertEqual(error.code, "backend_unavailable")
         self.assertIn("driver is not installed", error.message)
 
     def test_the_client_s_own_refusal_is_already_in_the_dictionary(self) -> None:
-        from ummanu.board.sql_cards import SqlCardError
+        from ummanu.board.sql_connection import SqlCardError
 
         error = SqlCardError("two cards share one card number")
         self.assertIsInstance(error, TaskError)
         self.assertEqual((error.code, error.exit_code), ("backend_error", 1))
-
 
 
 class ArchivedReferenceTests(unittest.TestCase):
@@ -195,6 +187,7 @@ class ArchivedReferenceTests(unittest.TestCase):
     def test_another_client_still_prefers_a_live_duplicate(self) -> None:
         self.assertEqual(self.calls(SimpleNamespace()), ["getTaskByReference", "getAllTasks"])
         self.assertEqual(self.result, self.LIVE)
+
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()

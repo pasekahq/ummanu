@@ -2,24 +2,26 @@ from __future__ import annotations
 
 import unittest
 
+from ummanu.board.marker_payload import (
+    BLOCK_CLASSIFICATION_VALUES,
+    DECISION_VALUES,
+    BlockClassification,
+    TaskDecision,
+)
 from ummanu.board.models import CardState
 from ummanu.board.task_routing import (
     ACTIVE_STATES,
-    BLOCK_CLASSIFICATION_VALUES,
     DECIDED_TARGETS,
     DECISION_TARGETS,
-    DECISION_VALUES,
     EDITABLE_STATES,
     FAMILY_PREFERENCE_VALUES,
     ROUTING_PHASE_VALUES,
     TASK_COMPLEXITY_VALUES,
     TASK_TYPE_VALUES,
     UNDECIDED_EXITS,
-    BlockClassification,
     FamilyPreference,
     RoutingPhase,
     TaskComplexity,
-    TaskDecision,
     TaskMetadata,
     TaskReview,
     TaskRouting,
@@ -54,7 +56,10 @@ class TaskRoutingVocabularyTests(unittest.TestCase):
             },
         )
         self.assertEqual(EDITABLE_STATES, {CardState.ISSUES, CardState.READY, CardState.BLOCKED})
-        self.assertEqual(ACTIVE_STATES, {CardState.IN_PROGRESS, CardState.VALIDATE, CardState.CI, CardState.REVIEW, CardState.ASSESSMENT})
+        self.assertEqual(
+            ACTIVE_STATES,
+            {CardState.IN_PROGRESS, CardState.VALIDATE, CardState.CI, CardState.REVIEW, CardState.ASSESSMENT},
+        )
         self.assertEqual(DECIDED_TARGETS, {CardState.DONE, CardState.POST_MERGE_CI, CardState.IN_PROGRESS})
         self.assertEqual(UNDECIDED_EXITS, {CardState.READY, CardState.VALIDATE, CardState.ISSUES})
 
@@ -145,8 +150,12 @@ class TaskRoutingVocabularyTests(unittest.TestCase):
             {"task_type": "research", "review": "skipped", "live_impact": "1"}, codex_modes={"tui"}
         )
         document = stored.to_document_fields()
-        self.assertEqual((document["type"], document["review"], document["live_impact"]), ("research", "skipped", True))
-        self.assertIs(TaskMetadata.from_legacy({"task_type": "infra"}, codex_modes={"tui"}).task_type, TaskType.INFRA)
+        self.assertEqual(
+            (document["type"], document["review"], document["live_impact"]), ("research", "skipped", True)
+        )
+        self.assertIs(
+            TaskMetadata.from_legacy({"task_type": "infra"}, codex_modes={"tui"}).task_type, TaskType.INFRA
+        )
         self.assertEqual(
             [default_review(kind) for kind in (TaskType.CODE, TaskType.RESEARCH, TaskType.INFRA)],
             [TaskReview.REQUIRED, TaskReview.SKIPPED, TaskReview.SKIPPED],
@@ -163,8 +172,11 @@ class TaskRoutingVocabularyTests(unittest.TestCase):
         # A subsection after the section has ended does not count.
         self.assertIn(
             "missing '### Cleanup'",
-            impact_bounds_refusal("## Impact bounds\n### Allowed\na\n### Forbidden\nb\n## Else\n### Cleanup\nc"),
+            impact_bounds_refusal(
+                "## Impact bounds\n### Allowed\na\n### Forbidden\nb\n## Else\n### Cleanup\nc"
+            ),
         )
+
 
 if __name__ == "__main__":
     unittest.main()

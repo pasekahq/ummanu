@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from ummanu.board import sql_cards
-from ummanu.board.sql_cards import SqlCardError
+from ummanu.board import sql_card_metadata, sql_cards
+from ummanu.board.sql_connection import SqlCardError
 
 BOARD = sql_cards.BOARD_ID
 COLUMNS = dict(sql_cards.BOARD_COLUMNS)
@@ -171,16 +171,16 @@ class StoreModel:
     # --- metadata: `_rpc_saveTaskMetadata` and `_card_metadata`, key by key ------------------------
     def _rpc_saveTaskMetadata(self, *, task_id: int, values: dict[str, Any]) -> bool:
         row = self._row(task_id)
-        declared = sql_cards._text(values.get("record_type"))
+        declared = sql_card_metadata._text(values.get("record_type"))
         if declared not in {"", "task"}:
             raise SqlCardError(f"card {row['reference']} is a task; it cannot carry record_type {declared!r}")
         columns, bag = row["columns"], row["bag"]
         for key, raw in values.items():
-            text = sql_cards._text(raw)
+            text = sql_card_metadata._text(raw)
             if (
-                key in sql_cards._METADATA_COLUMNS
-                or key in sql_cards._METADATA_LINKS
-                or (key == sql_cards._METADATA_TIMESTAMP[0])
+                key in sql_card_metadata._METADATA_COLUMNS
+                or key in sql_card_metadata._METADATA_LINKS
+                or (key == sql_card_metadata._METADATA_TIMESTAMP[0])
             ):
                 # The column (or satellite rows) holds a value; an empty one is remembered in the bag.
                 columns[key] = text
@@ -188,10 +188,10 @@ class StoreModel:
                     bag.pop(key, None)
                 else:
                     bag[key] = ""
-            elif key == sql_cards._METADATA_FLAG[0]:
-                columns[key] = "1" if sql_cards.live_impact_flag(text) else ""
+            elif key == sql_card_metadata._METADATA_FLAG[0]:
+                columns[key] = "1" if sql_card_metadata.live_impact_flag(text) else ""
                 bag.pop(key, None)
-            elif key in sql_cards._METADATA_COUNTERS:
+            elif key in sql_card_metadata._METADATA_COUNTERS:
                 columns[key] = text if text.isdigit() and int(text) else ""
             elif text:
                 bag[key] = text

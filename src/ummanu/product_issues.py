@@ -17,7 +17,8 @@ import yaml
 
 from ummanu._fsutil import file_lock, held_lock
 from ummanu.board.backend import entity_id
-from ummanu.board.models import GitHubIssueLink
+from ummanu.board.models import META_ISSUE_GITHUB, GitHubIssueLink, IssueCloseReason, IssueKind, IssuePriority
+from ummanu.board.swimlanes import product_swimlane_id
 from ummanu.kernel.errors import TaskError
 from ummanu.kernel.identifiers import is_machine_id, machine_id_refusal
 from ummanu.tasks import (
@@ -43,11 +44,6 @@ META_ISSUE_PRODUCT = "issue_product"
 META_ISSUE_KIND = "issue_kind"
 META_ISSUE_PRIORITY = "issue_priority"
 META_ISSUE_CLOSED_REASON = "issue_closed_reason"
-#: The mirrored GitHub issue as `owner/repo#N` text, absent without a link (`GitHubIssueLink`).
-META_ISSUE_GITHUB = "issue_github_issue"
-ISSUE_KINDS = {"bug", "feature", "question", "improvement"}
-ISSUE_PRIORITIES = {"P0", "P1", "P2", "P3"}
-ISSUE_CLOSE_REASONS = {"resolved", "invalid", "duplicate", "wont_do"}
 # Failure codes a repeat of the same request cannot turn into a success.
 _TERMINAL_CODES = {"validation", "closed", "backend_rejected"}
 _TRANSACTION_KINDS = {"product_created", "issue_created", "issue_priority_changed", "issue_closed"}
@@ -105,13 +101,13 @@ def validate_product_issue_records(
         product = metadata.get(META_ISSUE_PRODUCT, "")
         if product not in products:
             raise ProductIssueValidationError("Issue has no registered Product")
-        if metadata.get(META_ISSUE_KIND) not in ISSUE_KINDS:
+        if metadata.get(META_ISSUE_KIND) not in IssueKind:
             raise ProductIssueValidationError("Issue has an invalid kind")
-        if metadata.get(META_ISSUE_PRIORITY) not in ISSUE_PRIORITIES:
+        if metadata.get(META_ISSUE_PRIORITY) not in IssuePriority:
             raise ProductIssueValidationError("Issue has an invalid priority")
         reason = metadata.get(META_ISSUE_CLOSED_REASON, "")
         if bool(record.get("closed")):
-            if reason not in ISSUE_CLOSE_REASONS:
+            if reason not in IssueCloseReason:
                 raise ProductIssueValidationError("closed Issue has an invalid close reason")
         elif reason:
             raise ProductIssueValidationError("open Issue has a close reason")
@@ -420,62 +416,6 @@ class ProductIssueTransaction:
 def issue_reference(request_id: str) -> str:
     """The reference the Issue created under this request id carries."""
     return "issue:" + hashlib.sha256(request_id.encode("utf-8")).hexdigest()[:20]
-
-
-def ensure_swimlane(client: SqlCardClient, board_id: int, name: str) -> int:
-    """The id of the board's active swimlane called ``name``, created when the board has none.
-
-    The name is matched exactly. The board answers an ``addSwimlane`` for a name the board already
-    carries with a false-ish reply rather than the existing id, so a refused create is read back
-    once: a lane another writer added between the two calls is that answer, and only a board that
-    still has no such lane is an error.
-    """
-    wanted = name.strip()
-    if not wanted:
-        raise TaskError("validation", "a swimlane needs a name", 2)
-    identifier = _named_swimlane(client, board_id, wanted)
-    if identifier is not None:
-        return identifier
-    created = _positive_int(client.call("addSwimlane", project_id=board_id, name=wanted))
-    if created is not None:
-        return created
-    identifier = _named_swimlane(client, board_id, wanted)
-    if identifier is None:
-        raise TaskError("backend_error", f"board store refused the {wanted!r} swimlane", 1)
-    return identifier
-
-
-def _named_swimlane(client: SqlCardClient, board_id: int, name: str) -> int | None:
-    lanes = client.call("getActiveSwimlanes", project_id=board_id) or []
-    if not isinstance(lanes, list):
-        raise TaskError("backend_error", "board store returned invalid swimlanes", 1)
-    for lane in lanes:
-        if not isinstance(lane, dict) or str(lane.get("name") or "") != name:
-            continue
-        identifier = _positive_int(lane.get("id"))
-        if identifier is not None:
-            return identifier
-    return None
-
-
-def product_lane_name(product: str) -> str:
-    """The name of the lane a Product or Issue row belongs in: its product id."""
-    identifier = str(product).removeprefix("product:").strip()
-    if not identifier:
-        raise TaskError("validation", "a Product/Issue row needs its product to choose a lane", 2)
-    return identifier
-
-
-def product_swimlane_id(client: SqlCardClient, board_id: int, product: str) -> int:
-    """The lane a Product or Issue row belongs in: the one named after its product.
-
-    Nothing about the board takes part in the choice — not the order of the lanes, not which lane
-    happens to be first, not whether a `Default swimlane` exists — so every writer, every retry and
-    every restore of the same record choose the same lane. Project bindings take no part either.
-
-    This is the one implementation of that rule; both secretarial writers call it.
-    """
-    return ensure_swimlane(client, board_id, product_lane_name(product))
 
 
 def appended_description(current: str, body: str, *, actor: str, at: str) -> str:
@@ -1395,8 +1335,8 @@ class ProductIssueStore:
             related = (str(sprint["ref"]),)
         if (
             not product.strip()
-            or issue_kind not in ISSUE_KINDS
-            or priority not in ISSUE_PRIORITIES
+            or issue_kind not in IssueKind
+            or priority not in IssuePriority
             or not title.strip()
         ):
             raise TaskError(
@@ -1444,7 +1384,7 @@ class ProductIssueStore:
         role: str = "po",
     ) -> dict[str, Any]:
         admit_role(role, actor, {"po"})
-        if priority not in ISSUE_PRIORITIES or not reason.strip():
+        if priority not in IssuePriority or not reason.strip():
             raise TaskError("validation", "priority update requires P0-P3 and a non-empty reason", 2)
         request_id = request_id or str(uuid.uuid4())
         with self.transactions.reference_lock(reference) as lock, held_lock(lock):
@@ -1656,7 +1596,7 @@ class ProductIssueStore:
             )
         if requested.get("title") == "":
             raise TaskError("validation", "issue title must be non-empty", 2)
-        if issue_kind is not None and issue_kind not in ISSUE_KINDS:
+        if issue_kind is not None and issue_kind not in IssueKind:
             raise TaskError("validation", "issue kind must be one of: bug, feature, question, improvement", 2)
         if not reason.strip():
             raise TaskError("validation", "issue edit requires a non-empty reason", 2)
@@ -1777,7 +1717,7 @@ class ProductIssueStore:
         request_id = request_id or str(uuid.uuid4())
         if role == "observer":
             self._observer_sprint(role=role, actor=actor, request_id=request_id, reference=sprint_close)
-        if reason not in ISSUE_CLOSE_REASONS:
+        if reason not in IssueCloseReason:
             raise TaskError(
                 "validation", "close reason must be one of: resolved, invalid, duplicate, wont_do", 2
             )

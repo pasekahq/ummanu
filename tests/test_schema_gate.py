@@ -22,7 +22,8 @@ import psycopg
 
 from ummanu import cli
 from ummanu.board import migrate, schema_gate
-from ummanu.board.sql_cards import CardSchemaOwed, SqlCardClient
+from ummanu.board.sql_cards import SqlCardClient
+from ummanu.board.sql_connection import CardSchemaOwed
 from ummanu.tasks import TaskError
 
 
@@ -52,7 +53,9 @@ class _VersionConnection:
 class RevisionExpectationTests(unittest.TestCase):
     def test_the_lineage_is_the_packaged_migrations_in_order_and_ends_at_the_expectation(self) -> None:
         shipped = tuple(
-            sorted(path.stem for path in (migrate.SCRIPT_LOCATION / "versions").glob("[0-9][0-9][0-9][0-9]_*.py"))
+            sorted(
+                path.stem for path in (migrate.SCRIPT_LOCATION / "versions").glob("[0-9][0-9][0-9][0-9]_*.py")
+            )
         )
         self.assertEqual(migrate.lineage(), shipped)
         self.assertEqual(migrate.lineage()[-1], migrate.EXPECTED_SCHEMA_REVISION)
@@ -215,7 +218,10 @@ class DoctorRenderingTests(unittest.TestCase):
                     with self.subTest(flags=flags, renderer=renderer):
                         attempts.clear()
                         output = io.StringIO()
-                        with mock.patch("psycopg.connect", side_effect=refuse), contextlib.redirect_stdout(output):
+                        with (
+                            mock.patch("psycopg.connect", side_effect=refuse),
+                            contextlib.redirect_stdout(output),
+                        ):
                             cli.main(["doctor", "--dry-run", *flags, *renderer, "--instance", str(instance)])
                         self.assertEqual(attempts, [], "no board connection was attempted")
                         self.assertNotIn("no board connection may be opened", output.getvalue())
@@ -224,7 +230,9 @@ class DoctorRenderingTests(unittest.TestCase):
         report = SimpleNamespace(instance_path=Path("/nonexistent/instance.yaml"))
         with mock.patch.object(schema_gate, "inspect_instance", side_effect=AssertionError("read live")):
             offline = cli.board_schema_inspection(report, argparse.Namespace(offline=True, host_fixture=None))
-            fixture = cli.board_schema_inspection(report, argparse.Namespace(offline=False, host_fixture="dir"))
+            fixture = cli.board_schema_inspection(
+                report, argparse.Namespace(offline=False, host_fixture="dir")
+            )
         self.assertEqual((offline["state"], fixture["state"]), ("not_inspected", "not_inspected"))
 
 
