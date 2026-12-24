@@ -3,10 +3,10 @@
 `ummanu.sprints` retains the released `SprintReader` and `SprintWriter` constructors and
 the imports used by CLI, PO, dispatcher, web, export/restore and task guards. The writer
 inherits one cohesive close/reopen capability from
-`board/sprint_protocol/lifecycle.py`. It contains 26 methods, including staging, planning,
+`board/sprint_protocol/lifecycle.py`. It contains 29 methods, including staging, planning,
 closeout, issue/card dispositions, replay checks, reopen and observer preimage capture.
-The released source has 81 writer, 13 reader and two audit traversal methods; those
-counts are unchanged. The proposed seam's estimate of 27 methods was one too high.
+The released source had 81 writer, 13 reader and two audit traversal methods; there
+are now 98, 14 and two. The proposed seam's estimate of 27 methods was one too high.
 
 `board/sprint_protocol/shared.py` owns `_sql_atomic`, the three lifecycle event kinds,
 and the derived close request identifiers. `reservations.py` owns the existing guard

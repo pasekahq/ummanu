@@ -74,8 +74,10 @@ The canon is the normalised minimum needed to resume work:
   `source.yaml` pin are not canon: they live in `<data>/heads/`, and `upgrade` and `recover`
   regenerate them from the canon (see [Fresh install and recovery](#fresh-install-and-recovery));
 - board export: the logical files `cards.ndjson`, `sprints.ndjson`, `events.ndjson`, `audit.ndjson`,
-  `export.json` and the analytics seal `analytics-manifest.json`, stored in `state/board` in the
-  split layout (see [Board checkpoint layout](#board-checkpoint-layout));
+  `export.json` and the analytics seal `analytics-manifest.json`, with the optional captures
+  `origin_returns.ndjson`, `owner_events.ndjson`, `po_sql.json`, `po_notes.json`, `po_queue.ndjson`
+  and `po_attachments.ndjson`, stored in `state/board` in the split layout
+  (see [Board checkpoint layout](#board-checkpoint-layout));
 - run and audit state: `state/runs/runs.ndjson`, `claims.json`, `watermarks.json`, `export.json`;
 - memory facts and pack ledgers: `state/memory/facts/**`, `state/memory/packs/*.json`;
 - knowledge documents: `state/knowledge/**` (free-form markdown, see
@@ -177,10 +179,12 @@ snapshot tree keeps the live root's relative paths:
   instance.yaml, projects/*.yaml, adapters/*.yaml, heads/heads.toml, persona/**,
   skills/manifest.toml, secrets/catalog.yaml, secrets/installation-key.json,
   secrets/values/*.enc.json, state/knowledge/**, state/memory/**     the export allowlist
-  state/board/   layout.json, export.json, analytics-manifest.json,
+  state/board/   layout.json, export.json, analytics-manifest.json, .gitignore,
+                 origin_returns.ndjson, owner_events.ndjson, po_sql.json, po_notes.json,
+                 po_queue/NNNN/NNNNNNNN, po_attachments/NNNN/NNNNNNNN      the optional captures
                  cards/NNNN/NNNNNNNN.json, sprints/NNNN/NNNNNNNN.json      one record per file
                  audit/NNNN/NNNNNNNN.ndjson, events/NNNN/NNNNNNNN.ndjson   immutable segments
-  state/runs/    runs.ndjson, claims.json, watermarks.json, export.json
+  state/runs/    runs.ndjson, claims.json, watermarks.json, export.json, .gitignore
 ```
 
 The export allowlist is `checkpoint.SNAPSHOT_ALLOWLIST` (kept in `infra.export_allowlist`), a closed
@@ -298,7 +302,7 @@ project repository resolves to the live root is refused at admission, naming it
 
 **Generated state.** The head-registry pair is not a live-root path: `ummanu upgrade` and `recover`
 write `heads.yaml` and `source.yaml` into `<data>/heads/` and make no Git call for them. No writer
-maintains `.gitignore`: what leaves the host is decided by the export allowlist
+maintains the live root's `.gitignore`: what leaves the host is decided by the export allowlist
 ([Local-file exclusion](#local-file-exclusion)).
 
 ### The exporter
@@ -421,20 +425,21 @@ answers the same on a live root with or without `.git`:
 - the board store refuses to materialise, resolve or migrate a `board-store.env` at an exported path,
   and `doctor` names it.
 
-`.gitignore` is not exported, and no product code writes it.
+The live root's own `.gitignore` is not exported, and no product code writes it.
 
 ## Checkpoint readers and freshness
 
 `state/board` and `state/runs` are recovery and offline-analytics artifacts, not a live read model.
-Their in-product readers are `installation.materialize_checkpoint` and the recovery identity during
-recovery, `bootstrap` (checkpoint swimlanes) and `board.analytics.project_analytics_checkpoint`, which
-first verifies the sealed manifest. All of them read the board through the one checkpoint reader
-(see [Board checkpoint layout](#board-checkpoint-layout)); `restore.py` reads the materialised local
-export, not the checkpoint. `status`
+Their in-product readers are `installation.materialize.materialize_checkpoint` and the recovery
+identity during recovery, `bootstrap` (checkpoint swimlanes) and
+`board.analytics.project_analytics_checkpoint`, which first verifies the sealed manifest. All of them
+read the board through the one checkpoint reader (see [Board checkpoint layout](#board-checkpoint-layout));
+`restore.py` reads the materialised local export, not the checkpoint. `status`
 and `doctor` read Git and the checkpoint service's `dispatcher/checkpoint-state.json` for freshness only.
 
-Live card, sprint, audit and command reads use the selected backend through `TaskReader`, `TaskAudit`
-and the web read layer. Dispatcher lifecycle state comes from `dispatcher/production-state.json` and
+Live card, sprint, audit and command reads use the selected backend through `TaskReader`,
+`SqlTaskAudit` and the web read layer. Dispatcher lifecycle state comes from
+`dispatcher/production-state.json` and
 live run journals. Backend audit ownership is in [Board store](BOARD_STORE.md) §7.3.
 
 ## Local Git packing controls
@@ -692,7 +697,7 @@ database untouched; repair or recreate only the target before retrying.
 ## Fresh install and recovery
 
 A clean host is recovered with two commands, `bootstrap` then `recover`, whatever the remote's
-[shape](#two-remote-shapes). The code is `bootstrap.bootstrap` and `installation.install` (`recover`
+[shape](#two-remote-shapes). The code is `bootstrap.bootstrap` and `installation.commands.install` (`recover`
 is `install` with `--recover`).
 
 **Prepare the product first.** These commands assume Ubuntu 24.04 and a product checkout owned by
@@ -795,7 +800,7 @@ rerun. In order:
 3. writes the stamp `.ummanu-bootstrap` into the live root. The allowlist does not match it, so it is
    host-local; in a legacy checkout it and `/runtime.env` are also added to `.git/info/exclude`;
 4. installs Docker and Compose v2 from the distribution when absent. When the instance enables the
-   web-front component (`installation.web_front_wanted`: a `host.unit_prefix`,
+   web-front component (`installation.materialize.web_front_wanted`: a `host.unit_prefix`,
    `host.components.web-front` not disabled, the unit not in `host.foreign_units`), it also installs
    the distribution's `caddy`, which `ummanu-web-front.service` runs as `/usr/bin/caddy`. It masks
    `caddy.service` before the package exists, so the package never starts an unconfigured listener
@@ -808,7 +813,7 @@ rerun. In order:
 board store is reachable and, with the web front enabled, refuse naming caddy when `/usr/bin/caddy` is
 absent (without that check the front crash-looped with 203/EXEC and recovery failed only at
 materializer verify), and refuse naming `host.web_front.sites` and `ummanu web-front render` when no
-sites are configured (`installation.check_prerequisites`). A fresh `install` refuses an existing
+sites are configured (`installation.materialize.check_prerequisites`). A fresh `install` refuses an existing
 installation user or checkout and names the choice: `--recover` for the same installation, or the
 separate adopt workflow for a live host. The first `install` of a bootstrapped target is the one
 exception: it runs the [sequence](#sequence), removes `.ummanu-bootstrap` at the end, and after that
@@ -831,12 +836,12 @@ enables `ummanu-web-front.service` (whose `ExecStartPre` is `caddy validate` on 
 `recover` and `bootstrap` read the remote tip before they decide how to clone, whenever the
 `--instance-dir` target is not a Git work tree (absent, empty, or a live root an earlier snapshot
 recovery or bootstrap laid out); the first `install` of a bootstrapped live root reads it too
-(`installation._reads_remote_shape`). It is one decision and one clone step for all three commands.
+(`installation.clone._reads_remote_shape`). It is one decision and one clone step for all three commands.
 It clones the default branch depth 1, bare, into a private sibling staging directory and looks for
 `snapshot-manifest.json` at the root of the tip's tree:
 
 - **With a manifest** the tip is an exporter snapshot, and recovery takes the
-  [snapshot path](#snapshot-recovery) (`installation._snapshot_checkout`).
+  [snapshot path](#snapshot-recovery) (`installation.clone._snapshot_checkout`).
 - **Without one** the tip is a legacy checkpoint, a commit of the instance repository's work tree from
   before the cutover. The staging is removed and recovery takes the [checkout path](#checkout). That
   path stays for every checkpoint without a manifest.
@@ -872,7 +877,7 @@ nothing outside its staging until the checks have passed:
 3. **Layout.** The extracted `instance.yaml` names the data directory (a relative value is rooted
    at the live root) and `offsite.snapshot_repo`, resolved as the exporter resolves it, by default
    `<data>/backup/instance.git` (`config.recovered_instance_locations`). One layout check runs before
-   anything is written (`installation._snapshot_layout`). It accepts exactly two shapes, and the
+   anything is written (`installation.clone._snapshot_layout`). It accepts exactly two shapes, and the
    snapshot repository lies outside the live root in both:
    - (a) the live root and the data directory are disjoint, neither containing the other;
    - (b) the live root is a direct child of the data directory, `<data>/<name>` (the default
@@ -925,7 +930,7 @@ cutover as any legacy installation ([Names on the host](#names-on-the-host)).
 
 ### Sequence
 
-After the clone step, `recover` (`installation.install`) runs one sequence:
+After the clone step, `recover` (`installation.commands.install`) runs one sequence:
 
 1. **Phrase.** Opens the secret store, if present, before reading `runtime.env`. With
    `--recovery-phrase-file`, `--recovery-phrase-stdin`, or a TTY prompt when the key is not on disk,
@@ -944,14 +949,14 @@ After the clone step, `recover` (`installation.install`) runs one sequence:
    `host.web_front.sites` ([Guards](#bootstrap)).
 4. **Checkpoint.** Materialises `state/board` and `state/runs` (from the extracted snapshot tree, or
    from the checkout) into a new local data plane, builds derived JSON from the NDJSON and verifies
-   counters before any live write (`installation.materialize_checkpoint`). The data target must be
+   counters before any live write (`installation.materialize.materialize_checkpoint`). The data target must be
    empty or laid out by ummanu: the files phase 1 created there, at paths absent before it ran, are
    this run's own and do not count, and every other entry of a data target ummanu did not lay out (a
    foreign file beside or inside one of them included) is refused by name. A legacy remote lays the
    data directory out here; a snapshot remote's clone step laid it out already.
 5. **Head registry.** Generates the installed head snapshot and source pin into `<data>/heads/` with
    upgrade's own head-registry step, from the canon (the live root's `heads/heads.toml`, else the
-   product default; `installation.materialize_head_registry`). The board import needs it: it
+   product default; `installation.materialize.materialize_head_registry`). The board import needs it: it
    validates every open sprint's observer head against this pair, and a clean host has none until
    this phase. It is idempotent and runs on every retry.
 6. **Board.** Inside the PO recovery hold, imports the board in foreign-key order, with card and
@@ -963,17 +968,17 @@ After the clone step, `recover` (`installation.install`) runs one sequence:
    embedding model with it when it exits (`restore.rebuild_memory_index(..., isolated=True)`; one
    killed by the kernel is reported by its signal). Recover then publishes the memory export
    (`<data>/memory/export.ndjson`, `export.json`, `manifest.json`) from the same facts and hands it to
-   `--installation-user` (`installation._publish_recovered_memory_export`), so `ummanu memory verify`
-   is `ok` right after recovery. The pack step later finds the restored ledger current and writes
-   nothing, so this is the export's only writer on a recovered host. A retry past a completed rebuild
-   keeps the index and still publishes an export that is missing.
+   `--installation-user` (`installation.materialize._publish_recovered_memory_export`), so
+   `ummanu memory verify` is `ok` right after recovery. The pack step later finds the restored ledger
+   current and writes nothing, so this is the export's only writer on a recovered host. A retry past a completed
+   rebuild keeps the index and still publishes an export that is missing.
 9. **Projects.** Attempts every missing project checkout from the registry through the same
    remote-execution boundary as the instance remote, and creates the non-secret managed runtime-home
    files for agent CLIs. A binding with `enabled: false` (retired, or not yet onboarded) is not
    cloned: its row has outcome `disabled` and does not count as unavailable. A parent directory
    recovery creates for a checkout (`~/projects`) is handed to `--installation-user`. Provider
    authentication stays manual.
-10. **Materializer up to the host step** (`installation.materialize_host`, the `upgrade.STEPS`
+10. **Materializer up to the host step** (`installation.materialize.materialize_host`, the `upgrade.STEPS`
    before `host`). Its head-registry step finds the pair phase 5 wrote current (the pair is
    generated, never read from the remote); `instance-packing` is skipped on a plain live root. It
    synchronises role skills and recreates role worktrees (owned by `--installation-user` under
@@ -983,7 +988,8 @@ After the clone step, `recover` (`installation.install`) runs one sequence:
    refused, and the step reports git's `fatal:` line. Its **web-front config** step renders
    `<data>/webfront/Caddyfile` from `host.web_front.sites`; a file already current is not rewritten.
 11. **Pipeline journal.** Rebuilds the pipeline worktree's live run journal from the checkpoint
-    (`installation.materialize_pipeline_state`), before any dispatcher unit is installed or started.
+    (`installation.materialize.materialize_pipeline_state`), before any dispatcher unit is
+    installed or started.
 12. **Host.** Applies host units, starts the memory service, the PO and the web, and verifies
     restore status. Dispatch refuses an unavailable binding before starting its worker, reviewer or
     project worktree. Observers use the dedicated observer repository and are unaffected by
@@ -1531,14 +1537,16 @@ Sprint `po_session` and card `po_origin` metadata cannot reconstruct the absent 
 The import restores sprint entities whole (goal, Definition of Done, repositories, product, issues,
 reservations, status, budget, current card, resume, entries, source audit metadata). A restored entity
 is a new board row: its own dates describe the restore; source dates are in its audit metadata.
-Recovery does not apply sprint-opening validation. Parity compares whether `product`, `issues` and
-reservations are present, not only their values; gaining an empty field the export lacked fails parity.
+Before its first write the import refuses open sprints this installation would not admit together and
+an open sprint whose observer head is not registered; it applies no other sprint-opening validation.
+Parity compares whether `product`, `issues` and reservations are present, not only
+their values; gaining an empty field the export lacked fails parity.
 A checkpoint without a sprints file restores as an installation without sprints.
 
 **Write order.** The import writes in the phases `src/ummanu/board/import_order.py` declares, and
 nowhere else is the order stated: exported request/audit history first, then Products, Issues and
-task cards, card comments (task, Issue and Product), closure, card order, sprints, sprint comments and
-origin returns and owner events.
+task cards, card comments (task, Issue and Product), closure, card order, sprints, sprint comments,
+sprint close facts, origin returns, owner events and, in its own later transaction, PO SQL.
 Each phase names the schema tables it writes. The rule is that for every immediate foreign key in
 `src/ummanu/board/schema.py` between two tables the import writes, the parent's phase comes no later
 than the child's (a `DEFERRABLE INITIALLY DEFERRED` key holds at commit, whatever the order). History

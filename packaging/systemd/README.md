@@ -47,9 +47,10 @@ The durable owner must prove recursive scope membership empty before stop or set
 See [Head scopes](../../docs/HEAD_SCOPES.md) for launch, cleanup, causal evidence and upgrade boundaries.
 `ummanu-instance-maintenance.timer` fires daily (`Persistent=true`) a one-shot
 `ummanu instance-maintenance` at idle CPU and I/O priority: Git's own `gc --auto` heuristic run
-outside any tick, because the lifecycle sets `gc.auto=0` in the instance repository so that no
-checkpoint commit packs. The packing step takes no state-repo lock; only the short reflog expiry
-after it does ([Recovery](../../docs/RECOVERY.md#local-git-packing-controls)).
+outside any tick. It packs the exporter's snapshot repository, or a live root that is still a work
+tree, where the lifecycle sets `gc.auto=0` so that no checkpoint commit packs. The packing step takes no
+state-repo lock; only the short reflog expiry after it does
+([Recovery](../../docs/RECOVERY.md#local-git-packing-controls)).
 `ummanu-memory.service` serves MCP on the configured local endpoint and loads the instance
 embedding model. `ummanu-web.service` runs the web transport on `127.0.0.1:8787` — that host is
 not a default the unit may relax — and `ummanu-web-front.service` runs the distribution's Caddy that
@@ -61,7 +62,7 @@ this installation so that installing the package can never start an unconfigured
 see [Operations](../../docs/OPERATIONS.md#the-published-web-front).
 `ummanu-po.service` runs `ummanu po-serve`, the one owner of PO head turns: every turn process is
 a child in its control group, it takes messages from the durable queue `<data-dir>/po-queue/` and
-listens on the Unix socket `<data-dir>/po-service/po.sock` (mode 0600) for the web and, later, the
+listens on the Unix socket `<data-dir>/po-service/po.sock` (mode 0600) for the web and the
 dispatcher. It has no `PartOf=`/`BindsTo=` coupling to the web, so a web restart touches no turn.
 `ummanu upgrade` never restarts it while a turn runs: it asks, and the service exits by itself
 (`Restart=always` brings it back on the new code) once no turn runs; see
