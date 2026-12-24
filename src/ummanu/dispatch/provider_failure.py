@@ -223,7 +223,7 @@ def provider_failure_outcome(
     probe = getattr(runtime.host, "provider_failure", None)
     if not callable(probe):
         return None
-    run_payload = record.review_head_run if kind == "review" else record.worker_head_run
+    run_payload = record.role_head_run(kind)
     run_id = str(run_payload.get("run_id") or "")
     if not run_id:
         return None

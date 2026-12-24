@@ -1017,6 +1017,18 @@ class DispatcherRecord:
             return review
         return worker or review
 
+    def role_head_run(self, kind: str) -> PersistedHeadRun:
+        """The run of the reviewer for `review`, of the worker for every other kind."""
+        return self.review_head_run if kind == "review" else self.worker_head_run
+
+    def role_head_leaf(self, kind: str) -> str:
+        """The stable pane identity of the same head `role_head_run` names."""
+        return self.review_leaf if kind == "review" else self.worker_leaf
+
+    def role_head_pid_file(self, kind: str) -> str:
+        """The heartbeat path of the same head `role_head_run` names."""
+        return self.review_pid_file if kind == "review" else self.worker_pid_file
+
     def needs_settling(self) -> bool:
         """Whether reconciliation still owes this record a confirmed stop."""
         return self.owns_head() or bool(self.workspace and not self.workspace_settled)

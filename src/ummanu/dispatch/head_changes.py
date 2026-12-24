@@ -18,7 +18,7 @@ from ummanu.runtime.head import TASK_CARD, HeadRun, HeadRunError, TaskRefError
 
 def role_run(record: DispatcherRecord, kind: str) -> dict[str, Any]:
     """A copy of the lifecycle run the record holds for one card role."""
-    return dict(record.review_head_run if card_kind(kind) == "review" else record.worker_head_run)
+    return dict(record.role_head_run(card_kind(kind)))
 
 
 def owe_head_change(

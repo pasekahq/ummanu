@@ -581,7 +581,7 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
     def provider_progress(self, task: dict[str, Any], record: DispatcherRecord, kind: str) -> dict[str, str]:
         """Read an opaque provider cursor for this exact role's persisted HeadRun."""
         kind = card_kind(kind)
-        run = record.review_head_run if kind == "review" else record.worker_head_run
+        run = record.role_head_run(kind)
         expected_workspace = record.workspace
         try:
             lifecycle_run = head_ops.HeadRun.from_json(run)
@@ -612,7 +612,7 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         if self.mode == "noop":
             return {"state": "unavailable", "reason": "noop host"}
         kind = card_kind(kind)
-        run = record.review_head_run if kind == "review" else record.worker_head_run
+        run = record.role_head_run(kind)
         try:
             lifecycle_run = head_ops.HeadRun.from_json(run)
         except (head_ops.HeadRunError, TypeError, ValueError):
@@ -635,7 +635,7 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         self, _task: dict[str, Any], record: DispatcherRecord, kind: str
     ) -> dict[str, Any]:
         """This role's head's turn and progress, read from its own supervisor's journal."""
-        run = record.review_head_run if kind == "review" else record.worker_head_run
+        run = record.role_head_run(kind)
         return head_run_turn_reading(self._local_pty_root(), str((run or {}).get("run_id") or ""))
 
     def head_loss_reason(self, run: Any) -> str | None:
@@ -1834,14 +1834,11 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         )
 
     def _record_heartbeat_status(self, record: DispatcherRecord, kind: str) -> dict[str, Any]:
-        field = "review_head_run" if kind == "review" else "worker_head_run"
-        pid_file = record.review_pid_file if kind == "review" else record.worker_pid_file
-        leaf = record.review_leaf if kind == "review" else record.worker_leaf
         return self._head_status(
-            pid_file,
-            run=getattr(record, field, {}),
+            record.role_head_pid_file(kind),
+            run=record.role_head_run(kind),
             role=kind,
-            leaf=leaf,
+            leaf=record.role_head_leaf(kind),
         )
 
     def _launch_failure(

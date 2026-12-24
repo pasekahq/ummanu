@@ -52,10 +52,8 @@ class HeadLifecycleMixin:
         self._refuse_legacy_record(record, "stop the heads of")
         heartbeats: list[tuple[str, Any, str, str]] = []
         for kind in ("worker", "review"):
-            field = "worker_head_run" if kind == "worker" else "review_head_run"
-            pid_file = record.worker_pid_file if kind == "worker" else record.review_pid_file
-            leaf = record.worker_leaf if kind == "worker" else record.review_leaf
-            heartbeats.append((pid_file, getattr(record, field, {}), kind, leaf))
+            run = record.role_head_run(kind)
+            heartbeats.append((record.role_head_pid_file(kind), run, kind, record.role_head_leaf(kind)))
         # A workspace stop kills every pane it contains. Fence every recorded head before the first
         # destructive call, not afterwards when a live process may already have lost its pane.
         for pid_file, run, kind, leaf in heartbeats:
