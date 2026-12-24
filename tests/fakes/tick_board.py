@@ -105,6 +105,10 @@ class CountingStore(SqlCardClient):
         self.full_reads.append("checkpoint -> export -> getBoardRows")
         return copy.deepcopy([row for row in self.rows.values() if row["project_id"] == project_id])
 
+    def _rpc_getSprintCards(self, *, references):
+        return copy.deepcopy([row for key, row in self.rows.items() if row["project_id"] == BOARD_ID
+                              and self.meta[key].get("sprint_ref") in references])
+
     def _rpc_getArchivedAfterMergeTasks(self, *, project_id):
         self.archive_reads.append("archived_after_merge_cards")
         return copy.deepcopy([row for key, row in self.rows.items() if row["project_id"] == project_id
