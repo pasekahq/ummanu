@@ -353,7 +353,7 @@ class ManagedProjectGitTests(HermeticGitTestCase):
         return _Host(_Catalog(self.instance, self.repo), self.root / "data")
 
     def record(self) -> SimpleNamespace:
-        return SimpleNamespace(workspace=str(self.ws), gate_published_ref={})
+        return SimpleNamespace(workspace=str(self.ws), gate_published_ref={}, release_merge_intent={})
 
     def assert_managed(self, operation: dict) -> None:
         args = operation["args"]
@@ -395,7 +395,7 @@ class ManagedProjectGitTests(HermeticGitTestCase):
 
         # GitHub lands the pull request; the project checkout is then refreshed through the boundary.
         git(self.bare, "update-ref", "refs/heads/main", sha)
-        host._merge_github_pr({"ref": "sample-1", "project": PROJECT}, record, BRANCH, "main")
+        host._merge_github_pr({"ref": "sample-1", "project": PROJECT}, record, BRANCH, "main", sha)
         self.assertEqual(git(self.repo, "rev-parse", "HEAD"), sha)
         self.assertEqual(
             network.labels(),

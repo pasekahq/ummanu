@@ -165,7 +165,7 @@ class Host(CommandHostRuntime):
             return completed
         return super()._run(args, label, cwd=cwd)
 
-    def stop(self, record):
+    def stop_workspace(self, record):
         return None
 
     def teardown(self, record):

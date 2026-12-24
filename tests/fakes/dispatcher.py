@@ -1568,6 +1568,10 @@ class FakeHost:
             raise HostError(self.fail_complete_reason)
         self.completed.append(task["ref"])
 
+    def release_landed(self, task: dict, record) -> bool:
+        self.calls.append("release_landed")
+        return False
+
     def landed_merge_commit(self, record, *, path: str, branch: str) -> str:
         self.calls.append("landed_merge_commit")
         if path not in {"github-pr", "push"}:

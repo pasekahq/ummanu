@@ -90,7 +90,7 @@ class TickMeasurementTests(unittest.TestCase):
             host=self.host,
             reader=mock.Mock(),
             cleanup=mock.Mock(),
-            pause=mock.Mock(),
+            pause=mock.Mock(**{"load.return_value": {}}),
             owner_inbox=None,
         )
         self.runtime.reader.list.side_effect = self.clock.work(50, [])
@@ -878,7 +878,7 @@ class _ReleaseHost(CommandHostRuntime):
     def teardown(self, record):
         return self.leaf("teardown", {"workspace": "removed"})
 
-    def stop(self, record):
+    def stop_workspace(self, record):
         self.leaf("stop")
 
 

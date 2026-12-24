@@ -445,7 +445,7 @@ class TickTests(PublisherCase):
         runtime = SimpleNamespace(
             data_dir=self.dir, owner="unit-test", production_state=state, host=host,
             reader=SimpleNamespace(client=self.store),
-            pause=mock.Mock(**{"summary.return_value": {"paused": True, "mode": "freeze"}}), owner_inbox=self.config,
+            pause=mock.Mock(**{"summary.return_value": {"paused": True, "mode": "freeze"}, "load.return_value": {}}), owner_inbox=self.config,
         )
 
         with mock.patch.object(production, "retry_pending_observer_stops", return_value=[]):

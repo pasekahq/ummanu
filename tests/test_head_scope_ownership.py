@@ -16,7 +16,7 @@ from tests.po_fake_store import FakeBoard, FakePoStore
 from ummanu.dispatch.host import CommandHostRuntime, HostError
 from ummanu.dispatch.launch import merge_launch_head_run
 from ummanu.po import store as po_store
-from ummanu.po.runner import PoAccount, PoRunner
+from ummanu.po.runner import OutputStart, PoAccount, PoRunner
 from ummanu.runtime.head.command import HeadCommand
 from ummanu.runtime.head.identity import head_process_status, publish_heartbeat
 from ummanu.runtime.head.local_pty import protocol
@@ -584,7 +584,7 @@ class PoTerminalOwnershipTests(unittest.TestCase):
     def test_owner_stop_overrides_uncommitted_completion_and_recovery_publishes_no_answer(self) -> None:
         with self.refuse():
             with self.assertRaises(MemoryScopeError):
-                self.runner._settle(self.session, 1, 0, self.files)
+                self.runner._settle(self.session, 1, 0, self.files, start=OutputStart())
             self.assertEqual(self.runner._pending_outcome("session", 1)["state"], po_store.COMPLETED)
             with self.assertRaises(MemoryScopeError):
                 self.runner.stop_turn("session", 1)
@@ -594,7 +594,7 @@ class PoTerminalOwnershipTests(unittest.TestCase):
         self.assertEqual(self.answers(), [])
 
     def test_committed_completion_makes_a_later_stop_a_noop_and_late_failure_cannot_publish(self) -> None:
-        self.runner._settle(self.session, 1, 0, self.files)
+        self.runner._settle(self.session, 1, 0, self.files, start=OutputStart())
         self.assertIsNone(self.runner.stop_turn("session", 1))
         self.assertFalse(self.runner._finish("session", 1, po_store.FAILED, "late failure"))
         self.assertEqual(self.state(), po_store.COMPLETED)
@@ -604,15 +604,15 @@ class PoTerminalOwnershipTests(unittest.TestCase):
     def test_retained_failure_beats_late_completion_and_keeps_its_reason(self) -> None:
         with self.refuse(), self.assertRaises(MemoryScopeError):
             self.runner._finish("session", 1, po_store.FAILED, "original failure")
-        self.runner._settle(self.session, 1, 0, self.files)
-        self.runner._settle(self.session, 1, 0, self.files)
+        self.runner._settle(self.session, 1, 0, self.files, start=OutputStart())
+        self.runner._settle(self.session, 1, 0, self.files, start=OutputStart())
         self.assertEqual(self.state(), po_store.FAILED)
         self.assertEqual(self.store.turn("session", 1).reason, "original failure")
         self.assertEqual(self.answers(), [])
 
     def test_database_failure_keeps_intent_and_running_row_until_stop_or_recovery_commits(self) -> None:
         with mock.patch.object(self.store, "complete_turn", side_effect=po_store.PoStoreError("lost database")), self.assertRaises(po_store.PoStoreError):
-            self.runner._settle(self.session, 1, 0, self.files)
+            self.runner._settle(self.session, 1, 0, self.files, start=OutputStart())
         self.assertEqual(self.state(), po_store.RUNNING)
         self.assertTrue(ScopedHeadLifecycle.read_owner(self.owner.directory)["cleanup_complete"])
         self.runner.stop_turn("session", 1)
@@ -625,7 +625,7 @@ class PoTerminalOwnershipTests(unittest.TestCase):
         self.assertEqual(self.state(), po_store.RUNNING)
         self.assertIsNone(self.runner._pending_outcome("session", 1))
         self.runner.stop_turn("session", 1)
-        self.runner._settle(self.session, 1, 0, self.files)
+        self.runner._settle(self.session, 1, 0, self.files, start=OutputStart())
         self.assertEqual(self.state(), po_store.INTERRUPTED)
         self.assertEqual(self.answers(), [])
 
@@ -665,14 +665,14 @@ class PoTerminalOwnershipTests(unittest.TestCase):
                 if first == "stop":
                     self.runner.stop_turn("session", 1)
                 else:
-                    self.runner._settle(self.session, 1, 0, self.files)
+                    self.runner._settle(self.session, 1, 0, self.files, start=OutputStart())
             except Exception as exc:  # noqa: BLE001 - the worker thread hands every failure to the asserting thread
                 errors.append(exc)
         def settle_other():
             competing.set()
             try:
                 if first == "stop":
-                    other._settle(self.session, 1, 0, self.files)
+                    other._settle(self.session, 1, 0, self.files, start=OutputStart())
                 else:
                     other.stop_turn("session", 1)
             except Exception as exc:  # noqa: BLE001 - the asserting thread checks every competing outcome
@@ -700,7 +700,7 @@ class PoTerminalOwnershipTests(unittest.TestCase):
         self.assertTrue(finished.is_set())
         self.assertEqual(errors, [])
         if first == "stop":
-            other._settle(self.session, 1, 0, self.files)
+            other._settle(self.session, 1, 0, self.files, start=OutputStart())
             self.assertEqual(self.state(), po_store.INTERRUPTED)
             self.assertEqual(self.answers(), [])
         else:
