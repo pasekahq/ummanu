@@ -71,6 +71,7 @@ from ummanu.webproto.errors import (
     RuntimeUnavailable,
     ValidationRefused,
 )
+from ummanu.webproto.layer import InstallationLayer
 from ummanu.webproto.ops import OperationLayer
 from ummanu.webproto.reads import ReadLayer
 from ummanu.webproto.runs import RAISED, UNRESOLVED, ProductRun, RunStore, RunStoreError
@@ -1739,11 +1740,12 @@ class ErrorContractTests(ProductRuntimeFixture):
 
     def test_the_roster_names_every_public_operation_of_both_layers(self) -> None:
         """Adding an operation without covering it here is itself the failure."""
-        self.assertEqual(set(operations(ReadLayer)), set(self.READ_CALLS))
-        self.assertEqual(set(operations(OperationLayer)), set(self.OPERATION_CALLS))
+        shared = set(operations(InstallationLayer))
+        self.assertEqual(shared | set(operations(ReadLayer)), set(self.READ_CALLS))
+        self.assertEqual(shared | set(operations(OperationLayer)), set(self.OPERATION_CALLS))
 
     def test_every_public_operation_leaves_through_the_boundary(self) -> None:
-        for layer in (ReadLayer, OperationLayer):
+        for layer in (InstallationLayer, ReadLayer, OperationLayer):
             for name in operations(layer):
                 with self.subTest(layer=layer.__name__, operation=name):
                     self.assertTrue(getattr(getattr(layer, name), GUARDED, False))

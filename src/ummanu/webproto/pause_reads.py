@@ -15,8 +15,6 @@ operations".
 
 from __future__ import annotations
 
-import time
-from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -37,8 +35,8 @@ from ummanu.sprints import SprintReader
 from ummanu.tasks import _TYPED_RECORD_TYPES
 from ummanu.webproto import sources
 from ummanu.webproto._values import _typed_reason
-from ummanu.webproto.boundary import ProtocolBoundary
 from ummanu.webproto.errors import InstallationUnavailable
+from ummanu.webproto.layer import InstallationLayer
 from ummanu.webproto.section import (
     Reading,
     Section,
@@ -315,24 +313,11 @@ def _open(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 SECTIONS = PauseSections()
 
 
-class PauseReadLayer(ProtocolBoundary):
+class PauseReadLayer(InstallationLayer):
     """One installation's pause, read with no knowledge of who is asking.
 
     Construction does no I/O. `board_client` and `clock` are seams for tests or transports, not modes.
     """
-
-    def __init__(
-        self,
-        instance: str | Path,
-        *,
-        data_dir: str | Path | None = None,
-        board_client: Any | None = None,
-        clock: Callable[[], float] = time.time,
-    ) -> None:
-        self.instance = Path(instance)
-        self._data_dir = Path(data_dir) if data_dir is not None else None
-        self._board_client = board_client
-        self._clock = clock
 
     # -- operations ---------------------------------------------------------------------------
 
@@ -411,13 +396,6 @@ class PauseReadLayer(ProtocolBoundary):
         if report is None:
             raise InstallationUnavailable(str(refused.source.reason))
         return report
-
-    def data_dir(self, report: InstanceReport | None = None) -> Path:
-        if self._data_dir is not None:
-            return self._data_dir
-        report = report if report is not None else self.report()
-        assert report.data_dir is not None
-        return report.data_dir
 
     def _installation(self, *, now: float) -> tuple[InstanceReport | None, Reading]:
         """The installation config as a source (:func:`read_installation`), carrying the pause's paths."""
@@ -534,9 +512,6 @@ class PauseReadLayer(ProtocolBoundary):
     def _client(self) -> Any:
         """The sprint board of this installation, named through the switch (board/backend.py)."""
         return self._board_client or board_client(self._instance_dir(), serves=(SPRINT,))
-
-    def _instance_dir(self) -> Path:
-        return self.instance.parent if self.instance.is_file() else self.instance
 
 
 def extent() -> dict[str, Any]:

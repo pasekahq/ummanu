@@ -23,7 +23,6 @@ from pathlib import Path
 from typing import Any
 
 from ummanu.board.backend import CARD, board_client
-from ummanu.config import InstanceReport, validate_instance
 from ummanu.runtime.head.command import HeadCommandError
 from ummanu.runtime.head.spec import HeadSpec, HeadSpecError
 from ummanu.runtime.head_runtime_backends import build_head_runtime
@@ -34,16 +33,14 @@ from ummanu.runtime.prompt_document import worker_style
 from ummanu.tasks import task_audit_for
 from ummanu.webproto import run_events, run_state as run_state_reads, sources
 from ummanu.webproto.admission import Admission, admit
-from ummanu.webproto.boundary import ProtocolBoundary
 from ummanu.webproto.errors import (
-    InstallationUnavailable,
     OwnerConflict,
     ReadError,
     RunNotFound,
     RuntimeUnavailable,
     ValidationRefused,
-    installation_refusal,
 )
+from ummanu.webproto.layer import InstallationLayer
 from ummanu.webproto.lifecycle import (
     CLAUDE_JSON,
     INITIATOR,
@@ -100,7 +97,7 @@ REF_ENV = "UMMANU_RUN_REF"
 WORKSPACE_ENV = "UMMANU_RUN_WORKSPACE"
 
 
-class OperationLayer(ProtocolBoundary):
+class OperationLayer(InstallationLayer):
     """One installation's product runtime, with no knowledge of who is asking.
 
     Construction does no I/O; every operation resolves instance, store and backend when called, so
@@ -122,13 +119,10 @@ class OperationLayer(ProtocolBoundary):
         settle_quiet_seconds: float = SETTLE_QUIET_SECONDS,
         settle_poll_seconds: float = SETTLE_POLL_SECONDS,
     ) -> None:
-        self.instance = Path(instance)
-        self._data_dir = Path(data_dir) if data_dir is not None else None
-        self._board_client = board_client
+        super().__init__(instance, data_dir=data_dir, board_client=board_client, clock=clock)
         self._registry_path = Path(registry_path) if registry_path is not None else None
         self._registry = registry
         self._runtime_factory = runtime_factory
-        self._clock = clock
         self.deadline_seconds = float(deadline_seconds)
         self.settle_seconds = float(settle_seconds)
         self.settle_quiet_seconds = float(settle_quiet_seconds)
@@ -136,27 +130,12 @@ class OperationLayer(ProtocolBoundary):
 
     # -- shared plumbing -------------------------------------------------------------------
 
-    def report(self) -> InstanceReport:
-        report = validate_instance(self.instance)
-        if not report.ok or report.data_dir is None:
-            raise InstallationUnavailable(installation_refusal(report))
-        return report
-
-    def data_dir(self, report: InstanceReport | None = None) -> Path:
-        if self._data_dir is not None:
-            return self._data_dir
-        report = report if report is not None else self.report()
-        assert report.data_dir is not None
-        return report.data_dir
-
     def store(self, data_dir: Path | None = None) -> RunStore:
         return RunStore(data_dir if data_dir is not None else self.data_dir())
 
     def _client(self) -> Any:
         """The board client of this installation: an injected one, or the switch's (§2.2)."""
-        return self._board_client or board_client(
-            self.instance.parent if self.instance.is_file() else self.instance, serves=(CARD,)
-        )
+        return self._board_client or board_client(self._instance_dir(), serves=(CARD,))
 
     def _registry_table(self) -> Any:
         if self._registry is not None:

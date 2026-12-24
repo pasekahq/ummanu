@@ -17,11 +17,11 @@ Card events: a run moves no card and must not wake a sprint observer.
 from __future__ import annotations
 
 import hashlib
-from datetime import UTC, datetime
 from typing import Any
 
 from ummanu.kernel.errors import TaskError
 from ummanu.tasks import BOARD_STORE_KIND
+from ummanu.webproto import sources
 from ummanu.webproto.errors import RuntimeUnavailable
 from ummanu.webproto.runs import ProductRun
 
@@ -39,7 +39,7 @@ def publish_started(audit: Any, run: ProductRun) -> dict[str, Any]:
         run,
         kind=STARTED,
         outcome="success",
-        occurred_at=_isoformat(run.started_at),
+        occurred_at=sources.isoformat(run.started_at),
         payload={
             "run_id": run.run_id,
             "role": run.role,
@@ -72,7 +72,7 @@ def publish_finished(audit: Any, run: ProductRun, state: dict[str, Any]) -> dict
         run,
         kind=FINISHED,
         outcome="success" if run.settled_state == "finished" else "failure",
-        occurred_at=_isoformat(run.settled_at),
+        occurred_at=sources.isoformat(run.settled_at),
         payload={
             "run_id": run.run_id,
             "role": run.role,
@@ -132,8 +132,3 @@ def _publish(
             f"this run's {kind} event could not be written to the card's history: {exc}"
         ) from None
     return event
-
-
-def _isoformat(moment: float) -> str:
-    """The journal's own UTC spelling, so a replay of the same run builds the same record."""
-    return datetime.fromtimestamp(moment, UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")

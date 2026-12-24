@@ -127,10 +127,10 @@ class EmptyReportMessageTests(BrokenInstallation):
     def test_every_layer_names_the_config_and_its_schema_without_an_error_list(self) -> None:
         # Where each layer looks its config up: the two installation-source reads share `section`'s.
         layers = (
-            ("ops", OperationLayer),
-            ("reads", ReadLayer),
-            ("sprint_ops", SprintOperationLayer),
-            ("card_ops", CardOperationLayer),
+            ("layer", OperationLayer),
+            ("layer", ReadLayer),
+            ("layer", SprintOperationLayer),
+            ("layer", CardOperationLayer),
             ("sprint_reads", SprintReadLayer),
             ("section", PauseReadLayer),
             ("section", CommandReadLayer),

@@ -8,9 +8,7 @@ down and maps the writer's codes to typed failures.
 
 from __future__ import annotations
 
-import time
 from collections.abc import Callable
-from pathlib import Path
 from typing import Any
 
 from ummanu.board.backend import card_client
@@ -18,19 +16,16 @@ from ummanu.board.card_transitions import CARD_TRANSITIONS
 from ummanu.board.models import CardState
 from ummanu.board.owner_handover import OWNER_ROLE, waiting_owner
 from ummanu.board.roles import Role
-from ummanu.config import InstanceReport, validate_instance
 from ummanu.kernel.errors import TaskError
 from ummanu.tasks import TaskWriter
 from ummanu.webproto import sources
-from ummanu.webproto.boundary import ProtocolBoundary
 from ummanu.webproto.errors import (
-    InstallationUnavailable,
     OwnerConflict,
     RuntimeUnavailable,
     TaskNotFound,
     ValidationRefused,
-    installation_refusal,
 )
+from ummanu.webproto.layer import InstallationLayer
 
 SCHEMA_VERSION = 1
 
@@ -62,39 +57,11 @@ def card_move_targets(state: str | None, *, role: str = "po") -> tuple[str, ...]
     return tuple(target.value for target in CardState if (source, target) in CARD_TRANSITIONS[viewer])
 
 
-class CardOperationLayer(ProtocolBoundary):
+class CardOperationLayer(InstallationLayer):
     """One installation's owner-side card writes, with no knowledge of who is asking.
 
     Construction does no I/O; `board_client` and `clock` are test seams.
     """
-
-    def __init__(
-        self,
-        instance: str | Path,
-        *,
-        data_dir: str | Path | None = None,
-        board_client: Any | None = None,
-        clock: Callable[[], float] = time.time,
-    ) -> None:
-        self.instance = Path(instance)
-        self._data_dir = Path(data_dir) if data_dir is not None else None
-        self._board_client = board_client
-        self._clock = clock
-
-    # -- shared plumbing -------------------------------------------------------------------
-
-    def report(self) -> InstanceReport:
-        report = validate_instance(self.instance)
-        if not report.ok or report.data_dir is None:
-            raise InstallationUnavailable(installation_refusal(report))
-        return report
-
-    def data_dir(self, report: InstanceReport | None = None) -> Path:
-        if self._data_dir is not None:
-            return self._data_dir
-        report = report if report is not None else self.report()
-        assert report.data_dir is not None
-        return report.data_dir
 
     # -- operations ------------------------------------------------------------------------
 
@@ -177,9 +144,7 @@ class CardOperationLayer(ProtocolBoundary):
         return written if isinstance(written, dict) else {}
 
     def _client(self) -> Any:
-        return self._board_client or card_client(
-            self.instance.parent if self.instance.is_file() else self.instance
-        )
+        return self._board_client or card_client(self._instance_dir())
 
     def _document(
         self, kind: str, written: dict[str, Any], *, request_id: str, reference: str, now: float
