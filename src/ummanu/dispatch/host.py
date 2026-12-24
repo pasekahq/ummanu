@@ -1956,12 +1956,7 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
     def prompt_worker_report(self, task: dict[str, Any], record: DispatcherRecord) -> None:
         """Ask a live worker to run the open round's ordinary report command. Nothing else."""
         self._refuse_legacy_record(record, "deliver to the worker of")
-        status = self._head_status(
-            record.worker_pid_file,
-            run=record.worker_head_run,
-            role="worker",
-            leaf=record.worker_leaf,
-        )
+        status = self._record_heartbeat_status(record, "worker")
         if not _heartbeat_is_live_match(status):
             raise HostError("worker session exited")
         if status.get("stopped"):
@@ -1982,12 +1977,7 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
     def prompt_review_verdict(self, task: dict[str, Any], record: DispatcherRecord) -> None:
         """Remind a live reviewer of its round's body file and verdict commands. Nothing else."""
         self._refuse_legacy_record(record, "deliver to the reviewer of")
-        status = self._head_status(
-            record.review_pid_file,
-            run=record.review_head_run,
-            role="review",
-            leaf=record.review_leaf,
-        )
+        status = self._record_heartbeat_status(record, "review")
         if not _heartbeat_is_live_match(status):
             raise HostError("reviewer session exited")
         if status.get("stopped"):
@@ -2030,12 +2020,7 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
             return False
         if not record.workspace or not Path(record.workspace).is_dir():
             return False
-        status = self._head_status(
-            record.worker_pid_file,
-            run=record.worker_head_run,
-            role="worker",
-            leaf=record.worker_leaf,
-        )
+        status = self._record_heartbeat_status(record, "worker")
         return _heartbeat_is_live_match(status) and not status.get("stopped")
 
     def deliver_worker_comments(self, task: dict[str, Any], record: DispatcherRecord) -> None:
@@ -2077,12 +2062,7 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         An uncertain handoff retains the bound run and pending stage.
         """
         self._refuse_legacy_record(record, "resume the worker of")
-        status = self._head_status(
-            record.worker_pid_file,
-            run=record.worker_head_run,
-            role="worker",
-            leaf=record.worker_leaf,
-        )
+        status = self._record_heartbeat_status(record, "worker")
         if not _heartbeat_is_live_match(status):
             raise HostError("retained worker session exited")
         if not self._continuation_addressable(record):

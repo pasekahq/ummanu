@@ -8,7 +8,7 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict, Unpack
 
 from ummanu.dispatch.cleanup_journal import CleanupJournal
 from ummanu.dispatch.host_runtime.contracts import _durable_head_run
@@ -30,6 +30,16 @@ from ummanu.runtime.head import CODEX_TUI_MODE, HeadSpec
 HEAD_STOP_GRACE_SECONDS = 5.0
 
 HEAD_STOP_POLL_SECONDS = 0.1
+
+
+class HeadIdentity(TypedDict, total=False):
+    """What a heartbeat is matched against: the persisted run, or the `expected` launch identity."""
+
+    run: Any
+    role: str
+    task: str
+    leaf: str
+    expected: dict[str, str] | None
 
 
 def _conversation_addressable(handle: str, run: Any) -> bool:
@@ -261,97 +271,35 @@ class HeadLifecycleMixin:
         except _HeadRunIdentityMismatch:
             raise HostError(f"head heartbeat from {pid_file} has a mismatching launch identity") from None
 
-    def _confirm_head_process_gone(
-        self,
-        pid_file: str,
-        *,
-        run: Any = None,
-        role: str = "",
-        task: str = "",
-        leaf: str = "",
-        expected: dict[str, str] | None = None,
-    ) -> None:
+    def _confirm_head_process_gone(self, pid_file: str, **identity: Unpack[HeadIdentity]) -> None:
         """Make sure the process behind a heartbeat is not running, escalating if it is."""
         if not pid_file:
             return
         for signal_number in (signal.SIGTERM, signal.SIGKILL):
-            status = self._head_status(
-                pid_file,
-                run=run,
-                role=role,
-                task=task,
-                leaf=leaf,
-                expected=expected,
-            )
-            if _heartbeat_is_mismatch(status):
-                raise HostError(f"head heartbeat from {pid_file} has a mismatching launch identity")
-            if not status.get("known") or not status.get("alive"):
-                if status.get("known"):
-                    _clear_head_heartbeat(pid_file)
+            if self._head_process_gone(pid_file, **identity):
                 return
             # SIGTERM and SIGHUP stay pending for a SIGSTOPed retained worker: wake its group before
             # the graceful signal, or the green handoff waits out the grace period and then kills it.
             if signal_number == signal.SIGTERM:
-                self._signal_head(
-                    pid_file,
-                    signal.SIGCONT,
-                    run=run,
-                    role=role,
-                    task=task,
-                    leaf=leaf,
-                    expected=expected,
-                )
-            self._signal_head(
-                pid_file,
-                signal_number,
-                run=run,
-                role=role,
-                task=task,
-                leaf=leaf,
-                expected=expected,
-            )
-            self._await_head_exit(
-                pid_file,
-                run=run,
-                role=role,
-                task=task,
-                leaf=leaf,
-                expected=expected,
-            )
-        status = self._head_status(
-            pid_file,
-            run=run,
-            role=role,
-            task=task,
-            leaf=leaf,
-            expected=expected,
-        )
+                self._signal_head(pid_file, signal.SIGCONT, **identity)
+            self._signal_head(pid_file, signal_number, **identity)
+            self._await_head_exit(pid_file, **identity)
+        if not self._head_process_gone(pid_file, **identity):
+            raise HostError(f"head process from {pid_file} is still running after stop")
+
+    def _head_process_gone(self, pid_file: str, **identity: Unpack[HeadIdentity]) -> bool:
+        """Whether nothing runs behind a heartbeat, clearing one that proved a dead head."""
+        status = self._head_status(pid_file, **identity)
         if _heartbeat_is_mismatch(status):
             raise HostError(f"head heartbeat from {pid_file} has a mismatching launch identity")
         if status.get("known") and status.get("alive"):
-            raise HostError(f"head process from {pid_file} is still running after stop")
+            return False
         if status.get("known"):
             _clear_head_heartbeat(pid_file)
+        return True
 
-    def _signal_head(
-        self,
-        pid_file: str,
-        signal_number: int,
-        *,
-        run: Any = None,
-        role: str = "",
-        task: str = "",
-        leaf: str = "",
-        expected: dict[str, str] | None = None,
-    ) -> None:
-        status = self._head_status(
-            pid_file,
-            run=run,
-            role=role,
-            task=task,
-            leaf=leaf,
-            expected=expected,
-        )
+    def _signal_head(self, pid_file: str, signal_number: int, **identity: Unpack[HeadIdentity]) -> None:
+        status = self._head_status(pid_file, **identity)
         if not _heartbeat_is_live_match(status):
             return
         pid = int(status["pid"])
@@ -369,26 +317,10 @@ class HeadLifecycleMixin:
         except OSError as exc:
             raise HostError(f"head process {pid} could not be signalled: {exc}") from None
 
-    def _await_head_exit(
-        self,
-        pid_file: str,
-        *,
-        run: Any = None,
-        role: str = "",
-        task: str = "",
-        leaf: str = "",
-        expected: dict[str, str] | None = None,
-    ) -> None:
+    def _await_head_exit(self, pid_file: str, **identity: Unpack[HeadIdentity]) -> None:
         deadline = time.monotonic() + HEAD_STOP_GRACE_SECONDS
         while time.monotonic() < deadline:
-            status = self._head_status(
-                pid_file,
-                run=run,
-                role=role,
-                task=task,
-                leaf=leaf,
-                expected=expected,
-            )
+            status = self._head_status(pid_file, **identity)
             if _heartbeat_is_mismatch(status):
                 return
             if not status.get("known") or not status.get("alive"):
@@ -411,12 +343,7 @@ class HeadLifecycleMixin:
             raise HostError("noop runtime cannot retain a worker session")
         if not record.handle:
             raise HostError("worker session has no addressable pane to retain")
-        status = self._head_status(
-            record.worker_pid_file,
-            run=record.worker_head_run,
-            role="worker",
-            leaf=record.worker_leaf,
-        )
+        status = self._record_heartbeat_status(record, "worker")
         if not _heartbeat_is_live_match(status):
             raise HostError("worker session is unavailable for retention")
         try:
@@ -431,12 +358,7 @@ class HeadLifecycleMixin:
             raise HostError(f"worker session could not be suspended: {exc}") from None
         deadline = time.monotonic() + HEAD_STOP_GRACE_SECONDS
         while time.monotonic() < deadline:
-            retained = self._head_status(
-                record.worker_pid_file,
-                run=record.worker_head_run,
-                role="worker",
-                leaf=record.worker_leaf,
-            )
+            retained = self._record_heartbeat_status(record, "worker")
             if _heartbeat_is_live_match(retained) and retained.get("stopped"):
                 return
             if not retained.get("alive"):

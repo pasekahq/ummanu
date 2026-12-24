@@ -1945,7 +1945,7 @@ class TheHostCarriesTheHandoffTests(unittest.TestCase):
     def setUp(self) -> None:
         self.workspace = Path(tempfile.mkdtemp())
         self.host = mock.Mock(spec=CommandHostRuntime)
-        self.host._head_status.return_value = {"alive": True, "match": True, "stopped": False, "known": True}
+        self.host._record_heartbeat_status.return_value = {"alive": True, "match": True, "stopped": False, "known": True}
         self.host._continuation_addressable.return_value = True
         self.host._prompt_adapter.return_value = "codex"
         self.record = DispatcherRecord(
