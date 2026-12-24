@@ -272,6 +272,7 @@ integration-heads tests/test_po_handover.py
 unit tests/test_wait_cards.py
 unit tests/test_e2e_declaration.py
 unit tests/test_e2e_disposition.py
+unit tests/test_e2e_run_flow.py
 integration-heads tests/test_po_production_rights.py
 unit tests/test_sprint_po_channel.py
 unit tests/test_schemas.py

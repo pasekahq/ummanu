@@ -92,7 +92,7 @@ from ummanu.dispatch.e2e import (
 )
 from ummanu.dispatch.gate_receipt import ReconcileRefusal, is_exact_sha
 from ummanu.dispatch.gate_types import GateResult, _fingerprint as _gate_fingerprint
-from ummanu.dispatch.github_ci import _name_with_owner
+from ummanu.dispatch.github_ci import name_with_owner as _name_with_owner
 from ummanu.dispatch.helpers import _legacy_worker_branch, safe_one_line, scrub_host_output
 from ummanu.dispatch.launch import stop_card_heads
 from ummanu.dispatch.state import DispatcherRecord, attempt_request_id as _attempt_request_id, request_token
@@ -353,6 +353,150 @@ def _dispatch(
     return run
 
 
+def identify_run(
+    runtime: Any,
+    run: E2eRun,
+    *,
+    ref: str,
+    branch: str,
+    dispatched_at: str,
+    titled: Callable[[], bool],
+    noun: str,
+    opening: str,
+    recovered_action: str,
+    ambiguous: Callable[[int, str], str],
+    moved: Callable[[str], str],
+    identifying: Callable[..., dict[str, Any]],
+    close: Callable[[str], None],
+    persist: Callable[[], None],
+    confirmed: Callable[[], None],
+) -> dict[str, Any] | None:
+    """Name the run and check its SHA; None once both are on the record of `ref` or the run is closed,
+    else the tick's outcome.
+
+    A run GitHub's dispatch answer named is only checked (`head_sha`). One whose answer was lost is
+    recovered by event, branch, SHA and creation time (plus the dispatch id in its title when `titled`),
+    and only once the window has settled: then exactly one match is attached as `recovered`, several
+    close the run with every candidate listed, and none keeps the lookup going until the identification
+    window closes it. `titled` is asked only for that lookup, and its `HostError` counts as a failed one;
+    `confirmed` runs once the SHA matches, before the last write.
+    """
+    intent = wait_card.parse_utc(dispatched_at, "intent_at")
+    error = ""
+    head_sha = ""
+    try:
+        if run.run_id:
+            head_sha = run_head_sha(runtime.host, run.repo, run.run_id)
+        else:
+            settle_at = intent + timedelta(seconds=E2E_CLOCK_MARGIN_SECONDS + E2E_RECOVERY_SETTLE_SECONDS)
+            if utcnow() < settle_at:
+                return identifying(
+                    dispatch_id=run.dispatch_id, recovery_settles_at=wait_card.utc_text(settle_at)
+                )
+            by_title = titled()
+            found = matching_runs(
+                runtime.host,
+                run.repo,
+                run.workflow,
+                branch=branch,
+                sha=run.sha,
+                since=intent,
+                dispatch_id=run.dispatch_id if by_title else "",
+            )
+            if len(found) > 1:
+                listed = ", ".join(
+                    f"{candidate.get('html_url') or candidate['id']} (created {candidate.get('created_at')})"
+                    for candidate in sorted(found, key=lambda candidate: int(candidate["id"]))
+                )
+                close(ambiguous(len(found), listed))
+                persist()
+                return None
+            if found:
+                run.run_id = int(found[0]["id"])
+                run.run_url = f"https://github.com/{run.repo}/actions/runs/{run.run_id}"
+                run.identified_by = IDENTIFIED_BY_RECOVERY
+                run.recovery_rule = (
+                    f"the only workflow_dispatch run of {run.workflow} on {branch} at {run.sha} created "
+                    f"at or after {wait_card.utc_text(intent - timedelta(seconds=E2E_CLOCK_MARGIN_SECONDS))}"
+                    + (f", its title carrying {run.dispatch_id}" if by_title else "")
+                    + f", looked up at {wait_card.utc_text(utcnow())}"
+                )
+                head_sha = str(found[0].get("head_sha") or "")
+                persist()
+                runtime.writer.comment(
+                    role="dispatcher",
+                    actor=runtime.owner,
+                    reference=ref,
+                    body=(
+                        f"{opening} {run.run_url} was identified by recovery, not by GitHub's dispatch answer "
+                        f"(that answer was lost): {run.recovery_rule}."
+                    ),
+                    request_id=stage_request_id(recovered_action, run.dispatch_id),
+                )
+    except HostError as exc:
+        head_sha, error = "", safe_one_line(scrub_host_output(str(exc)), limit=500)
+    if not head_sha:
+        window_end = intent + timedelta(seconds=E2E_IDENTIFY_SECONDS)
+        if utcnow() < window_end:
+            return identifying(
+                dispatch_id=run.dispatch_id,
+                **({"run": run.run_url} if run.run_url else {}),
+                **({"error": error} if error else {}),
+            )
+        what = (
+            f"its run {run.run_url} could not be read"
+            if run.run_id
+            else f"no `{run.workflow}` workflow_dispatch run on `{branch}` at that SHA was found"
+        )
+        close(
+            f"The {noun} dispatched at {dispatched_at} for `{run.sha[:12]}` (dispatch id `{run.dispatch_id}`) "
+            f"could not be identified: {what} within {E2E_IDENTIFY_SECONDS // 60} minutes"
+            + (f" ({run.dispatch_detail})" if run.dispatch_detail else "")
+            + (f"; last error: {error}" if error else "")
+            + ". Nothing was dispatched a second time."
+        )
+        persist()
+        return None
+    run.head_sha = head_sha
+    if head_sha != run.sha:
+        close(moved(head_sha))
+    else:
+        confirmed()
+    persist()
+    return None
+
+
+def create_run_wait(
+    runtime: Any,
+    run: E2eRun,
+    *,
+    ref: str,
+    project: str,
+    title: str,
+    description: str,
+    sprint: str,
+    dod_item: Any,
+    persist: Callable[[], None],
+) -> None:
+    """The wait card that returns this run's result to `ref`, created once: its request id is derived
+    from the dispatch id."""
+    created = runtime.writer.create(
+        role="dispatcher",
+        actor=runtime.owner,
+        project=project,
+        task_type="wait",
+        title=title,
+        description=description,
+        target="ready",
+        sprint=sprint,
+        **({"dod_item": dod_item} if dod_item else {}),
+        wait={"run": run.run_url, "deadline": run.deadline, "returns": [wait_card.CARD_PREFIX + ref]},
+        request_id=stage_request_id("e2e-wait", run.dispatch_id),
+    )
+    run.wait_ref = str(created["task"]["ref"])
+    persist()
+
+
 def _identify(
     runtime: Any,
     task: dict[str, Any],
@@ -363,139 +507,58 @@ def _identify(
     *,
     step: str,
 ) -> dict[str, Any] | None:
-    """Name the run and check its SHA; None once both are on the record, else the tick's outcome.
-
-    A run GitHub's dispatch answer named is only checked (`head_sha`). One whose answer was lost is
-    recovered by event, branch, SHA and creation time (plus the dispatch id in its title when the
-    adapter declares `dispatch_id_input`), and only once the window has settled: then exactly one match
-    is attached as `recovered`, several Block the card with every candidate listed, and none keeps the
-    lookup going until the identification window Blocks it.
-    """
+    """:func:`identify_run` for a candidate's run on the card's own branch."""
     ref = task["ref"]
-    intent = wait_card.parse_utc(run.intent_at, "intent_at")
-    error = ""
-    head_sha = ""
-    try:
-        if run.run_id:
-            head_sha = run_head_sha(runtime.host, run.repo, run.run_id)
-        else:
-            settle_at = intent + timedelta(seconds=E2E_CLOCK_MARGIN_SECONDS + E2E_RECOVERY_SETTLE_SECONDS)
-            if utcnow() < settle_at:
-                return {
-                    **_outcome(ref, attempt_id, "e2e-identifying", step=step, sha=run.sha),
-                    "dispatch_id": run.dispatch_id,
-                    "recovery_settles_at": wait_card.utc_text(settle_at),
-                }
-            titled = bool(declaration.dispatch_id_input)
-            found = matching_runs(
-                runtime.host,
-                run.repo,
-                run.workflow,
-                branch=run.branch,
-                sha=run.sha,
-                since=intent,
-                dispatch_id=run.dispatch_id if titled else "",
-            )
-            if len(found) > 1:
-                listed = ", ".join(
-                    f"{candidate.get('html_url') or candidate['id']} (created {candidate.get('created_at')})"
-                    for candidate in sorted(found, key=lambda candidate: int(candidate["id"]))
-                )
-                _close(
-                    run,
-                    f"The e2e run dispatched at {run.intent_at} for `{run.sha[:12]}` cannot be told apart: "
-                    f"{len(found)} `{run.workflow}` workflow_dispatch runs on `{run.branch}` at that SHA "
-                    f"were created since: {listed}. GitHub's answer naming the run was lost, so none is "
-                    "taken as this candidate's e2e result, and nothing is dispatched again.",
-                )
-                _persist(runtime, ref, state)
-                return None
-            if found:
-                run.run_id = int(found[0]["id"])
-                run.run_url = f"https://github.com/{run.repo}/actions/runs/{run.run_id}"
-                run.identified_by = IDENTIFIED_BY_RECOVERY
-                run.recovery_rule = (
-                    f"the only workflow_dispatch run of {run.workflow} on {run.branch} at {run.sha} created "
-                    f"at or after {wait_card.utc_text(intent - timedelta(seconds=E2E_CLOCK_MARGIN_SECONDS))}"
-                    + (f", its title carrying {run.dispatch_id}" if titled else "")
-                    + f", looked up at {wait_card.utc_text(utcnow())}"
-                )
-                head_sha = str(found[0].get("head_sha") or "")
-                _persist(runtime, ref, state)
-                runtime.writer.comment(
-                    role="dispatcher",
-                    actor=runtime.owner,
-                    reference=ref,
-                    body=(
-                        f"E2E run {run.run_url} was identified by recovery, not by GitHub's dispatch answer "
-                        f"(that answer was lost): {run.recovery_rule}."
-                    ),
-                    request_id=stage_request_id("e2e-recovered", run.dispatch_id),
-                )
-    except HostError as exc:
-        head_sha, error = "", safe_one_line(scrub_host_output(str(exc)), limit=500)
-    if not head_sha:
-        window_end = intent + timedelta(seconds=E2E_IDENTIFY_SECONDS)
-        if utcnow() < window_end:
-            return {
-                **_outcome(ref, attempt_id, "e2e-identifying", step=step, sha=run.sha),
-                "dispatch_id": run.dispatch_id,
-                **({"run": run.run_url} if run.run_url else {}),
-                **({"error": error} if error else {}),
-            }
-        what = (
-            f"its run {run.run_url} could not be read"
-            if run.run_id
-            else f"no `{run.workflow}` workflow_dispatch run on `{run.branch}` at that SHA was found"
-        )
-        _close(
-            run,
-            f"The e2e run dispatched at {run.intent_at} for `{run.sha[:12]}` (dispatch id `{run.dispatch_id}`) "
-            f"could not be identified: {what} within {E2E_IDENTIFY_SECONDS // 60} minutes"
-            + (f" ({run.dispatch_detail})" if run.dispatch_detail else "")
-            + (f"; last error: {error}" if error else "")
-            + ". Nothing was dispatched a second time.",
-        )
-        _persist(runtime, ref, state)
-        return None
-    run.head_sha = head_sha
-    if head_sha != run.sha:
-        _close(
-            run,
+    return identify_run(
+        runtime,
+        run,
+        ref=ref,
+        branch=run.branch,
+        dispatched_at=run.intent_at,
+        titled=lambda: bool(declaration.dispatch_id_input),
+        noun="e2e run",
+        opening="E2E run",
+        recovered_action="e2e-recovered",
+        ambiguous=lambda count, listed: (
+            f"The e2e run dispatched at {run.intent_at} for `{run.sha[:12]}` cannot be told apart: "
+            f"{count} `{run.workflow}` workflow_dispatch runs on `{run.branch}` at that SHA "
+            f"were created since: {listed}. GitHub's answer naming the run was lost, so none is "
+            "taken as this candidate's e2e result, and nothing is dispatched again."
+        ),
+        moved=lambda head_sha: (
             f"The e2e run {run.run_url} ran on `{head_sha[:12]}`, not on the candidate `{run.sha[:12]}`: "
             f"`{run.branch}` moved between the dispatch and the run. It is not accepted as this "
-            "candidate's e2e result.",
-        )
-    _persist(runtime, ref, state)
-    return None
+            "candidate's e2e result."
+        ),
+        identifying=lambda **fields: {
+            **_outcome(ref, attempt_id, "e2e-identifying", step=step, sha=run.sha),
+            **fields,
+        },
+        close=lambda reason: _close(run, reason),
+        persist=lambda: _persist(runtime, ref, state),
+        confirmed=lambda: None,
+    )
 
 
 def _create_wait(runtime: Any, task: dict[str, Any], state: E2eState, run: E2eRun) -> None:
-    """The wait card for this run, created once: its request id is derived from the dispatch id."""
+    """:func:`create_run_wait` in the card's own project and sprint."""
     ref = task["ref"]
-    created = runtime.writer.create(
-        role="dispatcher",
-        actor=runtime.owner,
+    sprint = str(task.get("sprint") or "")
+    create_run_wait(
+        runtime,
+        run,
+        ref=ref,
         project=str(task.get("project") or ""),
-        task_type="wait",
         title=f"E2E run {run.workflow} for {ref} @ {run.sha[:12]}",
         description=(
             f"The dispatcher's e2e stage waits here for the `{run.workflow}` run it dispatched on "
             f"`{run.branch}` @ `{run.sha}` for {ref} (dispatch id `{run.dispatch_id}`). Its result "
             f"returns to {ref}, whose e2e record names this card."
         ),
-        target="ready",
-        sprint=str(task.get("sprint") or ""),
-        **({"dod_item": task["dod_item"]} if task.get("sprint") and task.get("dod_item") else {}),
-        wait={
-            "run": run.run_url,
-            "deadline": run.deadline,
-            "returns": [wait_card.CARD_PREFIX + ref],
-        },
-        request_id=stage_request_id("e2e-wait", run.dispatch_id),
+        sprint=sprint,
+        dod_item=task.get("dod_item") if sprint else None,
+        persist=lambda: _persist(runtime, ref, state),
     )
-    run.wait_ref = str(created["task"]["ref"])
-    _persist(runtime, ref, state)
 
 
 def _settle_run(
@@ -1295,6 +1358,8 @@ __all__ = [
     "E2E_PHASE",
     "E2eProceed",
     "applies",
+    "create_run_wait",
+    "identify_run",
     "run_stage",
     "stage_request_id",
     "utcnow",

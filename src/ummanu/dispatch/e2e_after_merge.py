@@ -103,9 +103,6 @@ from ummanu.board.terminal_taxonomy import normalize_terminal_taxonomy
 from ummanu.board.tick_snapshot import current_snapshot, select_cards
 from ummanu.dispatch.e2e import (
     AFTER_MERGE_REF_PREFIX,
-    E2E_CLOCK_MARGIN_SECONDS,
-    E2E_IDENTIFY_SECONDS,
-    E2E_RECOVERY_SETTLE_SECONDS,
     E2E_REF_RETRY_SECONDS,
     DispatchRefused,
     E2eDeclaration,
@@ -114,19 +111,18 @@ from ummanu.dispatch.e2e import (
     delete_ref,
     dispatch_workflow,
     is_ancestor,
-    matching_runs,
-    run_head_sha,
 )
 from ummanu.dispatch.e2e_stage import (
     IDENTIFIED_BY_ANSWER,
-    IDENTIFIED_BY_RECOVERY,
     _decision_card,
     _red_evidence,
     _standing_refusal,
+    create_run_wait,
+    identify_run,
     stage_request_id,
     utcnow,
 )
-from ummanu.dispatch.github_ci import _name_with_owner
+from ummanu.dispatch.github_ci import name_with_owner as _name_with_owner
 from ummanu.dispatch.helpers import safe_one_line, scrub_host_output
 from ummanu.dispatch.state import request_token
 from ummanu.dispatch.types import GateTransportError, HostError
@@ -1067,143 +1063,67 @@ def _settle(
 def _identify(
     runtime: Any, project: str, carrier_ref: str, state: E2eState, run: E2eRun
 ) -> dict[str, Any] | None:
-    """Name the run and check its SHA, by the before-merge stage's rules; None once both are on record
-    (or the run is closed), else the tick's outcome."""
-    intent = wait_card.parse_utc(run.git_ref_at or run.intent_at, "intent_at")
-    error = ""
-    head_sha = ""
-    try:
-        if run.run_id:
-            head_sha = run_head_sha(runtime.host, run.repo, run.run_id)
-        else:
-            settle_at = intent + timedelta(seconds=E2E_CLOCK_MARGIN_SECONDS + E2E_RECOVERY_SETTLE_SECONDS)
-            if utcnow() < settle_at:
-                return _outcome(
-                    project,
-                    "e2e-after-merge-identifying",
-                    ref=carrier_ref,
-                    sha=run.sha,
-                    dispatch_id=run.dispatch_id,
-                    recovery_settles_at=wait_card.utc_text(settle_at),
-                )
-            declaration = declared_e2e(runtime.host, project)
-            titled = bool(declaration is not None and declaration.dispatch_id_input)
-            found = matching_runs(
-                runtime.host,
-                run.repo,
-                run.workflow,
-                branch=run.git_ref,
-                sha=run.sha,
-                since=intent,
-                dispatch_id=run.dispatch_id if titled else "",
-            )
-            if len(found) > 1:
-                listed = ", ".join(
-                    f"{candidate.get('html_url') or candidate['id']} (created {candidate.get('created_at')})"
-                    for candidate in sorted(found, key=lambda candidate: int(candidate["id"]))
-                )
-                _close(
-                    run,
-                    f"The after-merge e2e run dispatched at {wait_card.utc_text(intent)} on `{run.git_ref}` cannot "
-                    f"be told apart: {len(found)} `{run.workflow}` workflow_dispatch runs at `{run.sha[:12]}` were "
-                    f"created since: {listed}. None is taken as its result, and nothing is dispatched again.",
-                )
-                _persist_run(runtime, carrier_ref, state, run)
-                return None
-            if found:
-                run.run_id = int(found[0]["id"])
-                run.run_url = f"https://github.com/{run.repo}/actions/runs/{run.run_id}"
-                run.identified_by = IDENTIFIED_BY_RECOVERY
-                run.recovery_rule = (
-                    f"the only workflow_dispatch run of {run.workflow} on {run.git_ref} at {run.sha} created "
-                    f"at or after {wait_card.utc_text(intent - timedelta(seconds=E2E_CLOCK_MARGIN_SECONDS))}"
-                    + (f", its title carrying {run.dispatch_id}" if titled else "")
-                    + f", looked up at {wait_card.utc_text(utcnow())}"
-                )
-                head_sha = str(found[0].get("head_sha") or "")
-                _persist_run(runtime, carrier_ref, state, run)
-                runtime.writer.comment(
-                    role="dispatcher",
-                    actor=runtime.owner,
-                    reference=carrier_ref,
-                    body=(
-                        f"After-merge e2e run {run.run_url} was identified by recovery, not by GitHub's "
-                        f"dispatch answer (that answer was lost): {run.recovery_rule}."
-                    ),
-                    request_id=stage_request_id("e2e-am-recovered", run.dispatch_id),
-                )
-    except HostError as exc:
-        head_sha, error = "", safe_one_line(scrub_host_output(str(exc)), limit=500)
-    if not head_sha:
-        window_end = intent + timedelta(seconds=E2E_IDENTIFY_SECONDS)
-        if utcnow() < window_end:
-            return _outcome(
-                project,
-                "e2e-after-merge-identifying",
-                ref=carrier_ref,
-                sha=run.sha,
-                dispatch_id=run.dispatch_id,
-                **({"run": run.run_url} if run.run_url else {}),
-                **({"error": error} if error else {}),
-            )
-        what = (
-            f"its run {run.run_url} could not be read"
-            if run.run_id
-            else f"no `{run.workflow}` workflow_dispatch run on `{run.git_ref}` at that SHA was found"
-        )
-        _close(
-            run,
-            f"The after-merge e2e run dispatched at {wait_card.utc_text(intent)} for `{run.sha[:12]}` "
-            f"(dispatch id `{run.dispatch_id}`) could not be identified: {what} within {E2E_IDENTIFY_SECONDS // 60} minutes"
-            + (f" ({run.dispatch_detail})" if run.dispatch_detail else "")
-            + (f"; last error: {error}" if error else "")
-            + ". Nothing was dispatched a second time.",
-        )
-        _persist_run(runtime, carrier_ref, state, run)
-        return None
-    run.head_sha = head_sha
-    if head_sha != run.sha:
-        _close(
-            run,
-            f"The after-merge e2e run {run.run_url} ran on `{head_sha[:12]}`, not on the target `{run.sha[:12]}`: "
-            f"`{run.git_ref}` moved between the dispatch and the run. It is not attached to the covered cards.",
-        )
-    else:
+    """:func:`identify_run` for a run on the dispatcher's own branch, counted from that branch's creation;
+    a confirmed run is named on every covered card."""
+    dispatched_at = run.git_ref_at or run.intent_at
+
+    def titled() -> bool:
+        declaration = declared_e2e(runtime.host, project)
+        return bool(declaration is not None and declaration.dispatch_id_input)
+
+    def confirmed() -> None:
         for item in run.covered:
             _remark(runtime, item["ref"], carrier_ref, state, run=run, run_url=run.run_url)
-    _persist_run(runtime, carrier_ref, state, run)
-    return None
+
+    return identify_run(
+        runtime,
+        run,
+        ref=carrier_ref,
+        branch=run.git_ref,
+        dispatched_at=dispatched_at,
+        titled=titled,
+        noun="after-merge e2e run",
+        opening="After-merge e2e run",
+        recovered_action="e2e-am-recovered",
+        ambiguous=lambda count, listed: (
+            f"The after-merge e2e run dispatched at {dispatched_at} on `{run.git_ref}` cannot "
+            f"be told apart: {count} `{run.workflow}` workflow_dispatch runs at `{run.sha[:12]}` were "
+            f"created since: {listed}. None is taken as its result, and nothing is dispatched again."
+        ),
+        moved=lambda head_sha: (
+            f"The after-merge e2e run {run.run_url} ran on `{head_sha[:12]}`, not on the target `{run.sha[:12]}`: "
+            f"`{run.git_ref}` moved between the dispatch and the run. It is not attached to the covered cards."
+        ),
+        identifying=lambda **fields: _outcome(
+            project, "e2e-after-merge-identifying", ref=carrier_ref, sha=run.sha, **fields
+        ),
+        close=lambda reason: _close(run, reason),
+        persist=lambda: _persist_run(runtime, carrier_ref, state, run),
+        confirmed=confirmed,
+    )
 
 
 def _create_wait(runtime: Any, project: str, carrier_ref: str, state: E2eState, run: E2eRun) -> None:
-    """The wait card for this run, created once: its request id is derived from the dispatch id."""
+    """:func:`create_run_wait` in the sprint the run is charged to, while that sprint is open."""
     sprint = run.charged_to if run.charged_to != "cards" and _sprint_open(runtime, run.charged_to) else ""
     covered = ", ".join(item["ref"] for item in run.covered)
     carrier = runtime.reader.show(carrier_ref)
-    created = runtime.writer.create(
-        role="dispatcher",
-        actor=runtime.owner,
+    create_run_wait(
+        runtime,
+        run,
+        ref=carrier_ref,
         project=project,
-        task_type="wait",
         title=f"E2E after merge: {run.workflow} on {project} @ {run.sha[:12]}",
         description=(
             f"The dispatcher waits here for the after-merge `{run.workflow}` run it dispatched on "
             f"`{run.git_ref}` @ `{run.sha}` (dispatch id `{run.dispatch_id}`), covering {covered}. Its result "
             f"returns to {carrier_ref}, the newest covered card, whose e2e record names this card."
         ),
-        target="ready",
         sprint=sprint,
         # The item names a DoD line of the carrier's sprint only; another sprint's item is not guessed.
-        **(
-            {"dod_item": carrier["dod_item"]}
-            if sprint and carrier.get("dod_item") and carrier.get("sprint") == sprint
-            else {}
-        ),
-        wait={"run": run.run_url, "deadline": run.deadline, "returns": [wait_card.CARD_PREFIX + carrier_ref]},
-        request_id=stage_request_id("e2e-wait", run.dispatch_id),
+        dod_item=carrier.get("dod_item") if sprint and carrier.get("sprint") == sprint else None,
+        persist=lambda: _persist_run(runtime, carrier_ref, state, run),
     )
-    run.wait_ref = str(created["task"]["ref"])
-    _persist_run(runtime, carrier_ref, state, run)
 
 
 # --- outcomes -----------------------------------------------------------------------------------------

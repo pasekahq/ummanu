@@ -410,9 +410,12 @@ def _read_pinned_git(root: int, *args: str) -> subprocess.CompletedProcess[str]:
 
 def _identity(repo: Path, workspace: str, branch: str) -> dict[str, Any]:
     repo = _canonical(repo)
-    if _git(repo, "rev-parse", "--show-toplevel") != str(repo):
+    # One Git call answers several questions here; each known path is matched as a prefix of the
+    # answer rather than split off it, so a path may hold a newline.
+    located = _git(repo, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir")
+    if not located.startswith(f"{repo}\n"):
         raise HostError("cleanup catalog repository Git root differs")
-    common = _canonical(_git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    common = _canonical(located.removeprefix(f"{repo}\n"))
     ref = "refs/heads/" + branch if branch else ""
     tip = _git(repo, "rev-parse", "--verify", ref) if ref else ""
     result: dict[str, Any] = {"repo": str(repo), "common": str(common), "branch": ref, "tip": tip}
@@ -425,12 +428,22 @@ def _identity(repo: Path, workspace: str, branch: str) -> dict[str, Any]:
     row = listed[0]
     if row.get("branch", "") != ref or (ref and row.get("HEAD") != tip) or "locked" in row:
         raise HostError("cleanup workspace ref, tip or registration differs")
-    actual_common = _git(path, "rev-parse", "--path-format=absolute", "--git-common-dir")
-    admin = _canonical(_git(path, "rev-parse", "--absolute-git-dir"))
-    if actual_common != str(common) or not admin.is_relative_to(common / "worktrees"):
+    located = _git(
+        path,
+        "rev-parse",
+        "--path-format=absolute",
+        "--git-common-dir",
+        "--show-toplevel",
+        "--absolute-git-dir",
+    )
+    if not located.startswith(f"{common}\n"):
         raise HostError("cleanup workspace common directory differs")
-    if _git(path, "rev-parse", "--show-toplevel") != str(path):
+    located = located.removeprefix(f"{common}\n")
+    if not located.startswith(f"{path}\n"):
         raise HostError("cleanup workspace Git root differs")
+    admin = _canonical(located.removeprefix(f"{path}\n"))
+    if not admin.is_relative_to(common / "worktrees"):
+        raise HostError("cleanup workspace common directory differs")
     if not (path / ".git").is_file() or (path / ".git").is_symlink():
         raise HostError("cleanup workspace Git registration is substituted")
     stat = path.stat()

@@ -31,7 +31,7 @@ class GateOwnerTests(unittest.TestCase):
         self.assertEqual(gate_owners.file_limits(sources), [])
         for owner, names in (
             ("gate", ("gate_check", "_local_gate", "_recover_base", "_github_gate", "_candidate_history_gate")),
-            ("github_ci", ("_backend_call", "_poll_ci", "_rollup", "_failed_log", "_LogFragment", "_required_checks", "rerun_failed_ci")),
+            ("github_ci", ("backend_call", "poll_ci", "check_rollup", "failed_log", "LogFragment", "required_checks", "rerun_failed_ci")),
             ("gate_pr", ("_publish_branch", "_ensure_pr", "_pr_digest", "_remember_pr", "_LEASE_REFUSED_RE")),
             ("gate_workflows", ("_impossible_trigger_reason", "push_trigger_absent_reason", "_PR_EVENTS")),
             ("gate_types", ("GateResult", "_fingerprint")),
@@ -66,7 +66,7 @@ class GateOwnerTests(unittest.TestCase):
             "status", "summary", "log", "fingerprint", "failure_class", "failure_reason",
             "failed_run_id", "failed_run_repo", "suite_evidence", "attestation", "pr_text_failure",
         ])
-        self.assertEqual(dataclasses.asdict(github_ci._LogFragment(False)), {
+        self.assertEqual(dataclasses.asdict(github_ci.LogFragment(False)), {
             "available": False, "step": "", "text": "", "failure_class": "substantive",
             "failure_reason": "", "reason": "",
         })
@@ -82,14 +82,14 @@ class GateOwnerTests(unittest.TestCase):
         self.assertEqual(names, ["GATE_PENDING_STALL_SECONDS", "GATE_LOG_FRAGMENT_LINES", "GATE_TRANSPORT_MAX_ATTEMPTS",
                                  "GATE_RATE_LIMIT_CEILING_SECONDS",
                                  "GATE_INFRASTRUCTURE_RERUN_MAX_ATTEMPTS", "PR_BODY_SECTION_CHARS"])
-        self.assertEqual(github_ci._failed_log.__defaults__, (gate_types.GATE_LOG_FRAGMENT_LINES,))
+        self.assertEqual(github_ci.failed_log.__defaults__, (gate_types.GATE_LOG_FRAGMENT_LINES,))
         self.assertEqual(gate_workflows._workflow_triggers_base.__defaults__, (gate_workflows._PR_EVENTS,))
         with mock.patch.object(gate_pr, "PR_BODY_SECTION_CHARS", 3):
             self.assertEqual(gate_pr._pr_section("abcdef"), "abc\n\n… (truncated; the full text is on the card)")
 
     def test_shared_backend_spy_observes_core_pr_and_ci_in_order(self):
         host, task, record, sha = github_fixture()
-        with (mock.patch.object(github_ci, "_backend_call", wraps=github_ci._backend_call) as backend,
+        with (mock.patch.object(github_ci, "backend_call", wraps=github_ci.backend_call) as backend,
               mock.patch.object(gate_receipt, "datetime") as clock):
             clock.now.return_value = datetime(2026, 10, 13, tzinfo=UTC)
             result = gate._github_gate(host, task, record, "/fixture", "main", ["tests"])
@@ -130,7 +130,7 @@ class GateOwnerTests(unittest.TestCase):
     def test_core_base_fetch_and_project_credential_refusal_use_shared_backend(self):
         refusal = types.ProjectGitAccessError("p", "credential_refused", "credential sentinel")
         host = ScriptedGateHost({"gate base fetch": refusal})
-        with (mock.patch.object(github_ci, "_backend_call", wraps=github_ci._backend_call) as backend,
+        with (mock.patch.object(github_ci, "backend_call", wraps=github_ci.backend_call) as backend,
               self.assertRaises(types.ProjectGitAccessError) as raised):
             gate._recover_base(host, "/fixture", "main", "p")
         self.assertIs(raised.exception, refusal)
@@ -141,7 +141,7 @@ class GateOwnerTests(unittest.TestCase):
             "gate pr retarget", "gate pr close", "gate pr reopen", "gate pr view",
         )})
         record = mock.Mock(gate_pr_authorship=None)
-        with mock.patch.object(github_ci, "_backend_call", wraps=github_ci._backend_call) as backend:
+        with mock.patch.object(github_ci, "backend_call", wraps=github_ci.backend_call) as backend:
             gate_pr._retarget_pr(host, "/fixture", 7, "old", "main")
             gate_pr._remember_pr(host, "/fixture", record, 7, "sent", "body")
         self.assertEqual([call.args[1] for call in backend.call_args_list[:3]], [
@@ -156,12 +156,12 @@ class GateOwnerTests(unittest.TestCase):
         host = ScriptedGateHost({"gate failed log": (0,
             ("other\tRun tests\t##[error]foreign\ntests\tSet up job\tGetting action download info\n"
              "tests\tSet up job\t##[error]Failed to download action HTTP 503"), "")})
-        fragment = github_ci._failed_log(host, "org/repo", item)
+        fragment = github_ci.failed_log(host, "org/repo", item)
         self.assertEqual((fragment.available, fragment.step, fragment.failure_class, fragment.failure_reason),
                          (True, "Set up job", "infrastructure", "action-download-http-5xx"))
         self.assertNotIn("foreign", fragment.text)
         host.answers["gate failed log"] = (1, "", "unclassified silence")
-        degraded = github_ci._failed_log(host, "org/repo", item)
+        degraded = github_ci.failed_log(host, "org/repo", item)
         self.assertFalse(degraded.available)
         self.assertIn("got no answer: unclassified silence", degraded.reason)
 
@@ -192,7 +192,7 @@ def _run_check(name, conclusion, *, run=11, status="completed", **extra):
 
 class GithubCiReaderTests(unittest.TestCase):
     def _poll(self, host, required=()):
-        rollup, failed, _checked = github_ci._poll_ci(host, "org/repo", SHA, list(required))
+        rollup, failed, _checked = github_ci.poll_ci(host, "org/repo", SHA, list(required))
         return rollup, failed
 
     def test_check_with_conclusion_and_completed_at_is_terminal_although_status_lags(self):
@@ -219,7 +219,7 @@ class GithubCiReaderTests(unittest.TestCase):
                 with self.assertRaises(types.GateTransportError):
                     self._poll(host)
         with self.assertRaises(types.GateTransportError):
-            github_ci._gh_api(CiAnswers(raw={"compare/x...y": ""}), "repos/o/r/compare/x...y", jq="{status}")
+            github_ci.gh_api(CiAnswers(raw={"compare/x...y": ""}), "repos/o/r/compare/x...y", jq="{status}")
 
     def test_early_failure_is_red_while_required_matrix_checks_were_never_created(self):
         running = {**DONE_PR_RUN, "status": "in_progress", "conclusion": None}

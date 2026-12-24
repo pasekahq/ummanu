@@ -146,7 +146,7 @@ def _in_scope(runtime: Any, link: GitHubIssueLink, opted: list[str], repositorie
     for project in opted:
         if project not in repositories:
             checkout = runtime.catalog.binding(project)["repo"]
-            repositories[project] = github_ci._name_with_owner(runtime.host, checkout)
+            repositories[project] = github_ci.name_with_owner(runtime.host, checkout)
         if repositories[project].lower() == link.repository.lower():
             return True
     return False
@@ -185,9 +185,9 @@ def _settle(
 
 def _gh(host: Any, args: list[str], label: str) -> str:
     """The output of a `gh` call; a refusal is a HostError carrying its answer."""
-    completed = github_ci._backend_call(host, args, f"{STEP} {label}")
+    completed = github_ci.backend_call(host, args, f"{STEP} {label}")
     if completed.returncode != 0:
-        raise HostError(f"{STEP} {label} refused: {_tail(github_ci._answer(completed)) or '(no output)'}")
+        raise HostError(f"{STEP} {label} refused: {_tail(github_ci.answer(completed)) or '(no output)'}")
     return completed.stdout or ""
 
 

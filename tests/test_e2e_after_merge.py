@@ -14,6 +14,8 @@ import json
 import re
 import subprocess
 import unittest
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest import mock
@@ -27,7 +29,7 @@ from ummanu.board.e2e_disposition import completion_identity
 from ummanu.board.e2e_record import AfterMergeMark, E2eRun, e2e_state
 from ummanu.board.models import Actor, EntityKind, Event, EventKind
 from ummanu.board.owner_events import READ_ONLY_KINDS, OwnerEventStore
-from ummanu.dispatch import e2e_after_merge
+from ummanu.dispatch import e2e_after_merge, e2e_stage
 from ummanu.dispatch.e2e_after_merge import queues, reconcile_after_merge
 from ummanu.dispatch.post_merge import reconcile_post_merge_watches, watches
 from ummanu.dispatch.runtime import DispatcherRuntime
@@ -365,10 +367,14 @@ class AfterMergeFixture(E2eStageFixture):
         return cards
 
     @staticmethod
-    def later(minutes: float) -> Any:
-        return mock.patch.object(
-            e2e_after_merge, "utcnow", return_value=datetime.now(UTC) + timedelta(minutes=minutes)
-        )
+    @contextmanager
+    def later(minutes: float) -> Iterator[None]:
+        moment = datetime.now(UTC) + timedelta(minutes=minutes)
+        with (
+            mock.patch.object(e2e_stage, "utcnow", return_value=moment),
+            mock.patch.object(e2e_after_merge, "utcnow", return_value=moment),
+        ):
+            yield
 
 
 class PlacementTests(E2eStageFixture, unittest.TestCase):

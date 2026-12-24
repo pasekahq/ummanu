@@ -13,11 +13,10 @@ from ummanu.dispatch.candidate_ledger import ledger_entry
 from ummanu.dispatch.gate import GateResult
 from ummanu.dispatch.gate_lifecycle import (
     accept_green_gate as _accept_green_gate,
-    block_gate_transport as _block_gate_transport,
     gate_answered as _gate_answered,
     gate_pending as _gate_pending,
     gate_red_to_worker as _gate_red_to_worker,
-    gate_transport_retry as _gate_transport_retry,
+    gate_unanswered as _gate_unanswered,
 )
 from ummanu.dispatch.helpers import (
     RED_REVIEW_CEILING,
@@ -356,7 +355,7 @@ def read_merge_gate(
     ref = task["ref"]
     kind, result, detail = release_lifecycle.merge_readiness(runtime, task, record)
     if kind == "transport":
-        retry = _gate_transport_retry(
+        return _gate_unanswered(
             runtime,
             task,
             record,
@@ -364,17 +363,6 @@ def read_merge_gate(
             payload,
             attempt_id,
             GateTransportError(detail),
-            step="review",
-        )
-        if retry is not None:
-            return retry, None
-        return _block_gate_transport(
-            runtime,
-            task,
-            record,
-            records,
-            payload,
-            attempt_id,
             step="review",
             action="merge-gate-transport-blocked",
         ), None

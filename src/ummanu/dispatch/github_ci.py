@@ -1,7 +1,7 @@
 """Shared GitHub checks, statuses, Actions logs/reruns and backend transport.
 
 E2e, post-merge and wait consumers use this owner directly. All gate backend
-questions pass through the single _backend_call implementation here.
+questions pass through the single backend_call implementation here.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ from ummanu.dispatch.types import GateTransportError, HostError, ProjectGitAcces
 
 _FAIL_CONCLUSIONS = {"FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STALE", "STARTUP_FAILURE"}
 _PASS_CONCLUSIONS = {"SUCCESS", "NEUTRAL", "SKIPPED"}
-#: The conclusion `_rollup` gives a required check that was never posted once every run has settled.
+#: The conclusion `check_rollup` gives a required check that was never posted once every run has settled.
 MISSING_CONCLUSION = "MISSING"
 # The workflow's required aggregate job, its closing step, and the matrix jobs it summarises.
 _AGGREGATE_JOB = "test"
@@ -33,7 +33,7 @@ _RUNNER_BOILERPLATE_RE = re.compile(r"(?i)process completed with exit code \d+")
 # Only explicit CI service unavailable/5xx signatures classify infrastructure reds.
 _ACTION_DOWNLOAD_5XX_RE = re.compile(
     # The runner prints its preparation notice and the failed download on separate entries.  The
-    # fragment, not a source line, is the unit of adjacency because `_failed_log` joins entries
+    # fragment, not a source line, is the unit of adjacency because `failed_log` joins entries
     # with newlines.  Requiring the action-download wording on the 5xx entry keeps an unrelated
     # setup failure from borrowing the preparation notice above it.
     r"(?im)\bgetting action download info\b(?:[^\n]*\n){0,3}[^\n]*"
@@ -68,7 +68,7 @@ _RUNNER_UNAVAILABLE_RE = re.compile(
 #    the exceptions: the backend did not serve an answer, and that counts as transport.
 #      gh api        -> gh: Not Found (HTTP 404)
 #      git over HTTPS-> fatal: unable to access '...': The requested URL returned error: 503
-_HTTP_STATUS_RE = re.compile(r"(?i)\bhttp(?:/\d(?:\.\d)?)?[ /](\d{3})\b|returned error:\s*(\d{3})\b")
+HTTP_STATUS_RE = re.compile(r"(?i)\bhttp(?:/\d(?:\.\d)?)?[ /](\d{3})\b|returned error:\s*(\d{3})\b")
 # 2. A GraphQL error: gh rendering an API response body it parsed. A raw response body reaching
 #    the text counts for the same reason.
 #      gh repo view  -> GraphQL: Could not resolve to a Repository with the name '...'
@@ -91,7 +91,7 @@ _RATE_LIMIT_BODY_RE = re.compile(r'(?i)(?:\bgraphql:|"message"\s*:)[^\n]*\brate 
 
 
 def _http_status(text: str) -> str:
-    status = _HTTP_STATUS_RE.search(text)
+    status = HTTP_STATUS_RE.search(text)
     return (status.group(1) or status.group(2)) if status else ""
 
 
@@ -125,12 +125,12 @@ def _backend_answered(text: str, args: list[str]) -> bool:
     return bool(_ANSWERED_RE.search(text))
 
 
-def _answer(completed) -> str:
+def answer(completed) -> str:
     """What a finished command said: its stderr, else its stdout, stripped."""
     return (completed.stderr or completed.stdout or "").strip()
 
 
-def _backend_call(
+def backend_call(
     host,
     args: list[str],
     label: str,
@@ -165,15 +165,15 @@ def _backend_call(
         raise GateTransportError(f"{label} got no answer: {exc}") from None
     if completed.returncode == 0:
         return completed
-    text = _tail(_answer(completed))
+    text = _tail(answer(completed))
     if _backend_answered(text, args):
         return completed
     raise GateTransportError(f"{label} got no answer: {text or '(no output)'}")
 
 
 @dataclass
-class _LogFragment:
-    """What `_failed_log` recovered from a failed CI job, or why it couldn't."""
+class LogFragment:
+    """What `failed_log` recovered from a failed CI job, or why it couldn't."""
 
     available: bool
     step: str = ""
@@ -191,15 +191,15 @@ class _SuiteLog:
     evidence: list[dict[str, str]] = field(default_factory=list)
 
 
-def _suite_log(host, repo: str, item: dict, fragment: _LogFragment, sha: str) -> _SuiteLog:
+def suite_log(host, repo: str, item: dict, fragment: LogFragment, sha: str) -> _SuiteLog:
     """Replace an aggregate red's tail with the evidence of every failed suite job of its run.
 
     The aggregate tail stays only when no suite evidence could be rendered, with the reason
     for each missing artifact. Other reds and infrastructure reds keep their fragment.
     """
     tail = fragment.text if fragment.available else f"log unavailable: {fragment.reason}"
-    aggregate = _check_name(item) == _AGGREGATE_JOB or fragment.step == _AGGREGATE_STEP
-    run_id = _actions_run_id(item)
+    aggregate = check_name(item) == _AGGREGATE_JOB or fragment.step == _AGGREGATE_STEP
+    run_id = actions_run_id(item)
     if fragment.failure_class == "infrastructure" or not aggregate or not run_id:
         return _SuiteLog(tail)
     try:
@@ -236,11 +236,11 @@ def _failed_suites(host, repo: str, run_id: str) -> list[str]:
 
 def _failed_jobs(host, repo: str, run_id: str) -> list[str]:
     """Names of the run's jobs that failed or were cancelled."""
-    completed = _backend_call(
+    completed = backend_call(
         host, ["gh", "run", "view", run_id, "-R", repo, "--json", "jobs"], "gate run jobs"
     )
     if completed.returncode != 0:
-        raise HostError(_tail(_answer(completed)) or "(no output)")
+        raise HostError(_tail(answer(completed)) or "(no output)")
     try:
         jobs = json.loads((completed.stdout or "").strip())["jobs"]
     except (ValueError, KeyError, TypeError):
@@ -253,33 +253,33 @@ def _failed_jobs(host, repo: str, run_id: str) -> list[str]:
 
 
 def _download_artifact(host, repo: str, run_id: str, artifact: str, directory: str) -> None:
-    completed = _backend_call(
+    completed = backend_call(
         host,
         ["gh", "run", "download", run_id, "-R", repo, "-n", artifact, "-D", directory],
         "gate suite evidence",
     )
     if completed.returncode != 0:
-        raise HostError(_tail(_answer(completed), 3) or "(no output)")
+        raise HostError(_tail(answer(completed), 3) or "(no output)")
 
 
-def _validation(host, task: dict) -> dict:
+def project_validation(host, task: dict) -> dict:
     adapter_fn = getattr(host.catalog, "adapter", None)
     adapter = adapter_fn(task["project"]) if callable(adapter_fn) else None
     validation = adapter.get("validation") if isinstance(adapter, dict) else None
     return validation if isinstance(validation, dict) else {}
 
 
-def _required_checks(host, task: dict) -> list[str]:
+def required_checks(host, task: dict) -> list[str]:
     """Declared names of the checks the github gate judges by (`validation.required_checks`).
     Empty list means the adapter has not migrated yet: the gate then judges by every check on the
     sha, as it did before secretary-841."""
-    declared = _validation(host, task).get("required_checks")
+    declared = project_validation(host, task).get("required_checks")
     if not isinstance(declared, list):
         return []
     return [name.strip() for name in declared if isinstance(name, str) and name.strip()]
 
 
-def _actions_run_id(item: dict) -> str:
+def actions_run_id(item: dict) -> str:
     match = _RUN_URL_RE.search(
         str(
             item.get("details_url")
@@ -298,22 +298,22 @@ def rerun_failed_ci(host, result: GateResult) -> None:
     repo = result.failed_run_repo
     if not run_id or not repo:
         raise HostError("infrastructure gate red cannot be rerun: failed Actions run is unavailable")
-    completed = _backend_call(
+    completed = backend_call(
         host, ["gh", "run", "rerun", "--failed", run_id, "-R", repo], "gate rerun failed CI"
     )
     if completed.returncode != 0:
-        raise HostError(f"gate rerun failed CI: {_tail(_answer(completed))}")
+        raise HostError(f"gate rerun failed CI: {_tail(answer(completed))}")
 
 
-def _rerun_status(host, repo: str, run_id: str) -> tuple[str, str]:
+def rerun_status(host, repo: str, run_id: str) -> tuple[str, str]:
     """Read the rerun's current attempt, not the terminal check-runs from its prior attempt."""
-    completed = _backend_call(
+    completed = backend_call(
         host,
         ["gh", "run", "view", run_id, "-R", repo, "--json", "status,conclusion"],
         "gate infrastructure rerun status",
     )
     if completed.returncode != 0:
-        raise HostError(f"gate infrastructure rerun status failed: {_tail(_answer(completed))}")
+        raise HostError(f"gate infrastructure rerun status failed: {_tail(answer(completed))}")
     try:
         payload = json.loads((completed.stdout or "").strip())
     except ValueError:
@@ -323,8 +323,8 @@ def _rerun_status(host, repo: str, run_id: str) -> tuple[str, str]:
     return str(payload.get("status") or "").upper(), str(payload.get("conclusion") or "").upper()
 
 
-def _name_with_owner(host, workspace: str) -> str:
-    completed = _backend_call(
+def name_with_owner(host, workspace: str) -> str:
+    completed = backend_call(
         host,
         ["gh", "repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"],
         "gate repo view",
@@ -334,12 +334,12 @@ def _name_with_owner(host, workspace: str) -> str:
     if completed.returncode != 0 or not name:
         # The answer travels with the failure: a message that drops the tool's own words leaves
         # nothing behind to say what the backend said.
-        detail = _tail(_answer(completed)) or "(no output)"
+        detail = _tail(answer(completed)) or "(no output)"
         raise HostError(f"gate could not resolve the repository name: {detail}")
     return name
 
 
-def _poll_ci(
+def poll_ci(
     host, repo: str, sha: str, required: list[str] | None = None
 ) -> tuple[str, dict | None, list[dict]]:
     """Combined CI rollup for `sha` over every page of check-runs and commit statuses, narrowed to
@@ -353,15 +353,15 @@ def _poll_ci(
     items = [
         item
         for item in _gh_api_pages(host, f"repos/{repo}/commits/{sha}/check-runs", "check_runs")
-        if _actions_run_id(item) not in auxiliary
+        if actions_run_id(item) not in auxiliary
     ]
     items = without_superseded(items, runs)
     items.extend(_gh_api_pages(host, f"repos/{repo}/commits/{sha}/status", "statuses"))
     unfinished = any(run.get("status") != "completed" for run in runs)
-    rollup, failed = _rollup(
+    rollup, failed = check_rollup(
         items, required, runs_settled=bool(runs) and not unfinished, runs_unfinished=unfinished
     )
-    return rollup, failed, _selected_checks(items, required or [])
+    return rollup, failed, selected_checks(items, required or [])
 
 
 def without_superseded(items: list[dict], runs: list[dict]) -> list[dict]:
@@ -376,10 +376,10 @@ def without_superseded(items: list[dict], runs: list[dict]) -> list[dict]:
     cancelled = {str(run.get("id")): run for run in runs if run.get("conclusion") == "cancelled"}
     checks: dict[str, list[dict]] = {}
     for item in items:
-        checks.setdefault(_actions_run_id(item), []).append(item)
+        checks.setdefault(actions_run_id(item), []).append(item)
     kept: list[dict] = []
     for item in items:
-        run_id = _actions_run_id(item)
+        run_id = actions_run_id(item)
         run = cancelled.get(run_id)
         if run is None or not _interrupted(item, checks[run_id]):
             kept.append(item)
@@ -390,8 +390,7 @@ def without_superseded(items: list[dict], runs: list[dict]) -> list[dict]:
         if any(other.get("status") != "completed" for other in newer):
             kept.append({**item, "status": "in_progress", "conclusion": None, "completed_at": None})
         elif not any(
-            _check_name(check) == _check_name(item)
-            and str(check.get("conclusion") or "").upper() == "SUCCESS"
+            check_name(check) == check_name(item) and str(check.get("conclusion") or "").upper() == "SUCCESS"
             for other in newer
             for check in checks.get(str(other["id"]), [])
         ):
@@ -416,29 +415,27 @@ def _interrupted(item: dict, own: list[dict]) -> bool:
     (which runs even then and fails) over suites that were cancelled, with no other failure."""
     if str(item.get("conclusion") or "").upper() == "CANCELLED":
         return True
-    others = [
-        other for other in own if _check_result(other) == "fail" and _check_name(other) != _AGGREGATE_JOB
-    ]
+    others = [other for other in own if check_result(other) == "fail" and check_name(other) != _AGGREGATE_JOB]
     return (
-        _check_name(item) == _AGGREGATE_JOB
-        and _check_result(item) == "fail"
-        and any(_check_name(other).startswith(f"{_AGGREGATE_JOB} / ") for other in others)
+        check_name(item) == _AGGREGATE_JOB
+        and check_result(item) == "fail"
+        and any(check_name(other).startswith(f"{_AGGREGATE_JOB} / ") for other in others)
         and all(str(other.get("conclusion") or "").upper() == "CANCELLED" for other in others)
     )
 
 
-def _selected_checks(items: list[dict], required: list[str]) -> list[dict]:
+def selected_checks(items: list[dict], required: list[str]) -> list[dict]:
     """The exact checks the gate judged, in stable order, for an attestation receipt."""
-    selected = [item for item in items if not required or _check_name(item) in required]
+    selected = [item for item in items if not required or check_name(item) in required]
     return sorted(
-        selected, key=lambda item: (_check_name(item), str(item.get("id") or item.get("context") or ""))
+        selected, key=lambda item: (check_name(item), str(item.get("id") or item.get("context") or ""))
     )
 
 
-def _terminal_check(item: dict) -> dict[str, str]:
+def terminal_check(item: dict) -> dict[str, str]:
     conclusion = str(item.get("conclusion") or item.get("state") or item.get("status") or "").upper()
     return {
-        "name": safe_one_line(_check_name(item)),
+        "name": safe_one_line(check_name(item)),
         "conclusion": conclusion,
         "url": safe_one_line(
             item.get("details_url")
@@ -450,11 +447,11 @@ def _terminal_check(item: dict) -> dict[str, str]:
     }
 
 
-def _gh_api(host, path: str, *, jq: str):
+def gh_api(host, path: str, *, jq: str):
     """The parsed JSON `gh api` printed; an empty or unparseable answer is GateTransportError."""
-    completed = _backend_call(host, ["gh", "api", path, "--jq", jq], "gate gh api")
+    completed = backend_call(host, ["gh", "api", path, "--jq", jq], "gate gh api")
     if completed.returncode != 0:
-        raise HostError(f"gate gh api failed: {_tail(_answer(completed))}")
+        raise HostError(f"gate gh api failed: {_tail(answer(completed))}")
     text = (completed.stdout or "").strip()
     if not text:
         raise GateTransportError(f"gate gh api {path} answered with no output")
@@ -471,11 +468,11 @@ def _gh_api_pages(host, path: str, key: str) -> list[dict]:
 
     An empty, unreadable or short page set is GateTransportError, never a shorter list.
     """
-    completed = _backend_call(
+    completed = backend_call(
         host, ["gh", "api", path, "--paginate", "--jq", f"{{total_count, {key}}}"], "gate gh api"
     )
     if completed.returncode != 0:
-        raise HostError(f"gate gh api failed: {_tail(_answer(completed))}")
+        raise HostError(f"gate gh api failed: {_tail(answer(completed))}")
     text = (completed.stdout or "").strip()
     if not text:
         raise GateTransportError(f"gate gh api {path} answered with no output")
@@ -505,7 +502,7 @@ def _gh_api_pages(host, path: str, key: str) -> list[dict]:
     return items
 
 
-def _check_result(item: dict) -> str:
+def check_result(item: dict) -> str:
     """One check run or commit status -> 'pass' | 'fail' | 'pending'. A check run is terminal once it
     has a conclusion and is `completed` or has `completed_at`; an unknown conclusion stays pending."""
     if "state" in item and "status" not in item:
@@ -526,13 +523,13 @@ def _check_result(item: dict) -> str:
     return "pending"
 
 
-def _check_name(item: dict) -> str:
+def check_name(item: dict) -> str:
     """Declared-name key of a rollup entry: the Actions check-run `name`, or the legacy commit
     status `context`."""
     return str(item.get("name") or item.get("context") or "").strip()
 
 
-def _rollup(
+def check_rollup(
     items: list[dict],
     required: list[str] | None = None,
     *,
@@ -551,7 +548,7 @@ def _rollup(
     if required:
         by_name: dict[str, list[dict]] = {name: [] for name in required}
         for item in items:
-            bucket = by_name.get(_check_name(item))
+            bucket = by_name.get(check_name(item))
             if bucket is not None:
                 bucket.append(item)
         items = [item for name in required for item in by_name[name]]
@@ -561,7 +558,7 @@ def _rollup(
     first_fail = None
     pending = False
     for item in items:
-        result = _check_result(item)
+        result = check_result(item)
         if result == "fail" and first_fail is None:
             first_fail = item
         elif result == "pending":
@@ -593,28 +590,28 @@ def _parse_job_log(text: str) -> list[tuple[str, str, str]]:
     return entries
 
 
-def _failed_log(host, repo: str, item: dict, lines: int = GATE_LOG_FRAGMENT_LINES) -> _LogFragment:
+def failed_log(host, repo: str, item: dict, lines: int = GATE_LOG_FRAGMENT_LINES) -> LogFragment:
     """Extract a failed GitHub Actions job/step and its relevant log fragment.
 
     gh run view --log-failed interleaves steps; keep the selected failure
     bounded and attributed to the appropriate job and step. The closing step of the
     aggregate job only repeats other jobs' results, so its class comes from them.
     """
-    run_id = _actions_run_id(item)
+    run_id = actions_run_id(item)
     if not run_id:
-        return _LogFragment(available=False, reason="the entry is not an Actions run (no run link)")
+        return LogFragment(available=False, reason="the entry is not an Actions run (no run link)")
     try:
-        completed = _backend_call(
+        completed = backend_call(
             host, ["gh", "run", "view", run_id, "-R", repo, "--log-failed"], "gate failed log"
         )
     except GateTransportError as exc:
         # Failed-log silence degrades the excerpt; it does not reopen an answered red verdict.
-        return _LogFragment(available=False, reason=f"the log could not be fetched: {exc}")
+        return LogFragment(available=False, reason=f"the log could not be fetched: {exc}")
     if completed.returncode != 0:
-        return _LogFragment(available=False, reason="`gh run view --log-failed` returned an error")
+        return LogFragment(available=False, reason="`gh run view --log-failed` returned an error")
     entries = _parse_job_log((completed.stdout or "").strip())
     if not entries:
-        return _LogFragment(available=False, reason="the gate received an empty log")
+        return LogFragment(available=False, reason="the gate received an empty log")
     job_name = str(item.get("name") or item.get("context") or "")
     scoped = [entry for entry in entries if not job_name or entry[0] == job_name] or entries
     fragment = _job_fragment(scoped, lines)
@@ -625,7 +622,7 @@ def _failed_log(host, repo: str, item: dict, lines: int = GATE_LOG_FRAGMENT_LINE
 
 def _aggregate_outage(
     host, repo: str, run_id: str, aggregate: str, entries: list[tuple[str, str, str]], lines: int
-) -> _LogFragment | None:
+) -> LogFragment | None:
     """The infrastructure failure behind an aggregate red, or None when any job may have failed on its own.
 
     Every other failed job of the run must have a log that classifies as infrastructure. A failed or
@@ -645,7 +642,7 @@ def _aggregate_outage(
     if not set(failed) - {aggregate} <= set(causes):
         return None
     kept = max(3, lines // len(causes))
-    return _LogFragment(
+    return LogFragment(
         available=True,
         step=_AGGREGATE_STEP,
         text="\n".join(
@@ -656,7 +653,7 @@ def _aggregate_outage(
     )
 
 
-def _job_fragment(scoped: list[tuple[str, str, str]], lines: int) -> _LogFragment:
+def _job_fragment(scoped: list[tuple[str, str, str]], lines: int) -> LogFragment:
     """The last `lines` log entries up to the failure's cause, classified by their step."""
     cause_idx = next(
         (
@@ -671,9 +668,9 @@ def _job_fragment(scoped: list[tuple[str, str, str]], lines: int) -> _LogFragmen
     step = next((entry[1] for entry in reversed(tail) if entry[1]), "")
     text = "\n".join(entry[2] for entry in tail).strip()
     if not text:
-        return _LogFragment(available=False, reason="the gate received an empty log")
+        return LogFragment(available=False, reason="the gate received an empty log")
     failure_class, failure_reason = _classify_failed_step(step, text)
-    return _LogFragment(
+    return LogFragment(
         available=True,
         step=step,
         text=text,

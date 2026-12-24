@@ -206,11 +206,11 @@ class GateSuiteEvidenceTests(unittest.TestCase):
 
     def test_infrastructure_red_downloads_nothing(self):
         fake = EvidenceHost(["unit"], {})
-        infra = github_ci._LogFragment(
+        infra = github_ci.LogFragment(
             True, step="Set up job", text="##[error]Failed to download action HTTP 503",
             failure_class="infrastructure", failure_reason="action-download-http-5xx",
         )
-        with mock.patch.object(github_ci, "_failed_log", return_value=infra):
+        with mock.patch.object(github_ci, "failed_log", return_value=infra):
             result = fake.gate()
         self.assertEqual(result.failure_class, "infrastructure")
         self.assertEqual(fake.downloads, [])

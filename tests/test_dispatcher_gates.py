@@ -19,7 +19,7 @@ from tests.sql_backend_fixtures import PostgresBoard, card_store
 from ummanu.dispatch.cleanup_journal import CleanupJournal
 from ummanu.dispatch.gate import GateResult
 from ummanu.dispatch.gate_pr import PR_BODY_SECTION_CHARS, _pr_digest
-from ummanu.dispatch.github_ci import _backend_call
+from ummanu.dispatch.github_ci import backend_call as _backend_call
 from ummanu.dispatch.host import CommandHostRuntime
 from ummanu.dispatch.state import DispatcherRecord
 from ummanu.dispatch.types import GateTransportError, HostError
@@ -1817,13 +1817,13 @@ class DispatcherGateTests(unittest.TestCase):
         from ummanu.dispatch import github_ci as gate_module
 
         seen: list[str] = []
-        real = gate_module._backend_call
+        real = gate_module.backend_call
 
         def spy(host, args, label, *, cwd=None, project="", extra_env=None):
             seen.append(label)
             return real(host, args, label, cwd=cwd, project=project, extra_env=extra_env)
 
-        return seen, mock.patch.object(gate_module, "_backend_call", spy)
+        return seen, mock.patch.object(gate_module, "backend_call", spy)
 
     def test_every_backend_question_goes_through_the_single_call_point(self) -> None:
         """The inventory, asserted rather than counted by hand: on a full github gate run every
@@ -2585,7 +2585,7 @@ class DispatcherGateTests(unittest.TestCase):
         self.assertIn("optional-suite", result.summary)
 
     def test_github_rollup_honours_the_required_set(self) -> None:
-        from ummanu.dispatch.github_ci import _rollup
+        from ummanu.dispatch.github_ci import check_rollup as _rollup
 
         items = [
             {"status": "COMPLETED", "conclusion": "SUCCESS", "name": "test"},
@@ -2602,7 +2602,7 @@ class DispatcherGateTests(unittest.TestCase):
         )
 
     def test_github_rollup_classification(self) -> None:
-        from ummanu.dispatch.github_ci import _rollup
+        from ummanu.dispatch.github_ci import check_rollup as _rollup
 
         self.assertEqual(_rollup([])[0], "NONE")
         self.assertEqual(_rollup([{"status": "COMPLETED", "conclusion": "SUCCESS"}])[0], "SUCCESS")
