@@ -623,25 +623,17 @@ def _production_tick_with_snapshot(
     # After the releases of this tick, before the observers: a merge whose base has no CI resolves
     # `absent` in the tick that merged it, and a result written here is delivered below.
     with tick_phase("after-merge"):
-        try:
+        with _recorded_step(errors):
             outcomes += reconcile_post_merge_watches(runtime, payload, records)
-        except Exception as exc:  # noqa: BLE001 - a watch that cannot be read must not stop the tick
-            errors.append(_unexpected_error("", exc))
         # Right after the watches that queue them: each project's after-merge e2e run (secretary-1807).
-        try:
+        with _recorded_step(errors):
             outcomes += reconcile_after_merge(runtime, payload, records)
-        except Exception as exc:  # noqa: BLE001 - an after-merge queue that cannot advance must not stop the tick
-            errors.append(_unexpected_error("", exc))
-    try:
+    with _recorded_step(errors):
         outcomes += _reconcile_sprint_budget(runtime)
-    except Exception as exc:  # noqa: BLE001 - one step's failure is recorded, never ends the tick
-        errors.append(_unexpected_error("", exc))
     # Reconcile after budget accounting so hard stops prevent replacement launches.
     with tick_phase("launches"):
-        try:
+        with _recorded_step(observer_errors):
             outcomes += reconcile_observers(runtime, payload, pause_mode=str(pause.get("mode") or ""))
-        except Exception as exc:  # noqa: BLE001 - one step's failure is recorded, never ends the tick
-            observer_errors.append(_unexpected_error("", exc))
         errors = observer_errors + errors
         claims_allowed = pause.get("mode") != "drain"
         if claims_allowed:
@@ -654,25 +646,17 @@ def _production_tick_with_snapshot(
             else:
                 if ready_outcome is not None:
                     outcomes.append(ready_outcome)
-                try:
+                with _recorded_step(errors):
                     outcomes += notice_long_ready_skips(runtime, payload, ready_outcome)
-                except Exception as exc:  # noqa: BLE001 - a notice that cannot be written must not stop the tick
-                    errors.append(_unexpected_error("", exc))
     # After the observers are reconciled, so the stall names the liveness this tick left them in.
-    try:
+    with _recorded_step(errors):
         outcomes += notice_stalled_sprints(runtime, payload, pause_mode=str(pause.get("mode") or ""))
-    except Exception as exc:  # noqa: BLE001 - one step's failure is recorded, never ends the tick
-        errors.append(_unexpected_error("", exc))
-    try:
+    with _recorded_step(errors):
         outcomes += reconcile_github_issue_claims(runtime, payload)
-    except Exception as exc:  # noqa: BLE001 - one step's failure is recorded, never ends the tick
-        errors.append(_unexpected_error("", exc))
     # Last, after every move this tick made (a claim can Block a decision/operation card): every
     # return the origin-return outbox holds undelivered goes to the PO session that cut its card.
-    try:
+    with _recorded_step(errors):
         outcomes += reconcile_origin_returns(runtime)
-    except Exception as exc:  # noqa: BLE001 - a return that cannot be read must not stop the tick
-        errors.append(_unexpected_error("", exc))
     # After every step that records owner events, so an event this tick wrote leaves this tick.
     outcomes += publish_owner_events(runtime, payload)
 
@@ -1004,6 +988,18 @@ def production_probe(runtime: Any) -> dict[str, Any]:
         }
 
 
+def _probe_error(ref: str, exc: Exception) -> dict[str, Any]:
+    """A raise as a probe row: a `TaskError` by its own code and text, any other by its class name."""
+    if isinstance(exc, TaskError):
+        return {"ref": ref, "operation": "error", "code": exc.code, "message": exc.message}
+    return {
+        "ref": ref,
+        "operation": "error",
+        "code": "unexpected_error",
+        "message": exc.__class__.__name__,
+    }
+
+
 def _probe_one(
     probe: Any,
     task: dict[str, Any],
@@ -1015,15 +1011,8 @@ def _probe_one(
         outcome = _production_tick_active(probe, task, records, payload)
     except ProbeAbort as abort:
         return {"ref": ref, "operation": abort.operation, "detail": abort.detail}
-    except TaskError as exc:
-        return {"ref": ref, "operation": "error", "code": exc.code, "message": exc.message}
-    except Exception as exc:  # noqa: BLE001
-        return {
-            "ref": ref,
-            "operation": "error",
-            "code": "unexpected_error",
-            "message": exc.__class__.__name__,
-        }
+    except Exception as exc:  # noqa: BLE001 - a probe reports a raise as its answer
+        return _probe_error(ref, exc)
     return {
         "ref": ref,
         "operation": "none",
@@ -1041,15 +1030,8 @@ def _probe_ready(
         outcome = _production_claim_ready(probe, records, payload)
     except ProbeAbort as abort:
         return {"ref": abort.detail.get("ref", ""), "operation": abort.operation, "detail": abort.detail}
-    except TaskError as exc:
-        return {"ref": "", "operation": "error", "code": exc.code, "message": exc.message}
-    except Exception as exc:  # noqa: BLE001
-        return {
-            "ref": "",
-            "operation": "error",
-            "code": "unexpected_error",
-            "message": exc.__class__.__name__,
-        }
+    except Exception as exc:  # noqa: BLE001 - a probe reports a raise as its answer
+        return _probe_error("", exc)
     if outcome is None:
         return {"ref": "", "operation": "none", "step": "production-claim", "status": "idle"}
     return {
@@ -1679,6 +1661,15 @@ def _production_claim_ready(
 
 def _task_sort_key(task: dict[str, Any]) -> tuple[int, str, str]:
     return (int(task.get("position") or 0), str(task.get("ref") or ""), str(task.get("id") or ""))
+
+
+@contextlib.contextmanager
+def _recorded_step(errors: list[dict[str, str]]) -> Iterator[None]:
+    """One tick step whose failure is recorded in `errors` and never ends the tick."""
+    try:
+        yield
+    except Exception as exc:  # noqa: BLE001 - the step's failure is recorded for the tick's result
+        errors.append(_unexpected_error("", exc))
 
 
 def _unexpected_error(reference: str, exc: Exception) -> dict[str, str]:
