@@ -353,7 +353,8 @@ card's `DATA_DIR/artifacts/bodies/<card>/`, a reviewer also reads its own card's
 stay refused), and
 a worker, reviewer or observer reads `DATA_DIR/sprints/` (the reserved-project index, no secrets) and
 writes only its `active-repositories.lock` and `admission.lock`, which the sprint guard of
-`task move`/`task comment` and `sprint resume` take; a confined head skips the index refresh. Everything else in
+`task move`/`task comment` and `sprint resume` take; such a head skips the index refresh, and any other
+confined role's refused index write is an error. Everything else in
 the home is refused by the kernel.
 
 The board commands scrub secrets before they write, and the head can read neither the secret store

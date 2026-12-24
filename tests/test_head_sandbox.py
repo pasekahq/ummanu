@@ -473,16 +473,25 @@ class SprintIndexInSandboxTests(unittest.TestCase):
         self.sprints.chmod(0o500)
         self.addCleanup(self.sprints.chmod, 0o700)
 
-    def test_a_refused_refresh_is_skipped_inside_the_sandbox_only(self) -> None:
+    def test_a_refused_refresh_is_skipped_only_for_a_sandboxed_role_that_opens_no_sprint(self) -> None:
         from ummanu.board.sprint_protocol import reservations
 
         sprint = {"ref": "sprint:1", "status": "open", "reservations": ["app"], "repositories": []}
         with mock.patch.object(reservations.SprintAdmission, "from_document") as admission:
             admission.return_value = mock.MagicMock(ref="sprint:1", is_open=False)
-            with mock.patch.dict(os.environ, {"UMMANU_HEAD_SANDBOX": "1"}):
-                reservations.update_active_sprint_projects(self.data, sprint)
-            with mock.patch.dict(os.environ, {"UMMANU_HEAD_SANDBOX": ""}), self.assertRaises(PermissionError):
-                reservations.update_active_sprint_projects(self.data, sprint)
+            for role in sandbox.SPRINT_ROLES:
+                with (
+                    self.subTest(role=role),
+                    mock.patch.dict(os.environ, {"UMMANU_HEAD_SANDBOX": "1", "BOARD_ROLE": role}),
+                ):
+                    reservations.update_active_sprint_projects(self.data, sprint)
+            for marker, role in (("", "observer"), ("1", "po"), ("1", "steward"), ("1", "")):
+                with (
+                    self.subTest(marker=marker, role=role),
+                    mock.patch.dict(os.environ, {"UMMANU_HEAD_SANDBOX": marker, "BOARD_ROLE": role}),
+                    self.assertRaises(PermissionError),
+                ):
+                    reservations.update_active_sprint_projects(self.data, sprint)
         self.assertEqual(sorted(path.name for path in self.sprints.iterdir()), ["active-repositories.lock"])
 
     def test_an_index_a_sandboxed_head_cannot_seed_fails_closed(self) -> None:
@@ -490,7 +499,7 @@ class SprintIndexInSandboxTests(unittest.TestCase):
         from ummanu.kernel.errors import TaskError
 
         with (
-            mock.patch.dict(os.environ, {"UMMANU_HEAD_SANDBOX": "1"}),
+            mock.patch.dict(os.environ, {"UMMANU_HEAD_SANDBOX": "1", "BOARD_ROLE": "worker"}),
             mock.patch.object(reservations, "select_sprints", return_value=[]),
             self.assertRaises(TaskError),
         ):
