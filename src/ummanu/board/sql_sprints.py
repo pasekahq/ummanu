@@ -63,18 +63,22 @@ class SqlSprintRecords:
         return SqlCardError(message)
 
     def _reference(self, task_id: int) -> str:
-        matches = [str(ref) for (ref,) in self.client._query(
-            "SELECT ref FROM sprints WHERE board_key = %s", (int(task_id),)
-        )]
+        matches = [
+            str(ref)
+            for (ref,) in self.client._query("SELECT ref FROM sprints WHERE board_key = %s", (int(task_id),))
+        ]
         matches += [row["reference"] for key, row in self.staged.items() if key == int(task_id)]
         if len(matches) != 1:
             raise self._error(f"no unique Sprint carries transport key {task_id}")
         return matches[0]
 
     def rows(self) -> list[dict[str, Any]]:
-        rows = [self._row(values) for values in self.client._query(
-            "SELECT ref, board_key, goal, created_at, updated_at FROM sprints ORDER BY ref"
-        )]
+        rows = [
+            self._row(values)
+            for values in self.client._query(
+                "SELECT ref, board_key, goal, created_at, updated_at FROM sprints ORDER BY ref"
+            )
+        ]
         rows.extend(self._staged_row(key, value) for key, value in sorted(self.staged.items()))
         keys: dict[int, str] = {}
         for row in rows:
@@ -134,11 +138,16 @@ class SqlSprintRecords:
             raise self._error(f"{reference} already exists")
         key = sprint_key(reference)
         staged = self.client._staged("sprints")
-        if any(row["reference"] != reference for row in staged.values() if sprint_key(row["reference"]) == key):
+        if any(
+            row["reference"] != reference for row in staged.values() if sprint_key(row["reference"]) == key
+        ):
             raise self._error("Sprint transport-key collision")
         staged[key] = {
-            "reference": reference, "title": title, "description": description or "",
-            "created_at": _now(), "metadata": {},
+            "reference": reference,
+            "title": title,
+            "description": description or "",
+            "created_at": _now(),
+            "metadata": {},
         }
         return key
 
@@ -192,9 +201,7 @@ class SqlSprintRecords:
 
     def metadata_of(self, task_ids: list[int]) -> dict[int, dict[str, str]]:
         """Sprint metadata for every key: one `sprints` read and one per child table."""
-        result = {
-            key: dict(self.staged[key]["metadata"]) for key in map(int, task_ids) if key in self.staged
-        }
+        result = {key: dict(self.staged[key]["metadata"]) for key in map(int, task_ids) if key in self.staged}
         keys = [key for key in map(int, task_ids) if key not in self.staged]
         if not keys:
             return result
@@ -202,27 +209,35 @@ class SqlSprintRecords:
         references = [str(rows[key][0]) for key in keys]
         # Imported Sprints carry tied ordinals.  The per-Sprint read broke those ties in storage
         # order, so the set-based read breaks them by `ctid` to answer the same list.
-        repositories = _grouped(self.client._query(
-            "SELECT sr.sprint_ref, r.path FROM sprint_repositories sr JOIN repositories r "
-            "USING (repository_id) WHERE sr.sprint_ref = ANY(%s::text[]) "
-            "ORDER BY sr.sprint_ref, sr.ordinal, sr.ctid",
-            (references,),
-        ))
-        issues = _grouped(self.client._query(
-            "SELECT sprint_ref, issue_id FROM sprint_issues WHERE sprint_ref = ANY(%s::text[]) "
-            "ORDER BY sprint_ref, ordinal, ctid",
-            (references,),
-        ))
-        current_tasks = _grouped(self.client._query(
-            "SELECT sprint_ref, task_ref FROM sprint_current_tasks WHERE sprint_ref = ANY(%s::text[]) "
-            "ORDER BY sprint_ref, ordinal",
-            (references,),
-        ))
-        projects = _grouped(self.client._query(
-            "SELECT sprint_ref, project_id, reserved FROM sprint_projects "
-            "WHERE sprint_ref = ANY(%s::text[]) ORDER BY sprint_ref, ordinal, project_id",
-            (references,),
-        ))
+        repositories = _grouped(
+            self.client._query(
+                "SELECT sr.sprint_ref, r.path FROM sprint_repositories sr JOIN repositories r "
+                "USING (repository_id) WHERE sr.sprint_ref = ANY(%s::text[]) "
+                "ORDER BY sr.sprint_ref, sr.ordinal, sr.ctid",
+                (references,),
+            )
+        )
+        issues = _grouped(
+            self.client._query(
+                "SELECT sprint_ref, issue_id FROM sprint_issues WHERE sprint_ref = ANY(%s::text[]) "
+                "ORDER BY sprint_ref, ordinal, ctid",
+                (references,),
+            )
+        )
+        current_tasks = _grouped(
+            self.client._query(
+                "SELECT sprint_ref, task_ref FROM sprint_current_tasks WHERE sprint_ref = ANY(%s::text[]) "
+                "ORDER BY sprint_ref, ordinal",
+                (references,),
+            )
+        )
+        projects = _grouped(
+            self.client._query(
+                "SELECT sprint_ref, project_id, reserved FROM sprint_projects "
+                "WHERE sprint_ref = ANY(%s::text[]) ORDER BY sprint_ref, ordinal, project_id",
+                (references,),
+            )
+        )
         resumes = {
             str(values[0]): values[1:]
             for values in self.client._query(
@@ -244,13 +259,30 @@ class SqlSprintRecords:
             budgets.setdefault((str(reference), bool(charged)), {})[str(kind)] = int(count)
         for key in keys:
             (
-                reference, goal, dod, product, status, observer, worker, reviewer, current, source,
-                po_session, productions, e2e_budget, e2e_used, local_run_exceptions, decisions, dod_items,
+                reference,
+                goal,
+                dod,
+                product,
+                status,
+                observer,
+                worker,
+                reviewer,
+                current,
+                source,
+                po_session,
+                productions,
+                e2e_budget,
+                e2e_used,
+                local_run_exceptions,
+                decisions,
+                dod_items,
             ) = rows[key]
             reference = str(reference)
             values: dict[str, str] = {
-                "sprint_goal": str(goal), "sprint_definition_of_done": str(dod),
-                "sprint_status": str(status), "sprint_current_task": str(current or ""),
+                "sprint_goal": str(goal),
+                "sprint_definition_of_done": str(dod),
+                "sprint_status": str(status),
+                "sprint_current_task": str(current or ""),
             }
             # The column names the set's first ref; the list only where it says more than that, so
             # a sprint with one current card carries no `sprint_current_tasks` key.
@@ -258,9 +290,7 @@ class SqlSprintRecords:
                 values[CURRENT_TASKS_FIELD] = json.dumps(
                     [str(task) for task in current_tasks[reference]], separators=(",", ":")
                 )
-            values["sprint_repositories"] = json.dumps(
-                repositories.get(reference, []), separators=(",", ":")
-            )
+            values["sprint_repositories"] = json.dumps(repositories.get(reference, []), separators=(",", ":"))
             if product is not None:
                 values["sprint_product"] = str(product)
             linked = [f"issue:{issue}" for issue in issues.get(reference, [])]
@@ -303,12 +333,21 @@ class SqlSprintRecords:
             if int(e2e_used):
                 values[SPRINT_E2E_USED] = str(int(e2e_used))
             if charges.get(reference):
-                values[SPRINT_E2E_CHARGES] = json.dumps(charges[reference], sort_keys=True, separators=(",", ":"))
+                values[SPRINT_E2E_CHARGES] = json.dumps(
+                    charges[reference], sort_keys=True, separators=(",", ":")
+                )
             if source is not None:
                 values["sprint_source_audit"] = json.dumps(source, sort_keys=True, separators=(",", ":"))
             resume = resumes.get(reference)
             if resume:
-                names = ("selected_step", "selected_why", "rejected_alternatives", "current_task", "dod_state", "next_safe_step")
+                names = (
+                    "selected_step",
+                    "selected_why",
+                    "rejected_alternatives",
+                    "current_task",
+                    "dod_state",
+                    "next_safe_step",
+                )
                 document = dict(zip(names, resume[:6], strict=True))
                 document["recorded_at"] = str(resume[7] or _rfc3339(resume[6]))
                 if resume[8] is not None:
@@ -355,15 +394,29 @@ class SqlSprintRecords:
             "created_at, updated_at, closed_at) "
             "VALUES (%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,NULL,%s::jsonb,%s,%s::text[],%s,%s,%s::jsonb,%s::jsonb,"
             "%s::jsonb,%s,%s,%s)",
-            (reference, sprint_key(reference), number, meta["sprint_goal"],
-             meta["sprint_definition_of_done"], meta.get("sprint_product") or None, status,
-             json.dumps(observer) if observer is not None else None, worker, reviewer,
-             meta.get("sprint_source_audit") or None, meta.get("sprint_po_session") or None,
-             self._productions(meta.get("sprint_allowed_productions")),
-             int(meta.get(SPRINT_E2E_BUDGET) or DEFAULT_E2E_BUDGET), int(meta.get(SPRINT_E2E_USED) or 0),
-             meta.get(LOCAL_RUN_EXCEPTIONS_FIELD, "[]"), meta.get(owner_decisions.FIELD, "[]"),
-             meta.get(sprint_dod.FIELD) or None,
-             now, now, None if status == "open" else now),
+            (
+                reference,
+                sprint_key(reference),
+                number,
+                meta["sprint_goal"],
+                meta["sprint_definition_of_done"],
+                meta.get("sprint_product") or None,
+                status,
+                json.dumps(observer) if observer is not None else None,
+                worker,
+                reviewer,
+                meta.get("sprint_source_audit") or None,
+                meta.get("sprint_po_session") or None,
+                self._productions(meta.get("sprint_allowed_productions")),
+                int(meta.get(SPRINT_E2E_BUDGET) or DEFAULT_E2E_BUDGET),
+                int(meta.get(SPRINT_E2E_USED) or 0),
+                meta.get(LOCAL_RUN_EXCEPTIONS_FIELD, "[]"),
+                meta.get(owner_decisions.FIELD, "[]"),
+                meta.get(sprint_dod.FIELD) or None,
+                now,
+                now,
+                None if status == "open" else now,
+            ),
         )
         self._replace_relations(reference, meta)
         if SPRINT_E2E_CHARGES in meta:
@@ -429,13 +482,10 @@ class SqlSprintRecords:
             }
             changed_at = _now()
             self.client._execute(
-                "UPDATE sprint_projects SET reserved=false, released_at=%s "
-                "WHERE sprint_ref=%s AND reserved",
+                "UPDATE sprint_projects SET reserved=false, released_at=%s WHERE sprint_ref=%s AND reserved",
                 (changed_at, reference),
             )
-            status = self.client._query(
-                "SELECT status FROM sprints WHERE ref=%s", (reference,)
-            )[0][0]
+            status = self.client._query("SELECT status FROM sprints WHERE ref=%s", (reference,))[0][0]
             reserved = str(status) == "open"
             if ordinals:
                 projects = list(ordinals)
@@ -476,12 +526,17 @@ class SqlSprintRecords:
             current = [single] if single else []
         if len(set(current)) != len(current):
             raise self._error(f"Sprint current tasks name a card twice: {current}")
-        linked = {
-            str(task) for (task,) in self.client._query(
-                "SELECT task_ref FROM tasks WHERE task_ref = ANY(%s::text[]) AND sprint_ref = %s",
-                (current, reference),
-            )
-        } if current else set()
+        linked = (
+            {
+                str(task)
+                for (task,) in self.client._query(
+                    "SELECT task_ref FROM tasks WHERE task_ref = ANY(%s::text[]) AND sprint_ref = %s",
+                    (current, reference),
+                )
+            }
+            if current
+            else set()
+        )
         for task in current:
             if task not in linked:
                 raise self._error(f"Sprint current task {task!r} is not a Card linked to {reference}")
@@ -499,8 +554,10 @@ class SqlSprintRecords:
         clause = " AND operation = %s" if operation else ""
         params: tuple[Any, ...] = (reference, operation) if operation else (reference,)
         rows = self.client._query(
-            "SELECT request_id, intent FROM requests WHERE ref = %s AND status = 'staged'" + clause +
-            " ORDER BY created_at DESC LIMIT 1", params,
+            "SELECT request_id, intent FROM requests WHERE ref = %s AND status = 'staged'"
+            + clause
+            + " ORDER BY created_at DESC LIMIT 1",
+            params,
         )
         if not rows:
             return None
@@ -511,7 +568,8 @@ class SqlSprintRecords:
         assignments: list[str] = []
         params: list[Any] = []
         scalar = {
-            "sprint_goal": "goal", "sprint_definition_of_done": "definition_of_done",
+            "sprint_goal": "goal",
+            "sprint_definition_of_done": "definition_of_done",
             "sprint_product": "product_id",
         }
         for key, column in scalar.items():
@@ -577,15 +635,20 @@ class SqlSprintRecords:
         if assignments:
             assignments.append("updated_at = %s")
             params.extend([_now(), reference])
-            self.client._execute(
-                f"UPDATE sprints SET {', '.join(assignments)} WHERE ref = %s", tuple(params)
-            )
+            self.client._execute(f"UPDATE sprints SET {', '.join(assignments)} WHERE ref = %s", tuple(params))
         self._replace_relations(reference, values)
         if SPRINT_E2E_CHARGES in values:
             self._restore_e2e_charges(reference, values[SPRINT_E2E_CHARGES])
         if "sprint_resume" in values and str(values["sprint_resume"]):
             entry = json.loads(str(values["sprint_resume"]))
-            names = ("selected_step", "selected_why", "rejected_alternatives", "current_task", "dod_state", "next_safe_step")
+            names = (
+                "selected_step",
+                "selected_why",
+                "rejected_alternatives",
+                "current_task",
+                "dod_state",
+                "next_safe_step",
+            )
             source_timestamp = str(entry["recorded_at"])
             parsed_timestamp = datetime.fromisoformat(source_timestamp)
             malformed_source = source_timestamp if parsed_timestamp.utcoffset() is None else None
@@ -614,17 +677,20 @@ class SqlSprintRecords:
                     self.client._execute(
                         "INSERT INTO sprint_budget_events (sprint_ref,event_type,charged,reason,request_id,occurred_at) "
                         "VALUES (%s,%s,%s,%s,%s,%s)",
-                        (reference, event_type, charged, str(payload.get("source_event_id") or ""), claimed[0], _now()),
+                        (
+                            reference,
+                            event_type,
+                            charged,
+                            str(payload.get("source_event_id") or ""),
+                            claimed[0],
+                            _now(),
+                        ),
                     )
             restored = self._request(reference, "restored")
             if restored:
-                self.client._execute(
-                    "DELETE FROM sprint_budget_events WHERE sprint_ref=%s", (reference,)
-                )
+                self.client._execute("DELETE FROM sprint_budget_events WHERE sprint_ref=%s", (reference,))
                 charged_counts = json.loads(str(values.get("sprint_budget") or "{}"))
-                uncharged_counts = json.loads(
-                    str(values.get("sprint_budget_uncharged") or "{}")
-                )
+                uncharged_counts = json.loads(str(values.get("sprint_budget_uncharged") or "{}"))
                 occurrences = [
                     (str(event_type), charged, f"restored occurrence {occurrence + 1}")
                     for charged, counts in (
@@ -637,7 +703,9 @@ class SqlSprintRecords:
                 if occurrences:
                     # One INSERT for the whole restored history; the identity column keeps the
                     # order the counts were listed in, and every row shares the restore's moment.
-                    event_types, charged_flags, reasons = (list(column) for column in zip(*occurrences, strict=True))
+                    event_types, charged_flags, reasons = (
+                        list(column) for column in zip(*occurrences, strict=True)
+                    )
                     self.client._execute(
                         "INSERT INTO sprint_budget_events "
                         "(sprint_ref,event_type,charged,reason,request_id,occurred_at) "
@@ -677,13 +745,20 @@ class SqlSprintRecords:
 
     def e2e_budget(self, reference: str) -> dict[str, Any] | None:
         """`{budget, used, charges}` of one sprint's e2e run budget, or None for no such sprint."""
-        rows = self.client._query("SELECT e2e_budget, e2e_used, owner_decisions FROM sprints WHERE ref = %s", (reference,))
+        rows = self.client._query(
+            "SELECT e2e_budget, e2e_used, owner_decisions FROM sprints WHERE ref = %s", (reference,)
+        )
         if not rows:
             return None
         budget, used, decisions = rows[0]
         entries = owner_decisions.stored_decisions(decisions)
-        return {"budget": int(budget), "used": int(used), "charges": self._e2e_charges([reference]).get(reference, []),
-                "owner_decisions": entries, "refusal": owner_decisions.e2e_refusal(entries)}
+        return {
+            "budget": int(budget),
+            "used": int(used),
+            "charges": self._e2e_charges([reference]).get(reference, []),
+            "owner_decisions": entries,
+            "refusal": owner_decisions.e2e_refusal(entries),
+        }
 
     def charge_e2e(self, reference: str, *, task_ref: str, dispatch_id: str, at: str) -> dict[str, Any]:
         """Charge one e2e run to the sprint, if its budget has one left: `{charged, budget, used, charges}`.
@@ -721,14 +796,15 @@ class SqlSprintRecords:
         keys = [int(task_id) for task_id in task_ids]
         rows = self._references(keys)
         references = {
-            key: str(rows[key][0]) if key in rows else str(self.staged[key]["reference"])
-            for key in keys
+            key: str(rows[key][0]) if key in rows else str(self.staged[key]["reference"]) for key in keys
         }
-        comments = _grouped(self.client._query(
-            "SELECT sprint_ref, comment_id, body, created_at FROM sprint_comments "
-            "WHERE sprint_ref = ANY(%s::text[]) ORDER BY sprint_ref, created_at, comment_id",
-            (list(references.values()),),
-        ))
+        comments = _grouped(
+            self.client._query(
+                "SELECT sprint_ref, comment_id, body, created_at FROM sprint_comments "
+                "WHERE sprint_ref = ANY(%s::text[]) ORDER BY sprint_ref, created_at, comment_id",
+                (list(references.values()),),
+            )
+        )
         return {
             key: [
                 comment_row(identifier, body, created)
@@ -747,7 +823,12 @@ class SqlSprintRecords:
             "INSERT INTO sprint_comments (sprint_ref,marker,body,actor_role,actor_id,request_id,created_at) "
             "VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING comment_id",
             (
-                reference, marker, content, actor.get("role"), actor.get("id"), request_id,
+                reference,
+                marker,
+                content,
+                actor.get("role"),
+                actor.get("id"),
+                request_id,
                 datetime.fromisoformat(str(created_at)) if created_at else _now(),
             ),
         )
@@ -757,10 +838,12 @@ class SqlSprintRecords:
         """Every stored close column and decision, on the caller's connection and snapshot."""
         from ummanu.board.close_checkpoint import DECISION_FIELDS
 
-        result = {str(ref): {"close_reason": reason, "closeout_document": document, "decisions": []}
-                  for ref, reason, document in self.client._query(
-                      "SELECT ref, close_reason, closeout_document FROM sprints ORDER BY ref"
-                  )}
+        result = {
+            str(ref): {"close_reason": reason, "closeout_document": document, "decisions": []}
+            for ref, reason, document in self.client._query(
+                "SELECT ref, close_reason, closeout_document FROM sprints ORDER BY ref"
+            )
+        }
         for values in self.client._query(
             f"SELECT {', '.join(DECISION_FIELDS)} FROM sprint_decisions ORDER BY decision_id"
         ):
@@ -821,18 +904,25 @@ class SqlSprintRecords:
             "UPDATE sprints SET close_reason=%s, closeout_document=%s WHERE ref=%s",
             (reason or None, closeout_document, reference),
         )
-        for subject_kind, entries in (("issue", decisions.get("issues", [])), ("card", decisions.get("cards", []))):
+        for subject_kind, entries in (
+            ("issue", decisions.get("issues", [])),
+            ("card", decisions.get("cards", [])),
+        ):
             for entry in entries:
                 subject = str(entry["ref"])
                 self.client._execute(
                     "INSERT INTO sprint_decisions (sprint_ref,subject_kind,issue_id,task_ref,verdict,actual,reason,request_id,decided_at) "
                     "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING",
                     (
-                        reference, subject_kind,
+                        reference,
+                        subject_kind,
                         subject.removeprefix("issue:") if subject_kind == "issue" else None,
                         subject if subject_kind == "card" else None,
-                        str(entry["verdict"]), entry.get("actual"), str(entry["reason"]),
-                        request_id, _now(),
+                        str(entry["verdict"]),
+                        entry.get("actual"),
+                        str(entry["reason"]),
+                        request_id,
+                        _now(),
                     ),
                 )
 
@@ -867,8 +957,12 @@ class SqlSprintTransaction:
 
                 raise TaskError("validation", "request id belongs to another operation or payload", 2)
             return {
-                "version": 1, "request_id": request_id, "kind": kind,
-                "intent": intent, "event": pending, "progress": {},
+                "version": 1,
+                "request_id": request_id,
+                "kind": kind,
+                "intent": intent,
+                "event": pending,
+                "progress": {},
             }, None
         return None, None
 
@@ -880,8 +974,12 @@ class SqlSprintTransaction:
             return document, committed
         self.audit.stage(request_id, event)
         return {
-            "version": 1, "request_id": request_id, "kind": kind,
-            "intent": intent, "event": event, "progress": {},
+            "version": 1,
+            "request_id": request_id,
+            "kind": kind,
+            "intent": intent,
+            "event": event,
+            "progress": {},
         }, None
 
     def save(self, document: dict[str, Any]) -> None:

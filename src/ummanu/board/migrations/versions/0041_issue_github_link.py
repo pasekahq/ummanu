@@ -3,6 +3,7 @@
 Both nullable, set together (`issue_github_link_is_whole`); every existing Issue loads with no link.
 The downgrade refuses while an Issue carries one.
 """
+
 import sqlalchemy as sa
 from alembic import op
 
@@ -22,7 +23,11 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    if op.get_bind().exec_driver_sql("SELECT 1 FROM issues WHERE github_repository IS NOT NULL LIMIT 1").first():
+    if (
+        op.get_bind()
+        .exec_driver_sql("SELECT 1 FROM issues WHERE github_repository IS NOT NULL LIMIT 1")
+        .first()
+    ):
         raise RuntimeError("issues carry a GitHub issue link; downgrade cannot drop it")
     op.drop_constraint("issue_github_link_is_whole", "issues", type_="check")
     op.drop_column("issues", "github_number")

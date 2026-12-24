@@ -75,7 +75,8 @@ class SprintLifecycleMixin:
         owner_events.record(
             owner_events.SPRINT_CLOSED,
             reference,
-            f"{reference} was closed by the {role}" + (f": {reason.strip()}" if str(reason or "").strip() else ""),
+            f"{reference} was closed by the {role}"
+            + (f": {reason.strip()}" if str(reason or "").strip() else ""),
             f"{owner_events.SPRINT_CLOSED}:{reference}:{closed.get('event_id') or request_id}",
             to=self.client,
         )
@@ -124,9 +125,7 @@ class SprintLifecycleMixin:
                     states=targets.remaining_state_map,
                     issue_states=self._declared_issue_states(list(sprint.issues)),
                 )
-                self._check_close_decisions_are_writable(
-                    plan, role=role, states=targets.remaining_state_map
-                )
+                self._check_close_decisions_are_writable(plan, role=role, states=targets.remaining_state_map)
                 dod_unmet = self._unmet_dod_at_close(sprint_document, role=role)
                 closeout_plan = self._plan_closeout(
                     sprint, plan, actor=actor, reason=reason, closeout=closeout, dod=sprint_document["dod"]
@@ -476,7 +475,8 @@ class SprintLifecycleMixin:
         if forbidden:
             raise TaskError(
                 "close_plan_forbidden",
-                f"a {role} close cannot move " + ", ".join(forbidden)
+                f"a {role} close cannot move "
+                + ", ".join(forbidden)
                 + "; decide it with `task decide` (or move it) before closing",
                 3,
             )
@@ -535,7 +535,8 @@ class SprintLifecycleMixin:
                     self.transactions.save(document)
             self._dispose_remaining_cards(document, event, payload, decisions, targets)
             payload["observer_cleanup"] = CleanupJournal(self.data_dir).observer_handoff(
-                self.reader.show(str(event["ref"]), include_cards=False))
+                self.reader.show(str(event["ref"]), include_cards=False)
+            )
             self.transactions.save(document)
             self._write_closeout(document, event, payload)
             sprint = self.reader.show(str(event["ref"]), include_cards=False)
@@ -688,7 +689,9 @@ class SprintLifecycleMixin:
                     sprint_close=reference,
                 )
                 self._require_close_step_settled(step_request_id)
-            filed.append({"item": item["id"], "issue": issue_reference(step_request_id), "weight": item["weight"]})
+            filed.append(
+                {"item": item["id"], "issue": issue_reference(step_request_id), "weight": item["weight"]}
+            )
             self.transactions.save(document)
 
     def _dispose_remaining_cards(

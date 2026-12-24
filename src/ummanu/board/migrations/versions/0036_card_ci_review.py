@@ -19,9 +19,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    if op.get_bind().exec_driver_sql(
-        "SELECT 1 FROM tasks WHERE state IN ('ci','review') LIMIT 1"
-    ).first():
+    if op.get_bind().exec_driver_sql("SELECT 1 FROM tasks WHERE state IN ('ci','review') LIMIT 1").first():
         raise RuntimeError("CI or Review cards exist; downgrade cannot drop their states")
     op.drop_constraint(NAMED_CHECK, "tasks", type_="check")
     op.create_check_constraint(GENERATED_NAME, "tasks", f"state IN ({_STATES})")

@@ -247,9 +247,7 @@ class BoardEventCanon:
         request id. Every occurrence crosses the typed payload boundary once.
         """
         records = self.audit._occurrence_projection_records((EventKind.ATTEMPT_OUTCOME.value,))
-        by_key: dict[
-            tuple[str, str, int], tuple[str, Event, AttemptOutcomePayload, bool]
-        ] = {}
+        by_key: dict[tuple[str, str, int], tuple[str, Event, AttemptOutcomePayload, bool]] = {}
         order: list[tuple[str, str, int]] = []
         for record, pending in records:
             if record.get("kind") != EventKind.ATTEMPT_OUTCOME.value:
@@ -268,11 +266,7 @@ class BoardEventCanon:
                 order.append(key)
                 continue
             previous_request, previous_event, previous_payload, previous_pending = previous
-            if (
-                previous_request != request_id
-                or previous_event != event
-                or previous_payload != payload
-            ):
+            if previous_request != request_id or previous_event != event or previous_payload != payload:
                 raise AnalyticsOutcomeConflict(
                     f"attempt outcome natural key {key!r} has conflicting payloads"
                 )
@@ -283,9 +277,7 @@ class BoardEventCanon:
                 previous_pending and pending,
             )
         return tuple(
-            AttemptOutcomeOccurrence(
-                by_key[key][0], by_key[key][1], by_key[key][3], by_key[key][2]
-            )
+            AttemptOutcomeOccurrence(by_key[key][0], by_key[key][1], by_key[key][3], by_key[key][2])
             for key in order
         )
 

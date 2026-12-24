@@ -13,8 +13,16 @@ from ummanu.board.checkpoint_layout import open_checkpoint_board, read_export_su
 from ummanu.board.sql_rows import parse_rfc3339, rfc3339
 
 DECISION_FIELDS = (
-    "decision_id", "sprint_ref", "subject_kind", "issue_id", "task_ref", "verdict", "actual",
-    "reason", "request_id", "decided_at",
+    "decision_id",
+    "sprint_ref",
+    "subject_kind",
+    "issue_id",
+    "task_ref",
+    "verdict",
+    "actual",
+    "reason",
+    "request_id",
+    "decided_at",
 )
 LEGACY_CLOSE_COVERAGE = "checkpoint has no sprint close facts coverage; typed close parity is unavailable"
 
@@ -42,7 +50,13 @@ def validate_close_facts(facts: dict[str, Any]) -> None:
     document = facts["closeout_document"]
     if document is not None:
         path = PurePosixPath(document)
-        if not path.parts or path.is_absolute() or ".." in path.parts or str(path) != document or "\\" in document:
+        if (
+            not path.parts
+            or path.is_absolute()
+            or ".." in path.parts
+            or str(path) != document
+            or "\\" in document
+        ):
             _fail(0, "closeout_document")
     rows = facts["decisions"]
     if not isinstance(rows, list):
@@ -88,9 +102,12 @@ def validate_close_facts(facts: dict[str, Any]) -> None:
 
 
 def close_coverage(sprints: list[dict[str, Any]], payload: bytes) -> dict[str, Any]:
-    return {"version": 1, "sprint_count": len(sprints),
-            "decision_count": sum(len(sprint["close_facts"]["decisions"]) for sprint in sprints),
-            "sha256": hashlib.sha256(payload).hexdigest()}
+    return {
+        "version": 1,
+        "sprint_count": len(sprints),
+        "decision_count": sum(len(sprint["close_facts"]["decisions"]) for sprint in sprints),
+        "sha256": hashlib.sha256(payload).hexdigest(),
+    }
 
 
 def read_checkpoint_close_facts(directory: Path) -> dict[str, dict[str, Any]] | None:
@@ -98,12 +115,23 @@ def read_checkpoint_close_facts(directory: Path) -> dict[str, dict[str, Any]] | 
     try:
         board = open_checkpoint_board(directory)
         summary = read_export_summary(board)
-        sprints = [json.loads(line, object_pairs_hook=unique_json_fields)
-                   for line in ndjson_lines(board.read_text("sprints.ndjson")) if line.strip()] if board.has("sprints.ndjson") else []
+        sprints = (
+            [
+                json.loads(line, object_pairs_hook=unique_json_fields)
+                for line in ndjson_lines(board.read_text("sprints.ndjson"))
+                if line.strip()
+            ]
+            if board.has("sprints.ndjson")
+            else []
+        )
         local_json = directory / "sprints.json"
         if local_json.is_symlink():
             _fail(0, "sprints.json/symlink")
-        local = json.loads(local_json.read_text(), object_pairs_hook=unique_json_fields) if local_json.exists() else None
+        local = (
+            json.loads(local_json.read_text(), object_pairs_hook=unique_json_fields)
+            if local_json.exists()
+            else None
+        )
         if "sprint_close" not in summary:
             if any("close_facts" in sprint for sprint in sprints) or (
                 local is not None and any("close_facts" in sprint for sprint in local["sprints"])
@@ -111,27 +139,47 @@ def read_checkpoint_close_facts(directory: Path) -> dict[str, dict[str, Any]] | 
                 _fail(0, "undeclared coverage")
             return None
         coverage = summary["sprint_close"]
-        if not isinstance(coverage, dict) or type(coverage.get("version")) is not int or coverage["version"] != 1:
+        if (
+            not isinstance(coverage, dict)
+            or type(coverage.get("version")) is not int
+            or coverage["version"] != 1
+        ):
             _fail(0, "coverage.version")
         if local is not None and local["sprints"] != sprints:
             _fail(0, "sprints.json/sprints.ndjson parity")
-        cards = [json.loads(line, object_pairs_hook=unique_json_fields)
-                 for line in ndjson_lines(board.read_text("cards.ndjson")) if line.strip()]
-        history = [json.loads(line, object_pairs_hook=unique_json_fields)
-                   for line in ndjson_lines(board.read_text("audit.ndjson")) if line.strip()]
+        cards = [
+            json.loads(line, object_pairs_hook=unique_json_fields)
+            for line in ndjson_lines(board.read_text("cards.ndjson"))
+            if line.strip()
+        ]
+        history = [
+            json.loads(line, object_pairs_hook=unique_json_fields)
+            for line in ndjson_lines(board.read_text("audit.ndjson"))
+            if line.strip()
+        ]
         audit_json = directory / "audit.json"
         if audit_json.is_symlink():
             _fail(0, "audit.json/symlink")
-        if audit_json.exists() and json.loads(audit_json.read_text(), object_pairs_hook=unique_json_fields)["events"] != history:
+        if (
+            audit_json.exists()
+            and json.loads(audit_json.read_text(), object_pairs_hook=unique_json_fields)["events"] != history
+        ):
             _fail(0, "audit.json/audit.ndjson parity")
-        if any(not isinstance(card, dict) or not isinstance(card.get("reference"), str)
-               or not isinstance(card.get("metadata", {}), dict) for card in cards):
+        if any(
+            not isinstance(card, dict)
+            or not isinstance(card.get("reference"), str)
+            or not isinstance(card.get("metadata", {}), dict)
+            for card in cards
+        ):
             _fail(0, "cards.fields")
         card_refs = {card["reference"]: card for card in cards}
         cards_json = directory / "cards.json"
         if cards_json.is_symlink():
             _fail(0, "cards.json/symlink")
-        if cards_json.exists() and json.loads(cards_json.read_text(), object_pairs_hook=unique_json_fields)["cards"] != cards:
+        if (
+            cards_json.exists()
+            and json.loads(cards_json.read_text(), object_pairs_hook=unique_json_fields)["cards"] != cards
+        ):
             _fail(0, "cards.json/cards.ndjson parity")
         if len(card_refs) != len(cards):
             _fail(0, "cards.reference/duplicate")
@@ -150,7 +198,9 @@ def read_checkpoint_close_facts(directory: Path) -> dict[str, dict[str, Any]] | 
             if not isinstance(reference, str) or not reference.startswith("sprint:") or reference in result:
                 _fail(index, "sprint_ref")
             facts = sprint["close_facts"]
-            if not isinstance(sprint.get("issues", []), list) or any(not isinstance(issue, str) for issue in sprint.get("issues", [])):
+            if not isinstance(sprint.get("issues", []), list) or any(
+                not isinstance(issue, str) for issue in sprint.get("issues", [])
+            ):
                 _fail(index, "issues")
             validate_close_facts(facts)
             result[reference] = facts
@@ -162,13 +212,21 @@ def read_checkpoint_close_facts(directory: Path) -> dict[str, dict[str, Any]] | 
                     _fail(index, "sprint_ref/request_id binding")
                 if row["subject_kind"] == "issue":
                     issue = "issue:" + row["issue_id"]
-                    if issue not in sprint.get("issues", []) or card_refs.get(issue, {}).get("metadata", {}).get("record_type") != "issue":
+                    if (
+                        issue not in sprint.get("issues", [])
+                        or card_refs.get(issue, {}).get("metadata", {}).get("record_type") != "issue"
+                    ):
                         _fail(index, "issue_id/membership")
                 else:
                     card = card_refs.get(row["task_ref"], {})
-                    if card.get("metadata", {}).get("sprint_ref") != reference or card.get("metadata", {}).get("record_type", "task") != "task":
+                    if (
+                        card.get("metadata", {}).get("sprint_ref") != reference
+                        or card.get("metadata", {}).get("record_type", "task") != "task"
+                    ):
                         _fail(index, "task_ref/membership")
-        if any(type(coverage.get(field)) is not int for field in ("sprint_count", "decision_count")) or coverage != close_coverage(sprints, board.read_bytes("sprints.ndjson")):
+        if any(
+            type(coverage.get(field)) is not int for field in ("sprint_count", "decision_count")
+        ) or coverage != close_coverage(sprints, board.read_bytes("sprints.ndjson")):
             _fail(0, "coverage.count/digest")
         return result
     except CloseCheckpointError:
@@ -182,7 +240,9 @@ def require_close_parity(expected: dict[str, Any], actual: dict[str, Any]) -> No
     for field in ("close_reason", "closeout_document"):
         if expected[field] != actual[field]:
             _fail(0, field)
-    canonical = lambda rows: [{key: value for key, value in row.items() if key != "decision_id"} for row in rows]
+    canonical = lambda rows: [
+        {key: value for key, value in row.items() if key != "decision_id"} for row in rows
+    ]
     if canonical(expected["decisions"]) != canonical(actual["decisions"]):
         _fail(0, "decisions/fields/order")
 
@@ -195,8 +255,11 @@ def scan_close_secrets(text: str, scrub: Callable[[str], str]) -> None:
             continue
         facts = sprint["close_facts"]
         validate_close_facts(facts)
-        values = [facts["close_reason"], facts["closeout_document"],
-                  *(value for row in facts["decisions"] for value in row.values())]
+        values = [
+            facts["close_reason"],
+            facts["closeout_document"],
+            *(value for row in facts["decisions"] for value in row.values()),
+        ]
         if any(isinstance(value, str) and scrub(value) != value for value in values):
             _fail(index, "secret detected")
 
@@ -207,9 +270,13 @@ def require_close_set_parity(expected: dict[str, Any], actual: dict[str, Any]) -
         _fail(0, "sprint_ref")
     for reference, facts in expected.items():
         require_close_parity(facts, actual[reference])
-    order = lambda facts: [decision_key(row) for row in sorted(
-        (row for value in facts.values() for row in value["decisions"]), key=lambda row: row["decision_id"]
-    )]
+    order = lambda facts: [
+        decision_key(row)
+        for row in sorted(
+            (row for value in facts.values() for row in value["decisions"]),
+            key=lambda row: row["decision_id"],
+        )
+    ]
     if order(expected) != order(actual):
         _fail(0, "decisions/global order")
 

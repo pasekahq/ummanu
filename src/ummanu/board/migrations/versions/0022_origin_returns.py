@@ -47,7 +47,10 @@ def upgrade() -> None:
         sa.UniqueConstraint("event_id", name="origin_return_event_is_unique"),
     )
     op.create_index(
-        "origin_returns_undelivered", "origin_returns", ["id"], postgresql_where=sa.text("delivered_at IS NULL")
+        "origin_returns_undelivered",
+        "origin_returns",
+        ["id"],
+        postgresql_where=sa.text("delivered_at IS NULL"),
     )
     op.create_index("origin_returns_by_card", "origin_returns", ["task_ref"])
     # The audit writes rows as the app role, and the dispatcher marks them (§5.5's app grants).

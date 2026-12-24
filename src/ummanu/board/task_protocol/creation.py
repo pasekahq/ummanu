@@ -271,23 +271,43 @@ class TaskCreationMixin:
             except (ValueError, TypeError) as exc:
                 raise TaskError("validation", str(exc), 2) from None
             supported = (
-                task_type == "decision" and execution_record.purpose == "e2e_budget"
-                and (str(request_id or "").startswith(e2e_budget.decision_prefix(execution_record.sources[0]))
-                     or str(request_id or "").startswith("dispatcher-e2e-budget-")
-                     or bool(e2e_budget.batch_decision_cards(str(request_id or ""))))
+                task_type == "decision"
+                and execution_record.purpose == "e2e_budget"
+                and (
+                    str(request_id or "").startswith(e2e_budget.decision_prefix(execution_record.sources[0]))
+                    or str(request_id or "").startswith("dispatcher-e2e-budget-")
+                    or bool(e2e_budget.batch_decision_cards(str(request_id or "")))
+                )
             ) or (disposition_operation and execution_record.purpose == "e2e_disposition")
-            if (role != "dispatcher" or not supported or sprint or origin_record
-                    or execution_record.request != request_id or execution_record.initial
-                    or execution_record.executor or execution_record.successors):
-                raise TaskError("validation", "PO execution assignment is only for a dispatcher e2e question without sprint or origin", 2)
+            if (
+                role != "dispatcher"
+                or not supported
+                or sprint
+                or origin_record
+                or execution_record.request != request_id
+                or execution_record.initial
+                or execution_record.executor
+                or execution_record.successors
+            ):
+                raise TaskError(
+                    "validation",
+                    "PO execution assignment is only for a dispatcher e2e question without sprint or origin",
+                    2,
+                )
             for source in execution_record.sources:
                 source_card = self.reader.show(source)
                 if source_card.get("type") != "code" or source_card.get("project") != project:
-                    raise TaskError("validation", "PO e2e assignment sources must be code cards of this project", 2)
-                if str(request_id or "").startswith("dispatcher-e2e-budget-") and not str(request_id).startswith(
-                    e2e_budget.decision_prefix(str(source_card.get("sprint") or ""))
-                ):
-                    raise TaskError("validation", "standalone sprint-budget disposition must name its actual source sprint", 2)
+                    raise TaskError(
+                        "validation", "PO e2e assignment sources must be code cards of this project", 2
+                    )
+                if str(request_id or "").startswith("dispatcher-e2e-budget-") and not str(
+                    request_id
+                ).startswith(e2e_budget.decision_prefix(str(source_card.get("sprint") or ""))):
+                    raise TaskError(
+                        "validation",
+                        "standalone sprint-budget disposition must name its actual source sprint",
+                        2,
+                    )
         # The dispatcher carries a card's origin onto the decision its spent e2e cap needs, so the
         # decision goes to the PO session that cut the card (secretary-1796), and onto the hotfix `code`
         # card a red after-merge e2e run needs outside every sprint (secretary-1807); it originates
@@ -345,15 +365,20 @@ class TaskCreationMixin:
             # `card:<ref>` is the dispatcher's own address for the code card whose e2e run it waits for.
             if role != Role.DISPATCHER.value and any(wait_card.returned_card(a) for a in spec.returns):
                 raise TaskError(
-                    "validation", "a card:<ref> return address is the dispatcher's own; it is not a --wait-return", 2
+                    "validation",
+                    "a card:<ref> return address is the dispatcher's own; it is not a --wait-return",
+                    2,
                 )
         elif wait_request:
             raise TaskError(
                 "validation", f"the --wait-* flags belong to a wait card; a {task_type} card takes none", 2
             )
         # The request binds the caller's description; a wait card given none carries its spec in prose.
-        card_description = (description if spec is None or description.strip()
-                            else wait_card.describe_wait(spec, sprint=sprint, dod_item=dod_item))
+        card_description = (
+            description
+            if spec is None or description.strip()
+            else wait_card.describe_wait(spec, sprint=sprint, dod_item=dod_item)
+        )
         # The production an operation card touches (secretary-1764), checked against the registry
         # `sprint create --allow-production` reads, and refused on every other kind.
         registered = None
@@ -400,7 +425,9 @@ class TaskCreationMixin:
             family_preference_value = FamilyPreference(family_preference)
         except ValueError:
             raise TaskError(
-                "validation", "family preference must be one of: " + ", ".join(sorted(FAMILY_PREFERENCE_VALUES)), 2
+                "validation",
+                "family preference must be one of: " + ", ".join(sorted(FAMILY_PREFERENCE_VALUES)),
+                2,
             ) from None
         family_preference = family_preference_value.value
         if codex_launch_mode and codex_launch_mode not in _CODEX_LAUNCH_MODES:
@@ -641,8 +668,11 @@ class TaskCreationMixin:
                         previous = {}
                     if carries_mark_fields(previous) or attention_record(previous, OWNER_ESCALATION):
                         owner_events.settle_required_wait(supersedes, to=self.client)
-                        self.client.call("saveTaskMetadata", task_id=_task_number(previous),
-                                         values={**CLEAR_MARK, OWNER_ESCALATION: ""})
+                        self.client.call(
+                            "saveTaskMetadata",
+                            task_id=_task_number(previous),
+                            values={**CLEAR_MARK, OWNER_ESCALATION: ""},
+                        )
             except _CommittedWriteError:
                 raise _audit_repair_required() from None
             except Exception:

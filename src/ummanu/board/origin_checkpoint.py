@@ -23,24 +23,30 @@ class OriginCheckpointError(ValueError):
 
 def _fail(row: dict[str, Any], field: str) -> None:
     # Diagnostics identify the obligation without printing notice, session or request contents.
-    identity = [str(value)[:160] for value in (row.get("event_id", "?"), row.get("task_ref", row.get("ref", "?")))]
+    identity = [
+        str(value)[:160] for value in (row.get("event_id", "?"), row.get("task_ref", row.get("ref", "?")))
+    ]
     raise OriginCheckpointError(
         f"origin return event/card {json.dumps(identity, ensure_ascii=True)}: {field} mismatch or invalid"
     )
 
 
 def validate_outbox_records(
-    rows: list[dict[str, Any]], cards: list[dict[str, Any]], history: list[dict[str, Any]],
+    rows: list[dict[str, Any]],
+    cards: list[dict[str, Any]],
+    history: list[dict[str, Any]],
 ) -> None:
     """Validate delivery state, strict ordering and each obligation's card and committed audit link."""
     if any(
-        not isinstance(card, dict) or not isinstance(card.get("metadata", {}), dict)
+        not isinstance(card, dict)
+        or not isinstance(card.get("metadata", {}), dict)
         or not isinstance(card.get("reference"), str)
         for card in cards
     ):
         raise OriginCheckpointError("origin return cards are invalid")
     card_refs = {
-        card.get("reference") for card in cards
+        card.get("reference")
+        for card in cards
         if card.get("metadata", {}).get("record_type", "task") == "task"
     }
     events: dict[str, dict[str, Any]] = {}
@@ -120,8 +126,10 @@ def read_checkpoint_outbox(directory: Path) -> list[dict[str, Any]] | None:
         digest = summary.get("origin_return_sha256")
         if type(count) is not int or count != len(rows):
             raise OriginCheckpointError("origin return count mismatch")
-        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest) or (
-            digest != hashlib.sha256(payload).hexdigest()
+        if (
+            not isinstance(digest, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", digest)
+            or (digest != hashlib.sha256(payload).hexdigest())
         ):
             raise OriginCheckpointError("origin return digest mismatch")
         cards = [json.loads(line) for line in ndjson_lines(board.read_text("cards.ndjson")) if line.strip()]

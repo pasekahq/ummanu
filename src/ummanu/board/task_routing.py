@@ -81,7 +81,9 @@ def impact_bounds_refusal(description: str) -> str:
         if current is not None:
             current.append(line)
     missing = [f"'### {name}'" for name in IMPACT_BOUNDS_PARTS if name not in parts]
-    empty = [f"'### {name}'" for name in IMPACT_BOUNDS_PARTS if name in parts and not "".join(parts[name]).strip()]
+    empty = [
+        f"'### {name}'" for name in IMPACT_BOUNDS_PARTS if name in parts and not "".join(parts[name]).strip()
+    ]
     problems = ([f"is missing {', '.join(missing)}"] if missing else []) + (
         [f"has empty {', '.join(empty)}"] if empty else []
     )
@@ -131,7 +133,9 @@ EDITABLE_STATES: frozenset[CardState] = frozenset({CardState.ISSUES, CardState.R
 ACTIVE_STATES: frozenset[CardState] = frozenset(
     {CardState.IN_PROGRESS, CardState.VALIDATE, CardState.CI, CardState.REVIEW, CardState.ASSESSMENT}
 )
-DECIDED_TARGETS: frozenset[CardState] = frozenset({CardState.DONE, CardState.POST_MERGE_CI, CardState.IN_PROGRESS})
+DECIDED_TARGETS: frozenset[CardState] = frozenset(
+    {CardState.DONE, CardState.POST_MERGE_CI, CardState.IN_PROGRESS}
+)
 UNDECIDED_EXITS: frozenset[CardState] = frozenset({CardState.READY, CardState.VALIDATE, CardState.ISSUES})
 DECISION_TARGETS: dict[TaskDecision, frozenset[CardState]] = {
     TaskDecision.ACCEPT: frozenset({CardState.DONE, CardState.POST_MERGE_CI}),

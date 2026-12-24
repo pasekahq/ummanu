@@ -18,7 +18,14 @@ class SprintSettingsMixin:
     """Sprint settings writes: current task, PO session, allowed productions and executors."""
 
     def set_current_task(
-        self, *, role: str, actor: str, reference: str, task_reference: str, change: str = "set", request_id: str | None = None
+        self,
+        *,
+        role: str,
+        actor: str,
+        reference: str,
+        task_reference: str,
+        change: str = "set",
+        request_id: str | None = None,
     ) -> dict[str, Any]:
         self._role(role, {"po", "dispatcher", "observer", "steward"}, actor=actor)
         task_reference = task_reference.strip()
@@ -95,7 +102,11 @@ class SprintSettingsMixin:
             for entry in reversed(sprint.get("owner_decisions") or []):
                 if entry["kind"] == "production" and entry["scope"] == project:
                     if not entry["value"]:
-                        raise TaskError("authorization_refused", f"standing owner decision {entry['id']} refuses this production; record a later quoted answer", 3)
+                        raise TaskError(
+                            "authorization_refused",
+                            f"standing owner decision {entry['id']} refuses this production; record a later quoted answer",
+                            3,
+                        )
                     break
             if project in allowed:
                 return {"action": "already_allowed", "sprint": sprint, "event_id": None}
@@ -151,7 +162,11 @@ class SprintSettingsMixin:
         known = self.audit.committed_event(request_id) or self.audit.pending_event(request_id)
         if known is not None:
             payload = known.get("payload") if isinstance(known.get("payload"), dict) else {}
-            if (known.get("kind"), known.get("ref"), payload.get("pins")) != ("executors_set", reference, pins):
+            if (known.get("kind"), known.get("ref"), payload.get("pins")) != (
+                "executors_set",
+                reference,
+                pins,
+            ):
                 raise TaskError(
                     "validation",
                     f"request id {request_id!r} already belongs to another sprint write; a re-pin is "
@@ -171,7 +186,9 @@ class SprintSettingsMixin:
             self.client.call(
                 "saveTaskMetadata",
                 task_id=_sprint_number(sprint),
-                values={EXECUTOR_FIELDS[executor]: encode_executor(profile) for executor, profile in pins.items()},
+                values={
+                    EXECUTOR_FIELDS[executor]: encode_executor(profile) for executor, profile in pins.items()
+                },
             )
 
         return self._write(
@@ -200,4 +217,3 @@ class SprintSettingsMixin:
         return self._switch_po_session_atomic(
             role=role, actor=actor, reference=reference, session_id=session_id, request_id=request_id
         )
-

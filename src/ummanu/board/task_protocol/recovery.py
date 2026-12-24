@@ -53,7 +53,6 @@ _CANCEL_HINT = "`task cancel --ref <card> --reason <text>` stops its heads, rele
 
 
 class RecoveryMixin:
-
     def _legacy_move(
         self,
         *,
@@ -453,11 +452,24 @@ class RecoveryMixin:
                 "event_id": event_id,
                 "replayed": True,
             }
-        ownership_change = kind in {"claimed", "moved", "archived", "completed", "restored", "retired", "dod_item_bound"}
-        with (reference_lock(self.data_dir, reference) if ownership_change else contextlib.nullcontext()), (
-            reference_lock(self.data_dir, "capacity", lane="admission")
-            if kind in {"claimed", "moved", "restored"} else contextlib.nullcontext()
-        ), self._mutation():
+        ownership_change = kind in {
+            "claimed",
+            "moved",
+            "archived",
+            "completed",
+            "restored",
+            "retired",
+            "dod_item_bound",
+        }
+        with (
+            reference_lock(self.data_dir, reference) if ownership_change else contextlib.nullcontext(),
+            (
+                reference_lock(self.data_dir, "capacity", lane="admission")
+                if kind in {"claimed", "moved", "restored"}
+                else contextlib.nullcontext()
+            ),
+            self._mutation(),
+        ):
             return self._write_effect(
                 kind, role, actor, reference, request_id, payload, mutation, identity=identity
             )
@@ -696,7 +708,9 @@ class RecoveryMixin:
                 source=str(transition.get("source") or ""),
                 target=target,
             )
-            if target in {"ready", "done", "post_merge_ci"} and _ready_cleanup_incomplete(self.reader.show(ref)):
+            if target in {"ready", "done", "post_merge_ci"} and _ready_cleanup_incomplete(
+                self.reader.show(ref)
+            ):
                 raise TaskError("backend_error", "pending Ready cleanup remains incomplete", 1)
         self.board_host.recover_transition(str(event["request_id"]))
 
@@ -1078,11 +1092,14 @@ class RecoveryMixin:
         if not isinstance(record, dict):
             return
         if _dispatcher_record_has_live_work(record):
-            raise TaskError("live_work", f"archive refuses a card with live dispatcher work; {_CANCEL_HINT}", 3)
+            raise TaskError(
+                "live_work", f"archive refuses a card with live dispatcher work; {_CANCEL_HINT}", 3
+            )
 
     def _request_workspace_cleanup(self, task: dict[str, Any], disposition: str) -> None:
         from ummanu.dispatch.cleanup_journal import CleanupJournal
         from ummanu.dispatch.types import HostError
+
         try:
             CleanupJournal(self.data_dir).request(task, disposition)
         except HostError as exc:
@@ -1092,9 +1109,12 @@ class RecoveryMixin:
         """Called only by the cleanup owner after verified head and Git settlement."""
         with reference_lock(self.data_dir, expected["ref"]), self._mutation():
             task = self.reader.show(expected["ref"])
-            if (task["id"] != expected["id"] or task.get("claim") != expected.get("claim")
-                    or task.get("claim", {}).get("worker") != worker
-                    or (not task.get("closed") and task["state"] != "done")):
+            if (
+                task["id"] != expected["id"]
+                or task.get("claim") != expected.get("claim")
+                or task.get("claim", {}).get("worker") != worker
+                or (not task.get("closed") and task["state"] != "done")
+            ):
                 raise TaskError("live_work", "cleanup claim changed or remains admitted", 3)
             self.client.call("saveTaskMetadata", task_id=_task_number(task), values={"claim": ""})
             if self.reader.show(expected["ref"]).get("claim", {}).get("worker"):

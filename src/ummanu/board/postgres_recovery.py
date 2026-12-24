@@ -54,8 +54,7 @@ def inspect_source(instance_dir: Path) -> tuple[BoardStoreConfig, dict[str, Any]
     server_major = server_num // 10000
     if server_major != POSTGRES_MAJOR:
         raise PostgresRecoveryError(
-            f"PostgreSQL server major {server_major} does not match the shipped client major "
-            f"{POSTGRES_MAJOR}"
+            f"PostgreSQL server major {server_major} does not match the shipped client major {POSTGRES_MAJOR}"
         )
     head = migrate.head_revision()
     current = str(revision[0]) if revision else ""
@@ -101,10 +100,14 @@ def create_dump(config: BoardStoreConfig, destination: Path, metadata: dict[str,
                 counts = _table_counts(connection)
                 args = _docker_client_args(destination.parent, pgpass.name) + [
                     "pg_dump",
-                    "--host", config.host,
-                    "--port", str(config.port),
-                    "--username", config.owner_user,
-                    "--dbname", config.dbname,
+                    "--host",
+                    config.host,
+                    "--port",
+                    str(config.port),
+                    "--username",
+                    config.owner_user,
+                    "--dbname",
+                    config.dbname,
                     f"--snapshot={snapshot}",
                     "--format=custom",
                     "--data-only",
@@ -169,9 +172,7 @@ def restore_dump(
         )
     nonempty = {name: count for name, count in counts.items() if count}
     if nonempty:
-        raise PostgresRecoveryError(
-            "PostgreSQL restore target is not empty: " + sorted(nonempty)[0]
-        )
+        raise PostgresRecoveryError("PostgreSQL restore target is not empty: " + sorted(nonempty)[0])
     with tempfile.TemporaryDirectory(prefix=".ummanu-pg-restore-") as temporary:
         stage = Path(temporary)
         stage.chmod(0o700)
@@ -187,10 +188,14 @@ def restore_dump(
             pgpass.chmod(0o600)
             args = _docker_client_args(stage, pgpass.name) + [
                 "pg_restore",
-                "--host", config.host,
-                "--port", str(config.port),
-                "--username", config.owner_user,
-                "--dbname", config.dbname,
+                "--host",
+                config.host,
+                "--port",
+                str(config.port),
+                "--username",
+                config.owner_user,
+                "--dbname",
+                config.dbname,
                 "--data-only",
                 "--no-owner",
                 "--no-privileges",
@@ -211,6 +216,7 @@ def restore_dump(
 
 def target_counts(config: BoardStoreConfig) -> dict[str, int]:
     import psycopg
+
     try:
         with psycopg.connect(config.for_role("read").conninfo(), connect_timeout=5) as connection:
             return _table_counts(connection)
@@ -229,6 +235,7 @@ def _table_counts(connection: Any) -> dict[str, int]:
     for (name,) in rows:
         # Names come only from pg_catalog and are identifier-quoted by psycopg.
         from psycopg import sql
+
         result[str(name)] = int(
             connection.execute(sql.SQL("SELECT count(*) FROM {}").format(sql.Identifier(name))).fetchone()[0]
         )
@@ -237,10 +244,17 @@ def _table_counts(connection: Any) -> dict[str, int]:
 
 def _docker_client_args(directory: Path, pgpass_name: str) -> list[str]:
     return [
-        "docker", "run", "--rm", "--network", "host",
-        "--user", f"{os.getuid()}:{os.getgid()}",
-        "--volume", f"{directory}:/backup",
-        "--env", f"PGPASSFILE=/backup/{pgpass_name}",
+        "docker",
+        "run",
+        "--rm",
+        "--network",
+        "host",
+        "--user",
+        f"{os.getuid()}:{os.getgid()}",
+        "--volume",
+        f"{directory}:/backup",
+        "--env",
+        f"PGPASSFILE=/backup/{pgpass_name}",
         IMAGE,
     ]
 
@@ -265,19 +279,21 @@ def _tool_version(tool: str) -> str:
     )
     match = _VERSION_RE.search(output)
     if match is None or int(match.group(1)) != POSTGRES_MAJOR:
-        raise PostgresRecoveryError(
-            f"{tool} is not the expected PostgreSQL {POSTGRES_MAJOR} client"
-        )
+        raise PostgresRecoveryError(f"{tool} is not the expected PostgreSQL {POSTGRES_MAJOR} client")
     return match.group(0).removeprefix("pg_dump ").removeprefix("pg_restore ")
 
 
 def _pgpass(config: BoardStoreConfig) -> str:
     def escape(value: object) -> str:
         return str(value).replace("\\", "\\\\").replace(":", "\\:")
-    return ":".join(
-        escape(value)
-        for value in (config.host, config.port, config.dbname, config.owner_user, config.owner_password)
-    ) + "\n"
+
+    return (
+        ":".join(
+            escape(value)
+            for value in (config.host, config.port, config.dbname, config.owner_user, config.owner_password)
+        )
+        + "\n"
+    )
 
 
 def write_restore_marker(data_dir: Path, archive: Path, result: dict[str, Any]) -> None:

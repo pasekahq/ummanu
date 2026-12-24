@@ -30,10 +30,14 @@ def upgrade() -> None:
         "tasks", sa.Column("live_impact", sa.Boolean(), nullable=False, server_default=sa.text("false"))
     )
     op.create_check_constraint(
-        "task_review_is_a_known_choice_or_nothing", "tasks", "review IS NULL OR review IN ('required','skipped')"
+        "task_review_is_a_known_choice_or_nothing",
+        "tasks",
+        "review IS NULL OR review IN ('required','skipped')",
     )
     op.create_check_constraint(
-        "task_live_impact_is_research_only", "tasks", "NOT live_impact OR task_type IS NOT DISTINCT FROM 'research'"
+        "task_live_impact_is_research_only",
+        "tasks",
+        "NOT live_impact OR task_type IS NOT DISTINCT FROM 'research'",
     )
 
 

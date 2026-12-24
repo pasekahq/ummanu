@@ -23,13 +23,18 @@ INTERRUPTION_REASON = (
     "Captured running turn interrupted by restore; completion and external effects are unknown; "
     "no automatic retry was performed."
 )
-_KEYS = {"po_sessions": ("session_id",), "po_turns": ("session_id", "seq"),
-         "po_feed": ("entry_id",), "po_requests": ("request_id",)}
+_KEYS = {
+    "po_sessions": ("session_id",),
+    "po_turns": ("session_id", "seq"),
+    "po_feed": ("entry_id",),
+    "po_requests": ("request_id",),
+}
 
 
 def _digest(value: Any) -> str:
-    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False,
-                                     allow_nan=False).encode()).hexdigest()
+    return hashlib.sha256(
+        json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False).encode()
+    ).hexdigest()
 
 
 @dataclass(frozen=True, repr=False)
@@ -54,8 +59,9 @@ def _plan_constant(value: str) -> None:
 
 def _decode_plan(payload: bytes, data_dir: Path) -> PoRestorePlan:
     try:
-        saved = json.loads(payload.decode("utf-8"), object_pairs_hook=_plan_object,
-                           parse_constant=_plan_constant)
+        saved = json.loads(
+            payload.decode("utf-8"), object_pairs_hook=_plan_object, parse_constant=_plan_constant
+        )
     except (UnicodeError, ValueError, RecursionError):
         raise PoCheckpointError("PO restore plan JSON is invalid") from None
     fields = {"version", "source_sha256", "data_dir", "interrupted_at", "native_bindings"}
@@ -72,21 +78,31 @@ def _decode_plan(payload: bytes, data_dir: Path) -> PoRestorePlan:
         raise PoCheckpointError("PO restore plan field data_dir differs from target")
     bindings = saved["native_bindings"]
     if type(bindings) is not list or any(
-        type(binding) is not list or len(binding) != 2 or type(binding[0]) is not str
-        or (binding[1] is not None and type(binding[1]) is not str) for binding in bindings
+        type(binding) is not list
+        or len(binding) != 2
+        or type(binding[0]) is not str
+        or (binding[1] is not None and type(binding[1]) is not str)
+        for binding in bindings
     ):
         raise PoCheckpointError("PO restore plan field native_bindings is invalid")
-    plan = PoRestorePlan(saved["source_sha256"], saved["data_dir"], saved["interrupted_at"],
-                         tuple(tuple(binding) for binding in bindings))
+    plan = PoRestorePlan(
+        saved["source_sha256"],
+        saved["data_dir"],
+        saved["interrupted_at"],
+        tuple(tuple(binding) for binding in bindings),
+    )
     moment = parse_rfc3339(plan.interrupted_at)
     if moment is None or moment.tzinfo is None or rfc3339(moment, microseconds=True) != plan.interrupted_at:
         raise PoCheckpointError("PO restore plan field interrupted_at is invalid")
-    if (len(dict(plan.native_bindings)) != len(bindings)
-            or any(Path(key).name != key or key in {"", ".", ".."} for key, _ in bindings)):
+    if len(dict(plan.native_bindings)) != len(bindings) or any(
+        Path(key).name != key or key in {"", ".", ".."} for key, _ in bindings
+    ):
         raise PoCheckpointError("PO restore plan field native_bindings has invalid session identities")
     native_ids = [value for _, value in bindings if value is not None]
     try:
-        valid = len(set(native_ids)) == len(native_ids) and all(str(uuid.UUID(value)) == value for value in native_ids)
+        valid = len(set(native_ids)) == len(native_ids) and all(
+            str(uuid.UUID(value)) == value for value in native_ids
+        )
     except ValueError:
         valid = False
     if not valid:
@@ -103,15 +119,19 @@ def _load_plan(payload: bytes, records: dict[str, list[dict[str, Any]]], data_di
 def _check_plan_path(info: os.stat_result, *, directory: bool, private: bool) -> None:
     kind = stat.S_ISDIR if directory else stat.S_ISREG
     mode = 0o700 if directory else 0o600
-    if (not kind(info.st_mode) or info.st_uid != os.geteuid()
-            or (private and stat.S_IMODE(info.st_mode) != mode)
-            or (not private and info.st_mode & 0o022)
-            or (not directory and info.st_nlink != 1)):
+    if (
+        not kind(info.st_mode)
+        or info.st_uid != os.geteuid()
+        or (private and stat.S_IMODE(info.st_mode) != mode)
+        or (not private and info.st_mode & 0o022)
+        or (not directory and info.st_nlink != 1)
+    ):
         raise PoCheckpointError("PO restore plan path type, owner or permissions are unsafe")
 
 
-def prepare_po_restore(records: dict[str, list[dict[str, Any]]], data_dir: Path,
-                       *, interrupted_at: datetime) -> PoRestorePlan:
+def prepare_po_restore(
+    records: dict[str, list[dict[str, Any]]], data_dir: Path, *, interrupted_at: datetime
+) -> PoRestorePlan:
     """Persist or strictly reload one frozen plan under an existing canonical, owned target.
 
     Only a missing plan permits creation; callers import in a later SQL transaction.
@@ -137,8 +157,13 @@ def prepare_po_restore(records: dict[str, list[dict[str, Any]]], data_dir: Path,
                 except FileNotFoundError:
                     plan = plan_po_restore(records, data_dir, interrupted_at=interrupted_at)
                     payload = {"version": 1, **asdict(plan)}
-                    write_bytes_atomic(path, (json.dumps(payload, ensure_ascii=False, sort_keys=True,
-                                                         allow_nan=False) + "\n").encode("utf-8"), mode=0o600)
+                    write_bytes_atomic(
+                        path,
+                        (
+                            json.dumps(payload, ensure_ascii=False, sort_keys=True, allow_nan=False) + "\n"
+                        ).encode("utf-8"),
+                        mode=0o600,
+                    )
                 else:
                     _check_plan_path(info, directory=False, private=True)
                     descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -152,22 +177,29 @@ def prepare_po_restore(records: dict[str, list[dict[str, Any]]], data_dir: Path,
         raise PoCheckpointError(f"PO restore plan storage failed ({type(exc).__name__})") from None
 
 
-def plan_po_restore(records: dict[str, list[dict[str, Any]]], data_dir: Path,
-                    *, interrupted_at: datetime) -> PoRestorePlan:
+def plan_po_restore(
+    records: dict[str, list[dict[str, Any]]], data_dir: Path, *, interrupted_at: datetime
+) -> PoRestorePlan:
     """Freeze a canonical target and fresh Claude ids; Codex starts without a provider context."""
     validate_po_records(records)
     if interrupted_at.tzinfo is None:
         raise PoCheckpointError("PO restore plan requires an aware interruption time")
-    plan = PoRestorePlan(_digest(records), str(data_dir.resolve()),
-                         rfc3339(interrupted_at, microseconds=True),
-                         tuple((row["session_id"], str(uuid.uuid4()) if row["cli"] == "claude" else None)
-                               for row in records["po_sessions"]))
+    plan = PoRestorePlan(
+        _digest(records),
+        str(data_dir.resolve()),
+        rfc3339(interrupted_at, microseconds=True),
+        tuple(
+            (row["session_id"], str(uuid.uuid4()) if row["cli"] == "claude" else None)
+            for row in records["po_sessions"]
+        ),
+    )
     normalized_po_records(records, plan)
     return plan
 
 
-def normalized_po_records(records: dict[str, list[dict[str, Any]]],
-                          plan: PoRestorePlan) -> dict[str, list[dict[str, Any]]]:
+def normalized_po_records(
+    records: dict[str, list[dict[str, Any]]], plan: PoRestorePlan
+) -> dict[str, list[dict[str, Any]]]:
     """Describe every allowed change without accessing source files or generating retry values."""
     validate_po_records(records)
     if _digest(records) != plan.source_sha256:
@@ -178,9 +210,11 @@ def normalized_po_records(records: dict[str, list[dict[str, Any]]],
     if moment is None or moment.tzinfo is None or rfc3339(moment, microseconds=True) != plan.interrupted_at:
         raise PoCheckpointError("PO restore plan field interrupted_at is invalid")
     sessions = records["po_sessions"]
-    if (type(plan.native_bindings) is not tuple
-            or any(type(binding) is not tuple or len(binding) != 2 for binding in plan.native_bindings)
-            or tuple(key for key, _ in plan.native_bindings) != tuple(row["session_id"] for row in sessions)):
+    if (
+        type(plan.native_bindings) is not tuple
+        or any(type(binding) is not tuple or len(binding) != 2 for binding in plan.native_bindings)
+        or tuple(key for key, _ in plan.native_bindings) != tuple(row["session_id"] for row in sessions)
+    ):
         raise PoCheckpointError("PO restore plan native binding coverage is invalid")
     bindings = dict(plan.native_bindings)
     old_ids = {row["cli_session_id"] for row in sessions if row["cli_session_id"] is not None}
@@ -205,13 +239,18 @@ def normalized_po_records(records: dict[str, list[dict[str, Any]]],
         row["cwd"] = str(workspace_dir(plan.data_dir))
         row["cli_session_id"] = bindings[row["session_id"]]
     for row in result["po_turns"]:
-        row["stdout_path"] = str(runs_dir(plan.data_dir) / row["session_id"]
-                                 / f"turn-{row['seq']:04d}.stdout")
+        row["stdout_path"] = str(
+            runs_dir(plan.data_dir) / row["session_id"] / f"turn-{row['seq']:04d}.stdout"
+        )
         row["pid"] = row["process_identity"] = None
         if row["state"] == "running":
             if moment < parse_rfc3339(row["started_at"]):
-                raise PoCheckpointError("PO restore plan field interrupted_at precedes a captured running turn")
-            reason = INTERRUPTION_REASON if row["reason"] is None else row["reason"] + "\n" + INTERRUPTION_REASON
+                raise PoCheckpointError(
+                    "PO restore plan field interrupted_at precedes a captured running turn"
+                )
+            reason = (
+                INTERRUPTION_REASON if row["reason"] is None else row["reason"] + "\n" + INTERRUPTION_REASON
+            )
             row.update(state="interrupted", finished_at=plan.interrupted_at, reason=reason)
     validate_po_records(result)
     return result
@@ -241,15 +280,17 @@ def _row_parity(table: str, expected: dict[str, Any], actual: dict[str, Any]) ->
             _mismatch(table, key, field, expected[field], actual[field])
 
 
-def require_po_parity(expected: dict[str, list[dict[str, Any]]],
-                      actual: dict[str, list[dict[str, Any]]]) -> None:
+def require_po_parity(
+    expected: dict[str, list[dict[str, Any]]], actual: dict[str, list[dict[str, Any]]]
+) -> None:
     """Compare full ordered durable rows, redacting values and hashing identities in diagnostics."""
     if set(actual) != set(PO_COLUMNS):
         raise PoCheckpointError("PO restore table coverage mismatch")
     for table in PO_COLUMNS:
         if len(expected[table]) != len(actual[table]):
-            raise PoCheckpointError(f"PO restore {table} row count: expected={len(expected[table])} "
-                                    f"actual={len(actual[table])}")
+            raise PoCheckpointError(
+                f"PO restore {table} row count: expected={len(expected[table])} actual={len(actual[table])}"
+            )
         for source, target in zip(expected[table], actual[table], strict=True):
             _row_parity(table, source, target)
 
@@ -271,8 +312,9 @@ class PoRestoreStore:
         if not self.client._depth:
             raise PoCheckpointError("PO restore requires a caller-owned transaction")
         expected = normalized_po_records(records, plan)
-        self.client._execute("LOCK TABLE po_sessions, po_turns, po_feed, po_requests "
-                             "IN SHARE ROW EXCLUSIVE MODE")
+        self.client._execute(
+            "LOCK TABLE po_sessions, po_turns, po_feed, po_requests IN SHARE ROW EXCLUSIVE MODE"
+        )
         existing = self.export()
         for table, columns in PO_COLUMNS.items():
             wanted = {_key(table, row): row for row in expected[table]}
@@ -284,16 +326,20 @@ class PoRestoreStore:
             for key, row in wanted.items():
                 if key in found:
                     continue
-                values = tuple(Jsonb(row[field]) if field == "metadata" and row[field] is not None
-                               else row[field] for field in columns)
+                values = tuple(
+                    Jsonb(row[field]) if field == "metadata" and row[field] is not None else row[field]
+                    for field in columns
+                )
                 self.client._execute(
                     f"INSERT INTO {table} ({', '.join(columns)}) OVERRIDING SYSTEM VALUE "
-                    f"VALUES ({', '.join('%s' for _ in columns)})", values,
+                    f"VALUES ({', '.join('%s' for _ in columns)})",
+                    values,
                 )
         require_po_parity(expected, self.export())
         # Explicit identity inserts bypass nextval; never rewind a sequence, even after rollback.
         if expected["po_feed"]:
             self.client._query(
                 "SELECT setval('po_feed_entry_id_seq', GREATEST(last_value, %s), true) "
-                "FROM po_feed_entry_id_seq", (expected["po_feed"][-1]["entry_id"],),
+                "FROM po_feed_entry_id_seq",
+                (expected["po_feed"][-1]["entry_id"],),
             )

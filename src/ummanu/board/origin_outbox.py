@@ -59,7 +59,9 @@ class OutboxRow:
 
 
 def _iso(value: datetime | None) -> str | None:
-    return rfc3339(value, microseconds=True) if isinstance(value, datetime) else (str(value) if value else None)
+    return (
+        rfc3339(value, microseconds=True) if isinstance(value, datetime) else (str(value) if value else None)
+    )
 
 
 def owed_target(event: dict[str, Any]) -> str:

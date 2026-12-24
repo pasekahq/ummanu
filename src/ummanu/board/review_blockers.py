@@ -20,7 +20,8 @@ def open_blockers(body: str) -> frozenset[str] | None:
 def repeated_open_blockers(task: dict[str, Any]) -> tuple[str, ...]:
     """Intersect the last two verdicts' explicit open sets only when both are RED."""
     verdicts = [
-        comment for comment in task.get("comments") or []
+        comment
+        for comment in task.get("comments") or []
         if comment.get("marker") in {"review:red", "review:green"}
     ]
     if len(verdicts) < 2 or any(c["marker"] != "review:red" for c in verdicts[-2:]):

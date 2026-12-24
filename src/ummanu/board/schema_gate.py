@@ -166,7 +166,11 @@ def inspect_instance(instance_dir: Any, *, role: str = "read") -> dict[str, Any]
     base: dict[str, Any] = {"actual": None, "expected": EXPECTED_SCHEMA_REVISION, "pending": []}
     path = store_path(instance_dir)
     if not path.exists() and not path.is_symlink():
-        return {**base, "state": NOT_CONFIGURED, "reason": "no board-store.env; the board store is not configured"}
+        return {
+            **base,
+            "state": NOT_CONFIGURED,
+            "reason": "no board-store.env; the board store is not configured",
+        }
     try:
         # `resolve`'s refusal of a tracked file, without the exclusion write it would make.
         enforce_exclusion(instance_dir, dry_run=True)
@@ -184,7 +188,11 @@ def inspect_instance(instance_dir: Any, *, role: str = "read") -> dict[str, Any]
         first = (str(exc).strip().splitlines() or [type(exc).__name__])[0]
         return {**base, "state": UNAVAILABLE, "reason": f"the board store schema could not be read: {first}"}
     except Exception as exc:  # noqa: BLE001 - an unreadable migration graph is an unavailable answer too
-        return {**base, "state": UNAVAILABLE, "reason": f"the board store schema could not be assessed: {exc}"}
+        return {
+            **base,
+            "state": UNAVAILABLE,
+            "reason": f"the board store schema could not be assessed: {exc}",
+        }
     return {**assessment.to_json(), "message": assessment.describe()}
 
 

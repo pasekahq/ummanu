@@ -176,9 +176,7 @@ def _sprint_identity() -> None:
     op.create_unique_constraint(
         "sprint_resumes_resume_id_sprint_ref_key", "sprint_resumes", ["resume_id", "sprint_ref"]
     )
-    op.create_unique_constraint(
-        "tasks_task_ref_sprint_ref_key", "tasks", ["task_ref", "sprint_ref"]
-    )
+    op.create_unique_constraint("tasks_task_ref_sprint_ref_key", "tasks", ["task_ref", "sprint_ref"])
 
     for table in SPRINT_REF_ALREADY:
         op.execute(f"ALTER TABLE {table} ALTER COLUMN sprint_ref DROP EXPRESSION")

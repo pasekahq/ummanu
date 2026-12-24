@@ -232,8 +232,11 @@ def unmet(items: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
 
 
 def section(
-    items: list[dict[str, Any]] | None, *, cards: list[dict[str, Any]] | None = None,
-    events: list[dict[str, Any]] | None = None, unavailable: str | None = None,
+    items: list[dict[str, Any]] | None,
+    *,
+    cards: list[dict[str, Any]] | None = None,
+    events: list[dict[str, Any]] | None = None,
+    unavailable: str | None = None,
 ) -> dict[str, Any]:
     """Project met shares and delivery independently, excluding descoped items from both counts.
     Until every in-scope item is weighed, each counts as weight 1.
@@ -267,32 +270,50 @@ def section(
         "total": len(counted),
         "progress": done / whole if whole else None,
         "in_main": (
-            None if any(delivery["state"] == "unknown" for delivery in deliveries)
+            None
+            if any(delivery["state"] == "unknown" for delivery in deliveries)
             else sum(delivery["state"] == "in_main" for delivery in deliveries)
         ),
     }
 
 
 def _delivery(
-    item: dict[str, Any], cards: list[dict[str, Any]] | None,
-    events: list[dict[str, Any]] | None, unavailable: str | None,
+    item: dict[str, Any],
+    cards: list[dict[str, Any]] | None,
+    events: list[dict[str, Any]] | None,
+    unavailable: str | None,
 ) -> dict[str, Any]:
     """Only explicit links and committed release or withdrawal facts decide delivery."""
     basis: dict[str, Any] = {
-        "state": "pending", "source": None, "reason": None, "cards": None,
-        "merged": [], "excluded": [], "evidence": None, "by": None,
+        "state": "pending",
+        "source": None,
+        "reason": None,
+        "cards": None,
+        "merged": [],
+        "excluded": [],
+        "evidence": None,
+        "by": None,
     }
     if item["state"] == DESCOPED:
         return {**basis, "state": DESCOPED, "cards": []}
     if unavailable or cards is None or events is None:
-        return {**basis, "state": "unknown", "reason": unavailable or "cards and committed audit were not loaded"}
+        return {
+            **basis,
+            "state": "unknown",
+            "reason": unavailable or "cards and committed audit were not loaded",
+        }
     linked = [card for card in cards if card.get("dod_item") == item["id"]]
     basis["cards"] = sorted(card["ref"] for card in linked)
     if not linked:
         manual = item.get(_MAIN_KEY)
         if manual is not None:
-            return {**basis, "state": "in_main", "source": "manual", "evidence": manual["evidence"],
-                    "by": {key: manual[key] for key in _MET_BY}}
+            return {
+                **basis,
+                "state": "in_main",
+                "source": "manual",
+                "evidence": manual["evidence"],
+                "by": {key: manual[key] for key in _MET_BY},
+            }
         return {**basis, "reason": "no linked cards or manual evidence"}
     releases: dict[str, dict[str, Any]] = {}
     withdrawn: dict[str, dict[str, Any]] = {}
@@ -300,17 +321,28 @@ def _delivery(
         ref = event.get("ref")
         if ref not in basis["cards"]:
             continue
-        if is_merged_release(event) and (card_transition_of(event) or (None, None))[1] in {"done", "post_merge_ci"}:
+        if is_merged_release(event) and (card_transition_of(event) or (None, None))[1] in {
+            "done",
+            "post_merge_ci",
+        }:
             fact = event["data"][RELEASE_MERGE_KEY]
             if fact.get("merge_sha") and fact.get("base") == "main":
                 releases[ref] = {"ref": ref, "event_id": event["event_id"], **fact}
-        if (event.get("kind") in {"cancelled", "superseded", "wait_cancelled"}
-                and event.get("outcome") == "success"
-                and event.get("actor", {}).get("role") in {"po", "observer"}):
+        if (
+            event.get("kind") in {"cancelled", "superseded", "wait_cancelled"}
+            and event.get("outcome") == "success"
+            and event.get("actor", {}).get("role") in {"po", "observer"}
+        ):
             withdrawn[ref] = {"ref": ref, "event_id": event["event_id"], "kind": event["kind"]}
     considered = [card["ref"] for card in linked if card["ref"] not in withdrawn]
-    basis.update(source="release_merge", merged=[releases[ref] for ref in sorted(considered) if ref in releases],
-                 excluded=[withdrawn[ref] for ref in sorted(withdrawn)])
+    basis.update(
+        source="release_merge",
+        merged=[releases[ref] for ref in sorted(considered) if ref in releases],
+        excluded=[withdrawn[ref] for ref in sorted(withdrawn)],
+    )
     if considered and all(ref in releases for ref in considered):
         return {**basis, "state": "in_main"}
-    return {**basis, "reason": "waiting for release merge facts" if considered else "all linked cards withdrawn"}
+    return {
+        **basis,
+        "reason": "waiting for release merge facts" if considered else "all linked cards withdrawn",
+    }

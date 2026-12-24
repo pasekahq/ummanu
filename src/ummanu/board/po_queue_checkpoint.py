@@ -31,7 +31,9 @@ from ummanu.po.queue import (
 QUEUE_CHECKPOINT_FILE = "po_queue.ndjson"
 COVERAGE_FIELD = "po_queue"
 LEGACY_QUEUE_COVERAGE = "checkpoint has no PO queue coverage; pending and refused PO inputs are unavailable"
-QUEUE_NOT_RESTORED = "inert data in board/po_queue.ndjson; queue execution and reconciliation are not restored"
+QUEUE_NOT_RESTORED = (
+    "inert data in board/po_queue.ndjson; queue execution and reconciliation are not restored"
+)
 _RECORD_FIELDS = {"section", "name", "document"}
 
 
@@ -155,6 +157,8 @@ def scan_queue_secrets(text: str, scrub: Callable[[str], str]) -> None:
         for field, value in item.document.items():
             serialized = json.dumps(value, ensure_ascii=False)
             if nested_secret(value, scrub) or scrub(serialized) != serialized:
-                raise PoQueueCheckpointError(f"secret detected in PO queue {item.section} record {index} field {field}")
+                raise PoQueueCheckpointError(
+                    f"secret detected in PO queue {item.section} record {index} field {field}"
+                )
     if scrub(text) != text:
         raise PoQueueCheckpointError("secret detected in PO queue file structure")

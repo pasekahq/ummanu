@@ -31,7 +31,9 @@ BUDGET_CHECK = "sprint_e2e_counts_are_not_negative"
 
 
 def upgrade() -> None:
-    op.add_column("sprints", sa.Column("e2e_budget", sa.Integer(), nullable=False, server_default=sa.text("3")))
+    op.add_column(
+        "sprints", sa.Column("e2e_budget", sa.Integer(), nullable=False, server_default=sa.text("3"))
+    )
     op.add_column("sprints", sa.Column("e2e_used", sa.Integer(), nullable=False, server_default=sa.text("0")))
     op.create_check_constraint(BUDGET_CHECK, "sprints", "e2e_budget >= 0 AND e2e_used >= 0")
     op.create_table(

@@ -125,6 +125,13 @@ def json_document(value: Any) -> Any:
 
 
 __all__ = [
-    "board_row", "comment_marker", "comment_row", "epoch", "grouped", "json_document",
-    "now", "parse_rfc3339", "rfc3339",
+    "board_row",
+    "comment_marker",
+    "comment_row",
+    "epoch",
+    "grouped",
+    "json_document",
+    "now",
+    "parse_rfc3339",
+    "rfc3339",
 ]

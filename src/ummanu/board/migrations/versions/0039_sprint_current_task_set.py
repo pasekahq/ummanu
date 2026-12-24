@@ -23,7 +23,9 @@ release_safety = "additive"
 def upgrade() -> None:
     op.create_table(
         "sprint_current_tasks",
-        sa.Column("sprint_ref", sa.Text(), sa.ForeignKey("sprints.ref", ondelete="CASCADE"), primary_key=True),
+        sa.Column(
+            "sprint_ref", sa.Text(), sa.ForeignKey("sprints.ref", ondelete="CASCADE"), primary_key=True
+        ),
         sa.Column("task_ref", sa.Text(), primary_key=True),
         sa.Column("ordinal", sa.Integer(), nullable=False),
         sa.ForeignKeyConstraint(
@@ -43,8 +45,10 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    if op.get_bind().exec_driver_sql(
-        "SELECT 1 FROM sprint_current_tasks GROUP BY sprint_ref HAVING count(*) > 1 LIMIT 1"
-    ).first():
+    if (
+        op.get_bind()
+        .exec_driver_sql("SELECT 1 FROM sprint_current_tasks GROUP BY sprint_ref HAVING count(*) > 1 LIMIT 1")
+        .first()
+    ):
         raise RuntimeError("a sprint holds more than one current card; 0039 cannot be downgraded")
     op.drop_table("sprint_current_tasks")

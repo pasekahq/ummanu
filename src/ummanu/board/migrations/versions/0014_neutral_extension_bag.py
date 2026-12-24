@@ -70,16 +70,13 @@ def _refuse_pending_done_retention(connection) -> None:
 def _other_key(connection) -> str | None:
     for table, column in TABLES:
         rows = connection.exec_driver_sql(
-            f"SELECT {column} FROM {table} WHERE jsonb_typeof(extensions) <> 'object' "
-            f"ORDER BY {column}"
+            f"SELECT {column} FROM {table} WHERE jsonb_typeof(extensions) <> 'object' ORDER BY {column}"
         ).fetchall()
         if rows:
             raise ExtensionBagMigrationRefused(
                 f"{table}.extensions is not an object on {_named([(table, row[0]) for row in rows])}"
             )
-    union = " UNION ".join(
-        f"SELECT jsonb_object_keys(extensions) AS key FROM {table}" for table, _ in TABLES
-    )
+    union = " UNION ".join(f"SELECT jsonb_object_keys(extensions) AS key FROM {table}" for table, _ in TABLES)
     keys = [
         row[0]
         for row in connection.exec_driver_sql(

@@ -83,9 +83,7 @@ class SqlBoardHost:
         # handed in it is the card audit, `requests`/`board_events` (`docs/BOARD_STORE.md` §7.3).
         # Sprint and Product/Issue callers hand in the same audit.
         self.canon = (
-            BoardEventCanon(audit or task_audit_for(client, data_dir))
-            if data_dir is not None
-            else None
+            BoardEventCanon(audit or task_audit_for(client, data_dir)) if data_dir is not None else None
         )
 
     def read(self, kind: EntityKind, ref: str) -> BoardEntity:
@@ -179,7 +177,9 @@ class SqlBoardHost:
             if row is None:
                 raise BoardProtocolError("created Product/Issue row was not found")
             task_id = self._row_id(row)
-            if (row.get("reference") != entity.ref or row.get("description") != entity.description) and not self.client.call(
+            if (
+                row.get("reference") != entity.ref or row.get("description") != entity.description
+            ) and not self.client.call(
                 "updateTask", id=task_id, reference=entity.ref, description=entity.description
             ):
                 raise BoardProtocolError("board store rejected Product/Issue details")
@@ -231,7 +231,12 @@ class SqlBoardHost:
             elif append is not None:
                 _require_description_append(current, entity, append)
             elif (
-                entity.title, entity.product_ref, entity.state, entity.issue_kind, entity.description, entity.github_issue
+                entity.title,
+                entity.product_ref,
+                entity.state,
+                entity.issue_kind,
+                entity.description,
+                entity.github_issue,
             ) != (
                 current.title,
                 current.product_ref,
@@ -512,16 +517,24 @@ class SqlBoardHost:
             if row is None:
                 raise BoardProtocolError("Issue was not found")
             task_id = self._row_id(row)
-            if "title" in fields.fields and not self.client.call("updateTask", id=task_id, title=entity.title):
+            if "title" in fields.fields and not self.client.call(
+                "updateTask", id=task_id, title=entity.title
+            ):
                 raise BoardProtocolError("board store rejected the issue title")
-            if "issue_kind" in fields.fields and self.client.call(
-                "saveTaskMetadata", task_id=task_id, values={"issue_kind": entity.issue_kind}
-            ) is not True:
+            if (
+                "issue_kind" in fields.fields
+                and self.client.call(
+                    "saveTaskMetadata", task_id=task_id, values={"issue_kind": entity.issue_kind}
+                )
+                is not True
+            ):
                 raise BoardProtocolError("board store rejected the issue kind")
             link = "" if entity.github_issue is None else str(entity.github_issue)
-            if "github_issue" in fields.fields and self.client.call(
-                "saveTaskMetadata", task_id=task_id, values={META_ISSUE_GITHUB: link}
-            ) is not True:
+            if (
+                "github_issue" in fields.fields
+                and self.client.call("saveTaskMetadata", task_id=task_id, values={META_ISSUE_GITHUB: link})
+                is not True
+            ):
                 raise BoardProtocolError("board store rejected the issue's GitHub issue")
 
         def confirm() -> BoardEntity:
@@ -545,10 +558,13 @@ class SqlBoardHost:
         """Fence direct Card callers as well as the TaskWriter facade."""
         if operation.kind is not EntityKind.CARD or self.data_dir is None:
             return self._transition(operation, finish=finish)
-        with reference_lock(self.data_dir, operation.ref), (
-            reference_lock(self.data_dir, "capacity", lane="admission")
-            if operation.target in ACTIVE_STATES
-            else contextlib.nullcontext()
+        with (
+            reference_lock(self.data_dir, operation.ref),
+            (
+                reference_lock(self.data_dir, "capacity", lane="admission")
+                if operation.target in ACTIVE_STATES
+                else contextlib.nullcontext()
+            ),
         ):
             return self._transition(operation, finish=finish)
 
@@ -913,7 +929,9 @@ class SqlBoardHost:
                     "pending Issue event has invalid description or field evidence"
                 ) from exc
             return self.replace(
-                Replace(entity, event.actor, event.reason, event.related_refs, request_id, append, edit, fields)
+                Replace(
+                    entity, event.actor, event.reason, event.related_refs, request_id, append, edit, fields
+                )
             )
         if event.kind in {EventKind.ISSUE_CLOSED, EventKind.ISSUE_REOPENED} and isinstance(entity, Issue):
             return self.transition(
@@ -980,7 +998,9 @@ class SqlBoardHost:
             target=operation.target.value,
         )
         verb = "close" if closing else "reopen"
-        content = f"[issue:{'closed' if closing else 'reopened'}]\n{operation.reason}\n[request-id:{request_id}]"
+        content = (
+            f"[issue:{'closed' if closing else 'reopened'}]\n{operation.reason}\n[request-id:{request_id}]"
+        )
 
         def effect() -> None:
             row = self._raw_by_ref(current.ref)
@@ -1020,7 +1040,11 @@ class SqlBoardHost:
             row = self._raw_by_ref(current.ref)
             if row is None:
                 raise BoardProtocolError("Issue was not found")
-            if closing and int(row.get("is_active", 1) or 0) != 0 and not self.client.call("closeTask", task_id=task_id):
+            if (
+                closing
+                and int(row.get("is_active", 1) or 0) != 0
+                and not self.client.call("closeTask", task_id=task_id)
+            ):
                 raise BoardProtocolError("board store rejected issue closure")
             row = self._raw_by_ref(current.ref)
             if row is None or self._normalized_row(row) != successor:
@@ -1367,11 +1391,7 @@ class SqlBoardHost:
 
     @staticmethod
     def _create_marker(request_id: str) -> str:
-        return (
-            "[ummanu-product-issue-transaction:"
-            + _digest(request_id)
-            + "]"
-        )
+        return "[ummanu-product-issue-transaction:" + _digest(request_id) + "]"
 
     def _move_card(self, card: Card, target: CardState) -> None:
         reader = TaskReader(self.client)
@@ -1706,9 +1726,11 @@ def _require_description_append(current: Issue, successor: Issue, append: Descri
 def _require_description_edit(current: Issue, successor: Issue, edit: DescriptionEdit) -> None:
     from dataclasses import replace
 
-    if (replace(successor, description=current.description) != current
-            or _digest(current.description) != edit.description_sha256_was
-            or _digest(successor.description) != edit.description_sha256):
+    if (
+        replace(successor, description=current.description) != current
+        or _digest(current.description) != edit.description_sha256_was
+        or _digest(successor.description) != edit.description_sha256
+    ):
         raise BoardProtocolError("Issue description edit changes only the exact current description")
 
 
@@ -1723,7 +1745,9 @@ def _require_field_edit(current: Issue, successor: Issue, fields: FieldEdit) -> 
         or not successor.title.strip()
         or successor.issue_kind is None
     ):
-        raise BoardProtocolError("Issue field edit changes only the named title, kind or GitHub issue to a new value")
+        raise BoardProtocolError(
+            "Issue field edit changes only the named title, kind or GitHub issue to a new value"
+        )
 
 
 def _issue_from_payload(data: dict[str, Any]) -> Issue:

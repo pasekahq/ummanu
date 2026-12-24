@@ -189,9 +189,7 @@ def render_research_completion_link(reference: str) -> str:
     return f"[{RESEARCH_COMPLETION_MARKER}]\n\n{research_report_path(reference)}\n"
 
 
-def _marked(
-    comments: Iterable[Mapping[str, Any]], marker: str, *, role: str = "dispatcher"
-) -> list[str]:
+def _marked(comments: Iterable[Mapping[str, Any]], marker: str, *, role: str = "dispatcher") -> list[str]:
     """Bodies of `role` comments (the dispatcher's by default) whose first content line is `[marker]`."""
     bodies: list[str] = []
     for comment in comments:

@@ -54,9 +54,7 @@ def _populate_keys(table: str, identity: str, kind: str) -> None:
         key = record_key(kind, str(value))
         previous = keys.get(key)
         if previous is not None:
-            raise RuntimeError(
-                f"{kind} board-key collision between {previous!r} and {value!r}: {key}"
-            )
+            raise RuntimeError(f"{kind} board-key collision between {previous!r} and {value!r}: {key}")
         keys[key] = str(value)
         connection.execute(
             sa.text(f"UPDATE {table} SET board_key = :key WHERE {identity} = :identity"),

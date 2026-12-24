@@ -39,13 +39,26 @@ _PO = r"(?:po|product owner)\b(?![-\w])"
 _RU_PO = r"(?-i:ПО)\b(?![-\w])"
 _REQUEST = re.compile(
     r"^(?:please\s+)?(?:"
-    r"(?:ask|request|need|await|wait(?:ing)?\s+(?:for|on))\s+(?:(?:a|an|the)\s+)?" + _PO + rf"(?={_EN_CONTINUATION}|\s+for\s+(?:(?:a|an|the)\s+)?{_EN_OBJECT}{_EN_BOUNDARY})" +
-    r"|(?:need|await|wait(?:ing)?\s+(?:for|on))\s+(?:(?:a|an|the)\s+)?(?:decision|action|answer|approval)\s+(?:from|by|of)\s+(?:the\s+)?" + _PO +
-    r"|" + _PO + rf"(?:\s*[:,]|\s+(?:to|must|needs?\s+to|please)\s+\w+|\s+{_EN_VERB}|\s+{_EN_AMBIGUOUS_VERB}(?=$|[:,]|\s+(?:the|a|an|this|that|for|on|about)\b))"
-    r"|(?:прошу|просим|попросить|запросить|жд[её]м|жду|ожидаем|ожидаю|ожидать|ждать|дождаться)\s+(?:" + _RU_PO + rf"(?={_RU_CONTINUATION})|(?:решени[ея]|действи[ея]|ответа|согласования)\s+(?:от\s+)?" + _RU_PO + r")"
-    r"|(?:нужно|нужен|нужна|требуется)\s+(?:решение|действие|ответ|согласование)\s+(?:от\s+)?" + _RU_PO +
-    r"|(?:нужно|требуется)\s*,?\s*чтобы\s+" + _RU_PO +
-    r"|" + _RU_PO + rf"(?:\s*[:,]|\s+(?:должен|должна|нужно|прошу)\s+\w+|\s+{_RU_VERB}))",
+    r"(?:ask|request|need|await|wait(?:ing)?\s+(?:for|on))\s+(?:(?:a|an|the)\s+)?"
+    + _PO
+    + rf"(?={_EN_CONTINUATION}|\s+for\s+(?:(?:a|an|the)\s+)?{_EN_OBJECT}{_EN_BOUNDARY})"
+    + r"|(?:need|await|wait(?:ing)?\s+(?:for|on))\s+(?:(?:a|an|the)\s+)?(?:decision|action|answer|approval)\s+(?:from|by|of)\s+(?:the\s+)?"
+    + _PO
+    + r"|"
+    + _PO
+    + rf"(?:\s*[:,]|\s+(?:to|must|needs?\s+to|please)\s+\w+|\s+{_EN_VERB}|\s+{_EN_AMBIGUOUS_VERB}(?=$|[:,]|\s+(?:the|a|an|this|that|for|on|about)\b))"
+    r"|(?:прошу|просим|попросить|запросить|жд[её]м|жду|ожидаем|ожидаю|ожидать|ждать|дождаться)\s+(?:"
+    + _RU_PO
+    + rf"(?={_RU_CONTINUATION})|(?:решени[ея]|действи[ея]|ответа|согласования)\s+(?:от\s+)?"
+    + _RU_PO
+    + r")"
+    r"|(?:нужно|нужен|нужна|требуется)\s+(?:решение|действие|ответ|согласование)\s+(?:от\s+)?"
+    + _RU_PO
+    + r"|(?:нужно|требуется)\s*,?\s*чтобы\s+"
+    + _RU_PO
+    + r"|"
+    + _RU_PO
+    + rf"(?:\s*[:,]|\s+(?:должен|должна|нужно|прошу)\s+\w+|\s+{_RU_VERB}))",
     re.IGNORECASE,
 )
 
@@ -65,7 +78,12 @@ def requests_po(text: str) -> bool:
         active.extend(re.split(r"[.!?;]\s*", line))
     for sentence in active:
         sentence = sentence.strip().lstrip("-* ")
-        sentence = re.sub(r"^(?:next(?: safe step)?|следующий(?: безопасный)? шаг)\s*:\s*", "", sentence, flags=re.IGNORECASE)
+        sentence = re.sub(
+            r"^(?:next(?: safe step)?|следующий(?: безопасный)? шаг)\s*:\s*",
+            "",
+            sentence,
+            flags=re.IGNORECASE,
+        )
         sentence = re.sub(r"^(?:we\s+|нам\s+)", "", sentence, flags=re.IGNORECASE)
         if sentence.lower().startswith("[observer:request]") or _REQUEST.match(sentence):
             return True
@@ -81,9 +99,16 @@ class PoRequest:
     def from_document(cls, value: Any) -> PoRequest | None:
         if value is None:
             return None
-        if (not isinstance(value, Mapping) or set(value) != {"card", "action"}
-                or any(not isinstance(value.get(key), str) or not value[key].strip() for key in ("card", "action"))):
-            raise ValueError("po_request requires exactly nonempty card and action strings. " + CREATE_CARD_HINT)
+        if (
+            not isinstance(value, Mapping)
+            or set(value) != {"card", "action"}
+            or any(
+                not isinstance(value.get(key), str) or not value[key].strip() for key in ("card", "action")
+            )
+        ):
+            raise ValueError(
+                "po_request requires exactly nonempty card and action strings. " + CREATE_CARD_HINT
+            )
         return cls(value["card"].strip(), value["action"].strip())
 
     def to_document(self) -> dict[str, str]:
