@@ -28,6 +28,7 @@ from ummanu.board.host_protocol.records import (
 )
 from ummanu.board.legacy_codec import positive_int as _positive_int
 from ummanu.board.models import (
+    META_ISSUE_GITHUB,
     BoardEntity,
     EntityKind,
     Event,
@@ -40,7 +41,6 @@ from ummanu.board.models import (
 )
 from ummanu.board.task_protocol.rows import _digest
 from ummanu.board.transitions import BoardProtocolError, transition
-from ummanu.product_issues import META_ISSUE_GITHUB
 
 
 class ProductIssueMixin(ProductIssueRowsMixin):

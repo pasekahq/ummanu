@@ -201,6 +201,9 @@ class Product:
         return EntityKind.PRODUCT
 
 
+#: The metadata key of an Issue's mirrored GitHub issue, `owner/repo#N` text, absent without a link.
+META_ISSUE_GITHUB = "issue_github_issue"
+
 _GITHUB_REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 
 

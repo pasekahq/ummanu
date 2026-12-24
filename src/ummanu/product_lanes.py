@@ -1,6 +1,6 @@
 """Bring existing Product and Issue rows into the lane of their product.
 
-The placement rule itself lives in :func:`ummanu.product_issues.product_swimlane_id` and applies
+The placement rule itself lives in :func:`ummanu.board.swimlanes.product_swimlane_id` and applies
 to every write.  Rows created before it, and rows a restore brought back from a checkpoint that
 recorded their old lane, can still sit somewhere else, so the repair is a supported command rather
 than a one-off script: it reads the board, reports what is out of place and moves only that, which
@@ -16,6 +16,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from ummanu.board.legacy_codec import nonnegative_int as _nonnegative_int, positive_int as _positive_int
+from ummanu.board.swimlanes import product_lane_name, product_swimlane_id
 from ummanu.board.task_protocol.rows import all_project_cards
 from ummanu.kernel.errors import TaskError
 from ummanu.product_issues import (
@@ -24,8 +25,6 @@ from ummanu.product_issues import (
     META_PRODUCT_ID,
     META_RECORD_TYPE,
     PRODUCT_TYPE,
-    product_lane_name,
-    product_swimlane_id,
 )
 
 if TYPE_CHECKING:

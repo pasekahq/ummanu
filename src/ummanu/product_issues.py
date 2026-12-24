@@ -17,7 +17,8 @@ import yaml
 
 from ummanu._fsutil import file_lock, held_lock
 from ummanu.board.backend import entity_id
-from ummanu.board.models import GitHubIssueLink, IssueCloseReason, IssueKind, IssuePriority
+from ummanu.board.models import META_ISSUE_GITHUB, GitHubIssueLink, IssueCloseReason, IssueKind, IssuePriority
+from ummanu.board.swimlanes import product_swimlane_id
 from ummanu.kernel.errors import TaskError
 from ummanu.kernel.identifiers import is_machine_id, machine_id_refusal
 from ummanu.tasks import (
@@ -43,8 +44,6 @@ META_ISSUE_PRODUCT = "issue_product"
 META_ISSUE_KIND = "issue_kind"
 META_ISSUE_PRIORITY = "issue_priority"
 META_ISSUE_CLOSED_REASON = "issue_closed_reason"
-#: The mirrored GitHub issue as `owner/repo#N` text, absent without a link (`GitHubIssueLink`).
-META_ISSUE_GITHUB = "issue_github_issue"
 # Failure codes a repeat of the same request cannot turn into a success.
 _TERMINAL_CODES = {"validation", "closed", "backend_rejected"}
 _TRANSACTION_KINDS = {"product_created", "issue_created", "issue_priority_changed", "issue_closed"}
@@ -417,62 +416,6 @@ class ProductIssueTransaction:
 def issue_reference(request_id: str) -> str:
     """The reference the Issue created under this request id carries."""
     return "issue:" + hashlib.sha256(request_id.encode("utf-8")).hexdigest()[:20]
-
-
-def ensure_swimlane(client: SqlCardClient, board_id: int, name: str) -> int:
-    """The id of the board's active swimlane called ``name``, created when the board has none.
-
-    The name is matched exactly. The board answers an ``addSwimlane`` for a name the board already
-    carries with a false-ish reply rather than the existing id, so a refused create is read back
-    once: a lane another writer added between the two calls is that answer, and only a board that
-    still has no such lane is an error.
-    """
-    wanted = name.strip()
-    if not wanted:
-        raise TaskError("validation", "a swimlane needs a name", 2)
-    identifier = _named_swimlane(client, board_id, wanted)
-    if identifier is not None:
-        return identifier
-    created = _positive_int(client.call("addSwimlane", project_id=board_id, name=wanted))
-    if created is not None:
-        return created
-    identifier = _named_swimlane(client, board_id, wanted)
-    if identifier is None:
-        raise TaskError("backend_error", f"board store refused the {wanted!r} swimlane", 1)
-    return identifier
-
-
-def _named_swimlane(client: SqlCardClient, board_id: int, name: str) -> int | None:
-    lanes = client.call("getActiveSwimlanes", project_id=board_id) or []
-    if not isinstance(lanes, list):
-        raise TaskError("backend_error", "board store returned invalid swimlanes", 1)
-    for lane in lanes:
-        if not isinstance(lane, dict) or str(lane.get("name") or "") != name:
-            continue
-        identifier = _positive_int(lane.get("id"))
-        if identifier is not None:
-            return identifier
-    return None
-
-
-def product_lane_name(product: str) -> str:
-    """The name of the lane a Product or Issue row belongs in: its product id."""
-    identifier = str(product).removeprefix("product:").strip()
-    if not identifier:
-        raise TaskError("validation", "a Product/Issue row needs its product to choose a lane", 2)
-    return identifier
-
-
-def product_swimlane_id(client: SqlCardClient, board_id: int, product: str) -> int:
-    """The lane a Product or Issue row belongs in: the one named after its product.
-
-    Nothing about the board takes part in the choice — not the order of the lanes, not which lane
-    happens to be first, not whether a `Default swimlane` exists — so every writer, every retry and
-    every restore of the same record choose the same lane. Project bindings take no part either.
-
-    This is the one implementation of that rule; both secretarial writers call it.
-    """
-    return ensure_swimlane(client, board_id, product_lane_name(product))
 
 
 def appended_description(current: str, body: str, *, actor: str, at: str) -> str:

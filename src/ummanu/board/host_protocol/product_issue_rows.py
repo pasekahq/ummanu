@@ -6,10 +6,10 @@ import json
 from typing import Any
 
 from ummanu.board.legacy_codec import positive_int as _positive_int
-from ummanu.board.models import GitHubIssueLink, Issue, IssueState, Product, ProductState
+from ummanu.board.models import META_ISSUE_GITHUB, GitHubIssueLink, Issue, IssueState, Product, ProductState
+from ummanu.board.swimlanes import product_swimlane_id
 from ummanu.board.task_protocol.rows import _digest, all_project_cards
 from ummanu.board.transitions import BoardProtocolError
-from ummanu.product_issues import META_ISSUE_GITHUB, product_swimlane_id
 
 
 class ProductIssueRowsMixin:
