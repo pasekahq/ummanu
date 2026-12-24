@@ -110,34 +110,28 @@ class HeadLifecycleMixin:
         """Stop one role's head through the head operation, recording who ended it."""
         if self.mode == "noop":
             return
-        self._refuse_legacy_record(record, f"stop the {'reviewer' if kind == 'review' else 'worker'} of")
-        if kind == "review":
-            self.stop_review_head(record, initiator)
-            return
-        self.stop_worker_head(record, initiator)
-
-    def stop_review_head(self, record: DispatcherRecord, initiator: str = STOPPED_BY_DISPATCHER) -> None:
-        """End this card's reviewer through the head operation, recording who ended it."""
-        run = self.review_lifecycle_run(record)
+        role = "reviewer" if kind == "review" else "worker"
+        self._refuse_legacy_record(record, f"stop the {role} of")
+        run = self.role_lifecycle_run(record, kind)
         if run.settled:
-            self._confirm_settled_head(run, "reviewer")
+            self._confirm_settled_head(run, role)
             return
         receipt = self.head_runtime_for(run).stop(
             run,
             head_ops.StopInitiator(actor=initiator),
-            transport=self._head_transport(record.workspace, role="reviewer"),
-            commit=lambda finishing: self._commit_review_run(record, finishing),
-            preflight=lambda current: self._guard_head_run(current, "reviewer"),
+            transport=self._head_transport(record.workspace, role=role),
+            commit=lambda finishing: self._commit_role_run(record, kind, finishing),
+            preflight=lambda current: self._guard_head_run(current, role),
             confirm_gone=lambda path: self._confirm_head_process_gone(
                 path,
                 run=run,
-                role="reviewer",
+                role=role,
             ),
         )
         if not receipt.ok:
             # A preflight mismatch is intentionally uncommitted: that foreign process was never this run.
             raise HostError(receipt.reason)
-        self._commit_review_run(record, receipt.run)
+        self._commit_role_run(record, kind, receipt.run)
 
     def _confirm_settled_head(self, run: head_ops.HeadRun, role: str) -> None:
         """A stop of a head whose end was already confirmed keeps that receipt as the record.
@@ -147,69 +141,12 @@ class HeadLifecycleMixin:
         self._guard_head_run(run, role)
         self._confirm_head_process_gone(run.pid_file, run=run, role=role)
 
-    def _commit_review_run(self, record: DispatcherRecord, run: head_ops.HeadRun) -> None:
-        """Write this reviewer's run onto the record, flushing it when the caller lent us the state."""
-        record.review_head_run = run.to_json()
-        if self.commit_state is not None:
-            self.commit_state()
-
-    def review_lifecycle_run(self, record: DispatcherRecord) -> head_ops.HeadRun:
-        """This card's reviewer as the head operations see it."""
-        stored = record.review_head_run if isinstance(record.review_head_run, dict) else {}
-        run: head_ops.HeadRun | None = None
-        if stored.get("run_id"):
-            try:
-                run = head_ops.HeadRun.from_json(stored)
-            except (head_ops.HeadRunError, head_ops.TaskRefError):
-                run = None
-        if run is None:
-            # A record with no run at all was written before runs were recorded, and carries the
-            # record rule: a legacy one. A settled run is kept: it is the truthful stop receipt.
-            run = head_ops.HeadRun(
-                run_id=head_ops.new_run_id(),
-                spec=HeadSpec(
-                    profile_id=record.review_head,
-                    adapter=self._prompt_adapter(record.review_run, record.review_head),
-                ),
-                workspace=record.workspace,
-                # The reviewer's own worker id is the card's, as the claim built it: `<ref>-<slug>`.
-                # Inventing a card reference this call never received would not be truthful.
-                task_ref=head_ops.TaskRef.card(record.worker or record.review_head or "unknown-reviewer"),
-            )
-        return replace(
-            run,
-            workspace=record.workspace or run.workspace,
-            handle=record.review_handle,
-            leaf=record.review_leaf,
-            pid_file=record.review_pid_file,
-        )
-
-    def stop_worker_head(self, record: DispatcherRecord, initiator: str = STOPPED_BY_DISPATCHER) -> None:
-        """End this card's worker through the head operation, recording who ended it."""
-        run = self.worker_lifecycle_run(record)
-        if run.settled:
-            self._confirm_settled_head(run, "worker")
-            return
-        receipt = self.head_runtime_for(run).stop(
-            run,
-            head_ops.StopInitiator(actor=initiator),
-            transport=self._head_transport(record.workspace, role="worker"),
-            commit=lambda finishing: self._commit_worker_run(record, finishing),
-            preflight=lambda current: self._guard_head_run(current, "worker"),
-            confirm_gone=lambda path: self._confirm_head_process_gone(
-                path,
-                run=run,
-                role="worker",
-            ),
-        )
-        if not receipt.ok:
-            # A failed preflight must leave the persisted HeadRun untouched.
-            raise HostError(receipt.reason)
-        self._commit_worker_run(record, receipt.run)
-
-    def _commit_worker_run(self, record: DispatcherRecord, run: head_ops.HeadRun) -> None:
-        """Write this worker's run onto the record, and flush it if the caller gave us the state."""
-        record.worker_head_run = run.to_json()
+    def _commit_role_run(self, record: DispatcherRecord, kind: str, run: head_ops.HeadRun) -> None:
+        """Write this role's run onto the record, flushing it when the caller lent us the state."""
+        if kind == "review":
+            record.review_head_run = run.to_json()
+        else:
+            record.worker_head_run = run.to_json()
         if self.commit_state is not None:
             self.commit_state()
 
@@ -243,9 +180,11 @@ class HeadLifecycleMixin:
         kept = (GatePublishedRef.from_json(intent["record"].get("gate_published_ref")) for intent in intents)
         return {entry.sha for entry in kept if entry is not None and entry.branch == branch}
 
-    def worker_lifecycle_run(self, record: DispatcherRecord) -> head_ops.HeadRun:
-        """This card's worker as the head operations see it."""
-        stored = record.worker_head_run if isinstance(record.worker_head_run, dict) else {}
+    def role_lifecycle_run(self, record: DispatcherRecord, kind: str) -> head_ops.HeadRun:
+        """This card's reviewer or worker as the head operations see it."""
+        review = kind == "review"
+        recorded = record.role_head_run(kind)
+        stored = recorded if isinstance(recorded, dict) else {}
         run: head_ops.HeadRun | None = None
         if stored.get("run_id"):
             try:
@@ -255,23 +194,23 @@ class HeadLifecycleMixin:
         if run is None:
             # A record with no run at all was written before runs were recorded, and carries the
             # record rule: a legacy one. A settled run is kept: it is the truthful stop receipt.
+            profile = record.review_head if review else record.head
+            snapshot = record.review_run if review else record.worker_run
+            unknown = "unknown-reviewer" if review else "unknown-worker"
             run = head_ops.HeadRun(
                 run_id=head_ops.new_run_id(),
-                spec=HeadSpec(
-                    profile_id=record.head,
-                    adapter=self._prompt_adapter(record.worker_run, record.head),
-                ),
+                spec=HeadSpec(profile_id=profile, adapter=self._prompt_adapter(snapshot, profile)),
                 workspace=record.workspace,
                 # No card reference reaches this call, but the worker id carries one: `<ref>-<slug>`
                 # is what the claim built it from. Inventing a card reference would not be truthful.
-                task_ref=head_ops.TaskRef.card(record.worker or record.head or "unknown-worker"),
+                task_ref=head_ops.TaskRef.card(record.worker or profile or unknown),
             )
         return replace(
             run,
             workspace=record.workspace or run.workspace,
-            handle=record.handle,
-            leaf=record.worker_leaf,
-            pid_file=record.worker_pid_file,
+            handle=record.review_handle if review else record.handle,
+            leaf=record.role_head_leaf(kind),
+            pid_file=record.role_head_pid_file(kind),
         )
 
     @staticmethod

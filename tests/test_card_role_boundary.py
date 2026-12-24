@@ -255,7 +255,7 @@ class CardRoleBoundaryTests(unittest.TestCase):
             self.assertIn("stop unconfirmed", launch.stop_launch_intent(runtime, record, intent, "review"))
         self.assertTrue(launch.launch_intent(record))
         self.assertEqual((record.handle, record.review_handle), ("worker-pane", "review-pane"))
-        runtime.host.stop_worker_head.assert_not_called()
+        runtime.host.stop_head.assert_not_called()
         runtime.host.stop_review.side_effect = None
         with mock.patch.object(launch, "head_process_status", return_value={"known": True, "alive": True}):
             self.assertIsNone(launch.stop_launch_intent(runtime, record, intent, "review"))

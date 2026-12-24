@@ -4123,7 +4123,7 @@ class WorkerLifecycleRunTests(unittest.TestCase):
         record = self.record(exited)
         record.handle = "run:2"
 
-        run = self.host.worker_lifecycle_run(record)
+        run = self.host.role_lifecycle_run(record, "worker")
 
         self.assertEqual(run.run_id, exited.run_id)
         self.assertEqual(run.lifecycle, "exited")

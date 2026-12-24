@@ -600,10 +600,7 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         if lifecycle_run.spec.adapter == "claude":
             updated = _bind_claude_provider_progress_source(lifecycle_run)
             if updated != lifecycle_run:
-                if kind == "review":
-                    self._commit_review_run(record, updated)
-                else:
-                    self._commit_worker_run(record, updated)
+                self._commit_role_run(record, kind, updated)
                 lifecycle_run = updated
         return _provider_progress_for_run(lifecycle_run)
 
@@ -2000,7 +1997,7 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         body_file, commands = self._review_verdict_protocol(
             task["ref"], record.attempt_id, record.review_baseline
         )
-        run = self.review_lifecycle_run(record)
+        run = self.role_lifecycle_run(record, "review")
         ingress = self._codex_provider_ingress(run)
         try:
             receipt = self.head_runtime_for(run).deliver(
@@ -2199,7 +2196,7 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         if not self.head_handoffs():
             return False
         try:
-            backend = self.head_runtime_for(self.worker_lifecycle_run(record))
+            backend = self.head_runtime_for(self.role_lifecycle_run(record, "worker"))
         except (HostError, LegacyDispatcherRecord, LegacyHeadRecordError, UnknownHeadRuntimeError):
             return True
         return _takes_handoffs(backend)
@@ -2213,7 +2210,7 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
             return None
         try:
             self._refuse_legacy_record(record, "open a handoff to the worker of")
-            run = self.worker_lifecycle_run(record)
+            run = self.role_lifecycle_run(record, "worker")
             runtime = self.head_runtime_for(run)
         except (HostError, LegacyDispatcherRecord, LegacyHeadRecordError, UnknownHeadRuntimeError):
             return None
@@ -2229,7 +2226,7 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         if handoff is None or self.mode == "noop":
             return HANDOFF_NOT_STARTED
         try:
-            run = self.worker_lifecycle_run(record)
+            run = self.role_lifecycle_run(record, "worker")
             runtime = self.head_runtime_for(run)
         except (HostError, LegacyDispatcherRecord, LegacyHeadRecordError, UnknownHeadRuntimeError):
             return HANDOFF_UNKNOWN
@@ -2253,7 +2250,7 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         Keep uncertain handoff bound to its original run.
         """
         self._refuse_legacy_record(record, "deliver to the worker of")
-        run = self.worker_lifecycle_run(record)
+        run = self.role_lifecycle_run(record, "worker")
         ingress = self._codex_provider_ingress(run)
         if (
             run.spec.adapter == "codex"

@@ -1998,7 +1998,7 @@ class TheHostCarriesTheHandoffTests(unittest.TestCase):
             task_ref=TaskRef.card("sample-1"),
             role="worker",
         )
-        self.host.worker_lifecycle_run.return_value = bound
+        self.host.role_lifecycle_run.return_value = bound
         self.host._codex_provider_ingress.return_value = None
         pending = DeliverReceipt(
             status=HEAD_BUSY,
