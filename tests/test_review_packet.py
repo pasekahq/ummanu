@@ -912,7 +912,7 @@ class PacketHeaderTests(unittest.TestCase):
             fixture.task, "main", "attempt-1", 3, fixture.decision, record=self.record()
         )
         scope = " ".join(worker.split("## Scope of a rework", 1)[1].split("\n## ", 1)[0].split())
-        self.assertIn("Use the blocking boundary in docs/PROTOCOLS.md", scope)
+        self.assertIn("Use the blocking boundary in docs/protocols/attempts.md", scope)
         self.assertIn("A non-blocking observation is not owed in the rework.", scope)
         self.assertIn(
             "If AC demand covering every edge, report:blocked with classification wrong_task_definition "
@@ -944,7 +944,7 @@ class PacketHeaderTests(unittest.TestCase):
         self.assertIn("On re-review after a structural decision, audit its named boundary and the prior blocker IDs.", reviewer)
         self.assertIn("Do not re-review unrelated unchanged diff.", reviewer)
         self.assertIn(
-            "A new finding outside the named boundary blocks only under the blocking boundary in docs/PROTOCOLS.md",
+            "A new finding outside the named boundary blocks only under the blocking boundary in docs/protocols/attempts.md",
             reviewer,
         )
 

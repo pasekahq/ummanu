@@ -190,7 +190,7 @@ The related DUP-I1 cleanup uses the shared reader's decoded web `ProcessReceipt`
 identity-before-input diagnostics without decoding identity twice or relying on an assertion.
 The existing receipt fixture owns the shared producer/golden assertion used by both receipt test
 classes. Upgrade source acquisition now shares one invocation cut with conservative metadata
-invalidation ([Protocols](PROTOCOLS.md#upgrade-source-coherence)); archive/restore INEF-09 remains
+invalidation ([Protocols](protocols/memory.md#upgrade-source-coherence)); archive/restore INEF-09 remains
 open. Neither change closes all of slot15 or ARCH-01.
 
 `tests.test_request_index` (unit) guards DUP-W4's shared digest/read/match/write delegation and
@@ -406,7 +406,7 @@ evidence and a full coverage baseline. No adapter, branch protection or dispatch
 Before reporting completion, inspect the check runs on the exact candidate SHA, including other
 workflow runs on that SHA. The dispatcher reads all instances of its selected check names; a green
 PR run does not supersede a failed run with the same names, and supersedes a cancelled one only under
-[Cancelled runs of the same SHA](PROTOCOLS.md#cancelled-runs-of-the-same-sha).
+[Cancelled runs of the same SHA](protocols/delivery.md#cancelled-runs-of-the-same-sha).
 Use the existing PR run when it supplies the required evidence. Let already-started runs finish;
 if a selected run was interrupted, rerun its failed/cancelled jobs and wait for their terminal
 results. Do not report completion while a selected check remains failed, cancelled or pending.
@@ -626,7 +626,7 @@ feedback; it introduces no review/CI classification, retry or restart-budget han
 
 The dispatcher's local gate (`validation.ci: local`) runs `validation.command` with `bash -lc` in the
 candidate workspace, bounded by `validation.timeout_seconds` and serialized with other heavy local
-checks ([PROTOCOLS.md](PROTOCOLS.md#rejected-shas-and-gate-infrastructure-reruns)), without a wrapper ancestor, so a command that starts pytest or unittest itself
+checks ([Protocols](protocols/attempts.md#rejected-shas-and-gate-infrastructure-reruns)), without a wrapper ancestor, so a command that starts pytest or unittest itself
 (`.venv/bin/pytest`, `python -m pytest`, `python -m unittest`) is refused with 125 and the card goes
 red on its first gate. Such a gate must go through the receipt wrapper. The dispatcher unit's `PATH`
 has no virtualenv, so spell the wrapper by path:

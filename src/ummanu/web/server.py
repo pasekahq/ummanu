@@ -3,7 +3,7 @@
 No web framework is a dependency. Security: the service has no password, TLS or authorisation and
 its POST routes start real heads, so a non-loopback bind is refused in code. The guarded front
 (:mod:`ummanu.webfront`) terminates TLS, checks a password and proxies to loopback; this refusal is
-what makes it the only way in from off-host. Never relax it. See docs/PROTOCOLS.md, "Serving the
+what makes it the only way in from off-host. Never relax it. See docs/protocols/web.md, "Serving the
 pipeline locally" and "Publishing the pipeline: the guarded front".
 """
 

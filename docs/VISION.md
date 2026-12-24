@@ -65,7 +65,7 @@ Independent review reports what it finds and is never weakened to make work conv
 controller decides how to use that evidence: it can reslice a failed approach or accept a mechanically
 green, architecturally sound increment with follow-up issues, but it cannot run fix rounds forever.
 
-How this works today is in [Protocols](PROTOCOLS.md#sprints).
+How this works today is in [Protocols](protocols/sprints.md#sprints).
 
 ## Product principles
 

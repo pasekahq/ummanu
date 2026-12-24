@@ -2668,7 +2668,7 @@ class SectionSeamTests(SprintProtocolFixture):
         """The exhaustive walk of both documents, as a set rather than as a survey.
 
         A section added to either document without going through `SprintSections` fails here, and so
-        does one silently removed: the paths are the contract `docs/PROTOCOLS.md` publishes.
+        does one silently removed: the paths are the contract `docs/protocols/pipeline-reads.md` publishes.
         """
         reference = self.reference_of(self.create())
         listing = self.reads().sprint_list()

@@ -9,7 +9,7 @@ reached implicitly (:data:`FREEZE_CONTRACT`). Rules stay in :mod:`ummanu.dispatc
 The flag, production state, sprint board and Pipeline listing are separate sources (via
 :mod:`ummanu.webproto.section`), so one refusing does not take the others' fields. Each source read
 (:func:`_source`) catches everything raised while reading and converting its one document; anything
-outside that span is a defect and propagates. See docs/PROTOCOLS.md, "The pause as protocol
+outside that span is a defect and propagates. See docs/protocols/dispatcher.md, "The pause as protocol
 operations".
 """
 

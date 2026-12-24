@@ -1,6 +1,6 @@
 """Per-card head lifecycle event: a worker or reviewer head of one card stopped, and its successor.
 
-Contract: docs/PROTOCOLS.md "Head changes". A journal-only `head_changed` record that moves no card
+Contract: docs/protocols/attempts.md "Head changes". A journal-only `head_changed` record that moves no card
 state. `before` is the stopped run, `after` the successor actually launched, or null when the role
 was left without one; the record's own `occurred_at` is the time of the change.
 """

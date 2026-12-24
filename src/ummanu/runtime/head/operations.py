@@ -6,7 +6,7 @@
     `HeadSpawnFailed` means nothing survived. Confusing them kills live heads.
   * A head is sent a bounded `NudgePointer` to a document, not the task text (`prompt_document`).
   * A delivery cannot rewrite a launch: `post_delivery_run` is the one merge of the callback's run
-    with operation-proved address facts. See docs/PROTOCOLS.md "Post-delivery HeadRun handoff".
+    with operation-proved address facts. See docs/protocols/dispatcher.md "Post-delivery HeadRun handoff".
 """
 
 from __future__ import annotations

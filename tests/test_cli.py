@@ -904,7 +904,7 @@ class CliTests(unittest.TestCase):
     def test_butler_proposes_through_the_cli_but_cannot_commit(self):
         """The butler reaches the curator inbox and stops there.
 
-        Contract: docs/PROTOCOLS.md, "Memory" — proposing is not publishing.
+        Contract: docs/protocols/memory.md, "Memory": proposing is not publishing.
         """
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)

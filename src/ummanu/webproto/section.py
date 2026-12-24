@@ -16,7 +16,7 @@
 
 `SectionContractError` is a `RuntimeError` kept outside `boundary.IMPLEMENTATION_FAILURES`: it is a
 defect of this layer, and reporting it as `backend_unavailable` would hide it.
-See docs/PROTOCOLS.md, "Sources fail apart".
+See docs/protocols/pipeline-reads.md, "Sources fail apart".
 """
 
 from __future__ import annotations

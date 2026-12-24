@@ -6,7 +6,7 @@ transport keeps one code table and one `ReadError` catch. A class inheriting
 operation is guarded with nothing to remember. Only :data:`IMPLEMENTATION_FAILURES` are translated
 (to `backend_unavailable`); a `TypeError` or `AttributeError` is a layer defect and travels as
 itself. `OSError` also covers a head backend that cannot bring a supervisor up in `run_start`.
-See docs/PROTOCOLS.md "Errors" under "Reading the pipeline".
+See docs/protocols/pipeline-reads.md "Errors" under "Reading the pipeline".
 """
 
 from __future__ import annotations

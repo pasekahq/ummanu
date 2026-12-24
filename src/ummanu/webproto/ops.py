@@ -11,7 +11,7 @@ the head registry and must name `local-pty`. Both start paths pass
 :func:`ummanu.webproto.admission.admit` first; the process/record ordering lives in
 :mod:`ummanu.webproto.lifecycle`. A request id keys one operation with one input fingerprint, and
 every path returning an existing run republishes its events (:meth:`OperationLayer._republish`).
-See docs/PROTOCOLS.md, "Running the pipeline".
+See docs/protocols/pipeline-reads.md, "Running the pipeline".
 """
 
 from __future__ import annotations

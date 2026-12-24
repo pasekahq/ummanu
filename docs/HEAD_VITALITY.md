@@ -412,8 +412,8 @@ chain on that same tick; when every provider of the chain is down the card is Bl
 operator with every resource and its reset. No nudge, respawn or round. A head idle at its prompt after
 such an error would otherwise read `SuspectedStall` at +5 min and `ConfirmedStall` at +10 min under the
 idle-turn rule and be respawned into the same provider (the 2026-09-25 and 2026-10-06 cases). The
-details are in [PROTOCOLS.md](PROTOCOLS.md#provider-failure-of-a-heads-turn), with the probe statuses
-(`timed_out` included) in [Resource probe statuses](PROTOCOLS.md#resource-probe-statuses).
+details are in [Protocols](protocols/delivery.md#provider-failure-of-a-heads-turn), with the probe statuses
+(`timed_out` included) in [Resource probe statuses](protocols/delivery.md#resource-probe-statuses).
 
 | Verdict | Wait-tick action |
 |---|---|

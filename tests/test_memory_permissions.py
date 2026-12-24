@@ -1,6 +1,6 @@
 """Who may propose a memory fact and who may publish one.
 
-Contract: docs/PROTOCOLS.md, "Memory". Proposal authority and canonical-write
+Contract: docs/protocols/memory.md, "Memory". Proposal authority and canonical-write
 authority are two different gates: the butler may stage a proposal for the
 curator inbox, and only a canonical writer may commit or supersede.
 """

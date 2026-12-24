@@ -6,7 +6,7 @@ enabled, no open sprint reserves the project, card not in the dispatcher's lane,
 record for it, no run of this layer for it that is not over. The last check consults only
 `ProductRun.ended`, never how a run ended; a run whose head could not be confirmed stopped is not
 over, which is all that fences an unresolved run. Every fact read here is owned elsewhere.
-See docs/PROTOCOLS.md "One owner of a card".
+See docs/protocols/pipeline-reads.md "One owner of a card".
 """
 
 from __future__ import annotations

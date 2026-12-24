@@ -25,7 +25,7 @@ mechanically green, architecturally convergent increment with follow-up issues, 
 last fix round. It never rewrites a red review into green.
 
 Raising the open-sprint limit past two (current pilot:
-[Protocols](PROTOCOLS.md#the-open-sprint-limit), [Operations](OPERATIONS.md#the-two-sprint-pilot))
+[Protocols](protocols/sprints.md#the-open-sprint-limit), [Operations](OPERATIONS.md#the-two-sprint-pilot))
 needs:
 
 - pause and drain scoped to one sprint instead of the whole installation;

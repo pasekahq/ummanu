@@ -468,7 +468,7 @@ def add_task_subcommands(subparsers) -> None:
 
 
 def _add_wait_create_args(parser) -> None:
-    """A wait card's create flags (docs/PROTOCOLS.md, "Wait cards"); every other kind refuses them."""
+    """A wait card's create flags (docs/protocols/tasks.md, "Wait cards"); every other kind refuses them."""
     group = parser.add_argument_group("wait card (--type wait)")
     group.add_argument(
         "--wait-run",

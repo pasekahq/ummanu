@@ -4,7 +4,7 @@ Reads through the audit owner :func:`ummanu.tasks.task_audit_for` returns for th
 (`docs/BOARD_STORE.md` §7.3), never the file projection under `<data>/board`. Both record shapes
 are returned (typed protocol events and generic audit records, told apart by ``typed``); a record
 whose typed payload does not parse is still returned, never dropped. Uncommitted staged records are
-not events and no cursor lands inside them. See docs/PROTOCOLS.md "Continuing a read".
+not events and no cursor lands inside them. See docs/protocols/pipeline-reads.md "Continuing a read".
 """
 
 from __future__ import annotations

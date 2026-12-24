@@ -1,4 +1,4 @@
-"""Observer PO-channel admission, with a bounded sentence grammar (docs/PROTOCOLS.md).
+"""Observer PO-channel admission, with a bounded sentence grammar (docs/protocols/po.md).
 
 Only direct requests/waits in active sentences are recognized, not arbitrary mentions.
 Block quotations, code fences and quoted spans are evidence. Other wording must use

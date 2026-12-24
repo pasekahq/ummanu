@@ -5,7 +5,7 @@ authentication today proves nothing about a file after somebody adds a `handle` 
 route, and a test that lists the protected paths by hand is a list that goes stale the first time
 the route table grows. So the question is asked the other way round: parse the configuration, and
 for every route the transport publishes -- read from `ummanu.web.routes.ROUTES`, the same table
-`docs/PROTOCOLS.md` documents -- decide whether a request for it reaches something that answers
+`docs/protocols/web.md` documents -- decide whether a request for it reaches something that answers
 before either the password or the persistent session bearer was checked.
 
 The parser is small and deliberately not a general Caddyfile implementation. It understands the

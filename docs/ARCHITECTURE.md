@@ -47,7 +47,7 @@ an uninstalled checkout by accident. Packaging, scripts, docs, examples and test
   `exhausted`, `unavailable`, `timed_out`) and caches it in `<data_dir>/dispatcher/resource_health.json` for
   300 s; a verdict with an `until` holds until then, re-probed hourly. The card dispatcher
   and the background agents' head resolution read that one cache; a
-  head is launchable only when its status is `ready` (docs/PROTOCOLS.md "Resource probe statuses"). The shipped registry's probes are `python3 -P -m ummanu.runtime.resource_probe --resource <id>` (`claude-sub`,
+  head is launchable only when its status is `ready` (docs/protocols/delivery.md "Resource probe statuses"). The shipped registry's probes are `python3 -P -m ummanu.runtime.resource_probe --resource <id>` (`claude-sub`,
   `openai-sub`; the module also probes `openrouter` for a registry that declares it): one cheap provider call, exit 0 healthy, 1 failed with one scrubbed
   reason line on stderr, 2 for an id it has no probe for. It writes nothing.
 - `src/ummanu/runtime` holds the head-runtime utilities both the pipeline and the background
@@ -224,7 +224,7 @@ agent heads ── Bearer grant + HeadRun heartbeat ──> memory MCP/index <�
 ```
 
 Every supported board write goes through `ummanu task` or `ummanu sprint`, which apply role
-guards, transitions and append-only audit ([Protocols](PROTOCOLS.md#tasks)). Cards and sprints are
+guards, transitions and append-only audit ([Protocols](protocols/tasks.md#tasks)). Cards and sprints are
 exported to the checkpoint and restored from it as separate sets
 ([Recovery](RECOVERY.md#what-the-checkpoint-contains)). Card references are recovery identities, not
 backend row ids. Export and restore share one board validator, so the checkpoint never holds canon
@@ -345,7 +345,7 @@ Constraints, enforced by tests:
 - read operations never write the board, dispatcher state, audit or installation, and take no actor;
 - liveness is process state, never terminal or window state.
 
-Protocol, schema, states and cursors: [Protocols](PROTOCOLS.md#reading-the-pipeline).
+Protocol, schema, states and cursors: [Protocols](protocols/pipeline-reads.md#reading-the-pipeline).
 
 ## The product runtime
 
@@ -373,7 +373,7 @@ Invariants:
 - `webproto.admission.admit` is the one ownership check: a product run is never a second owner of a
   dispatcher attempt or a card in a sprint's reserved projects.
 
-Operations, idempotency, ownership and outcomes: [Protocols](PROTOCOLS.md#running-the-pipeline).
+Operations, idempotency, ownership and outcomes: [Protocols](protocols/pipeline-reads.md#running-the-pipeline).
 
 ## The web transport
 
@@ -401,7 +401,7 @@ Constraints:
 `ummanu-web.service` runs it on `127.0.0.1:8787`. A product run started through it must name a
 head-registry profile that declares `local-pty`.
 
-Routes, status table, cursors: [Protocols](PROTOCOLS.md#serving-the-pipeline-locally). Running it:
+Routes, status table, cursors: [Protocols](protocols/web.md#serving-the-pipeline-locally). Running it:
 [Operations](OPERATIONS.md#the-local-web-transport).
 
 ## The guarded front
@@ -419,7 +419,7 @@ a second challenge.
 - The password and its hash live in the installation secret store. The rendered file is `0600` state
   under the data directory; rotation is `set-password`, `render`, restart, with no commit.
 
-Commands: [Protocols](PROTOCOLS.md#publishing-the-pipeline-the-guarded-front). Runbook:
+Commands: [Protocols](protocols/web.md#publishing-the-pipeline-the-guarded-front). Runbook:
 [Operations](OPERATIONS.md#the-published-web-front).
 
 ## The sprint observer head
@@ -427,7 +427,7 @@ Commands: [Protocols](PROTOCOLS.md#publishing-the-pipeline-the-guarded-front). R
 Each open sprint gets its own observer head. It never claims cards, never appears in card records
 and never takes the per-project claim gate; the dispatcher runs the sprint's cards independently.
 Operator view and states: [Operations](OPERATIONS.md#sprint-observer-heads). Sprint contract, the
-declared observer and the observer fence: [Protocols](PROTOCOLS.md#sprints).
+declared observer and the observer fence: [Protocols](protocols/sprints.md#sprints).
 
 The production tick runs an observer reconciliation pass against the sprints board:
 
@@ -514,7 +514,7 @@ Facts are markdown records under `state/memory/facts` in the live root. The cura
 through `ummanu memory propose/commit/supersede`, which writes only `state/memory`, as files and
 without Git, all or nothing under the shared live-root writer lock
 ([Recovery](RECOVERY.md#writers)). The butler may only `propose`; `commit` and `supersede` belong
-to the curator, ummanu and operator roles ([Protocols](PROTOCOLS.md#memory)). Other heads read
+to the curator, ummanu and operator roles ([Protocols](protocols/memory.md#memory)). Other heads read
 through MCP. The NDJSON export and the SQLite/vector index in the data directory are rebuilt from the
 canon, and one index writer publishes at a time.
 
@@ -550,7 +550,7 @@ repository carries contracts and code; the reasoning behind its development is i
 Knowledge is not indexed, not returned by `memory_search` and never loaded wholesale into a head's
 context. Format is free markdown. Writes go through `ummanu knowledge write` and `delete`, which own only
 `state/knowledge`, take the shared live-root writer lock, start no Git child and refuse documents
-containing secrets ([Protocols](PROTOCOLS.md#knowledge)).
+containing secrets ([Protocols](protocols/memory.md#knowledge)).
 
 ### The persona boundary
 

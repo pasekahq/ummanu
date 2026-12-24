@@ -3,7 +3,7 @@
 The delivery itself belongs to the head backend (`local_pty_head` and its supervisor). This module
 holds the delivery stages, readiness and pre-delivery states, persisted `DeliveryEvidence` and the
 one receipt derivation; pane-era records carry the same fields and read back unchanged. Pure: no
-boards, roles, sessions or terminals. See `docs/PROTOCOLS.md` "A settled head is not a delivered
+boards, roles, sessions or terminals. See `docs/protocols/delivery.md` "A settled head is not a delivered
 prompt" and "A live head is not a delivered pointer".
 """
 

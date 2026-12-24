@@ -330,7 +330,7 @@ def render_review_evidence(
         "",
         "On re-review after a structural decision, audit its named boundary and the prior blocker IDs.",
         "Do not re-review unrelated unchanged diff. A new finding outside the named boundary blocks",
-        "only under the blocking boundary in docs/PROTOCOLS.md, Code style in the worker and review packets.",
+        "only under the blocking boundary in docs/protocols/attempts.md, Code style in the worker and review packets.",
         "",
     ]
     statuses = dispositions(evidence)

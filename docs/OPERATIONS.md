@@ -174,7 +174,7 @@ repairs it.
 ## Codex provider-internal fan-out policy
 
 The policy and the telemetry it records are in
-[Protocols](PROTOCOLS.md#codex-provider-internal-fan-out-policy). Fan-out observations are telemetry
+[Protocols](protocols/dispatcher.md#codex-provider-internal-fan-out-policy). Fan-out observations are telemetry
 only: do not stop or replace a head, block work or refuse delivery because of one.
 
 Rerun the capability matrix only when an approved disposable-auth probe is warranted (a Codex
@@ -691,7 +691,7 @@ Beside it, `UMMANU_PO_REQUEST=<request id>` names the input the turn answers (re
 for that turn, so a re-run names the same one; unset when the input carried no request id, and never
 inherited from the service's own environment). `task create --role po` inside a turn records both as
 the card's origin, and the card's result comes back to that session when it settles
-([Protocols](PROTOCOLS.md#po-delegation)).
+([Protocols](protocols/po.md#po-delegation)).
 
 **Session title.** `po_sessions.title` (0019) is a readable name, null for an untitled session. The owner
 sets it from the session page (`POST /po/sessions/ID/title`, field `title`); the PO sets its own with
@@ -704,7 +704,7 @@ renamed. The resolver titles a sprint's new session with the sprint's ref (`spri
 service that did not answer 1, as `web-run` does.
 
 **A sprint's session (the resolver).** `sprint_session(sprint_ref, request_id)` answers the live PO
-session of a sprint ([Protocols](PROTOCOLS.md#the-sprints-po-session-and-productions)). The session the
+session of a sprint ([Protocols](protocols/po.md#the-sprints-po-session-and-productions)). The session the
 sprint recorded, while it exists and is open, is the answer and nothing is written. Otherwise the service
 **re-seeds**, once: it opens a fresh session (the old one's CLI, model and effort, or the new-session
 form's defaults when the old row is gone), queues as its first input a seeding message (the sprint, why
@@ -721,7 +721,7 @@ ummanu sprint show --ref sprint:ID | jq '.comments[] | select(.body | contains("
 ```
 
 **The dispatcher, a second source.** The dispatcher submits `decision` and `operation` cards
-([Protocols](PROTOCOLS.md#decision-and-operation-cards)) through the same socket: one `sprint_session`
+([Protocols](protocols/tasks.md#decision-and-operation-cards)) through the same socket: one `sprint_session`
 and one `submit` with `source: dispatcher` per claimed card, under request ids derived from the card
 ref and the claim attempt. It repeats an unanswered request with the same id on its next tick and
 never starts a turn itself. After the submit it reads only the store (`po_requests` for the turn its
@@ -737,7 +737,7 @@ jq '.records["REF"].po_submission | del(.text, .owner_text)' DATA_DIR/dispatcher
 
 **Production rights.** Each dispatcher `submit` carries the card's facts (`card`: `card_ref`, `kind`,
 `touches_production`, `sprint_ref`, `input`), and the service evaluates an operation card's own input
-against its sprint's `allowed_productions` when it queues it ([Protocols](PROTOCOLS.md#production-rights)).
+against its sprint's `allowed_productions` when it queues it ([Protocols](protocols/tasks.md#production-rights)).
 This is the only place the rule is evaluated, and it refuses nothing: every operation is queued as a
 normal PO turn, with the service's `## Production rights (the PO service)` section after the card's text
 (the `note` of its queue file; the turn's prompt and the `/po` feed show it). An operation touching `none`
@@ -827,7 +827,7 @@ sudo docker exec ummanu-board-store-postgres-1 psql -U ummanu_read -d ummanu -c 
 `/po` is a client of the PO service ([The PO service](#the-po-service)): its pages read the board store
 and the queue, and every create, send, stop and close goes over the service's socket. `ummanu
 web-serve` builds no runner and recovers no turn. `/po` is behind the front's password like every other
-page. Routes: [Protocols](PROTOCOLS.md#routes).
+page. Routes: [Protocols](protocols/web.md#routes).
 
 **The page.** `/po` lists open sessions, newest activity first, and opens a new one with a CLI, a model
 from the list below and a reasoning effort (the CLI's first offered one preselected; there is no
@@ -1021,7 +1021,7 @@ writes anything.
 ## Owner events
 
 The bell in the dashboard's header counts the owner events nobody has read; `/owner-events` lists them
-([Protocols](PROTOCOLS.md#owner-events-and-the-bell) has the entity, the producers and the rules). The
+([Protocols](protocols/po.md#owner-events-and-the-bell) has the entity, the producers and the rules). The
 same list from a terminal, read-only through the board store's read role (it marks nothing read):
 
 ```bash
@@ -1355,7 +1355,7 @@ reconciliation pass time (`null` until a pass has run).
 ## Connecting a project: gate and stale-input recovery
 
 Stage contract, identity fields and re-onboarding semantics are in
-[Protocols](PROTOCOLS.md#connecting-a-project). This is the order of work.
+[Protocols](protocols/installation.md#connecting-a-project). This is the order of work.
 
 ### Identity and mutable binding fields
 
@@ -1599,8 +1599,8 @@ Every section carries a `source` (`available` with read time, or `unavailable` w
 evidence age) and `source.name`. `unavailable` means "nobody could say", never "nothing". The top-level
 `cards.source`, `journal.source`, `liveness.source` and `installation.source` say which sources
 answered. Which section each source can take away is in
-[Protocols](PROTOCOLS.md#one-place-says-which-source-answered) and
-[Protocols](PROTOCOLS.md#what-a-sprint-is-doing).
+[Protocols](protocols/pipeline-reads.md#one-place-says-which-source-answered) and
+[Protocols](protocols/pipeline-reads.md#what-a-sprint-is-doing).
 
 - `checks.state: unknown` with an `unavailable` source: production state unreadable; with an
   `available` source: no dispatcher record for the card yet. It never means the gate failed.
@@ -1613,7 +1613,7 @@ Exit statuses: unknown sprint or malformed filter `2` (`not_found` / `validation
 ### A card waiting on its e2e run
 
 A code card of a project that declares `validation.e2e` waits for its e2e run after green CI and its
-review ([Protocols](PROTOCOLS.md#the-e2e-stage)). While it does:
+review ([Protocols](protocols/e2e.md#the-e2e-stage)). While it does:
 
 - the code card stays in **Validate** (in **Assessment** when an accept decision is waiting for a run);
   its heads are not re-launched and its gate is not re-read;
@@ -1685,7 +1685,7 @@ Every e2e run pays for stands, so each sprint has an e2e run budget: 3 runs unle
 --e2e-budget N` said otherwise (sprints opened before it have 3). `sprint show --ref sprint:<N>` and
 `sprint status --ref sprint:<N>` carry `e2e`, whose `summary` reads `e2e: <used> of <budget>`, with the
 cards that spent the runs (`cards`) and each run (`charges`). Contract in
-[Protocols](PROTOCOLS.md#the-e2e-run-budget).
+[Protocols](protocols/e2e.md#the-e2e-run-budget).
 
 When a card of the sprint needs a run and none is left, nothing is dispatched and the card is not
 Blocked. What you see:
@@ -1729,7 +1729,7 @@ reached (3)`.
 
 A project whose e2e workflow can only run on `main` (the Codegen mega waits for the releases of its exact
 SHA, which only the post-merge CI of `main` publishes) declares `placement: after_merge` in
-`validation.e2e`. Contract in [Protocols](PROTOCOLS.md#after-merge). What you see:
+`validation.e2e`. Contract in [Protocols](protocols/e2e.md#after-merge). What you see:
 
 - its cards do **not** wait for e2e before the merge: they go through review, Assessment and release as
   before, with no `e2e` wait;
@@ -1775,7 +1775,7 @@ refusing to delete, so look at its repository's branch protection.
 ## What was commanded, and what became of a request
 
 Both are reads: they write nothing and never re-send, retry or repair. Contract in
-[Protocols](PROTOCOLS.md#what-has-been-commanded-and-what-became-of-a-request).
+[Protocols](protocols/pipeline-reads.md#what-has-been-commanded-and-what-became-of-a-request).
 
 ### The last commands, across everything
 
@@ -1806,7 +1806,7 @@ running it again to find out:
 | `not_found` | the installation never saw it; safe to send |
 | `unknown` | the audit could not be read; repair the journal and ask again. Not `not_found` |
 
-`--json` carries the operation-identity table ([Protocols](PROTOCOLS.md#operation-identity-in-one-place)).
+`--json` carries the operation-identity table ([Protocols](protocols/pipeline-reads.md#operation-identity-in-one-place)).
 Both commands exit `2` with `validation` for an invalid config, a foreign cursor or a missing request
 id, `1` with `backend_unavailable` if the layer could not run.
 
@@ -1832,7 +1832,7 @@ python3 -P -m ummanu sprint comment-delivery --ref sprint:1431 --comment-id evt_
 ```
 
 It only reads; redelivery belongs to the production tick. States are defined in
-[Protocols](PROTOCOLS.md#what-happened-to-a-comment).
+[Protocols](protocols/pipeline-reads.md#what-happened-to-a-comment).
 
 | `delivery.state` | what to do |
 | --- | --- |
@@ -1854,7 +1854,7 @@ Write two files first.
 
 **The decisions file** states what became of every declared issue and every card outside Done; a
 close missing one is refused before anything is written. Shape and vocabulary:
-[Protocols](PROTOCOLS.md#the-decisions-a-close-carries).
+[Protocols](protocols/sprints.md#the-decisions-a-close-carries).
 
 ```yaml
 issues:
@@ -1944,14 +1944,14 @@ retries it, and no card or sprint changes.
 The account `gh` is authenticated as on the dispatcher host is the assignee and the comment author,
 and it needs the right to assign issues in that repository (triage or write access). The fix itself
 closes the issue through the `Fixes` line the gate writes into the card's pull request
-([Protocols](PROTOCOLS.md#the-pull-request-a-github-gate-opens)); GitHub honours `Fixes #N` only on a
+([Protocols](protocols/delivery.md#the-pull-request-a-github-gate-opens)); GitHub honours `Fixes #N` only on a
 merge into the repository's default branch, so a card merged into another integration base leaves the
 issue open, and the release step then leaves its assignee in place.
 
 ## The two-sprint pilot
 
 The default is one open sprint per installation. Up to three are enabled by an instance setting.
-Admission rules are in [Protocols](PROTOCOLS.md#the-open-sprint-limit): in practice each sprint must
+Admission rules are in [Protocols](protocols/sprints.md#the-open-sprint-limit): in practice each sprint must
 touch nothing another open sprint touches. Each sprint declares its own observer, and the dispatcher
 runs one observer head per open sprint.
 
@@ -2013,7 +2013,7 @@ Per sprint: the declared observer and its bound writes, the observer fence when 
 the budget counter and hard stop, and the claim suppression a blocked card causes.
 
 A sprint opened with `--observer none` has no observer at all: no resume entries, no parking; its
-cards stop at [repeated blockers or the no-observer ceiling](PROTOCOLS.md#repeated-blockers-and-the-no-observer-ceiling). Plan it as work a
+cards stop at [repeated blockers or the no-observer ceiling](protocols/attempts.md#repeated-blockers-and-the-no-observer-ceiling). Plan it as work a
 person checks on.
 
 ### Rolling back to one open sprint
@@ -2209,15 +2209,15 @@ authorized PO operation.
 
 The production tick keeps one observer head per open sprint. Observers claim no cards and use no
 project slot. Observer fence and declared-observer contracts are in
-[Protocols](PROTOCOLS.md#the-observer-fence) and
-[Protocols](PROTOCOLS.md#the-declared-observer); vitality policy is in [Head vitality](HEAD_VITALITY.md).
+[Protocols](protocols/sprints.md#the-observer-fence) and
+[Protocols](protocols/sprints.md#the-declared-observer); vitality policy is in [Head vitality](HEAD_VITALITY.md).
 
 While a sprint is open its observer is the only writer of the sprint's cards on its reserved projects. To
 intervene on such a card, the PO passes `--sprint-override` and a non-empty `--sprint-override-reason-file`
 to `ummanu task create`, `move` or `edit`; the reason goes to the audit. A PO card linked to no sprint
 needs no override; on a reserved project the dispatcher admits it only as `research` or `infra`, and
 blocks a `code` card at admission with `sprint-reservation-blocked` naming the reserving sprint
-([Protocols](PROTOCOLS.md#cards-outside-a-sprint)). Refusals: `sprint_write_forbidden` (names the
+([Protocols](protocols/tasks.md#cards-outside-a-sprint)). Refusals: `sprint_write_forbidden` (names the
 sprint), `sprint_guard_unavailable` (the sprint store could not be checked), `observer_sprint_mismatch`,
 `observer_identity_unbound`. A running observer without a sprint binding (`bound: false` in
 `status --json`) is stopped by the tick with `observer head predates the sprint binding` and relaunched
@@ -2356,8 +2356,8 @@ The launch intent is written to production state before the host call:
 
 Card heads use the same intent on every launch path (claim, rework, watchdog respawn, relaunch on
 resume). Delivery contracts are in
-[Protocols](PROTOCOLS.md#a-settled-head-is-not-a-delivered-prompt) and
-[Protocols](PROTOCOLS.md#a-live-head-is-not-a-delivered-pointer).
+[Protocols](protocols/delivery.md#a-settled-head-is-not-a-delivered-prompt) and
+[Protocols](protocols/delivery.md#a-live-head-is-not-a-delivered-pointer).
 
 - Launch-intent-unwritable (degraded) — no head was launched; fix disk or permissions.
 - A non-empty intent after a dead tick — the next tick resolves it from the heartbeat: launch-adopted,
@@ -2399,7 +2399,7 @@ liveness, launch count, workspace, handle flags, last action, deferred reason, a
 ### An infrastructure bring-up outcome
 
 A card blocked because a head never came up says so. Vocabulary:
-[Bring-up outcomes](PROTOCOLS.md#bring-up-outcomes).
+[Bring-up outcomes](protocols/dispatcher.md#bring-up-outcomes).
 
 - On the card: the Blocked reason ends in `[bring-up outcome: class=infrastructure,
   cause=host_unavailable, stage=claim, head=worker, attempt=ATTEMPT_ID]`. Infrastructure causes:
@@ -2477,7 +2477,7 @@ in the export's `state/board/sprints.json` and restore again:
 Use `none` for a row that ran without an observer. A closed row whose head is unknown takes
 `{"kind": "historical", "profile": null, "source": "migration_unknown"}`; an open row may not. An open row
 naming a profile the registry lacks is refused and repaired the same way. Forms:
-[Protocols](PROTOCOLS.md#the-declared-observer).
+[Protocols](protocols/sprints.md#the-declared-observer).
 
 ## Recovery
 
@@ -2547,9 +2547,9 @@ Neither command reconciles or starts processes.
 ## Auto-merging green cards
 
 A green verdict on a card whose sprint declares an observer parks the card in Assessment
-([Tasks](PROTOCOLS.md#tasks)) once the mechanical gate is green; the merge runs on the tick that performs
+([Tasks](protocols/tasks.md#tasks)) once the mechanical gate is green; the merge runs on the tick that performs
 a recorded `accept`. Red or pending gates resolve in Validate. A card with no observer merges on the
-verdict's tick. Gate receipt rules are in [Receipt names](PROTOCOLS.md#receipt-names).
+verdict's tick. Gate receipt rules are in [Receipt names](protocols/delivery.md#receipt-names).
 
 A release the dispatcher cannot carry out takes the card to Blocked with the failure; it never sends the
 card back for rework.
@@ -2582,19 +2582,19 @@ Teardown happens only on this path; parked and rework cards keep their workspace
 
 A merge that landed opens a post-merge CI watch before the card reaches Done, and the observer is woken
 on its result (`green`, `red`, `absent` or `timeout`), not on the Done
-([Protocols](PROTOCOLS.md#post-merge-ci)). `ummanu dispatcher production-observe` lists open watches
+([Protocols](protocols/sprints.md#post-merge-ci)). `ummanu dispatcher production-observe` lists open watches
 under `post_merge_watches`; each resolution is a `post-merge-ci` tick action, and the result is a
 dispatcher comment on the card and on its sprint. `UMMANU_POST_MERGE_CI_CEILING_SECONDS` (3600)
 bounds the wait. A card whose result is `red`, `absent` or `timeout` stays in Post-merge CI until the
 observer or the PO closes it with `ummanu task dispose-post-merge`
-([Protocols](PROTOCOLS.md#manual-disposition)); its Done keeps the non-green result in history.
+([Protocols](protocols/sprints.md#manual-disposition)); its Done keeps the non-green result in history.
 
 Kill switch: `UMMANU_DISPATCHER_AUTOMERGE=off` disables push and fast-forward. The card still reaches
 done and needs a manual merge. Default on.
 
 ## Pausing the pipeline
 
-Pause contract: [Protocols](PROTOCOLS.md#pause).
+Pause contract: [Protocols](protocols/dispatcher.md#pause).
 
 ```bash
 python3 -P -m ummanu pause-scope  --instance INSTANCE                  # what a pause would reach
@@ -2677,7 +2677,7 @@ lifted a pause reports its age and the heads it brought back.
 
 The dispatcher waits for a worker report (In progress) and a review verdict (Validate). Vitality
 observation and the recovery ladder are in [Head vitality](HEAD_VITALITY.md); the headless-card contract
-is in [Protocols](PROTOCOLS.md#a-card-in-an-active-state-with-no-worker).
+is in [Protocols](protocols/delivery.md#a-card-in-an-active-state-with-no-worker).
 
 Each waiting tick reads the head as `head-status` does (`command_terminal_status`): its launch-identity
 pid heartbeat, the exact-run provider cursor and its child processes, reduced to one vitality verdict
@@ -2791,7 +2791,7 @@ unavailable.
 - curator, steward and retro run logs live under `$UMMANU_STATE/<agent>/`, by default `~/ummanu-data/automation-state/<agent>/`.
   Healthy is the last event whose result is neither `error` nor `board-unreachable`.
 - Curator harvest limits (`UMMANU_CURATOR_MAX_TURNS`, `UMMANU_CURATOR_MAX_INPUT_BYTES`, `UMMANU_CURATOR_MAX_SOURCES`),
-  routing and pending-batch rules are in [Protocols](PROTOCOLS.md#memory). Precheck exit 102 is a
+  routing and pending-batch rules are in [Protocols](protocols/memory.md#memory). Precheck exit 102 is a
   successful deferred tick. A lock file never needs stale-PID repair. An unversioned, stale, foreign,
   corrupt or cursor-only pending file is refused and left untouched.
 - the `pipeline` line comes from the production dispatcher's tick telemetry: time, healthy or degraded,
@@ -2813,7 +2813,7 @@ the dispatcher's readiness cache; an unreadable cache keeps the previous baselin
 ## The local web transport
 
 `ummanu web-serve` serves the dashboard and card pages over the `web-read` and `web-run` operations.
-It answers on loopback only. Routes and codes: [Protocols](PROTOCOLS.md#serving-the-pipeline-locally).
+It answers on loopback only. Routes and codes: [Protocols](protocols/web.md#serving-the-pipeline-locally).
 
 > **It is never published directly.** A non-loopback bind is refused in code with: "this service has no
 > password, no TLS and no authorisation, and its routes start real heads on this installation, so it
@@ -2892,7 +2892,7 @@ actions`.
 A card page (`/tasks/{ref}`) is headed by its ref and the card's title, which wraps rather than being
 cut, and opens on its **Task** tab: the card's full description, rendered from its Markdown. Beside it
 are the work (report, verdict, decision, result), the timeline of transitions with the records that made
-them and the head changes between them ([Protocols](PROTOCOLS.md#head-changes)), and the raw event tail.
+them and the head changes between them ([Protocols](protocols/attempts.md#head-changes)), and the raw event tail.
 The timeline and the raw events are one vertical feed: each entry's kind, actor, one-line reason and
 time (`3h ago`, the exact moment on hover and a link to the entry) on one line, and a long text under it
 rendered from its Markdown at the full width of the column, collapsed past eight lines behind
@@ -2907,7 +2907,7 @@ tail of its terminal and its journal.
 
 Card pages carry a comment and a move with reason (a second reason past the sprint's reservation); sprint
 pages carry a comment and, when open, the close. All post to the routes in
-[Protocols](PROTOCOLS.md#routes) as role `po`, actor `web`. There is no browser `decide`. Every page reloads
+[Protocols](protocols/web.md#routes) as role `po`, actor `web`. There is no browser `decide`. Every page reloads
 every 30 seconds unless a field has focus or holds typed text — a half-written `/po` message is never
 discarded by it, and a password field counts, so the `/po` token being typed in is never cleared by a
 tick; the checkbox on the bottom bar turns the reload off. A page rendered as the answer to a POST — a refusal, normally — carries no reload at
@@ -3201,7 +3201,7 @@ On a card page the state column is what the process did (`running`, `finished`, 
 ### Opening a sprint from the browser
 
 Routes `GET /sprints/new`, `POST /sprints` and `GET /sprints/{ref}`; contract in
-[Protocols](PROTOCOLS.md#opening-a-sprint-from-a-browser). The form offers this installation's products,
+[Protocols](protocols/web.md#opening-a-sprint-from-a-browser). The form offers this installation's products,
 open issues, registered projects and head profiles. Fill in goal and Definition of Done, tick at least one
 issue and one project, choose the observer, and leave worker and reviewer on "the observer chooses" unless
 a role must be pinned. It calls the same `sprint_create` operation as the CLI, as role `po`, actor `web`.
@@ -3257,7 +3257,7 @@ the process was not restarted.
 
 `ummanu-web-front.service` is Caddy (Ubuntu archive) terminating TLS and checking a password with
 `basicauth`, proxying to the loopback transport. The bcrypt hash comes from the secret store. Commands and
-guard contract: [Protocols](PROTOCOLS.md#publishing-the-pipeline-the-guarded-front).
+guard contract: [Protocols](protocols/web.md#publishing-the-pipeline-the-guarded-front).
 
 **The address** is `https://HOST/` for each rendered `--site`; the account is `owner`. Plain `http://`
 redirects.
@@ -3889,7 +3889,7 @@ bypass a pending record or use all-backlog mode. The baseline audit records the 
 evidence identity, outcome, and hashed cursor identities/count only. Legacy line watermarks remain readable only through the released conversion
 path; unversioned, stale, foreign, corrupt or cursor-only pending state, a changed source, an incomplete tail, or a
 failed write is refused and left for manual resolution rather than guessed forward. The detailed protocol is in
-[Memory](PROTOCOLS.md#memory) and [Project baseline settlement](PROTOCOLS.md#project-baseline-settlement).
+[Memory](protocols/memory.md#memory) and [Project baseline settlement](protocols/memory.md#project-baseline-settlement).
 
 A broken snapshot stops the tick and names the reason (missing table, wrong shape, unknown resource or
 adapter, a role default naming a missing head). A process given `UMMANU_INSTANCE` whose snapshot is
@@ -3944,8 +3944,8 @@ reported as what the next tick would do.
 
 ### Worker-local broad receipt
 
-Receipt ownership and travel are in [Receipt names](PROTOCOLS.md#receipt-names); broad-check handling in
-[Protocols](PROTOCOLS.md#broad-check-handling).
+Receipt ownership and travel are in [Receipt names](protocols/delivery.md#receipt-names); broad-check handling in
+[Protocols](protocols/delivery.md#broad-check-handling).
 
 These check commands are worker commands. Reviewer heads refuse every `ummanu check` form with
 125, including show and reuse, and read receipt snapshots from the packet or artifacts. A fresh code
@@ -3988,7 +3988,7 @@ Two shapes:
 
 The dispatcher's preflight refuses an unavailable or invalid adapter, a missing or incomplete `broad_check`,
 and an absolute interpreter that cannot start, before any workspace or head, with the infrastructure class
-([Bring-up outcomes](PROTOCOLS.md#bring-up-outcomes)). A relative interpreter is resolved later in the
+([Bring-up outcomes](protocols/dispatcher.md#bring-up-outcomes)). A relative interpreter is resolved later in the
 workspace, which is why relative spelling is recommended.
 
 A receipt may replace a run only when the check imported the configured package from this workspace. A
@@ -4015,7 +4015,7 @@ ummanu dispatcher resource-health --instance <dir>
 ```
 
 - `ready` allows a launch.
-- Every other status forbids it (docs/PROTOCOLS.md "Resource probe statuses"). A repeat worker launch on
+- Every other status forbids it (docs/protocols/delivery.md "Resource probe statuses"). A repeat worker launch on
   a taken card blocks it; an observer launch is deferred.
 - `unknown` (the provider answered with something unclassifiable) forbids a launch and is probed again
   after the TTL.

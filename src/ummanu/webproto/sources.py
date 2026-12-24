@@ -3,7 +3,7 @@
 Snapshot sources fail apart, so every section carries a `Source`: ``state`` (``available`` or
 ``unavailable``, never inferred from emptiness), ``reason``, ``observed_at`` and
 ``data_age_seconds``. An available source is dated at the read with age 0; an unavailable one is
-dated by the newest evidence still on disk. See docs/PROTOCOLS.md "Sources fail apart".
+dated by the newest evidence still on disk. See docs/protocols/pipeline-reads.md "Sources fail apart".
 """
 
 from __future__ import annotations

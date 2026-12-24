@@ -6,7 +6,7 @@ any spawn; ownership is recovered from disk, never from the spawn's return value
 on a confirmed ending, otherwise it stays `unresolved` (unsettled, so admission fences the card) and
 every later close retries the stop; "is over" and "how it ended" are separate facts. Within
 `ummanu.webproto` the backend's `start`/`stop` and `RunStore.settle` are called only from this module
-(enforced by `tests/test_web_run_protocol.py`). See docs/PROTOCOLS.md, "The lifecycle of a run, and
+(enforced by `tests/test_web_run_protocol.py`). See docs/protocols/pipeline-reads.md, "The lifecycle of a run, and
 the order it holds".
 """
 
