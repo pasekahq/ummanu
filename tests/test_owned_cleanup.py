@@ -27,7 +27,7 @@ from tests.fakes.cleanup import HourlyClock, ManualClock
 from tests.fakes.dispatcher import FakeCatalog, FakeHost
 from tests.production_runtime_fixtures import registered_production_runtime
 from ummanu.broad_check import run_broad_check
-from ummanu.cli import build_parser, run_residue_maintenance
+from ummanu.cli import build_parser, run_instance_maintenance, run_residue_maintenance
 from ummanu.dispatch import cleanup as cleanup_module
 from ummanu.dispatch.cleanup import (
     RETRY_COOLDOWN,
@@ -2162,6 +2162,121 @@ class OwnedCleanupTests(unittest.TestCase):
         self.assertFalse(path.exists())
         self.assertEqual(self.launch_refusal(), "")
 
+    # The operator settles one intent before its retry is due.
+
+    def settle_command(self, key, *extra, expected_exit=0):
+        self.runtime.cleanup = self.owner
+        args = build_parser().parse_args(["instance-maintenance", "--instance", "unused", "--settle-cleanup", key, *extra])
+        with mock.patch("ummanu.dispatch.bootstrap.runtime_from_args", return_value=self.runtime), \
+                mock.patch("ummanu.infra.instance_maintenance.run", side_effect=AssertionError("packing")), \
+                mock.patch("builtins.print") as output:
+            self.assertEqual(run_instance_maintenance(args), expected_exit)
+        return json.loads(output.call_args.args[0])
+
+    def cooling(self, key, reason="an earlier refusal"):
+        """The intent as a refused attempt left it: half of its retry delay is still to come."""
+        intent = self.owner.journal.intent(key)
+        now = self.owner.clock()
+        intent.update(status="pending", reason=reason, retry={
+            "last_attempt_at": now - RETRY_COOLDOWN / 2, "next_attempt_at": now + RETRY_COOLDOWN / 2})
+        self.owner.journal.commit_intent(key, intent)
+        self.assertEqual(self.owner.replay(), [], "the tick waits for the retry delay")
+        return intent["retry"]["next_attempt_at"]
+
+    def test_settling_a_never_launched_closeout_needs_no_head_and_no_wait(self):
+        key = self.staged_closeout(ObserverRecord(sprint="sprint:1", generation="old", head="codex"))
+        self.commit_close(key)
+        self.observers_state()
+        self.cooling(key)
+        [listed] = self.residue_command(expected_exit=1)["intents"]
+        self.assertEqual((listed["id"], listed["ref"]), (key, "sprint:1"))
+        result = self.settle_command(key)
+        self.assertEqual(result["status"], "ok", result)
+        self.assertTrue(result["cleanup"]["replayed"])
+        self.assertTrue(result["cleanup"]["progress"]["heads_stopped"])
+        self.assertTrue(self.owner.journal.intent(key)["progress"]["heads_stopped"])
+        self.assertEqual(self.stops, [])
+        self.assertEqual(self.launch_refusal(), "")
+
+    def test_settling_never_claims_a_head_that_did_not_stop(self):
+        _, _, record = self.observer()
+        record.launches = 1
+        key = self.staged_closeout(record)
+        self.commit_close(key)
+        due = self.cooling(key)
+        before = obligations(self.owner.journal)
+        self.stop_failure = True
+        result = self.settle_command(key, expected_exit=1)
+        self.assertEqual(result["status"], "pending")
+        self.assertFalse(result["cleanup"]["settled"])
+        self.assertIn("simulated stop failure", result["cleanup"]["reason"])
+        self.assertEqual(result["cleanup"]["next_attempt_at"], due, "the automatic retry is not postponed")
+        self.assertIn("has not verified head settlement", self.launch_refusal())
+        after = obligations(self.owner.journal)
+        name = "intents/" + key + ".json"
+        for field in ("task", "record", "identity", "heads", "disposition", "status"):
+            self.assertEqual(after[name][field], before[name][field])
+        self.stop_failure = False
+        self.assertEqual(self.settle_command(key)["status"], "ok")
+        self.assertEqual(self.stops, [("observer-run", "")] * 2)
+        self.assertEqual(self.launch_refusal(), "")
+
+    def test_settling_refuses_an_unproven_head_and_an_uncommitted_close(self):
+        record = ObserverRecord(sprint="sprint:1", generation="old", launches=1, head_possible=True)
+        key = self.staged_closeout(record)
+        result = self.settle_command(key, expected_exit=1)
+        self.assertIn("no completed close handoff", result["cleanup"]["reason"])
+        self.commit_close(key)
+        self.cooling(key)
+        result = self.settle_command(key, expected_exit=1)
+        self.assertIn("observer head ownership is missing", result["cleanup"]["reason"])
+        self.assertFalse(self.owner.journal.intent(key)["progress"]["heads_stopped"])
+        self.assertIn("has not verified head settlement", self.launch_refusal())
+        self.assertEqual(self.stops, [])
+
+    def test_settling_writes_nothing_for_an_unknown_owned_or_finished_intent(self):
+        self.head()
+        owned = self.owner.remember(self.task, self.record)
+        before = journal_bytes(self.owner.journal)
+        for key, reason in (("0" * 64, "no cleanup intent"), ("", "malformed"), ("../meta", "malformed"),
+                            (owned, "no settlement was requested")):
+            with self.subTest(key=key):
+                result = self.settle_command(key, expected_exit=2)
+                self.assertEqual(result["status"], "refused")
+                self.assertIn(reason, result["cleanup"]["reason"])
+        self.assertEqual(self.settle_command(owned, "--project", "sample", expected_exit=2)["status"], "refused")
+        self.assertEqual(journal_bytes(self.owner.journal), before)
+        self.assertEqual(self.stops, [])
+        self.assertEqual(self.owner.replay_one(self.request())["status"], "completed")
+        stops, before = list(self.stops), journal_bytes(self.owner.journal)
+        result = self.settle_command(owned)
+        self.assertEqual((result["status"], result["cleanup"]["replayed"]), ("ok", False))
+        self.assertEqual((self.stops, journal_bytes(self.owner.journal)), (stops, before))
+
+    def test_settling_waits_for_the_dispatchers_running_replay_and_repeats_nothing(self):
+        self.head()
+        key = self.request()
+        entered, release = threading.Event(), threading.Event()
+        stop = self.backend.stop
+        def slow(run, initiator):
+            entered.set()
+            self.assertTrue(release.wait(5))
+            return stop(run, initiator)
+        self.backend.stop = slow
+        tick = threading.Thread(target=self.owner.replay)
+        tick.start()
+        self.assertTrue(entered.wait(5))
+        results = []
+        operator = threading.Thread(target=lambda: results.append(CleanupOwner(self.runtime).settle_one(key)))
+        operator.start()
+        operator.join(0.2)
+        self.assertEqual(results, [])
+        release.set()
+        tick.join(10)
+        operator.join(10)
+        self.assertEqual([(item["status"], item["replayed"]) for item in results], [("completed", False)])
+        self.assertEqual(self.stops, [("run-worker", "generation-1")])
+
     def test_heads_list_is_bounded_over_replays_and_remembers(self):
         from dataclasses import replace
         self.head()
@@ -3635,10 +3750,10 @@ class OwnedCleanupTests(unittest.TestCase):
         rival = CleanupJournal(self.data)
         native = self.owner.journal.reserve_attempt
         lost = {keys[0]}
-        def race(key, now):
+        def race(key, now, **kwargs):
             if key in lost:
                 self.assertIsNotNone(rival.reserve_attempt(key, now))
-            return native(key, now)
+            return native(key, now, **kwargs)
         writes = dict(self.owner.journal.writes)
         with mock.patch.object(self.owner.journal, "reserve_attempt", side_effect=race):
             result = self.owner.replay(limit=1)

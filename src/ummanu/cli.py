@@ -377,6 +377,9 @@ def build_parser(argv: list[str] | None = None) -> argparse.ArgumentParser:
                          help="read owned and preserved Git residue without effects")
     residue.add_argument("--residue-replay", action="store_true",
                          help="replay only the named --target cleanups of one --project at their read --manifest")
+    residue.add_argument("--settle-cleanup", metavar="ID",
+                         help="replay one cleanup intent now, before its retry is due; the ids are under "
+                              "`intents` of --residue-inventory")
     maintenance.add_argument("--project", help="read or replay only this registered project's residue")
     maintenance.add_argument("--target", action="append", default=[],
                              help="a manifest target id (intent key or ref@tip); repeat, at most 20")
@@ -2484,6 +2487,8 @@ def run_instance_maintenance(args: argparse.Namespace) -> int:
         print(json.dumps({"status": "refused", "error": "--project, --target and --manifest belong to "
                           "--residue-inventory or --residue-replay"}, sort_keys=True))
         return 2
+    if getattr(args, "settle_cleanup", None) is not None:
+        return run_settle_cleanup(args)
     from ummanu.infra import instance_maintenance
     from ummanu.runtime.paths import instance_dir
 
@@ -2532,6 +2537,20 @@ def run_residue_maintenance(args: argparse.Namespace) -> int:
     except (DispatcherError, HostError, OSError) as exc:
         print(json.dumps({"status": "pending", "error": str(exc)}, sort_keys=True))
         return 1
+
+
+def run_settle_cleanup(args: argparse.Namespace) -> int:
+    from ummanu.dispatch.bootstrap import runtime_from_args
+    from ummanu.dispatch.types import DispatcherError, HostError
+    try:
+        runtime = runtime_from_args(args.instance, None, host_mode="real", owner="instance-maintenance")
+        cleanup = runtime.cleanup.settle_one(args.settle_cleanup)
+    except (DispatcherError, HostError, OSError) as exc:
+        print(json.dumps({"status": "pending", "error": str(exc)}, sort_keys=True))
+        return 1
+    status = "refused" if cleanup["status"] == "refused" else "ok" if cleanup["settled"] else "pending"
+    print(json.dumps({"status": status, "cleanup": cleanup}, sort_keys=True))
+    return {"ok": 0, "pending": 1, "refused": 2}[status]
 
 
 def run_backup_verify(args: argparse.Namespace) -> int:
