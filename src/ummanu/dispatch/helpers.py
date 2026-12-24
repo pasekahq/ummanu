@@ -38,35 +38,26 @@ def _last_marker(task: dict[str, Any], baseline: int, markers: set[str]) -> str 
     return result
 
 
-# How many substantive red reviews a card with nobody to decide for it may collect before it
-# stops asking for another worker round (secretary-1033). Three is deliberately early and will
-# fire on cards that were about to converge: without an observer, Blocked is a question to a
-# person rather than lost work, and it is cheaper to ask than to let a card eat five rounds.
+# Red reviews a card without an observer may collect before it stops asking for a worker round. Low on
+# purpose: Blocked asks a person, which is cheaper than more rounds, even for a converging card.
 RED_REVIEW_CEILING = 3
 
 
 def red_review_count(task: dict[str, Any]) -> int:
     """The card's own count of substantive red reviews.
 
-    A reviewer's red verdict is one comment marked `review:red` and the board keeps it for the life
-    of the card, so the count is durable and idempotent without bookkeeping. A red mechanical gate
-    and a red CI rollup leave dispatcher comments with no verdict marker and are not counted.
+    Durable, since the board keeps every `review:red` comment. A red mechanical gate or CI rollup
+    carries no verdict marker and is not counted.
     """
     return sum(1 for comment in (task.get("comments") or []) if comment.get("marker") == "review:red")
 
 
-# The observer decision reaches the worker as prose in its TASK.md, and is recorded once more on a
-# single hidden line so a dispatcher record lost mid-round can read back the instruction the live
-# worker was actually given.
+# The observer decision is prose in the worker's TASK.md and once more on this hidden line, so a lost
+# dispatcher record can read back the instruction the live worker was given.
 #
-# The recorded copy is base64 of the UTF-8 text, not the text between fences. A card description
-# and a decision body are both arbitrary Markdown, so either may contain whatever a fence is made
-# of: a description carrying an opening fence would be read as the decision, and a decision
-# carrying a closing one would be read truncated. Base64 contains no character that can end the
-# field, and the line is written on every worker document, last, after every section either of
-# those two can write into. So the final record in the file is always the dispatcher's own, and a
-# round with no decision reads back as none rather than as whatever the description happens to
-# contain.
+# The copy is base64 because card and decision are arbitrary Markdown that could forge or close any
+# fence. The line is written on every worker document, after every section they can write into, so the
+# last record is always the dispatcher's own and a round with no decision reads back as none.
 _DECISION_RECORD_RE = re.compile(
     r"^<!-- observer-decision generation=(\d+) body=([A-Za-z0-9+/]*={0,2}) -->$", re.MULTILINE
 )
@@ -90,17 +81,11 @@ def _protocol_prerequisites_record_line(generation: int, prerequisites: Iterable
     return f"<!-- protocol-prerequisites generation={int(generation)} names={encoded} -->"
 
 
-# The round's own identity, recorded the same way and for the same reason as the decision above:
-# the report commands are rendered as prose in the same document as the card description, and a
-# description is arbitrary Markdown. Reading the ids back by scanning every `--request-id` token in
-# the file made any description carrying such a token an id "this round issued", so a report
-# committed under it ended a round the dispatcher never handed it to (secretary-1065).
+# The round's report ids, recorded for the same reason: a description can contain a `--request-id`
+# token, and scanning for those would admit reports the dispatcher never issued.
 #
-# A second record rather than a field on the decision line: the two answer different questions and
-# fail independently. A decision body that cannot be decoded must read back as "no decision", which
-# is a legitimate state; the round's ids failing to decode must fall through to what the dispatcher
-# would issue itself. One line would tie those two fallbacks together, and would make the ids
-# unreadable on every document whose decision payload is malformed.
+# Separate from the decision line so the fallbacks stay independent: an undecodable decision reads as
+# "no decision", while undecodable ids fall through to what the dispatcher would issue itself.
 _ROUND_RECORD_RE = re.compile(
     r"^<!-- report-round generation=(\d+) ids=([A-Za-z0-9+/]*={0,2}) -->$", re.MULTILINE
 )
@@ -116,10 +101,8 @@ def _round_record_line(generation: int, request_ids: Iterable[str]) -> str:
 def _task_doc_round_record(workspace: str) -> tuple[int, set[str]]:
     """The round this checkout's `TASK.md` names, as `(generation, request ids)`.
 
-    The last record in the file wins and the dispatcher writes its own last, after every section a
-    card description or an observer decision can write into, so a forged line earlier in the document
-    is outranked. Written on every worker document, empty round included: the absence of a record has
-    to read as absence rather than as whatever the description happens to contain.
+    The last record wins: the dispatcher writes its own after every section a description or decision
+    can reach, on every worker document, so a forged earlier line is outranked.
     """
     if not workspace:
         return 0, set()
@@ -139,10 +122,9 @@ def _task_doc_round_record(workspace: str) -> tuple[int, set[str]]:
 
 
 _GATE_RED_PREFIX = "The mechanical validation gate is red"
-# Hidden marker line carrying the SHA-independent failure fingerprint (secretary-766): a visible
-# GitHub `detail` always contains the head SHA, which changes on every rework commit, so repeat
-# detection cannot key off the rendered text itself. Stripped back out before the body reaches
-# the worker's TASK.md.
+# Hidden marker line with the SHA-independent failure fingerprint. The visible GitHub `detail` carries
+# the head SHA, which changes on every rework commit, so repeats cannot key off it. Stripped before the
+# body reaches the worker's TASK.md.
 _GATE_FINGERPRINT_PREFIX = "<!-- gate-fingerprint: "
 
 
@@ -162,12 +144,7 @@ def _last_gate_red_body(task: dict[str, Any]) -> str | None:
 
 
 def _gate_red_repeat_count(task: dict[str, Any], fingerprint: str) -> int:
-    """How many times this exact gate-failure fingerprint has already bounced this card.
-
-    Keyed on the fingerprint rather than the rendered detail text: a GitHub `detail` always carries
-    the head SHA, which changes on every rework commit, so matching on detail text would never
-    recognise a repeat.
-    """
+    """How many times this exact gate-failure fingerprint has already bounced this card."""
     if not fingerprint:
         return 0
     needle = f"{_GATE_FINGERPRINT_PREFIX}{fingerprint} -->"
@@ -179,8 +156,8 @@ def _gate_red_repeat_count(task: dict[str, Any], fingerprint: str) -> int:
 
 
 WORKER_REPORT_MARKERS = {"report:done", "report:blocked", "report:partial"}
-# The actions the dispatcher issues a report request id for. One per command in `TASK.md`: the done
-# and partial reports and one per block classification, since a request id claims its payload.
+# The actions with an issued report request id, one per report command in `TASK.md`: a request id
+# claims its payload, so each block classification needs its own.
 _REPORT_ACTIONS = (
     "worker-report-done",
     "worker-report-partial",
@@ -190,16 +167,11 @@ _REPORT_ACTIONS = (
 
 
 def _round_report_ids(workspace: str, attempt_id: str, reference: str, generation: int) -> set[str]:
-    """The report request ids this round issued: the exact commands its worker was handed.
+    """The report request ids this round issued, each unique to its attempt and generation.
 
-    Every one is unique to the round: the attempt is in there, so a later attempt never inherits an
-    earlier one's reports, and so is the generation.
-
-    The checkout answers first, because the document is what the live worker is holding and the
-    dispatcher's own attempt id may have moved under it. Only ids that name the open generation are
-    taken from it. It answers through the dispatcher's own record line, never by scanning the
-    document for report commands: the card description is rendered into the same file, so a
-    `--request-id` token in ordinary prose would otherwise be admitted as an id this round issued.
+    The checkout answers first, because the live worker holds that document while the dispatcher's
+    attempt id may have moved. Only the dispatcher's record line is read, never report commands in the
+    text, and only ids of the open generation count.
     """
     recorded_generation, recorded_ids = _task_doc_round_record(workspace)
     from_document = {
@@ -216,13 +188,8 @@ def _round_report_ids(workspace: str, attempt_id: str, reference: str, generatio
 def _round_report_marker(audit: Any, reference: str, round_ids: set[str]) -> str | None:
     """The marker of a report that belongs to this round, or None if the round has none yet.
 
-    The comment is `[report:done]` whoever wrote it and for whichever round; what names the round is
-    the request id its command carried, which the audit keeps beside the marker. A report filed under
-    any other id records nothing of this round.
-
-    Committed events only. `TaskWriter` stages its event before it writes the comment, so a staged
-    event is a report that may not be on the board at all yet, and consuming one would end the round
-    on a call that had not happened.
+    The request id names the round, not the comment. Only committed events count: `TaskWriter` stages
+    its event before writing the comment, so a staged report may not be on the board.
     """
     marker = None
     for event in audit.events(reference, kind="reported"):
@@ -314,20 +281,17 @@ def _review_adoption_baseline(task: dict[str, Any]) -> int:
 
 
 def _task_doc_report_generation(workspace: str) -> int:
-    """The report generation the worker in this checkout was actually handed, or 0.
+    """The report generation the worker in this checkout was handed, or 0.
 
-    A dispatcher record can be lost at any point and the generation is dispatcher state; the document
-    the live worker is working from is not. Read from the record line and not from the report commands
-    rendered beside it, for the reason in `_task_doc_round_record`.
+    Survives a lost dispatcher record; read from the record line as in `_task_doc_round_record`.
     """
     return _task_doc_round_record(workspace)[0]
 
 
 def _task_doc_decision(workspace: str) -> str:
-    """The observer decision the worker in this checkout was actually handed, or "".
+    """The observer decision the worker in this checkout was handed, or "".
 
-    The same recovery as `_task_doc_report_generation`, from the same file. Re-reading the card's
-    newest decision comment instead would be the defect this record exists to close.
+    Never substitute the card's newest decision comment: the live worker may not have received it.
     """
     if not workspace:
         return ""
@@ -346,17 +310,16 @@ def _task_doc_decision(workspace: str) -> str:
 
 
 def _task_doc_decision_id(workspace: str, block: list[str]) -> str:
-    """Recover only an unambiguous packet source matching the rendered frozen decision."""
+    """The packet source of the rendered frozen decision, only when exactly one matches."""
     if not workspace or not block[1]:
         return ""
     try:
         document = (Path(workspace) / "TASK.md").read_text(encoding="utf-8")
     except (OSError, UnicodeError):
         return ""
-    # Match the full data block: a source quoted inside arbitrary Markdown cannot
-    # replace the source of the instruction stored on the final hidden line.
-    # The hidden body is stripped; data_block renders CR and the other control
-    # whitespace as literal escapes. Accept those only around the matching body.
+    # Match the full data block: a source quoted inside arbitrary Markdown cannot replace the source of
+    # the instruction on the final hidden line. The hidden body is stripped, and data_block renders
+    # control whitespace as literal escapes, so accept those only around the matching body.
     padding = r"(?:\s|\\x(?:0[b-d]|1[c-f]))*"
     pattern = (
         r"^### Applicable observer decision for this round\nsource_event: (\S+)\n\n"
@@ -374,7 +337,7 @@ def _task_doc_decision_id(workspace: str, block: list[str]) -> str:
 
 
 def _task_doc_protocol_prerequisites(workspace: str) -> tuple[str, ...]:
-    """Read the dispatcher-written structured prerequisite record from a worker document."""
+    """The dispatcher-written prerequisite names in a worker document, or () when absent or malformed."""
     if not workspace:
         return ()
     try:
@@ -393,12 +356,10 @@ def _task_doc_protocol_prerequisites(workspace: str) -> tuple[str, ...]:
 
 
 def _spent_report_generations(task: dict[str, Any]) -> int:
-    """A floor under the generations this card has already spent, from its report markers.
+    """A recovery floor under the generations this card has already spent, from its report markers.
 
-    Only for recovery, and only as a floor: undershooting would hand a new round an id an earlier one
-    already committed. Only consumed reports count — a report still waiting to be read belongs to the
-    round that is running, and stepping over it would leave the adopted record holding a generation
-    no report on the board names.
+    Undershooting would reissue a committed id. A report still waiting to be read belongs to the
+    running round and is not counted.
     """
     return sum(
         1
@@ -410,12 +371,8 @@ def _spent_report_generations(task: dict[str, Any]) -> int:
 def _report_adoption_baseline(task: dict[str, Any]) -> int:
     """Where to start looking for worker report markers on an adopted card.
 
-    `len(comments)` would hide a `report:done` the worker already posted: the dispatcher can lose its
-    record at any point, and re-adoption then blinds it to the finished report, burning the whole
-    worker ceiling and respawning the head to redo work already on the board.
-
-    Every report the dispatcher has consumed is followed by the dispatcher's own comment, so the last
-    dispatcher comment is the boundary: markers after it are unconsumed.
+    The dispatcher comments after every report it consumes, so markers past its last comment are
+    unconsumed. `len(comments)` would hide a finished report and respawn the head to redo the work.
     """
     baseline = 0
     for index, comment in enumerate(task.get("comments") or []):
@@ -430,11 +387,10 @@ def scrub_host_output(text: str) -> str:
 
 
 def safe_one_line(text: object, *, limit: int = 500) -> str:
-    """Redact and flatten untrusted host/board text before it enters a role prompt or board artifact.
+    """Redact, flatten and bound untrusted host or board text before it enters a prompt or artifact.
 
-    GitHub check names, URLs and verdict bodies are remote-controlled text. A receipt is evidence,
-    not an instruction channel, so control characters and Markdown-shaped newlines must not be able
-    to create a second prompt section or command. Bounded as well: a check title is an identifier.
+    Such text is remote-controlled evidence, so control characters and newlines must not be able to
+    open a prompt section or command.
     """
     flattened = "".join(
         " " if ord(char) < 32 or ord(char) == 127 else char for char in scrub_host_output(str(text))

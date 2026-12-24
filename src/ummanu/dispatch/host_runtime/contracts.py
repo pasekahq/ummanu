@@ -12,25 +12,19 @@ from ummanu.runtime.head import with_pid_heartbeat as _with_pid_heartbeat
 
 
 def _runtime_writes_launch_identity(runtime: Any) -> bool:
-    """Whether this backend writes a head's launch-identity heartbeat itself.
-
-    Exactly one layer owns the launch-identity heartbeat.
-    """
+    """Whether this backend writes a head's launch-identity heartbeat itself; exactly one layer must."""
     return bool(getattr(runtime, "writes_launch_identity", False))
 
 
 def _launch_command(runtime: Any, command: str, pid_file: str, identity: dict[str, str]) -> str:
-    """The command a head's backend is handed: wrapped by this dispatcher only when it owns the writer."""
+    """The command a head's backend is handed, wrapped only when this dispatcher owns the writer."""
     if _runtime_writes_launch_identity(runtime):
         return command
     return _with_pid_heartbeat(command, pid_file, identity=identity)
 
 
 def _durable_head_run(subject: Any) -> head_ops.HeadRun | None:
-    """The run a record names at a workspace-scoped stop, or `None` when it names none.
-
-    Stop by the durable run identity, not the current profile.
-    """
+    """The run a record names at a workspace-scoped stop, never the current profile; else `None`."""
     if subject is None:
         return None
     if isinstance(subject, head_ops.HeadRun):

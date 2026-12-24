@@ -1,7 +1,4 @@
-"""Worker bring-up and headless-worker recovery for the production dispatcher.
-
-Keep intents and durable state at their existing dispatch boundaries.
-"""
+"""Worker bring-up and headless-worker recovery for the production dispatcher."""
 
 from __future__ import annotations
 
@@ -53,10 +50,8 @@ from ummanu.dispatch.watchdog import (
     reset_wait as _reset_wait,
 )
 
-#: Why a card standing in an active execution state without a live worker was refused a
-#: replacement launch (secretary-1544). The key is the durable recovery error: it goes on the
-#: record, into the tick outcome and into the card's own comment, so "In progress" is never the
-#: only description of a card nobody is working on.
+#: Why a card in an active state without a live worker was refused a replacement launch. The key is the
+#: durable recovery error on the record, in the tick outcome and in the card's comment.
 HEADLESS_RECOVERY_REASONS: dict[str, str] = {
     "workspace_missing": "the retained worker checkout is gone, so no candidate can be bound",
     "workspace_unbindable": (
@@ -84,11 +79,7 @@ def _tree_state_label(dirty: Any) -> str:
 
 
 def _headless_episode_token(record: DispatcherRecord) -> str:
-    """The id discriminator that separates one headless episode of a card from the next.
-
-    Persist the timestamp/comment-baseline stamp through retries, but change it across distinct
-    episodes.
-    """
+    """The id discriminator of one headless episode: stable through its retries, distinct between episodes."""
     episode = record.worker_headless.episode
     since = episode.since if episode is not None else 0.0
     comments = episode.comment_baseline if episode is not None else 0
@@ -98,13 +89,12 @@ def _headless_episode_token(record: DispatcherRecord) -> str:
 def _headless_worker(record: DispatcherRecord) -> bool:
     """Whether this card owes a worker that nothing on the record can name or reach.
 
-    Missing worker identity is different from a temporarily unhealthy head.
+    A missing worker identity is not a temporarily unhealthy head.
     """
     continuation = record.worker_continuation
     return not (
-        # `owns_head` is the project's own question — does anything here still have to be settled
-        # before a replacement opens — and it is the right one: a HeadRun left on the record by a
-        # stop that already forgot the pane and the heartbeat names a head nobody can reach.
+        # Covers a HeadRun left by a stop that already forgot the pane and the heartbeat: a head
+        # nobody can reach that still has to be settled before a replacement opens.
         record.owns_head(WORKER_ROLE)
         or record.launch_intent
         or record.paused_worker_at
@@ -152,9 +142,8 @@ def launch_worker_after_claim(
         }
     live_head = _head_process_status(_launch_pid_file(WORKER_ROLE, ref))
     if live_head.get("known") and live_head.get("alive"):
-        # This record belongs to the claim being opened now, so it has no HeadRun that can prove
-        # the pre-existing heartbeat is its own. Signalling that workspace would turn an absence
-        # of ownership into permission to stop it: keep the claim and make the ambiguity visible.
+        # The record of a claim being opened has no HeadRun proving this heartbeat is its own, and
+        # absent ownership is no permission to stop it: keep the claim and report the ambiguity.
         return {
             "status": "degraded",
             "step": "claim",
@@ -163,8 +152,8 @@ def launch_worker_after_claim(
             "attempt_id": record.attempt_id,
             "reason": "a live worker heartbeat has no durable HeadRun binding for this claim",
         }
-    # The workspace is asked of the host rather than taken from its answer: with it and the pid
-    # file the next tick can stop a head whose handle a tick dying mid-launch never recorded.
+    # The workspace is asked of the host up front: with it and the pid file the next tick can stop a
+    # head whose handle a tick dying mid-launch never recorded.
     intent_failure = _write_launch_intent(
         runtime,
         payload,
@@ -179,8 +168,7 @@ def launch_worker_after_claim(
     )
     if intent_failure is not None:
         if intent_failure.startswith("codex-fanout-policy:"):
-            # No terminal was created. This is policy evidence, not a transient failure worth
-            # retrying: a later tick with the same schema is the same prohibited launch.
+            # No terminal was created, and the same schema stays prohibited on every later tick.
             attempt_accounting.terminal_effect(
                 runtime,
                 claimed,
@@ -209,8 +197,8 @@ def launch_worker_after_claim(
             role=WORKER_ROLE,
             reason=intent_failure,
         )
-    # The launch intent already contains the exact preflight HeadRun. Bind its provider source
-    # before `prepare_worker` can create a pane, not after TASK.md has been delivered.
+    # Bind the intent's preflight HeadRun to its provider source before `prepare_worker` can create a
+    # pane, not after TASK.md has been delivered.
     runtime.bind_codex_provider_ingress(
         record,
         records,
@@ -273,10 +261,9 @@ def launch_worker_after_claim(
         }
     record.workspace = prepared["workspace"]
     _record_worker_delivery_evidence(record, prepared.get("delivery_evidence"))
-    # The intent carries the pane, the launch snapshot and this head's own run before the record
-    # is told anything else: from here every failure is one over a worker that is already running.
-    # The delivery receipt goes with them, because a recovery of this launch has to be able to
-    # tell a worker that received its TASK pointer from one whose composer swallowed it.
+    # From here every failure is over a worker already running, so its pane, launch snapshot, run and
+    # delivery receipt go into the intent first: recovery must tell a worker that received its TASK
+    # pointer from one whose composer swallowed it.
     _confirm_launch_intent(
         runtime,
         payload,
@@ -305,9 +292,8 @@ def launch_worker_after_claim(
     record.state = "claimed"
     records[ref] = record
     runtime.save_records(payload, records)
-    # The worker is up: record the head running it from the launcher's own snapshot. An adopted
-    # claim predating routing telemetry has no round, so this opens one from the journal. Spend
-    # the intent only once that lands: a refusal leaves the head adoptable and its routing owed.
+    # Routing records the launcher's own snapshot and opens a round from the journal when the claim has
+    # none. The intent is spent only after it lands: a refusal leaves the head adoptable.
     runtime.record_worker_routing(claimed, record, prepared.get("run"))
     _clear_launch_intent(record)
     runtime.save_records(payload, records)
@@ -333,8 +319,7 @@ def launch_worker_after_claim(
         **({"base_sync": prepared["base_sync"]} if prepared["base_sync"] else {}),
     }
     if record.preferred_head or record.preferred_review_head:
-        # The tick says a head was substituted in the same line that says the card was claimed:
-        # an operator must not have to open the card to see the work runs elsewhere.
+        # Name the substitution in the claim line, so an operator need not open the card to see it.
         outcome["preferred_head"] = record.preferred_head
         outcome["preferred_review_head"] = record.preferred_review_head
     return outcome
@@ -375,8 +360,8 @@ def _worker_launch_failure(
 ) -> dict[str, Any] | None:
     """The aborted-launch outcome when this failure may have left a worker running, else None."""
     if isinstance(exc, OwnershipChanged):
-        # The write-ahead intent remains evidence for normal reconciliation.
-        # A preparation refusal cannot block the card its new owner just moved.
+        # The write-ahead intent stays for reconciliation; a preparation refusal cannot block the
+        # card its new owner just moved.
         return {"status": "skipped", "step": step, "pilot_ref": ref, "reason": str(exc)}
     _record_worker_delivery_evidence(record, exc, failure=True)
     if not isinstance(exc, HeadLaunchAborted):
@@ -394,7 +379,7 @@ def _worker_launch_failure(
 
 
 def _settle_worker_pane(runtime: Any, ref: str, record: DispatcherRecord, handle: str, leaf: str) -> None:
-    """Put the pane identity of a worker head that is already up onto its record."""
+    """Put the pane identity of a running worker head onto its record."""
     record.handle = handle
     record.worker_leaf = leaf
 
@@ -447,8 +432,8 @@ def bring_up_worker_head(
             request_suffix=blocked_request_suffix,
             error=exc,
         )
-    # The head is up. Its pane, launch configuration and own run go into the intent before
-    # anything else, so an adoption gets the run that launched rather than a fresh identity.
+    # Pane, launch configuration and run go into the intent first, so an adoption continues the run
+    # that launched rather than a fresh identity.
     _confirm_launch_intent(
         runtime,
         payload,
@@ -511,9 +496,9 @@ def resolve_headless_worker(
     payload: dict[str, Any],
     attempt_id: str,
 ) -> dict[str, Any] | None:
-    """Settle a card standing in an active execution state with no worker at all.
+    """Settle a card in an active execution state with no worker at all.
 
-    Reuse request id within an episode; do not duplicate transitions or synthesize reports.
+    Request ids are reused within an episode, so transitions are not duplicated; no report is synthesized.
     """
     ref = task["ref"]
     if not _headless_worker(record):
@@ -522,17 +507,16 @@ def resolve_headless_worker(
             records[ref] = record
             runtime.save_records(payload, records)
         return None
-    # A living heartbeat this record cannot prove is its own is ambiguity, not permission: the
-    # same refusal `_launch_worker_after_claim` makes over an unbound orphan. Never relaunch
-    # beside it and never signal it.
+    # A living heartbeat this record cannot prove is its own is ambiguity, not permission: never
+    # relaunch beside it and never signal it.
     live = _head_process_status(_launch_pid_file(WORKER_ROLE, ref))
     state = runtime.host.retained_workspace_state(task, record)
     prior_headless = record.worker_headless.episode
     record.worker_headless = PersistedHeadlessRecoveryEpisode(
         HeadlessRecoveryEpisode(
             since=(prior_headless.since if prior_headless is not None else 0.0) or time.time(),
-            # Where the card stood when this episode opened. Read once and carried, so it is the
-            # episode's own discriminator rather than whatever the board says on a later tick.
+            # Read once when the episode opens and carried, so it discriminates the episode rather
+            # than following the board on later ticks.
             comment_baseline=(
                 prior_headless.comment_baseline
                 if prior_headless is not None and prior_headless.comment_baseline
@@ -579,15 +563,12 @@ def _headless_recovery_refusal(
     if not state.get("bound"):
         return str(state.get("reason") or "workspace_unbindable")
     if record.state != "adopted":
-        # A record that lived through its own launch knows the round it is in; only a record
-        # rebuilt from the board has to read the round off the checkout and the markers.
+        # Only a record rebuilt from the board has to read its round off the checkout and markers.
         return ""
     document_generation = _task_doc_report_generation(str(state.get("workspace") or ""))
     if document_generation and document_generation <= _spent_report_generations(task):
-        # The checkout holds the document of a round whose report the board has already
-        # consumed. Out of this card's scope: the continuation for an unchanged candidate with
-        # no worker work left is dispatcher-owned exact-SHA validation (issue:3a0b263f), and
-        # inventing a worker round here would be the same fiction from the other side.
+        # The board already consumed this round's report. What remains is dispatcher-owned
+        # exact-SHA validation, so opening a worker round here would invent work.
         return "round_already_answered"
     return ""
 
@@ -601,12 +582,11 @@ def _relaunch_headless_worker(
     attempt_id: str,
     state: dict[str, Any],
 ) -> dict[str, Any]:
-    """Put a replacement worker on the retained checkout, on its branch and its exact SHA."""
+    """Put a replacement worker on the retained checkout, on its branch and exact SHA."""
     ref = task["ref"]
     episode_token = _headless_episode_token(record)
-    # The intent is bound to the checkout that was verified above, not to a fresh one: the
-    # workspace is passed through rather than re-derived, so a replacement can never land in a
-    # different worktree than the candidate it was decided on.
+    # The verified checkout is passed through rather than re-derived, so a replacement never lands in
+    # a different worktree than the candidate it was decided on.
     record.workspace = str(state.get("workspace") or record.workspace)
     failure = write_worker_relaunch_intent(
         runtime, payload, records, ref, record, action="headless-worker-recovery", task=task
@@ -636,7 +616,7 @@ def _relaunch_headless_worker(
         return failed
     now = time.time()
     record.state = "claimed"
-    # The replacement never saw whatever the stopped head was asked for, so it owes no answer.
+    # The replacement never saw what the stopped head was asked, so it owes no answer.
     record.worker_answer_owed_since = 0.0
     record.worker_started_at = record.worker_progress_at = now
     _reset_wait(record, "worker")
@@ -663,8 +643,8 @@ def _relaunch_headless_worker(
             record.attempt_id or attempt_id,
             "headless-worker-recovery",
             ref,
-            # The episode, not the generation: an adopted record's attempt id is a constant and
-            # two episodes can share a generation, which would suppress the second comment.
+            # Two episodes can share a generation, and an adopted record's attempt id is constant, so
+            # the generation alone would suppress the second comment.
             f"{record.report_generation}-{episode_token}",
         ),
     )
@@ -718,8 +698,8 @@ def _refuse_headless_worker(
             " The card is returned to Blocked rather than left in an active state with no"
             " worker."
         ),
-        # Episode-scoped, or a card returned twice would replay the first refusal's committed
-        # event: no board move, no comment, and a tick still reporting `blocked`.
+        # Episode-scoped, or a card returned twice would replay the first refusal's committed event:
+        # no board move and no comment under a tick still reporting `blocked`.
         request_id=_attempt_request_id(
             record.attempt_id or attempt_id,
             f"headless-recovery-{recovery_error}",

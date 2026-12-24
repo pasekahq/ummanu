@@ -1,46 +1,23 @@
-"""Decision and operation cards: the dispatcher hands them to the sprint's PO session (secretary-1758).
+"""Decision and operation cards, executed by a PO session instead of a head.
 
-A `decision` or `operation` card is executed by the PO service, not by a head. When the dispatcher
-claims one it cuts no workspace and launches nothing: it resolves the sprint's PO session
-(`PoService.sprint_session`) and submits one input to it (`PoService.submit`, `source: dispatcher`)
-carrying the card, the sprint's comments and the exact `task complete` command. The PO answers it in
-that turn and completes the card itself; its Done wakes the sprint observer like any other.
+A claim cuts no workspace. It resolves the sprint's PO session, or for a card outside every sprint its
+origin or assigned session, and submits one input there; the PO completes the card in that turn.
 
-Every request id is derived at claim from the card ref and the claim attempt and kept on the card's
-dispatcher record (`PoSubmission`), so a resolve or submit the service did not answer is repeated
-next tick under the same id: a fresh one could open a second PO session. A service that stays down
-leaves the card In progress and the tick degraded; it is not a failure of the card.
+Request ids derive from the card ref and claim attempt and stay on the record (`PoSubmission`), so an
+unanswered resolve or submit repeats under the same id: a fresh one could open a second PO session. A
+silent service leaves the card In progress and the tick degraded.
 
-After the submit the per-tick check reads the PO store, never the service: `po_requests` names the
-turn the input became once the service claimed it. A turn that settled while the card is still In
-progress Blocks the card when completed/interrupted; failed execution instead escalates its
-unresolved episode. Queued/running work escalates at 30 minutes from its audited claim. An input the service set aside in `po-queue/refused/` will never become a turn, so it
-Blocks the card with the service's reason.
+After the submit each tick reads the PO store, never the service. A turn that ends completed or
+interrupted with the card still In progress Blocks it (an interrupted owner-answer turn waits); a
+failed turn, or 30 minutes without the required response, escalates the episode. An input the service
+set aside never becomes a turn, so it Blocks the card.
 
-Every input carries the card's facts beside its text (`card_ref`, `kind`, `touches_production`,
-`sprint_ref`; secretary-1764), frozen with the text since the service binds the submit id to both. The
-service, and only the service, evaluates the sprint's production rights on them, and refuses nothing by
-them (secretary-1769): an operation card's input is queued as a normal turn with the service's rights
-section after its text. A production the sprint does not allow is the PO's to decide in that turn:
-it records the allowance (`sprint allow-production`) and runs the operation, or hands the card to the
-owner like any other.
+The card's facts are frozen with the text because the service binds the submit id to both. Only the
+service evaluates production rights on them, and it refuses nothing: a production the sprint does not
+allow is the PO's to decide in the turn.
 
-A card the PO cut inside a PO turn with no sprint (secretary-1792) goes instead to the session of that
-turn, its origin (`board/po_origin.py`), or to the session that succeeded it in the card's origin line:
-no sprint is resolved, and a closed or missing session gets its successor at the submit
-(`origin_returns.succeed_origin`). Such a card's input carries no sprint comments, and its facts an
-empty `sprint_ref`; its production rights have no sprint allowance (the PO service's note says so). A
-card with an origin records the session it is submitted to (`po_return.executor`), for the reader of
-the card; it proves nothing about who completed it (the completion records that itself, `po_session`).
-
-The PO may hand the card to the owner inside its turn (`task handover`, secretary-1761). A card that
-carries that mark is not Blocked when the turn settles: it waits for the owner. A genuine owner
-comment or a PO-recorded conversation quotation answers that epoch and becomes one follow-up to
-the same session, carrying the reason, quotation and completion command, under a request id derived
-from the card ref and answer event id. The PO completes the card with `task complete`,
-which ends the card. The answer already cleared the handover atomically; a durable answer record
-selects the follow-up episode; a completed turn without completion or a new handover returns
-the unfinished card to the observer through Blocked.
+A card handed to the owner (`task handover`) waits instead of Blocking. The recorded answer clears the
+handover and becomes one follow-up to the same session under an id derived from its event.
 """
 
 from __future__ import annotations
@@ -119,14 +96,14 @@ ORIGIN_SESSION = "origin"
 
 
 def _unanswered_refusal(exc: ServiceRefused) -> bool:
-    """Typed recovery retryability precedes the ordinary service refusal vocabulary."""
+    """Whether a refusal is repeated: typed recovery retryability wins over the ordinary codes."""
     if isinstance(exc, RecoveryRefused):
         return exc.retryable
     return exc.code in _UNANSWERED_CODES
 
 
 class _SuccessorNotOpen(PoServiceError):
-    """The origin session is closed and its successor could not be opened this tick; repeated next."""
+    """The origin session is closed and its successor could not be opened this tick; repeated next tick."""
 
 
 class PoChannel(Protocol):
@@ -195,8 +172,7 @@ class ServicePoChannel:
     def successor_choice(self, session_id: str) -> tuple[str, str, str] | None:
         """The CLI, model and effort a successor of this closed or missing session opens with.
 
-        The service's own rule (`ummanu.po.models.successor_choice`) over the session's row and
-        the instance's offered models and efforts; None when the installation offers no model.
+        Applies the service's own rule; None when the installation offers no model.
         """
         from ummanu.config import ConfigError, load_config
         from ummanu.po.models import efforts_from_instance, models_from_instance, successor_choice
@@ -269,7 +245,7 @@ def completion_sections(kind: str) -> tuple[str, str]:
 
 
 def _of_sprint(submission: PoSubmission, task: dict[str, Any]) -> str:
-    """Where the card belongs, as the inputs say it: its sprint, or no sprint at all."""
+    """Where the card belongs, as the inputs say it."""
     if submission.sprint_ref:
         return f"of {submission.sprint_ref}"
     if origin_field.po_origin(task) is not None:
@@ -280,10 +256,9 @@ def _of_sprint(submission: PoSubmission, task: dict[str, Any]) -> str:
 def render_po_card_input(
     task: dict[str, Any], sprint: dict[str, Any] | None, submission: PoSubmission
 ) -> str:
-    """The one input a decision/operation card becomes in its sprint's PO session.
+    """The one input a decision or operation card becomes in its PO session.
 
-    A card a PO session cut outside every sprint (`sprint` None, secretary-1792) goes to that session
-    instead, with no sprint comments to carry.
+    A card outside every sprint has `sprint` None.
     """
     reference = str(task.get("ref") or "")
     kind = submission.kind
@@ -344,9 +319,8 @@ def render_po_card_input(
 def _production_lines(submission: PoSubmission, *, owner_answer: bool = False) -> list[str]:
     """What an operation card's input says about the production it touches; nothing for a decision.
 
-    The card's own input points at the PO service's rights section, which the service adds after the
-    text: only the service evaluates the rule. The owner's answer to a handed-over card is not
-    evaluated again, so its line says the owner decided.
+    Only the service evaluates the rule, so the first input points at its rights section. An owner's
+    answer is not evaluated again, so its input points at the answer and the recorded authority.
     """
     production = submission.card.get("touches_production")
     if submission.kind != OPERATION_KIND or not production:
@@ -390,7 +364,7 @@ def po_card_facts(
 
 
 def owner_answer_request_id(reference: str, event_id: str) -> str:
-    """The follow-up input's request id: the card ref and the owner comment's event id, nothing else."""
+    """The follow-up input's request id, derived from the card ref and the owner answer's event id only."""
     return "-".join(
         request_token(part) for part in ("dispatcher", PO_OWNER_ANSWER_ACTION, reference, event_id)
     )
@@ -443,8 +417,7 @@ def render_owner_answer_input(
         "",
     ]
     if submission.owner_event_id:
-        # A command that applies the owner's answer on the owner's authority names it (`--authorized-by`
-        # of `sprint e2e-budget`, secretary-1796).
+        # A command that applies the answer on the owner's authority names this event (`--authorized-by`).
         answer = attention_record(task, OWNER_ANSWER) or {}
         if answer.get("channel", "comment") == "comment":
             lines += [f"The owner's comment is event `{submission.owner_event_id}`.", ""]
@@ -484,8 +457,8 @@ def claim_po_card(
     ref = task["ref"]
     claim_id = _attempt_request_id(attempt_id, "claim", ref)
     if records.get(ref) is not None or runtime.audit.committed_event(claim_id) is not None:
-        # A card back in Ready (after a Blocked, say) is a new attempt with new request ids, so the
-        # previous attempt's input is never replayed into this one.
+        # A card back in Ready is a new attempt with new request ids, so the previous attempt's input
+        # is never replayed into this one.
         attempt_id = _new_attempt_id()
         _record_attempt(payload, attempt_id, ref, runtime.owner, runtime.owner)
         payload["attempt_id"] = attempt_id
@@ -506,7 +479,7 @@ def claim_po_card(
         and origin_field.po_origin(claimed) is None
         and execution_field.assignment(claimed) is None
     ):
-        # Outside every sprint only the PO session that cut it executes it (secretary-1792).
+        # Without a sprint, only an origin or assigned PO session can execute the card.
         return _block(
             runtime,
             claimed,
@@ -546,8 +519,8 @@ def _po_record(task: dict[str, Any], attempt_id: str, *, worker: str = "") -> Di
 def _recovered_record(runtime: Any, task: dict[str, Any]) -> DispatcherRecord | None:
     """Rebuild a lost record from the dispatcher's own claim of the card, or None when there is none.
 
-    The claim's request id carries the claim attempt, and every other id is derived from it, so the
-    rebuilt record repeats exactly the requests the lost one made.
+    Every id derives from the attempt in the claim's request id, so the rebuilt record repeats exactly
+    the lost one's requests.
     """
     ref = task["ref"]
     prefix, suffix = "dispatcher-", f"-claim-{request_token(ref)}"
@@ -628,7 +601,7 @@ def _submit(
                 submission.session_id = str(answer["session_id"])
                 submission.session_outcome = "created" if answer.get("created") else "recorded"
             elif origin is not None:
-                # Cut outside every sprint inside a PO turn: that session (or its successor) runs it.
+                # Cut inside a PO turn outside every sprint: that session or its successor runs it.
                 submission.session_id = origin_field.line_head(
                     origin["session"], origin_field.return_state(task)
                 )
@@ -712,14 +685,11 @@ def _submit_card(
     records: dict[str, DispatcherRecord],
     payload: dict[str, Any],
 ) -> dict[str, Any]:
-    """Submit the card's input to its session; a closed origin session of an out-of-sprint card is succeeded.
+    """Submit the card's input to its session, succeeding a closed or missing one outside every sprint.
 
-    A card with an origin records on itself the session it is handed to (`po_return.executor`,
-    before the submit), for the reader of the card; the result return does not ask it, since only the
-    completion's own `po_session` proves who completed the card (`dispatch/origin_returns.py`). An
-    out-of-sprint card whose session is closed or
-    missing goes to the successor of the origin's line (`succeed_origin`) under the same submit id; a
-    sprint's card is refused as before, its session being the sprint's resolver's to answer for.
+    The successor gets the same submit id; a sprint's card is refused, its session being the sprint
+    resolver's to answer for. The executor is recorded before the submit for readers only: just the
+    completion's own `po_session` proves who completed the card.
     """
     state = origin_field.return_state(task) if origin is not None else None
     execution = execution_field.assignment(runtime.reader.show(task["ref"])) if origin is None else None
@@ -816,8 +786,8 @@ def _settle(
     outcome = _episode_outcome(runtime, task, record, records, payload)
     if outcome is not None:
         return outcome
-    # The delivery record disappeared. Retry the frozen input under the same episode ID,
-    # after the shared rule has applied the persisted deadline and current board precedence.
+    # The delivery record disappeared. Retry the frozen input under the same episode id, after the
+    # shared rule has applied the persisted deadline and current board precedence.
     record.po_submission.submitted = False
     return _submit(runtime, task, record, records, payload)
 
@@ -829,9 +799,9 @@ def _episode_outcome(
     records: dict[str, DispatcherRecord],
     payload: dict[str, Any],
 ) -> dict[str, Any] | None:
-    """One outcome rule for the current audited claim or answer and its actual PO request.
+    """One outcome rule for the current claim or answer episode and its actual PO request.
 
-    None means no delivery is recorded: the caller may retry that episode's stable submission ID.
+    None means no delivery is recorded, so the caller may retry the episode's stable submission id.
     The board is reread after the PO store, before a turn or clock can have a consequence.
     """
     ref = task["ref"]
@@ -967,12 +937,12 @@ def _episode_outcome(
     return None
 
 
-#: The tail of a failed turn's output that holds its provider verdict.
+#: How much of a failed turn's output tail is searched for its provider verdict.
 _TURN_TAIL_BYTES = 64 * 1024
 
 
 def _utc_timestamp(text: str) -> float:
-    """The epoch of an audit time; one written without a zone is UTC, as every audit time is."""
+    """The epoch of an audit time; one written without a zone is UTC."""
     moment = datetime.fromisoformat(text)
     return (moment if moment.tzinfo is not None else moment.replace(tzinfo=UTC)).timestamp()
 
@@ -987,10 +957,10 @@ def _tail(path: Path) -> str:
 
 
 def _turn_failure_detail(turn: Turn) -> str:
-    """Why a failed PO turn failed, for the escalation reason the owner reads in the bell.
+    """Why a failed PO turn failed, for the escalation reason the owner reads.
 
-    The provider's refusal from the turn's output (as the PO runner's fallback reads it), else the
-    turn's recorded reason. Advisory: empty rather than an exception.
+    The provider's refusal from the turn's output, else the turn's recorded reason. Advisory: empty
+    rather than an exception.
     """
     try:
         where = f"PO turn {turn.session_id}/{turn.seq}"
@@ -1019,8 +989,8 @@ def _await_owner(
 ) -> dict[str, Any]:
     """Deliver the board-recorded answer once, retaining its epoch and originating session.
 
-    Released owner comments with a still-open mark are first accepted through the audited
-    compatibility writer. The answer's stable event ID owns every retry and lost-record recovery.
+    An owner comment under a still-open mark is first accepted through the audited writer. The
+    answer's event id owns every retry and lost-record recovery.
     """
     ref = task["ref"]
     current = runtime.reader.show(ref)
@@ -1061,11 +1031,11 @@ def _await_owner(
     mark = answer["mark"]
     request_id = owner_answer_request_id(ref, answer["event_id"])
     if submission.owner_request_id != request_id:
-        # The handover's session is authoritative even if a dispatcher record was rebuilt.
+        # The handover's session is authoritative even over a rebuilt dispatcher record.
         submission.session_id = answer.get("po_session") or submission.session_id
         if not submission.session_id:
-            # Released handovers could omit their session. Read only the initial request's
-            # session identity; its ended turn cannot decide the answer episode's outcome.
+            # A released handover may omit its session. Take only the identity from the initial
+            # request; its ended turn cannot decide the answer episode's outcome.
             try:
                 initial = runtime.po.request(submission.submit_request_id)
             except PoStoreError as exc:
@@ -1113,8 +1083,8 @@ def _await_owner(
     step = "owner answer"
     try:
         facts = po_card_facts(task, submission, input=OWNER_ANSWER_INPUT)
-        # The initial frozen facts distinguish this producer from released follow-ups.
-        # Derive display bytes from that snapshot, never a mutable card title on retry.
+        # The initial frozen facts distinguish this producer from released follow-ups. Derive the
+        # display from that snapshot, never from a card title that may change between retries.
         if "display_summary" in submission.card:
             facts["display_summary"] = "Owner answer for " + submission.card["display_summary"]
         if submission.card.get("deliver_sprint_comments") is True:
@@ -1264,7 +1234,7 @@ def _block(
 
 
 def _closed(task: dict[str, Any], attempt_id: str, record: DispatcherRecord | None) -> dict[str, Any]:
-    """A decision/operation card that left In progress: its dispatcher record, if any, is closed."""
+    """The outcome of a decision or operation card that left In progress."""
     return {
         "status": "ok",
         "step": "po-card",

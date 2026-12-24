@@ -40,7 +40,7 @@ class OwnershipChanged(HostError):
 class WorkerBaseSyncRefused(HostError):
     """A lagging worker branch could not be brought to its integration base; it was left as it was.
 
-    `base_sync` is the tick's account of the refusal: lag, action, reason and the blocking paths.
+    `base_sync` is the tick's account: lag, action, reason and the blocking paths.
     """
 
     def __init__(self, message: str, *, base_sync: dict[str, Any], bring_up_cause: str) -> None:
@@ -49,15 +49,12 @@ class WorkerBaseSyncRefused(HostError):
 
 
 #: `ummanu.dispatch.launch.CAUSE_WORKSPACE_CONTRACT`, spelled here because `launch` imports this
-#: module: a legacy record is this card's own contract failing, never a host to retry.
+#: module: a legacy record is the card's own contract failing, never a host to retry.
 _LEGACY_RECORD_BRING_UP_CAUSE = "workspace_contract"
 
 
 class LegacyDispatcherRecord(HostError):
-    """A dispatcher record written while heads were Orca panes reached a verb that would act on it.
-
-    Refuse legacy launch/deliver/stop without destroying the record.
-    """
+    """An Orca-era dispatcher record reached a launch, deliver or stop; refuse and keep the record."""
 
     def __init__(self, subject: str, reason: str, *, verb: str) -> None:
         super().__init__(
@@ -71,17 +68,11 @@ class LegacyDispatcherRecord(HostError):
 
 
 class GateTransportError(HostError):
-    """The gate could not reach its backend, so no verdict was received at all.
-
-    No backend answer is not a red verdict; retry boundedly without moving the card.
-    """
+    """The gate could not reach its backend: no verdict, so retry boundedly without moving the card."""
 
 
 class ProjectGitAccessError(HostError):
-    """A registered project's remote Git access was refused by name, before or by the remote.
-
-    Determinate Git access refusal is not retriable gate transport failure.
-    """
+    """A registered project's remote Git access was refused by name: determinate, not retriable transport."""
 
     def __init__(self, project: str, code: str, reason: str) -> None:
         super().__init__(f"project {project!r} Git access refused ({code}): {reason}")
@@ -91,9 +82,9 @@ class ProjectGitAccessError(HostError):
 
 
 class HeadLaunchAborted(HostError):
-    """A worker or reviewer bring-up that failed after its terminal was already created.
+    """A head bring-up that failed after its terminal was created.
 
-    Preserve pane and heartbeat evidence for adoption or confirmed stop.
+    Carries the pane and heartbeat evidence for adoption or a confirmed stop.
     """
 
     def __init__(
@@ -112,31 +103,25 @@ class HeadLaunchAborted(HostError):
         self.leaf = leaf
         self.workspace = workspace
         self.pid_file = pid_file
-        # The run of the head this bring-up did start, where it got that far (secretary-1414). An
-        # abort is the case where the pane may be live, so the identity of what is in it travels
-        # with the failure: the intent keeps it, and the adoption continues that run.
+        # The run this bring-up started, if it got that far: the pane may be live, so the intent keeps
+        # its identity and an adoption continues that run.
         self.head_run = dict(head_run or {})
-        # What the shared delivery boundary saw, when this bring-up failed delivering a prompt.
-        # It travels with the ambiguity rather than being read off a pane nobody may touch: the
-        # caller persists it before it decides anything about the head that may still be running.
+        # What the delivery boundary saw when delivering the prompt failed. The caller persists it
+        # before deciding anything about a head that may still be running.
         self.evidence = dict(evidence or {})
 
 
 @dataclass(frozen=True)
 class ReviewLaunch:
-    """What a reviewer bring-up hands back to the runtime: the pane the reviewer runs in and the
-    commit its checkout was pinned at once the worker head was shut down."""
+    """A reviewer bring-up's pane and the commit its checkout was pinned at once the worker was down."""
 
     handle: str
     leaf: str = ""
     commit: str = ""
-    # The launch configuration of the reviewer head this bring-up started, snapshotted by the
-    # launcher itself (secretary-716). The runtime writes it to the routing journal as-is.
+    # The launcher's snapshot of the launch configuration, written to the routing journal as-is.
     run: dict[str, Any] = field(default_factory=dict)
-    # The reviewer's own head run, as the three head operations keep it (secretary-1414). Distinct
-    # from `run` above, which is the routing snapshot of the configuration this head launched with:
-    # this is the state of the head itself — the identity a later stop addresses, and the lifecycle
-    # that stop moves. The caller writes it onto the record, which is where it becomes durable.
+    # The head's own run (`run` above is only its configuration): the identity a later stop addresses
+    # and the lifecycle it moves. Durable once the caller writes it onto the record.
     head_run: dict[str, Any] = field(default_factory=dict)
     delivery_evidence: dict[str, Any] = field(default_factory=dict)
     # A successful standalone recovery after a recognised split refusal.
@@ -145,10 +130,7 @@ class ReviewLaunch:
 
 @dataclass(frozen=True)
 class MergeLanding:
-    """What a release merge actually landed, as `complete_green` hands it back.
-
-    sha is the integration-base commit; None means no landing.
-    """
+    """What a release merge landed, as `complete_green` returns it; `sha` is the integration-base commit."""
 
     sha: str
     base: str
@@ -166,32 +148,22 @@ class ReleaseLandedError(HostError):
 
 
 def review_pane_label(reference: str) -> str:
-    """Stable human-readable label for the reviewer pane.
-
-    Include both card reference and head role.
-    """
+    """Stable human-readable label for the reviewer pane."""
     return f"{reference} reviewer"
 
 
-# Who a head's stop was initiated by, as the head run records it (secretary-1412). These live here
-# rather than beside the runtime because every module that performs a stop has to name one, and the
-# runtime imports those modules. A stop with no initiator is impossible at the operation's
-# signature; naming them here is what keeps the names from drifting per call site.
+# Who initiated a head's stop, as the head run records it. Defined here because every module that
+# performs a stop names one and the runtime imports those modules.
 STOPPED_BY_DISPATCHER = "dispatcher"
 STOPPED_BY_REVIEW_FREEZE = "review-freeze"
 STOPPED_BY_REPLACEMENT = "replacement"
 STOPPED_BY_OPERATOR = "operator"
 STOPPED_BY_RECONCILIATION = "reconciliation"
 STOPPED_BY_LAUNCH_RECOVERY = "launch-recovery"
-# The reviewer's round is over: a red verdict handing the checkout back, a green one parking it,
-# a parked round released for rework. All of them are the verdict ending that head, which is the
-# distinction an operator reads this field for — a reviewer that finished is not a reviewer that
-# was killed (secretary-1414).
+# The verdict ended the reviewer's round (red handback, green park, rework of a parked round): the
+# reviewer finished, it was not killed.
 STOPPED_BY_REVIEW_VERDICT = "review-verdict"
-# The wait watchdog ending a head that stopped answering: the respawn of a silent reviewer and the
-# escalation that follows the second stall. The head may well still be running, which is exactly
-# why the record has to name who decided it should not be.
+# The wait watchdog ended a silent head, by respawn or by escalation; it may still have been running.
 STOPPED_BY_WATCHDOG = "watchdog"
-# A head whose first turn ended on a provider error, ended so its role can move to the next head of
-# its fallback chain (secretary-1799). Not the watchdog: nothing waited for it to fall silent.
+# A head whose first turn ended on a provider error, so its role can move along its fallback chain.
 STOPPED_BY_PROVIDER_FAILURE = "provider-failure"

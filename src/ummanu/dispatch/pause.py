@@ -1,21 +1,14 @@
-"""The production dispatcher's pause flag, and the legacy flag it mirrors itself into.
+"""The production dispatcher's pause flag (`<data_dir>/dispatcher/pause.json`) and its legacy mirror.
 
-`ProductionPause` is the working pause, next to the production dispatcher's state in the live
-data plane (`<data_dir>/dispatcher/pause.json`). The legacy flag under the pipeline worktree is
-still read by the background roles, so a pause mirrors itself there and a resume removes that
-mirror again — but only when the pause wrote it, never a file that was already on disk.
+Background roles still read the legacy flag, so a pause mirrors itself there and a resume removes the
+mirror only when the pause wrote it.
 
-Semantics:
+  drain  - no new claims and no background-role dispatch; cards in flight ride their cycle out.
+  freeze - drain, plus live worker and reviewer heads are stopped and the tick advances nothing.
+           Workspaces and worktrees are never removed.
 
-  drain  — no new claims and no background-role dispatch; cards already in flight keep riding
-           their cycle to the end.
-  freeze — drain, plus the live worker and reviewer heads are stopped and the tick advances
-           nothing at all. Workspaces and worktrees are never removed.
-
-A freeze set by automation carries a TTL and is resumed by the next tick once it outlives
-`UMMANU_HARD_PAUSE_AUTO_RESUME_TTL_S`, because `ummanu backup create` resumes in its `finally` and
-a backup killed before that block would otherwise leave the dispatcher frozen forever. A freeze
-held by a human is a maintenance window and never expires.
+An automation freeze expires after `UMMANU_HARD_PAUSE_AUTO_RESUME_TTL_S`, because a killed
+`ummanu backup create` never reaches the resume in its `finally`. A human's freeze never expires.
 """
 
 from __future__ import annotations
@@ -51,8 +44,7 @@ class LegacyPauseMirror(TypedDict, total=False):
 class PauseState(TypedDict, total=False):
     """The durable ``dispatcher/pause.json`` document.
 
-    The type describes the stable in-process contract while the persisted representation stays the
-    same JSON object. ``corrupt`` is synthetic and is returned only when the file cannot be read.
+    ``corrupt`` is synthetic and appears only when the file cannot be read.
     """
 
     version: int
@@ -92,10 +84,7 @@ _LEGACY_MODES: dict[PauseMode, str] = {PauseMode.DRAIN: "soft", PauseMode.FREEZE
 
 
 def normalize_pause_mode(mode: str | None) -> PauseMode | Literal[""]:
-    """Public mode for a requested one, ``""`` when it is not a pause mode.
-
-    The legacy ``soft``/``hard`` spellings keep parsing: operators and runbooks still carry them.
-    """
+    """Public mode for a requested one, ``""`` when unknown; legacy ``soft``/``hard`` still parse."""
     return _PAUSE_MODE_ALIASES.get(str(mode or "").strip().lower(), "")
 
 
@@ -109,16 +98,15 @@ def auto_resume_ttl_seconds() -> int:
 
 
 def auto_resume_actors() -> tuple[str, ...]:
-    """Actors whose freeze expires. Anything else is a human maintenance window and is held."""
+    """Actors whose freeze expires; any other actor's freeze is a held maintenance window."""
     raw = env_value("UMMANU_HARD_PAUSE_AUTO_RESUME_ACTORS", AUTO_RESUME_ACTORS_DEFAULT)
     return tuple(item.strip() for item in raw.split(",") if item.strip())
 
 
 def auto_resume_status(state: PauseState, *, now: float | None = None) -> AutoResumeStatus:
-    """Whether this pause state is an automation-owned freeze that has outlived its TTL.
+    """Whether this pause is an automation-owned freeze that has outlived its TTL.
 
-    A freeze without a readable `since` counts as expired rather than eternal: the failure mode being
-    fixed here is a freeze nobody lifts.
+    A freeze without a readable `since` counts as expired, or nobody would ever lift it.
     """
     ttl = auto_resume_ttl_seconds()
     out: AutoResumeStatus = {"eligible": False, "ttl_seconds": ttl, "reason": "not-freeze"}
@@ -163,7 +151,7 @@ def _parse_since(value: str | None) -> float | None:
 
 
 class ProductionPause:
-    """The pause flag the production tick reads. Absent file = running."""
+    """The pause flag the production tick reads. An absent file means running."""
 
     def __init__(self, data_dir: Path) -> None:
         self.root = data_dir / "dispatcher"
@@ -172,8 +160,8 @@ class ProductionPause:
     def load(self) -> PauseState:
         """State, or ``{}`` when the pause is not set.
 
-        A corrupt file is read as a freeze: continuing a dispatch while an operator's stop state cannot
-        be read is worse than deferring it. `summary()` and `status()` carry an explicit warning.
+        A corrupt file reads as a freeze: dispatching past an unreadable stop state is worse than
+        deferring. `summary()` and `status()` warn about it.
         """
         try:
             payload = json.loads(self.path.read_text(encoding="utf-8"))
@@ -183,8 +171,7 @@ class ProductionPause:
             return {"corrupt": True, "mode": PauseMode.FREEZE}
         if not isinstance(payload, dict):
             return {"corrupt": True, "mode": PauseMode.FREEZE}
-        # JSON is the adapter boundary. Consumers see the typed contract, while semantic validation
-        # remains where it already lives so this refactor does not change corrupt-file behaviour.
+        # Consumers see the typed contract; the fields themselves are not validated here.
         return cast(PauseState, payload)
 
     def mode(self) -> PauseMode | Literal[""]:
@@ -200,7 +187,7 @@ class ProductionPause:
             pass
 
     def summary(self) -> dict[str, Any]:
-        """Compact pause state for a tick result: enough for the log to say why nothing moved."""
+        """Compact pause state for a tick result, enough to say why nothing moved."""
         state = self.load()
         mode = normalize_pause_mode(state.get("mode"))
         out: dict[str, Any] = {
@@ -274,8 +261,7 @@ def on_resume_text(mode: str, stopped_worker: list[str], stopped_reviewer: list[
 def legacy_mirror_path() -> Path:
     """Where a mirrored legacy flag is written.
 
-    Resolved the way the background roles resolve their own state dir, not the wider candidate list
-    the probe reads: a mirror written anywhere else is a file nobody checks.
+    Must resolve as the background roles resolve their own state dir, or nobody reads the mirror.
     """
     explicit = os.environ.get("UMMANU_LEGACY_PAUSE_FILE")
     if explicit:
@@ -293,11 +279,10 @@ def legacy_mirror_path() -> Path:
 
 
 def write_legacy_mirror(*, mode: PauseMode, actor: str, reason: str, since: str) -> LegacyPauseMirror:
-    """Mirror the pause into the legacy flag so steward/curator/retro keep shedding.
+    """Mirror the pause into the legacy flag so steward, curator and retro keep shedding.
 
-    Best effort by design: a legacy path that cannot be written must not fail the pause. An existing
-    legacy flag is never overwritten — someone else owns it, and clearing it on resume would lift a
-    pause this command did not set.
+    Best effort: an unwritable path never fails the pause. An existing flag is never overwritten,
+    since clearing it on resume would lift a pause this command did not set.
     """
     path = legacy_mirror_path()
     out: LegacyPauseMirror = {"path": str(path), "written": False}
@@ -324,7 +309,7 @@ def write_legacy_mirror(*, mode: PauseMode, actor: str, reason: str, since: str)
 
 
 def clear_legacy_mirror(state: PauseState) -> LegacyPauseMirror:
-    """Remove a mirror this pause wrote. A mirror it did not write is left where it is."""
+    """Remove the mirror only if this pause wrote it."""
     mirror = state.get("legacy_mirror") or {}
     path = str(mirror.get("path") or "")
     if not mirror.get("written") or not path:

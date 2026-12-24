@@ -1,10 +1,9 @@
 """One durable recovery obligation for a refused production activation.
 
-Persist the original refusal and exact board requests in the release record before creation. Every
-retry services those requests before another activation or terminal record removal: commit one PO
-operation, commit one canonical reason naming it, then Block the source and remove the record. Board
-admission failures retain the obligation and leave the original refusal intact. Committed request ids
-recover interruptions after any board write without repeating it or consulting a moving Git ref.
+The refusal and its exact board requests are persisted in the release record before any board write.
+Every retry services them before another activation or record removal, in order: one PO operation, one
+reason naming it, then the Blocked move. A failed board write keeps the obligation, and committed
+request ids recover an interruption without repeating a write or consulting a moving Git ref.
 """
 
 from __future__ import annotations
@@ -94,7 +93,7 @@ def resume_refused_activation(
     owed = record.activation_recovery
     assert owed is not None
     ref = str(task["ref"])
-    # Also flush on re-entry after a failed state save. No fallible board write may outrun this.
+    # Also flush on re-entry after a failed state save: no fallible board write may outrun this.
     runtime.save_records(payload, records)
     try:
         operation = _operation(runtime, owed)
@@ -142,7 +141,7 @@ def resume_refused_activation(
 
 
 def _once(runtime: Any, request_id: str, write: Any) -> dict[str, Any] | None:
-    """Write under `request_id` unless a write under it already committed; the committed event then."""
+    """Write under `request_id` unless one already committed; that committed event is returned then."""
     committed = runtime.audit.committed_event(request_id)
     if committed is not None:
         return committed
@@ -150,7 +149,7 @@ def _once(runtime: Any, request_id: str, write: Any) -> dict[str, Any] | None:
 
 
 def _operation(runtime: Any, owed: ActivationRecovery) -> str:
-    """Read a committed operation or submit the persisted request through ordinary admission."""
+    """The committed operation's ref, submitting the persisted request through ordinary admission."""
     committed = runtime.audit.committed_event(owed.operation["request_id"])
     if committed is not None and committed.get("ref"):
         return str(committed["ref"])

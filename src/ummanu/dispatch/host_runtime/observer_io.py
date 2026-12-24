@@ -66,10 +66,7 @@ OBSERVER_REPO_BRANCH = "observers"
 
 class ObserverHostMixin:
     def observer_workspace(self, reference: str) -> str:
-        """Where one sprint observer runs.
-
-        Use the dedicated managed observer worktree, never the card checkout.
-        """
+        """The dedicated managed worktree one sprint observer runs in, never a card checkout."""
         token = _request_token(reference)
         if self.mode == "noop":
             return str(self.data_dir / "dispatcher" / OBSERVER_WORKSPACE_DIR / token)
@@ -80,7 +77,7 @@ class ObserverHostMixin:
         return Path(self.data_dir) / GIT_WORKSPACES_DIR / OBSERVER_WORKSPACE_DIR
 
     def _is_git_observer_workspace(self, workspace: str) -> bool:
-        """Whether an observer workspace is one this host made, read from its recorded path alone."""
+        """Whether this host made an observer workspace, judged from its recorded path alone."""
         if self.mode == "noop" or not workspace:
             return False
         path = _resolved_path(Path(workspace))
@@ -90,8 +87,7 @@ class ObserverHostMixin:
     def _observer_repo(self) -> Path:
         """The repo observer workspaces are cut from: standalone, empty, without a remote.
 
-        Created once and shared by every sprint: the observer needs a worktree to run in, not a
-        checkout of the project it watches.
+        Created once and shared by every sprint.
         """
         repo = observer_root_repo(self.data_dir)
         if not (repo / ".git").is_dir():
@@ -144,8 +140,8 @@ class ObserverHostMixin:
         )
 
     def _create_git_observer_workspace(self, workspace: Path) -> Path:
-        """The observer's workspace as a detached `git worktree` of the observer repo, at the path
-        the launch intent already names. No branch is created."""
+        """The observer's workspace as a detached worktree of the observer repo, at the path the
+        launch intent already names. No branch is created."""
         if self._git_observer_worktree_listed(str(workspace)):
             return workspace
         repo = self._observer_repo()
@@ -215,8 +211,8 @@ class ObserverHostMixin:
                     pid_file=pid_file,
                     run_id=lifecycle_run.run_id,
                 )
-                # Codex keeps its existing fan-out ingress handoff. Claude has no ingress: its
-                # pre-pane descriptor is retained here, then bound by the exact-run cursor probe.
+                # Codex hands its source to the fan-out ingress. Claude has none, so its pre-pane
+                # descriptor is retained here and bound by the exact-run cursor probe.
                 lifecycle_run = (
                     self._retain_prepared_provider_source(attested)
                     if lifecycle_run.spec.adapter == "claude"
@@ -238,9 +234,9 @@ class ObserverHostMixin:
             }
         heartbeat_owner = self.head_runtime_for(lifecycle_run)
         if not _runtime_writes_launch_identity(heartbeat_owner):
-            # Drop a predecessor's pid before the new head can be read as this launch's liveness. A
-            # runtime that writes the identity itself reads this file first, to refuse a bring-up
-            # over a live head of the same run, and the head it raises then replaces it.
+            # Drop a predecessor's pid before it can read as this launch's liveness. A runtime that
+            # writes the identity itself must still find the file, to refuse a bring-up over a live
+            # head of the same run.
             _clear_head_heartbeat(pid_file)
         try:
             grant = memory_access.issue_grant(
@@ -268,17 +264,15 @@ class ObserverHostMixin:
         )
         ingress = self._codex_provider_ingress(lifecycle_run)
         if ingress is not None:
-            # The returned pane leaf is part of the run identity the event source is bound to:
-            # persist it before the first provider prompt, not in the post-launch save below.
+            # The pane leaf is part of the run identity the event source is bound to, so persist it
+            # before the first provider prompt.
             ingress.commit_run(lifecycle_run)
         _bind_head_heartbeat(pid_file, expected=heartbeat, leaf=lifecycle_run.leaf)
         delivered = False
         delivery_evidence: dict[str, Any] = {}
         if launch.prompt_after_start:
-            # What this bring-up persists is the run its ingress bound, not the lifecycle the
-            # delivery moved: the observer's watchdog adopts exactly the record the source binding
-            # was made durable under, and a launcher returning a later value would hand adoption a
-            # run the crash-era intent never saw.
+            # Persist the run the ingress bound, not the lifecycle the delivery moved: the watchdog
+            # adopts exactly the record the source binding was made durable under.
             bound_run = lifecycle_run
 
             def bind_before_send() -> head_ops.HeadRun:
@@ -305,9 +299,8 @@ class ObserverHostMixin:
                     subject="observer-launch",
                 )
                 if not receipt.ok:
-                    # A non-ok receipt does not have to carry a `failure`: `HEAD_DRAINING` is a
-                    # refusal with no operation error behind it, and reading success off
-                    # `failure is None` would have counted it as a delivered launch prompt.
+                    # A refusal such as `HEAD_DRAINING` carries no `failure`, so success is never read
+                    # off `failure is None`.
                     failure = receipt.failure or HostError(
                         f"the observer launch prompt was refused: {receipt.reason}"
                     )
@@ -330,8 +323,8 @@ class ObserverHostMixin:
                         leaf=lifecycle_run.leaf,
                     )
                 except Exception as stop_exc:  # noqa: BLE001 - preserve cleanup failure evidence
-                    # The pane is still up and this dict is the only pointer to it: reporting a plain
-                    # bring-up failure would leave the sprint headless and open a second head beside it.
+                    # The pane is still up and this exception is the only pointer to it: a plain
+                    # bring-up failure would open a second head beside it.
                     raise ObserverLaunchAborted(
                         f"{exc}; observer terminal stop failed: {stop_exc}",
                         handle=lifecycle_run.handle,
@@ -350,8 +343,8 @@ class ObserverHostMixin:
             "delivery_evidence": delivery_evidence,
             "pid_file": pid_file,
             "run": run,
-            # Delivery owns the source handoff; this launcher adds only the pane facts it proved, and
-            # returning `lifecycle_run` keeps observer adoption on the run the ingress persisted.
+            # Delivery owns the source handoff; returning this run keeps adoption on the one the
+            # ingress persisted.
             "head_run": lifecycle_run.to_json(),
         }
 
@@ -364,8 +357,8 @@ class ObserverHostMixin:
         if owner is None:
             raise HostError("observer stop has no durable cleanup owner")
         result = owner.cleanup_observer(record)
-        # A stopped closeout head whose workspace removal waits only for card cleanup is down;
-        # the journal replays the rest.
+        # A stopped closeout head whose workspace removal waits only for card cleanup is down; the
+        # journal replays the rest.
         progress = result.get("progress") or {}
         if result["status"] == "pending" and not (
             progress.get("heads_stopped") and progress.get("awaits_cards")
@@ -391,10 +384,7 @@ class ObserverHostMixin:
             raise LegacyDispatcherRecord(subject, f"its head run {run.run_id} is a legacy record", verb=verb)
 
     def observer_activity_epoch(self, record: Any) -> int:
-        """This observer head's activity epoch, to hand back to a stop that must only run if quiet.
-
-        Use the head's own activity epoch, not the runtime counter.
-        """
+        """This head's own activity epoch, to hand back to a stop that must only run if quiet."""
         if self.mode == "noop":
             return 0
         observer_run = self._observer_lifecycle_run(record)
@@ -407,7 +397,7 @@ class ObserverHostMixin:
     def stop_observer_if_quiescent(
         self, record: Any, expected_activity_epoch: int, head_process_alive: bool
     ) -> bool:
-        """End this observer only while it is still quiet. False means it was not, and nothing ran."""
+        """End this observer only while it is still quiet; False means it was not and nothing ran."""
         if self.mode == "noop":
             return True
         observer_run = self._observer_lifecycle_run(record)
@@ -433,13 +423,11 @@ class ObserverHostMixin:
         if seen.reason == _OBSERVE_PANE_DISCONNECTED:
             raise HostError("observer terminal is not connected")
         if seen.reason == _OBSERVE_READINESS_UNKNOWN:
-            # A probe that failed is not a working observer; raising puts it on the bounded failure path.
+            # A failed probe is not a working observer; raising puts it on the bounded failure path.
             raise HostError("observer terminal readiness could not be read")
         if not seen.ok:
-            # What is left once the pane's own answers are handled is the pane not being in the
-            # inventory at all. An inventory that could not be read is no longer folded in here:
-            # the session manager's refusal travels out of the observation as itself, which is what
-            # this path did before the boundary existed and what its callers already classify.
+            # Only a pane missing from the inventory is left here. An unreadable inventory travels out
+            # of the observation as the session manager's own refusal.
             raise HostError("observer terminal is not in the inventory of its workspace")
         status: dict[str, Any] = {"idle": seen.readiness == READINESS_READY}
         if seen.last_output_at:
@@ -459,9 +447,8 @@ class ObserverHostMixin:
             except (head_ops.HeadRunError, head_ops.TaskRefError, TypeError, ValueError):
                 run = None
         if run is None:
-            # Deliberately not resolved through the catalog: an observation must not fail because
-            # a profile was renamed since this observer started, and nothing an observation reads
-            # depends on the spec. A delivery that does need the adapter is told it explicitly.
+            # Not resolved through the catalog: an observation needs no spec and must not fail because
+            # a profile was renamed since this observer started.
             run = head_ops.HeadRun(
                 run_id=head_ops.new_run_id(),
                 spec=HeadSpec(
@@ -494,9 +481,8 @@ class ObserverHostMixin:
                 "state": "identity_mismatch",
                 "reason": "persisted observer HeadRun binding mismatches observer record",
             }
-        # Claude journals appear asynchronously after the pane starts. Bind only the one source
-        # selected from this exact run's persisted pre-pane baseline, then retain that result on
-        # the observer record before its wake reducer evaluates the cursor.
+        # Claude journals appear after the pane starts. Bind only the source selected from this run's
+        # persisted pre-pane baseline, and keep it on the record before the wake reducer reads the cursor.
         if run.spec.adapter == "claude":
             updated = _bind_claude_provider_progress_source(run)
             if updated != run:
@@ -524,8 +510,7 @@ class ObserverHostMixin:
         if not workspace or not (handle or leaf):
             raise HostError("observer has no terminal handle for an event wake")
         self._refuse_legacy_observer(record, "wake")
-        # A supervised head owns no pane: its backend addresses it by its own run
-        # (issue:70562b15a7dc8764437e).
+        # A supervised head owns no pane: its backend addresses it by its own run.
         waking = self._observer_lifecycle_run(record)
         delivery = getattr(record, "delivery", None)
         message = _render_observer_wake_context(
@@ -533,19 +518,14 @@ class ObserverHostMixin:
         )
         document = Path(workspace) / OBSERVER_PROMPT_FILE
         try:
-            # One boundary for every adapter: atomically replace the complete live document before
-            # constructing or sending its bounded, single-line pointer. A redelivery uses the same
-            # path and rewrites it only when the rendered snapshot has changed.
+            # Atomically replace the complete live document before sending its bounded, single-line
+            # pointer. A redelivery uses the same path.
             self._write_prompt(document, message)
             pointer = head_ops.NudgePointer.at_document(str(document))
             adapter = self._prompt_adapter(getattr(record, "run", {}), str(getattr(record, "head", "")))
-            # A wake carries both proofs a delivery can have, and either one confirms it. The head
-            # is live and working, so the screen evidence this used to rely on alone is the weaker
-            # of them: a working Codex can read as idle, and the screen the wake is delivered
-            # into is precisely the one that is printing. The provider's own record of the turn
-            # is what a launch has always been confirmed by, and it says the same thing about a
-            # wake. What stays out of band is the causal acknowledgement, not the delivery: the
-            # observer still quotes the delivery id in the resume it writes from this turn.
+            # Screen evidence is the weaker proof here, since a working Codex can read as idle; the
+            # provider's own record of the turn confirms too. Only the causal acknowledgement is out of
+            # band: the observer quotes the delivery id in the resume it writes from this turn.
             receipt = self.head_runtime_for(waking).deliver(
                 waking,
                 pointer,
@@ -560,8 +540,7 @@ class ObserverHostMixin:
             )
         except (PromptDocumentError, RuntimeError, TuiDeliveryError) as exc:
             failure = HostError(f"observer wake was not delivered: {exc}")
-            # The lifecycle stores this beside the sprint: the delivery boundary's own evidence
-            # (terminal identity, payload size and hash, stage, fingerprints) and no prompt text.
+            # Stored beside the sprint: the delivery boundary's own evidence, never prompt text.
             failure.evidence = getattr(exc, "evidence", None)
             raise failure from None
         if not receipt.ok:
@@ -571,8 +550,8 @@ class ObserverHostMixin:
                 receipt.status == head_ops.HEAD_BUSY
                 and _delivery_readiness_state(receipt.evidence) != READINESS_BUSY
             ):
-                # The head is in a turn and nothing was typed: a wake to make again once it ends,
-                # not a wake it refused (which is what spends the retries that replace a head).
+                # The head is in a turn and nothing was typed: repeat the wake once it ends, rather than
+                # count a refusal, which spends the retries that replace a head.
                 failure.evidence = {"readiness_state": READINESS_BUSY, "reason": receipt.reason}
             raise failure from None
         return receipt.delivery
@@ -587,7 +566,7 @@ class ObserverHostMixin:
         task: str = "",
         leaf: str = "",
     ) -> None:
-        """End the observer this workspace holds, by its own run's stop on the backend holding it."""
+        """End the observer this workspace holds, through the backend holding its own run."""
         if run is not None:
             self._guard_head_run(run, role, pid_file=pid_file, task=task, leaf=leaf)
         self._stop_recorded_heads(workspace, [(run, role or OBSERVER_ROLE)])
@@ -601,10 +580,7 @@ class ObserverHostMixin:
             ).to_json()
 
     def observer_provider_failure(self, record: Any) -> dict[str, Any]:
-        """Whether this observer's exact HeadRun ended its last turn on a provider error (ummanu-108).
-
-        Read provider failure only for the attested HeadRun.
-        """
+        """Whether this observer's exact, attested HeadRun ended its last turn on a provider error."""
         if self.mode == "noop":
             return {"state": "unavailable", "reason": "noop host"}
         stored = getattr(record, "head_run", {})

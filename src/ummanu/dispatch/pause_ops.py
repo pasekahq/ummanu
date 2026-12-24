@@ -1,24 +1,13 @@
 """Pause, resume and pause-status for the production dispatcher.
 
-Head transitions live here rather than in the tick because pause and resume are operator commands
-that run between ticks: they take the production tick lock, so a tick in flight finishes before a
-freeze stops its heads, and the next tick sees a settled flag.
+Pause and resume are operator commands that run between ticks and take the production tick lock: a
+tick in flight finishes before a freeze stops its heads, and the next tick sees a settled flag.
 
-**The action a pause command performed is decided under that lock, and travels out of it.** Inside
-the lock `pause` already knows which of the two things it did -- it wrote the flag, or it found the
-mode already held -- and `resume` knows which mode it lifted. That knowledge cannot be recovered
-afterwards: a flag read taken before the command and another taken after are two moments the lock
-separates, and between them another operator command can have set or cleared exactly the mode this
-one intended, so the pair proves nothing about which command did it (secretary-1577). Rendering the
-state afterwards is a second, independent thing that can fail on its own -- `pause_status` converts
-every dispatcher record, and a production state this release cannot convert refuses there, after the
-pause has taken. So the decision is a value made under the lock, and the render is applied to it by
-:func:`_with_status`, which carries the decision out on :class:`PauseCommandCompleted` when the
-render refuses rather than letting the second failure erase the first.
+What a command did is decided under that lock and carried out of it. Flag reads before and after the
+command cannot establish it, because another operator command fits between them.
 
-The render deliberately happens *outside* the lock: it walks the whole production state, and holding
-the tick lock across it would make every corrupt-state read a contention problem on the dispatcher's
-own lock.
+The state is rendered afterwards, outside the lock because it walks every record. A render that
+refuses must not erase the decision, so `_with_status` raises it on `PauseCommandCompleted`.
 """
 
 from __future__ import annotations
@@ -70,19 +59,11 @@ REVIEW_MARKERS = {"review:green", "review:red"}
 
 
 class PauseCommandCompleted(DispatcherError):
-    """A pause command that ran to completion, whose rendering of the state afterwards refused.
+    """A completed pause command whose rendering of the state afterwards refused.
 
-    It carries the `decision` the command made under the tick lock -- `step`, `action`, and for a
-    resume the mode it lifted -- so a caller reports what happened instead of inferring it from
-    observations taken outside that lock, which cannot establish it. That includes a command that
-    deliberately changed nothing: `noop` is as much a decision made under the lock as `paused` is,
-    and a repeat is exactly what an outside observation mistakes a real pause for. `cause` is the
-    failure of the render, unchanged and chained.
-
-    It is a `DispatcherError` spelling the cause's own code, message and exit status, so a caller
-    that does not know this class -- `ummanu pause freeze` through `_run_production`, the tick's
-    auto-resume -- answers exactly what it answered before this class existed. Only a caller that
-    reads `decision` behaves differently, and reading it is the whole point.
+    `decision` is what the command did under the tick lock (`step`, `action` including `noop`, and the
+    mode a resume lifted); `cause` is the render's failure. Code, message and exit status are the
+    cause's own, so a caller that ignores `decision` sees a plain `DispatcherError`.
     """
 
     def __init__(self, decision: dict[str, Any], cause: BaseException, *, warnings: list[str]) -> None:
@@ -93,7 +74,7 @@ class PauseCommandCompleted(DispatcherError):
         )
         self.decision = dict(decision)
         self.cause = cause
-        #: What the command itself wanted the operator to hear, decided with the action.
+        #: What the command itself wanted the operator to hear.
         self.warnings = list(warnings)
 
 
@@ -104,12 +85,10 @@ def _with_status(
     warnings: list[str],
     extra: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """The command's own decision, over the state as `pause_status` reads it now.
+    """The command's decision over the state as `pause_status` reads it afterwards.
 
-    The two are separate on purpose. The decision is what this command did and is already made; the
-    status is a description of the pipeline afterwards, assembled from every dispatcher record, and
-    it can refuse for reasons that have nothing to do with the command. When it does, the decision
-    leaves on :class:`PauseCommandCompleted` rather than being lost with it.
+    The status covers every dispatcher record and can refuse for reasons unrelated to the command; the
+    decision then leaves on :class:`PauseCommandCompleted`.
     """
     try:
         status = pause_status(runtime)
@@ -127,12 +106,11 @@ def pause(
     reason: str,
     exclude_workspaces: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Set the pipeline-wide pause. Freeze also stops the live heads of every tracked card.
+    """Set the pipeline-wide pause; a freeze also stops the live heads of every tracked card.
 
-    Idempotent in the same mode. Pausing in the other mode while already paused is refused: a drain
-    quietly upgraded to a freeze would stop a head whose card the caller still expects to be riding
-    its cycle. `exclude_workspaces` is the narrow initiator exception a freeze needs when the caller
-    is itself a head; an excluded head is neither stopped nor relaunched on resume.
+    Idempotent in the same mode. The other mode is refused while paused, since a drain upgraded to a
+    freeze would stop heads the caller still expects to ride their cycle. `exclude_workspaces` exempts
+    a caller that is itself a head: it is neither stopped nor relaunched.
     """
     resolved = normalize_pause_mode(mode)
     if not resolved:
@@ -151,10 +129,7 @@ def pause(
         current = runtime.pause.load()
         current_mode = normalize_pause_mode(current.get("mode"))
         if current_mode == resolved:
-            # The action, and the only place it can be decided. A repeat and a pause that wrote the
-            # flag are told apart by what the flag held at the instant this command was serialised
-            # against every other one, which is here; the same two modes observed from outside the
-            # lock are two moments another command fits between (secretary-1577).
+            # Only the flag as read under this lock tells a repeat from a pause that wrote it.
             action = "noop"
         elif current_mode:
             raise DispatcherError(
@@ -170,9 +145,8 @@ def pause(
             if resolved == "freeze":
                 payload = runtime.production_state.load()
                 if _state_unreadable(payload):
-                    # The records cannot be read, so no head can be identified — and writing the state
-                    # back would replace an unreadable file with an empty one. The flag still goes down:
-                    # the next tick reads it and advances nothing, which is what a freeze is for.
+                    # No head can be identified, and saving would replace an unreadable file with an
+                    # empty one. The flag is still set, so the next tick advances nothing.
                     warnings.append("production state is unreadable: the flag is set but no head was stopped")
                 else:
                     records = runtime.production_state.records(payload)
@@ -184,15 +158,14 @@ def pause(
                             "card heads could not be stopped and are retried by the next tick: "
                             + ", ".join(f"{ref} ({reason})" for ref, reason in sorted(stops.refused.items()))
                         )
-                    # Observer heads stop with everything else, with the freeze's own reason on the
-                    # record. The next tick after the resume brings them back.
+                    # Observer heads record the freeze's own reason; the tick after a resume brings
+                    # them back.
                     observer_stops = freeze_observers(
                         runtime, payload, reason=f"pipeline freeze by {actor}: {reason}"
                     )
                     stopped_observer = observer_stops["stopped"]
                     if observer_stops["failed"]:
-                        # The head is still alive and still on the books as a pending stop, which the
-                        # frozen tick retries. The operator hears it now rather than from the log.
+                        # Still alive and recorded as a pending stop, which the frozen tick retries.
                         warnings.append(
                             "observer heads could not be stopped and are retried by the next tick: "
                             + ", ".join(observer_stops["failed"])
@@ -223,9 +196,9 @@ def pause(
 def retry_pending_head_stops(runtime: Any, payload: dict[str, Any]) -> list[dict[str, Any]]:
     """Stop again the card heads this freeze could not, one classified row per card.
 
-    A head stopped now joins the freeze's own lists, so the resume brings it back. The flag is saved
-    before the caller saves the records: a head listed as stopped that a record still names is left
-    alone by the resume, while a stopped head missing from the lists would never be relaunched.
+    A head stopped now joins the freeze's lists, so the resume brings it back. The flag is saved before
+    the caller saves the records: the resume leaves alone a listed head its record still names, but
+    would never relaunch a stopped head missing from the lists.
     """
     state = runtime.pause.load()
     pending = state.get("pending_stops") or []
@@ -266,7 +239,7 @@ def retry_pending_head_stops(runtime: Any, payload: dict[str, Any]) -> list[dict
 
 
 def _heads_before(records: dict[str, DispatcherRecord]) -> list[tuple[str, str, dict[str, Any]]]:
-    """The run of each role a freeze would stop directly: a launch intent's role is settled apart."""
+    """The run of each role a freeze stops directly; a launch intent's role is settled apart."""
     heads: list[tuple[str, str, dict[str, Any]]] = []
     for ref, record in sorted(records.items()):
         intent = launch_intent(record)
@@ -295,24 +268,19 @@ def _record_operator_stops(
 def resume(runtime: Any, *, actor: str) -> dict[str, Any]:
     """Clear the pause and put back what a freeze stopped.
 
-    A drain never stopped anything. A freeze relaunches the stopped worker and reviewer heads in
-    their existing workspaces and hands every wait watchdog a fresh window. Report-first: a card
-    whose head reported while frozen is left for the next tick to move instead of getting a fresh
-    head launched into work that is already finished.
+    A freeze relaunches stopped heads in their existing workspaces and restarts every wait clock. A
+    card whose head reported while frozen gets no new head; the next tick moves it.
     """
     with file_lock(runtime.production_state.tick_lock):
         decision, report, warnings = _resume_under_lock(runtime, actor=actor)
-    # Outside the lock, for the reason the module docstring gives: the render walks every record,
-    # and what this resume did is already decided and travels with a render that refuses.
+    # Outside the lock: the render walks every record and may refuse, but the decision is made.
     return _with_status(runtime, decision, warnings=warnings, extra=report)
 
 
 def auto_resume_expired_freeze(runtime: Any, *, source: str) -> dict[str, Any] | None:
     """Lift an automation-owned freeze that outlived its TTL. None when there is nothing to lift.
 
-    A freeze set by automation expires, a freeze set by a person does not. `ummanu backup create`
-    resumes in a `finally`, so a backup that is killed would otherwise leave the dispatcher frozen
-    forever. Called by the tick, which already holds the tick lock, so this takes no lock of its own.
+    The calling tick already holds the tick lock, so this takes none.
     """
     decision = auto_resume_status(runtime.pause.load())
     if not decision.get("eligible"):
@@ -321,10 +289,7 @@ def auto_resume_expired_freeze(runtime: Any, *, source: str) -> dict[str, Any] |
     try:
         result = resume_locked(runtime, actor="auto-resume")
     except Exception as exc:  # noqa: BLE001 — a failed recovery is reported, it does not kill the tick
-        # This caller is outside the pause protocol: it names the failure by its class rather than
-        # by the code, message and exit status :class:`PauseCommandCompleted` preserves. So unwrap
-        # it here, and the tick's auto-resume reports the render's own failure exactly as it did
-        # before that class existed.
+        # This caller names a failure by its class, so report the render's own error, not the wrapper.
         surfaced = exc.cause if isinstance(exc, PauseCommandCompleted) else exc
         return {**outcome, "resumed": False, "error": f"{type(surfaced).__name__}: {surfaced}"}
     return {
@@ -337,25 +302,16 @@ def auto_resume_expired_freeze(runtime: Any, *, source: str) -> dict[str, Any] |
 
 
 def resume_locked(runtime: Any, *, actor: str) -> dict[str, Any]:
-    """`resume` without taking the tick lock, for callers that already hold it.
-
-    The render is inside their lock because they hold it for their own span; what they get back is
-    the same document `resume` returns, and the same :class:`PauseCommandCompleted` when the render
-    refuses over a resume that happened.
-    """
+    """`resume` without taking the tick lock, for callers that already hold it."""
     decision, report, warnings = _resume_under_lock(runtime, actor=actor)
     return _with_status(runtime, decision, warnings=warnings, extra=report)
 
 
 def _resume_under_lock(runtime: Any, *, actor: str) -> tuple[dict[str, Any], dict[str, Any], list[str]]:
-    """Do the resume, and say what it did: the decision, the report, and the warnings.
+    """Do the resume and return its decision, report and warnings; the caller holds the tick lock.
 
-    The decision -- `resumed` or `noop`, and the mode a resume lifted -- is made here, where the
-    caller holds the tick lock, and it is what a caller reports. The report beside it is the rest of
-    this resume's own answer: the lists the relaunch produced and the legacy mirror it cleared.
-    They are separate because they survive differently: the decision leaves on
-    :class:`PauseCommandCompleted` when the state cannot be rendered afterwards, and the lists are
-    part of the answer that never arrived.
+    The decision survives a render that refuses, on :class:`PauseCommandCompleted`; the report (the
+    relaunch lists and the cleared mirror) does not.
     """
     state = runtime.pause.load()
     mode = normalize_pause_mode(state.get("mode"))
@@ -371,9 +327,8 @@ def _resume_under_lock(runtime: Any, *, actor: str) -> tuple[dict[str, Any], dic
         else:
             records = runtime.production_state.records(payload)
             buckets = _resume_heads(runtime, state, records, payload)
-            # The observers are not relaunched here: clearing their freeze marks hands them back to
-            # the tick's reconciliation, which is the one bring-up path and already tells a dead
-            # head from a live one.
+            # Clearing their freeze marks hands observers back to the tick's reconciliation, the one
+            # bring-up path, which already tells a dead head from a live one.
             buckets["observers_resumed"] = resume_observers(payload)
             _refresh_watchdog_windows(records)
             runtime.production_state.put_records(payload, records)
@@ -390,9 +345,10 @@ def _resume_under_lock(runtime: Any, *, actor: str) -> tuple[dict[str, Any], dic
 
 
 def pause_status(runtime: Any) -> dict[str, Any]:
-    """Pause state of the dispatcher that actually runs, with the flag's path in the live data
-    plane. Per-card head lines say whether a head is missing because a freeze stopped it or because
-    it is simply not up yet, so a pause never reads as a dead head."""
+    """Pause state of the running dispatcher, with per-card head lines.
+
+    The lines tell a head a freeze stopped from one that is not up yet.
+    """
     state = runtime.pause.load()
     mode = normalize_pause_mode(state.get("mode"))
     payload = runtime.production_state.load()
@@ -423,8 +379,7 @@ def pause_status(runtime: Any) -> dict[str, Any]:
         "stopped_observer": list(state.get("stopped_observer") or []),
         "excluded_worker": excluded_worker,
         "on_resume": on_resume_text(mode, stopped_worker, stopped_reviewer),
-        # Operator-visible answer to "will this lift itself?": an automation-owned freeze expires,
-        # a freeze a person set is a maintenance window and is held until they resume it.
+        # Answers "will this lift itself?": an automation freeze expires, a person's is held.
         "auto_resume": auto_resume_status(state),
         "legacy_mirror": state.get("legacy_mirror") if isinstance(state.get("legacy_mirror"), dict) else {},
         "heads": head_lines(records),
@@ -435,12 +390,9 @@ def pause_status(runtime: Any) -> dict[str, Any]:
 
 
 def head_lines(records: dict[str, DispatcherRecord]) -> list[dict[str, Any]]:
-    """One line per tracked card, in reference order: the rule for what a missing head means.
+    """One line per tracked card, in reference order: the one rule for what a missing head means.
 
-    Public because it is a rule and there is one of it. The protocol layer
-    (:mod:`ummanu.webproto.pause_reads`) reports the same lines from the same durable records,
-    and a second walk over those records there would be a second answer to "is that head gone
-    because a freeze stopped it".
+    :mod:`ummanu.webproto.pause_reads` uses it too, so both surfaces give one answer.
     """
     return [_head_line(ref, record) for ref, record in sorted(records.items())]
 
@@ -470,7 +422,7 @@ def _excluded_paths(exclude_workspaces: list[str] | None) -> set[str]:
 
 
 def _freeze_state_committing(runtime: Any, payload: dict[str, Any], records: dict[str, DispatcherRecord]):
-    """Lend the host a flush of the freeze's own records, for the span it holds them."""
+    """Lend the host a flush of the freeze's records for the span it holds them."""
 
     def flush() -> None:
         runtime.production_state.put_records(payload, records)
@@ -501,8 +453,8 @@ def _freeze_records(
 ) -> _FreezeStops:
     """Stop the heads of `selected`, a part of `records`, each stop durable before its head is touched.
 
-    A freeze interrupted half-way leaves every head it had begun stopping named on its record with
-    the operator as initiator, so no later tick opens a second stop of a head nothing can identify.
+    An interrupted freeze leaves every stop it began on the record with the operator as initiator, so
+    no later tick opens a second stop of a head nothing can identify.
     """
     before = _heads_before(selected)
     with _freeze_state_committing(runtime, payload, records):
@@ -520,15 +472,12 @@ def _freeze_heads(
 ) -> _FreezeStops:
     """Stop the live heads a freeze must stop, and mark why they are gone.
 
-    `stop` only, never `teardown`: the worktree and everything uncommitted in it stays exactly as the
-    head left it. The reviewer's pane is closed through its own lifecycle helper first.
+    `stop` only, never `teardown`: uncommitted work stays as the head left it. Anything that names a
+    head counts, the pid heartbeat included. A stop the host will not confirm keeps the identity and
+    leaves `paused_*` unset, so resume cannot launch a second head beside it.
 
-    A head is here whenever anything still names it, the pid heartbeat included: a head adopted from
-    a launch intent has no pane handle. A stop the host will not confirm leaves the record pointing
-    at its head and its `paused_*` stamp unset, so resume will not relaunch a second one beside it.
-
-    An unresolved launch intent is stopped first and on its own terms: between the host call and the
-    record's save the intent is the only thing that names that head.
+    An unresolved launch intent is stopped first, because until the record is saved it alone names
+    that head.
     """
     stops = _FreezeStops()
     now = time.time()
@@ -543,9 +492,8 @@ def _freeze_heads(
             role = str(intent.get("role") or WORKER_ROLE)
             failure = stop_launch_intent(runtime, record, intent, role)
             if failure is not None:
-                # An unconfirmed launch still owns its head: never mark that role stopped or
-                # stop it a second time by a weaker identity. The other role is independent;
-                # a failed reviewer launch must not leave a known worker running under freeze.
+                # An unconfirmed launch still owns its head: never mark that role stopped or stop it
+                # again by a weaker identity. The other role must still be stopped.
                 unresolved_role = role
                 refusals.append(f"{role}: {scrub_host_output(failure)}")
             else:
@@ -563,8 +511,7 @@ def _freeze_heads(
             try:
                 end_review_pane(runtime.host, record, STOPPED_BY_OPERATOR)
             except HostError as exc:
-                # Keep the reviewer's identity and pause stamp untouched. Worker stop is
-                # still owed, whether or not the reviewer host answered.
+                # Keep the reviewer's identity and pause stamp untouched; the worker stop is still owed.
                 refusals.append(f"{REVIEW_ROLE}: {scrub_host_output(str(exc))}")
             else:
                 record.paused_reviewer_at = now
@@ -602,10 +549,8 @@ def _resume_heads(
             skipped.append(f"{ref}:reviewer")
             continue
         if record.review_handle or record.review_leaf or launch_intent(record):
-            # A resume that got this far and then failed to drop the flag is retried by the next
-            # tick's TTL check; relaunching a head that is already back would double it. An
-            # unresolved launch intent says the same thing with less certainty: the tick's own
-            # recovery either adopts that head or drops it, and this is not the place to guess.
+            # A failed resume is retried by the next tick's TTL check, and relaunching a head that is
+            # back would double it. An unresolved intent is the tick's own recovery to settle.
             parked.append(f"{ref}:reviewer")
             continue
         record.paused_reviewer_at = 0.0
@@ -614,8 +559,7 @@ def _resume_heads(
             skipped.append(f"{ref}:reviewer")
             continue
         if _last_marker(task, record.review_baseline, REVIEW_MARKERS):
-            # The reviewer posted its verdict before the freeze stopped it. The next tick acts on
-            # that verdict; a fresh reviewer would review a card that is already judged.
+            # The verdict was posted before the freeze; the next tick acts on it without a new reviewer.
             parked.append(f"{ref}:reviewer")
             continue
         outcome = start_review(
@@ -640,15 +584,14 @@ def _resume_heads(
         record.paused_worker_at = 0.0
         task = _load_task(runtime, ref)
         if task is None or task.get("state") != "in_progress" or not record.workspace:
-            # Not a card that wants a worker head any more: moved on during the freeze, or its
-            # worker was already frozen for review. Either way the tick owns it from here.
+            # The card no longer wants a worker head, so the tick owns it from here.
             parked.append(f"{ref}:worker")
             continue
         if _last_marker(task, record.comment_baseline, WORKER_REPORT_MARKERS):
             parked.append(f"{ref}:worker")
             continue
-        # Same durable launch contour as the tick's own bring-ups: the intent is on disk before
-        # the head exists, so a resume that dies mid-relaunch is adopted rather than doubled.
+        # The intent is on disk before the head exists, so a resume that dies mid-relaunch is adopted
+        # rather than doubled.
         failure = write_launch_intent(
             runtime,
             payload,
@@ -672,9 +615,8 @@ def _resume_heads(
             )
         except Exception as exc:  # noqa: BLE001 — one failed relaunch must not strand the others
             if isinstance(exc, HeadLaunchAborted) or launch_left_a_head(record):
-                # A pane was already open, or the heartbeat says a head of this relaunch is running
-                # whatever the failure claimed. Its intent stays on disk with what is known of it,
-                # and the next tick adopts or stops that head. Clearing it would hide it from both.
+                # A head may be running whatever the failure claimed. Its intent stays on disk so the
+                # next tick can adopt or stop it.
                 aborted = (
                     exc
                     if isinstance(exc, HeadLaunchAborted)
@@ -683,15 +625,15 @@ def _resume_heads(
                 mark_launch_aborted(runtime, payload, records, ref, record, aborted)
                 skipped.append(f"{ref}:worker")
                 continue
-            # Left with no handle and a fresh watchdog window: the card stays In progress under the
-            # ordinary wait watchdog, which respawns it once and then escalates to Blocked.
+            # The card stays In progress under the ordinary wait watchdog, which respawns it once and
+            # then escalates to Blocked.
             clear_launch_intent(record)
             record.handle = ""
             record.worker_leaf = ""
             skipped.append(f"{ref}:worker")
             continue
-        # The head is up, so its pane and launch snapshot are fixed on disk before the record is
-        # told about them: everything left to do here can fail over a worker that already runs.
+        # Everything left can fail over a worker that already runs, so its pane and launch snapshot
+        # are fixed on disk first.
         confirm_launch_intent(
             runtime,
             payload,
@@ -707,8 +649,8 @@ def _resume_heads(
         record.worker_leaf = launched.leaf
         clear_launch_intent(record)
         record.state = "claimed"
-        # A resume is a real bring-up: the round records the head that came back, which a registry
-        # repin during the freeze can configure differently (secretary-716).
+        # A resume is a real bring-up: a registry repin during the freeze can configure the head
+        # differently, so the round records the one that came back.
         runtime.record_worker_routing(task, record, launched.run)
         record.worker_started_at = record.worker_progress_at = time.time()
         relaunched.append(f"{ref}:worker")
@@ -717,12 +659,7 @@ def _resume_heads(
 
 
 def _refresh_watchdog_windows(records: dict[str, DispatcherRecord]) -> None:
-    """Restart every open wait clock at resume.
-
-    A freeze advances nothing, so the ceilings kept running against a pipeline stopped on purpose.
-    Without this the first tick after a long freeze reads the pause as silence and starts respawning
-    and blocking cards whose heads were fine.
-    """
+    """Restart every open wait clock at resume, or the first tick would read the freeze as silence."""
     now = time.time()
     for record in records.values():
         if record.worker_waiting_since:

@@ -1,9 +1,7 @@
 """Construction boundary for the production dispatcher runtime.
 
-The dispatcher state machine lives in :mod:`ummanu.dispatch.runtime`; the installed
-CLI/web entry points build it here. Keeping backend selection, instance data-dir resolution and
-host construction in this small module prevents new callers from treating the legacy dispatcher
-monolith as a general-purpose API.
+CLI and web entry points build :mod:`ummanu.dispatch.runtime` here, where backend selection, data-dir
+resolution and host construction live.
 """
 
 from __future__ import annotations
@@ -43,17 +41,15 @@ def runtime_from_args(
     data = Path(data_dir).expanduser() if data_dir else default_data_dir(instance_path)
     if host_mode == "real":
         validate_workspace_roots(data)
-    # DispatcherRuntime also constructs a SprintReader from this client. The client is built by
-    # the switch rather than by naming one backend here.
+    # The switch builds the client, so no backend is named here; DispatcherRuntime also reads sprints
+    # through it.
     client = board_client(instance_path, serves=(CARD, SPRINT))
     catalog = InstanceCatalog(instance_path)
-    # The audit follows the client: the same requests/board_events tables the writer commits to.
-    # The command host reads the same one, so TASK.md
-    # feedback selection and report/verdict waits never disagree about what happened.
+    # The audit reads the tables the writer commits to, and the command host shares it, so TASK.md
+    # feedback selection and report or verdict waits cannot disagree about what happened.
     audit = task_audit_for(client, data)
-    # A live root that is still a Git work tree keeps today's checkpoint commit and push; any other
-    # live root gets the snapshot exporter, and the pusher publishes its snapshot branch instead
-    # (docs/RECOVERY.md, "Writers").
+    # A live root that is a Git work tree gets the checkpoint commit and push; any other gets the
+    # snapshot exporter, whose snapshot branch the pusher publishes (docs/RECOVERY.md, "Writers").
     checkpoint = tick_checkpoint_writer(data, catalog.instance_dir)
     writer = TaskWriter(client, data_dir=data)
     return DispatcherRuntime(

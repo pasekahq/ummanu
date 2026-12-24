@@ -1,8 +1,7 @@
 """In-process access to the production pre-import provenance contract.
 
-The systemd boundary executes :mod:`runtime_preflight` by pathname before the package entry point
-is imported. This module launches that same stdlib-only file for dispatcher-owned workspace, gate,
-release and cleanup fences, so those callers do not grow a second set of path rules.
+Launches the same stdlib-only :mod:`runtime_preflight` that systemd runs by pathname, so dispatcher
+fences share its path rules.
 """
 
 from __future__ import annotations
@@ -31,7 +30,7 @@ class ProductionRuntime:
     product_root: str
     package: str = PACKAGE
     workspaces_root: str = ""
-    # `<data_dir>/workspaces`, the git-managed card and observer worktrees. Empty checks only Orca's.
+    # `<data_dir>/workspaces`, the git-managed card and observer worktrees; empty checks only Orca's.
     git_workspaces_root: str = ""
 
     @classmethod
@@ -75,10 +74,9 @@ class ProductionRuntime:
     def probe(self, within: Callable[[], float] | None = None) -> RuntimeProvenance:
         """Observe the configured interpreter through the executable pre-import boundary.
 
-        With a caller's `within` (seconds left of its deadline) the preflight child runs in its own
-        process group inside that deadline (`_proc.run_isolated`). A missing or unstartable
-        interpreter is `interpreter_unavailable`; a child cut short is `preflight_timeout` and one
-        that prints no provenance object is `preflight_invalid_payload`. Each is a refusal alike."""
+        `within` (seconds left of the caller's deadline) bounds the child, which then runs in its own
+        process group. A missing interpreter, a timeout and an invalid payload are all refusals.
+        """
         expected_python = Path(self.interpreter).expanduser().absolute()
         root = Path(self.product_root).expanduser().resolve(strict=False)
         if not expected_python.is_file() or not os.access(expected_python, os.X_OK):

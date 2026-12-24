@@ -1,9 +1,7 @@
 """The durable identity carried by a dispatcher-launched head heartbeat.
 
-The heartbeat file is deliberately an assertion about one *launch*, not merely an answer to
-"does this integer still name a process?".  A PID can be reused after the head exits, and a file
-survives a reboot, so every reader compares the producer's run, role and task binding as well as
-the kernel's boot and process-start identity.
+A heartbeat asserts one launch, not a live PID: PIDs are reused and files survive reboots, so readers
+compare run, role and task binding as well as boot and process-start identity.
 """
 
 from __future__ import annotations
