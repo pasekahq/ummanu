@@ -14,7 +14,7 @@ from ummanu.board import e2e_record, owner_decisions, owner_events, sprint_dod
 from ummanu.board.production_rights import rights_note
 from ummanu.board.sprint_write import SprintCreateIntent
 from ummanu.data import normalize_sprint_entity
-from ummanu.dispatch import e2e_after_merge, e2e_stage, observer
+from ummanu.dispatch import e2e_after_merge, e2e_stage, observer_prompt
 from ummanu.dispatch.gate import GateResult
 from ummanu.dispatch.gate_receipt import mint_gate_receipt
 from ummanu.dispatch.state import DispatcherRecord
@@ -135,7 +135,7 @@ class DecisionTests(unittest.TestCase):
         self.assertNotIn("owner_decisions", normalize_sprint_entity({"ref": "sprint:1"}))
 
     def test_observer_sees_ids_and_grounds_before_resume(self):
-        context = "\n".join(observer._observer_sprint_context({"owner_decisions": [recorded()], "comments": [], "resume": {"next_safe_step": "spend more"}}))
+        context = "\n".join(observer_prompt._observer_sprint_context({"owner_decisions": [recorded()], "comments": [], "resume": {"next_safe_step": "spend more"}}))
         self.assertLess(context.index("stop-1"), context.index("Saved observer resume"))
         self.assertIn("No more e2e in this sprint.", context)
         self.assertIn("Do not ask the owner again", context)

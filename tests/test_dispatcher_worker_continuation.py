@@ -1437,7 +1437,7 @@ class ResidualComposerClassTests(unittest.TestCase):
                 self.assertEqual(residual_composer_class(evidence), "active_or_unknown_turn")
 
     def test_both_callers_delegate_to_it(self) -> None:
-        from ummanu.dispatch import observer
+        from ummanu.dispatch import observer_wake
 
         record = SimpleNamespace(worker_delivery_evidence=dict(self.STALE))
         self.assertEqual(
@@ -1446,20 +1446,20 @@ class ResidualComposerClassTests(unittest.TestCase):
         )
         delivery = SimpleNamespace(last_evidence={})
         self.assertEqual(
-            observer._observer_no_progress_evidence(
+            observer_wake._observer_no_progress_evidence(
                 SimpleNamespace(delivery=delivery), {"delivery_evidence": dict(self.STALE)}
             ),
             "completed_turn_residual_composer",
         )
         self.assertEqual(
-            observer._observer_no_progress_evidence(
+            observer_wake._observer_no_progress_evidence(
                 SimpleNamespace(delivery=delivery),
                 {"delivery_evidence": {"reason": "payload-left-in-composer"}},
             ),
             "completed_turn_residual_composer",
         )
         self.assertEqual(
-            observer._observer_no_progress_evidence(SimpleNamespace(delivery=delivery), {}),
+            observer_wake._observer_no_progress_evidence(SimpleNamespace(delivery=delivery), {}),
             "active_or_unknown_turn",
         )
 

@@ -34,12 +34,8 @@ from tests.production_runtime_fixtures import registered_production_runtime
 from ummanu.dispatch.head_status import head_status
 from ummanu.dispatch.heartbeat import heartbeat_identity, sprint_task
 from ummanu.dispatch.host import CommandHostRuntime
-from ummanu.dispatch.observer import (
-    ObserverRecord,
-    observer_head_is_dead,
-    observer_head_status,
-    put_observers,
-)
+from ummanu.dispatch.observer_head import observer_head_is_dead, observer_head_status
+from ummanu.dispatch.observer_state import ObserverRecord, put_observers
 from ummanu.dispatch.state import DispatcherRecord
 from ummanu.dispatch.watchdog import (
     HEARTBEAT_IDENTITY_MISMATCH,

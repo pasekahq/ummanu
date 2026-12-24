@@ -38,7 +38,7 @@ from ummanu.dispatch.helpers import (
     safe_one_line as _safe_one_line,
 )
 from ummanu.dispatch.launch import REVIEW_ROLE, WORKER_ROLE
-from ummanu.dispatch.observer import OBSERVER_PROMPT_FILE
+from ummanu.dispatch.observer_prompt import OBSERVER_PROMPT_FILE
 from ummanu.dispatch.review_packet import (
     ReviewEvidence,
     data_block,

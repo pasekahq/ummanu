@@ -18,7 +18,7 @@ from ummanu.dispatch.launcher import (
     ensure_codex_workspace_trusted as _ensure_codex_workspace_trusted,
     role_launch_env as _role_launch_env,
 )
-from ummanu.dispatch.observer import OBSERVER_ROLE
+from ummanu.dispatch.observer_head import OBSERVER_ROLE
 from ummanu.dispatch.types import DispatcherError, HostError
 from ummanu.head_registry import HeadRegistryConfigError, installed_heads
 from ummanu.kernel.capacity_policy import code_concurrency, head_capacity

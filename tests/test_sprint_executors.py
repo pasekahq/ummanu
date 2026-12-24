@@ -26,7 +26,7 @@ from tests.sprint_close_fixtures import close_decisions
 from ummanu.board.sql_audit import SqlTaskAudit
 from ummanu.cli import main
 from ummanu.data import export_board, init_layout, normalize_sprint_entity
-from ummanu.dispatch.observer import render_observer_prompt
+from ummanu.dispatch.observer_prompt import render_observer_prompt
 from ummanu.head_registry import generated_pair
 from ummanu.restore import RestoreError, import_normalized_board
 from ummanu.sprint_observer import (

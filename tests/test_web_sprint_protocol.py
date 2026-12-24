@@ -1993,7 +1993,8 @@ class CommentFixture(SprintProtocolFixture):
         """
         from types import SimpleNamespace
 
-        from ummanu.dispatch.observer import ObserverRecord, _observer_event_state
+        from ummanu.dispatch.observer_events import _observer_event_state
+        from ummanu.dispatch.observer_state import ObserverRecord
         from ummanu.sprints import SprintReader
 
         runtime = SimpleNamespace(

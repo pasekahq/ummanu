@@ -1,7 +1,6 @@
-"""Observer audit staging, commitment and event/cursor lookup helpers.
+"""Observer audit staging, commitment, reconcile outcomes and event/cursor lookup helpers.
 
 Keep request IDs, serialized events, and commit/repair ordering unchanged.
-Observer lifecycle and persistence remain in observer.py.
 """
 
 from __future__ import annotations
@@ -173,6 +172,16 @@ def record_event(runtime: Any, kind: str, reference: str, request_id: str, paylo
     except OSError:
         return False
     return commit_event(runtime, event)
+
+
+def reconcile_outcome(status: str, ref: str | None, action: str, **facts: Any) -> dict[str, Any]:
+    """One reconcile outcome, as tick telemetry persists it and the CLI prints it.
+
+    `facts` follow the common keys in the order given, and a fact not given is an absent key. A `ref`
+    of None is an outcome of the whole pass, which carries no `sprint`.
+    """
+    sprint = {} if ref is None else {"sprint": ref}
+    return {"status": status, "step": "observer-reconcile", **sprint, "action": action, **facts}
 
 
 def _with_audit(outcome: dict[str, Any], audited: bool) -> dict[str, Any]:

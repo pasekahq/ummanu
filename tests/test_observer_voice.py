@@ -25,7 +25,7 @@ from ummanu import product_issue_commands, sprint_commands, task_commands
 from ummanu.board import sprint_dod
 from ummanu.board.roles import BOARD_ROLES, Role
 from ummanu.cli import build_parser, main
-from ummanu.dispatch.observer import render_observer_wake_context
+from ummanu.dispatch.observer_events import render_observer_wake_context
 from ummanu.product_issues import ProductIssueStore
 from ummanu.runtime import role_env
 from ummanu.sprints import SprintWriter

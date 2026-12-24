@@ -33,11 +33,8 @@ from ummanu.automations.runtime import health, production_telemetry
 from ummanu.board.backend import CARD, SPRINT
 from ummanu.cli import build_parser
 from ummanu.dispatch.bootstrap import default_data_dir, runtime_from_args
-from ummanu.dispatch.observer import (
-    STATE_PAUSE_STOP_PENDING,
-    ObserverRecord,
-    put_observers,
-)
+from ummanu.dispatch.observer_state import ObserverRecord, put_observers
+from ummanu.dispatch.observer_stop import STATE_PAUSE_STOP_PENDING
 from ummanu.dispatch.production import (
     TICK_TELEMETRY_DEGRADATIONS_KEPT,
     TICK_TELEMETRY_ERRORS_KEPT,

@@ -26,7 +26,8 @@ from tests.fakes.dispatcher import FakeCatalog
 from tests.production_runtime_fixtures import registered_production_runtime
 from ummanu.dispatch.cleanup import CleanupOwner
 from ummanu.dispatch.host import OBSERVER_REPO_BRANCH, CommandHostRuntime
-from ummanu.dispatch.observer import ObserverRecord, _write_launch_intent
+from ummanu.dispatch.observer_launch import _write_launch_intent
+from ummanu.dispatch.observer_state import ObserverRecord
 from ummanu.dispatch.types import HostError, LegacyDispatcherRecord
 from ummanu.observer_root import observer_root_repo
 from ummanu.runtime.head import HeadCommand, HeadRun, HeadSpec, TaskRef

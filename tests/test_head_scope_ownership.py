@@ -13,8 +13,8 @@ from types import SimpleNamespace
 from unittest import mock
 
 from tests.po_fake_store import FakeBoard, FakePoStore
+from ummanu.dispatch.head_run_merge import merge_launch_head_run
 from ummanu.dispatch.host import CommandHostRuntime, HostError
-from ummanu.dispatch.launch import merge_launch_head_run
 from ummanu.po import store as po_store
 from ummanu.po.runner import OutputStart, PoAccount, PoRunner
 from ummanu.runtime.head.command import HeadCommand

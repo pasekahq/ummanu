@@ -25,6 +25,7 @@ from ummanu.dispatch.claim import (
 from ummanu.dispatch.cleanup import ownership_lock
 from ummanu.dispatch.gate_lifecycle import current_green_gate, run_gate as _run_gate
 from ummanu.dispatch.head_changes import settle_head_change
+from ummanu.dispatch.head_run_merge import merge_launch_head_run as _merge_launch_head_run
 from ummanu.dispatch.helpers import (
     _report_adoption_baseline,
     _review_adoption_baseline,
@@ -50,7 +51,6 @@ from ummanu.dispatch.launch import (
     forget_role_head as _forget_role_head,
     head_stop_unconfirmed as _head_stop_unconfirmed,
     launch_pid_file as _launch_pid_file,
-    merge_launch_head_run as _merge_launch_head_run,
     resolve_launch_intent as _resolve_launch_intent,
 )
 from ummanu.dispatch.owner_inbox import owner_inbox_config

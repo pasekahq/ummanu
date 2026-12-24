@@ -14,7 +14,7 @@ from ummanu import head_registry
 from ummanu.board.backend import CARD, SPRINT, board_client
 from ummanu.checkpoint import checkpoint_snapshot
 from ummanu.dispatch.headless import headless_cards, headless_worker
-from ummanu.dispatch.observer import observer_snapshot
+from ummanu.dispatch.observer_view import observer_snapshot
 from ummanu.dispatch.owner_inbox import inbox_status
 from ummanu.dispatch.pause import ProductionPause
 from ummanu.dispatch.review import command_terminal_status

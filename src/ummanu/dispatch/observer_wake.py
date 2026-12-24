@@ -1,7 +1,7 @@
 """Observer wake liveness.
 
 Provider-progress sources, turn ceilings and no-progress evidence. Delivering a wake and replacing a
-head stay in `ummanu.dispatch.observer`.
+head are in `observer_nudge`.
 """
 
 from __future__ import annotations
