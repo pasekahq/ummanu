@@ -149,6 +149,28 @@ class PolicyTests(Layout):
                 self.assertNotIn(bodies.parent, (*policy.read, *policy.write))
                 self.assertNotIn(prompts.parent, (*policy.read, *policy.write))
 
+    def test_no_role_s_roots_reach_the_redaction_inputs_a_marked_process_may_skip(self) -> None:
+        from ummanu.runtime.role_env import ROLE_ALLOWLIST
+
+        for name in ("secrets/catalog.yaml", "secrets/installation.key", "secrets/values/token",
+                     "runtime.env", *sandbox.INSTANCE_READ):
+            path = self.instance / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if not path.exists():
+                path.touch()
+        (self.home / ".hermes").mkdir()
+        (self.home / ".hermes" / ".env").touch()
+        sandbox.prepare_data_locks(self.data)
+        secret = [self.instance / "secrets", self.instance / "runtime.env", self.home / ".hermes" / ".env"]
+        for role in ROLE_ALLOWLIST:
+            read, write = sandbox.role_paths(self.data, {"BOARD_ROLE": role, "UMMANU_HEAD_CARD": "app-7"})
+            policy = self.policy(data_dir=self.data, private=write, extra_read=read)
+            self.assertIn(self.instance / "board-store.env", policy.read)
+            for root in (*policy.read, *policy.write):
+                for path in secret:
+                    with self.subTest(role=role, root=root, secret=path):
+                        self.assertFalse(path.is_relative_to(root) or root.is_relative_to(path))
+
     @property
     def locks(self) -> list[Path]:
         return [self.data / name for name in sandbox.SPRINT_LOCKS]
