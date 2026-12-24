@@ -26,7 +26,8 @@ from unittest import mock
 
 from tests.sql_backend_fixtures import PostgresBoard
 from ummanu.board.backend import record_key
-from ummanu.board.sql_cards import SqlCardClient, SqlCardError
+from ummanu.board.sql_cards import SqlCardClient
+from ummanu.board.sql_connection import SqlCardError
 from ummanu.board.sql_sprints import sprint_key
 
 BOARD: PostgresBoard
@@ -268,7 +269,7 @@ class _PerRecordOracle:
         self.q = client._query
 
     def card_metadata(self, key: int) -> dict[str, str]:
-        from ummanu.board.sql_cards import _rfc3339, _text
+        from ummanu.board.sql_card_metadata import _rfc3339, _text
 
         ref = self.q("SELECT task_ref FROM tasks WHERE board_key = %s", (key,))[0][0]
         values = self.q(

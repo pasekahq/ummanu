@@ -21,7 +21,8 @@ from unittest import mock
 import psycopg
 
 from ummanu.board.migrate import EXPECTED_SCHEMA_REVISION
-from ummanu.board.sql_cards import POOL_SIZE, SqlCardClient
+from ummanu.board.sql_cards import SqlCardClient
+from ummanu.board.sql_connection import POOL_SIZE
 from ummanu.tasks import TaskError
 
 #: Long enough that a test waiting on it has certainly failed, short enough to fail fast.

@@ -148,14 +148,14 @@ class DriverRefusalTests(unittest.TestCase):
     """`psycopg`'s exceptions are translated where the adapter raises them, not above it."""
 
     def test_a_driver_that_is_not_installed_is_a_named_refusal(self) -> None:
-        from ummanu.board.sql_cards import _driver_error
+        from ummanu.board.sql_connection import _driver_error
 
         error = _driver_error("open a connection", ModuleNotFoundError("No module named 'psycopg'"))
         self.assertEqual(error.code, "backend_unavailable")
         self.assertIn("driver is not installed", error.message)
 
     def test_the_client_s_own_refusal_is_already_in_the_dictionary(self) -> None:
-        from ummanu.board.sql_cards import SqlCardError
+        from ummanu.board.sql_connection import SqlCardError
 
         error = SqlCardError("two cards share one card number")
         self.assertIsInstance(error, TaskError)

@@ -107,7 +107,7 @@ class ProductIssueRecords:
         return text.split(":", 1)[1] if ":" in text else text
 
     def _error(self, message: str) -> Exception:
-        from ummanu.board.sql_cards import SqlCardError
+        from ummanu.board.sql_connection import SqlCardError
 
         return SqlCardError(message)
 

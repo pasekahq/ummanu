@@ -24,7 +24,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from tests.fakes.card_restore import BOARD, COLUMNS, CURRENT, RETIRED, StoreModel
-from ummanu.board.sql_cards import SqlCardError
+from ummanu.board.sql_connection import SqlCardError
 from ummanu.restore import _ensure_restore_swimlanes, _normalized_cards, _restore_card_order
 from ummanu.task_restore import close_restored_cards_batched, restore_cards_batched
 from ummanu.tasks import TaskError

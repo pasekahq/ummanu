@@ -25,7 +25,8 @@ from unittest import mock
 
 from tests.sql_backend_fixtures import PostgresBoard
 from ummanu.board.backend import record_key
-from ummanu.board.sql_cards import SqlCardClient, SqlCardError
+from ummanu.board.sql_cards import SqlCardClient
+from ummanu.board.sql_connection import SqlCardError
 from ummanu.board.sql_sprints import sprint_key
 
 _AT = datetime(2026, 10, 1, tzinfo=UTC)

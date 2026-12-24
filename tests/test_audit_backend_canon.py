@@ -240,7 +240,7 @@ class CommandReadTests(SqlAuditCase):
 
 
 #: What a store that will not answer says, in the vocabulary `SqlCardClient` translates psycopg
-#: into (`board/sql_cards.py:_driver_error`): the reason without the connection string.
+#: into (`board/sql_connection.py:_driver_error`): the reason without the connection string.
 STORE_REFUSAL = "the board store could not answer a read: connection refused"
 
 

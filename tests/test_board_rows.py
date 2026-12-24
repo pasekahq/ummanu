@@ -33,7 +33,8 @@ from ummanu.board.models import (
     Sprint,
 )
 from ummanu.board.owner_handover import WAITING_OWNER, WAITING_OWNER_BY, WAITING_OWNER_REASON, waiting_owner
-from ummanu.board.sql_cards import SqlCardClient, SqlCardError, _timestamp
+from ummanu.board.sql_cards import SqlCardClient
+from ummanu.board.sql_connection import SqlCardError
 from ummanu.board.sql_host import SqlBoardHost
 from ummanu.board.sql_product_issues import ProductIssueRecords
 from ummanu.board.sql_sprints import SqlSprintRecords, sprint_key
@@ -94,11 +95,11 @@ class TimeFormatTests(unittest.TestCase):
             with self.subTest(text=text):
                 expected = MOMENT if "123456" in text else MOMENT.replace(microsecond=0)
                 self.assertEqual(sql_rows.parse_rfc3339(text), expected)
-                self.assertEqual(_timestamp(text), expected)
+                self.assertEqual(sql_rows.timestamp(text), expected)
                 self.assertEqual(parse_utc(text, "--wait-until"), expected)
         self.assertIsNone(sql_rows.parse_rfc3339("yesterday"))
         self.assertIsNone(sql_rows.parse_rfc3339(""))
-        self.assertEqual(_timestamp("2026-10-12T20:20:42"), MOMENT.replace(microsecond=0))
+        self.assertEqual(sql_rows.timestamp("2026-10-12T20:20:42"), MOMENT.replace(microsecond=0))
 
     def test_a_written_time_round_trips_through_the_readers(self) -> None:
         for microseconds in (False, True):
@@ -181,8 +182,10 @@ class RowHelperTests(unittest.TestCase):
         self.assertEqual(sql_rows.epoch(None), "")
 
     def test_the_sql_modules_import_the_leaf_and_nothing_lazily(self) -> None:
-        from ummanu.board import sql_audit, sql_cards, sql_product_issues, sql_sprints
+        from ummanu.board import sql_audit, sql_card_metadata, sql_cards, sql_product_issues, sql_sprints
 
+        self.assertIs(sql_card_metadata._grouped, sql_rows.grouped)
+        self.assertIs(sql_card_metadata._now, sql_rows.now)
         for module in (sql_cards, sql_sprints, sql_product_issues):
             with self.subTest(module=module.__name__):
                 self.assertIs(module._grouped, sql_rows.grouped)

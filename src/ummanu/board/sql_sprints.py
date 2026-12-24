@@ -58,7 +58,7 @@ class SqlSprintRecords:
         return self.client._staged("sprints")
 
     def _error(self, message: str) -> Exception:
-        from ummanu.board.sql_cards import SqlCardError
+        from ummanu.board.sql_connection import SqlCardError
 
         return SqlCardError(message)
 

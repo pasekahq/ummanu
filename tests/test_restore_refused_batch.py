@@ -7,7 +7,7 @@ so the proving read the ambiguity path makes inside the import's one transaction
 "current transaction is aborted".
 
 `PoisoningStore` behaves that way: inside a transaction (`_depth`), the call it is told to refuse
-raises the store's refusal (`sql_cards._driver_error`'s `backend_error`), and every call after it
+raises the store's refusal (`sql_connection._driver_error`'s `backend_error`), and every call after it
 raises the aborted-transaction refusal. A transport loss (`backend_unavailable`) poisons nothing, and
 it still takes the ambiguity path, because there the outcome is unknown.
 """

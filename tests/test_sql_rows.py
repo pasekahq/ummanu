@@ -10,9 +10,10 @@ from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
-from ummanu.board import sql_audit, sql_cards, sql_product_issues, sql_rows, sql_sprints
+from ummanu.board import sql_audit, sql_card_metadata, sql_cards, sql_product_issues, sql_rows, sql_sprints
 from ummanu.board.backend import record_key
-from ummanu.board.sql_cards import SqlCardClient, SqlCardError
+from ummanu.board.sql_cards import SqlCardClient
+from ummanu.board.sql_connection import SqlCardError
 from ummanu.board.sql_product_issues import ProductIssueRecords
 from ummanu.board.sql_sprints import SqlSprintRecords
 
@@ -284,7 +285,7 @@ class SqlRowsTests(unittest.TestCase):
             self.client._query.return_value = [("request", value)]
             with self.assertRaises(error):
                 self.sprints._request("sprint:1")
-        self.assertEqual(sql_cards._rfc3339(CREATED), "1970-01-01T00:00:01Z")
+        self.assertEqual(sql_card_metadata._rfc3339(CREATED), "1970-01-01T00:00:01Z")
         self.assertEqual(sql_sprints._rfc3339(CREATED), "1970-01-01T00:00:01.900000Z")
         self.assertEqual(sql_rows.epoch(None), "")
         self.assertEqual(sql_rows.epoch(datetime(1969, 12, 31, 23, 59, 59, 100000, tzinfo=UTC)), "0")
@@ -343,8 +344,8 @@ class SqlRowsTests(unittest.TestCase):
                 "_row": "board_row",
                 "_card_comments": "comment_row",
                 "_rpc_createComment": "comment_marker",
-                "_card_metadata": "json_document",
             },
+            sql_card_metadata: {"_card_metadata": "json_document"},
             sql_sprints: {
                 "_row": "board_row",
                 "_staged_row": "board_row",

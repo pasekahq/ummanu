@@ -274,7 +274,7 @@ class PoStore:
         """
         import psycopg
 
-        from ummanu.board.sql_cards import _hung_up, _unusable
+        from ummanu.board.sql_connection import _hung_up, _unusable
 
         with self._pool:
             while self._idle:
@@ -297,7 +297,7 @@ class PoStore:
 
     def _give_back(self, connection: Any) -> None:
         """Keep an idle live connection for the next operation; close a dead one or one too many."""
-        from ummanu.board.sql_cards import _transaction_state, _unusable
+        from ummanu.board.sql_connection import _transaction_state, _unusable
 
         if not _unusable(connection) and _transaction_state(connection) in (None, "IDLE"):
             with self._pool:

@@ -22,7 +22,8 @@ import psycopg
 
 from ummanu import cli
 from ummanu.board import migrate, schema_gate
-from ummanu.board.sql_cards import CardSchemaOwed, SqlCardClient
+from ummanu.board.sql_cards import SqlCardClient
+from ummanu.board.sql_connection import CardSchemaOwed
 from ummanu.tasks import TaskError
 
 

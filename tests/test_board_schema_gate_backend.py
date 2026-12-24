@@ -26,7 +26,8 @@ from tests.sql_backend_fixtures import OWNER, PostgresBoard
 from ummanu.board import migrate, owner_events, schema_gate
 from ummanu.board.host import EntityKind
 from ummanu.board.owner_events import OwnerEventsSchemaOwed, OwnerEventStore, OwnerEventsUnavailable
-from ummanu.board.sql_cards import CardSchemaOwed, SqlCardClient
+from ummanu.board.sql_cards import SqlCardClient
+from ummanu.board.sql_connection import CardSchemaOwed
 from ummanu.board.sql_host import SqlBoardHost
 from ummanu.board.store import STORE_FILE, BoardStoreConfig
 from ummanu.cli import main

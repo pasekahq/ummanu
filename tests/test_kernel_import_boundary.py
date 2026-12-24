@@ -158,6 +158,8 @@ class KernelImportBoundaryTests(unittest.TestCase):
                 "ummanu.board.fake",
                 "ummanu.board.sql_host",
                 "ummanu.board.sql_cards",
+                "ummanu.board.sql_connection",
+                "ummanu.board.sql_card_metadata",
                 "ummanu.board.sql_audit",
                 "ummanu.board.sql_sprints",
                 "ummanu.board.sql_product_issues",

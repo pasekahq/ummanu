@@ -809,7 +809,7 @@ class SqlMetadataWriteTests(SqlBoardCase):
 
     def write(self, values):
         with (
-            mock.patch("ummanu.board.sql_cards._now", return_value=self.new_time),
+            mock.patch("ummanu.board.sql_card_metadata._now", return_value=self.new_time),
             metadata_statements() as sql,
         ):
             self.client.call("saveTaskMetadata", task_id=self.key, values=values)
