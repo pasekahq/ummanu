@@ -108,7 +108,7 @@ class GateOwnerTests(unittest.TestCase):
             "origin", "pipeline/p-1:refs/heads/pipeline/p-1",
         ], "gate publish branch", None, "p"))
         self.assertEqual(host.calls[3], ([
-            "gh", "pr", "list", "--head", "pipeline/p-1", "--state", "open", "--json", "number,baseRefName",
+            "gh", "pr", "list", "--head", "pipeline/p-1", "--state", "open", "--json", "number,baseRefName,isCrossRepository",
         ], "gate pr list", Path("/fixture"), ""))
         expected = {
             "validated_sha": sha, "base_sha": "b" * 40, "gate_mode": "github",
