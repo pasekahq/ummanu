@@ -13,6 +13,13 @@ SPRINT_REOPENED = "reopened"
 SPRINT_CLOSED = "closed"
 #: A committed event under the derived request id proves the knowledge closeout was written.
 SPRINT_CLOSEOUT = "closeout_written"
+#: Processes of different releases exclude each other only through this number.
+_SPRINT_LOCK_KEY = 1_600
+
+
+def lock_sprint_operations(client: Any) -> None:
+    """Take the transaction-scoped lock shared by admission, request claims and reservations."""
+    client._execute("SELECT pg_advisory_xact_lock(%s)", (_SPRINT_LOCK_KEY,))
 
 
 def _sql_atomic(method: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]:
@@ -26,8 +33,7 @@ def _sql_atomic(method: Callable[..., dict[str, Any]]) -> Callable[..., dict[str
             if self.client._depth:
                 return method(self, *args, **kwargs)
             with self.client.transaction():
-                # Admission, request claims and reservations share this transaction-scoped lock.
-                self.client._execute("SELECT pg_advisory_xact_lock(%s)", (1_600,))
+                lock_sprint_operations(self.client)
                 return method(self, *args, **kwargs)
         except TaskError as exc:
             if isinstance(request_id, str):

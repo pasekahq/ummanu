@@ -53,6 +53,7 @@ from ummanu.board.sprint_protocol.shared import (
     SPRINT_REOPENED as SPRINT_REOPENED,
     _close_step_request_id as _close_step_request_id,
     _sql_atomic,
+    lock_sprint_operations,
 )
 from ummanu.board.sprint_read import (
     BUDGET_EVENT_TYPES as BUDGET_EVENT_TYPES,
@@ -908,7 +909,7 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
         with sprint_admission_lock(self.data_dir):
             try:
                 with self.client.transaction():
-                    self.client._execute("SELECT pg_advisory_xact_lock(%s)", (1_600,))
+                    lock_sprint_operations(self.client)
                     return self._create_under_admission(request_id, intent)
             except TaskError as exc:
                 if exc.code == "audit_pending":
@@ -1913,7 +1914,7 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
     ) -> dict[str, Any]:
         if stand_intent is not None:
             # Caller-owned transactions skip the decorator's cross-sprint admission lock.
-            self.client._execute("SELECT pg_advisory_xact_lock(%s)", (1_600,))
+            lock_sprint_operations(self.client)
         self.client._execute("SELECT ref FROM sprints WHERE ref = %s FOR UPDATE", (reference,))
         if TaskReader(self.client).show(card).get("sprint") != reference:
             raise TaskError("validation", f"{card} is not a card of {reference}", 2)
