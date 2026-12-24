@@ -1845,78 +1845,55 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
                     forbidden_move_message(role, task["state"], target),
                     3,
                 ) from None
+            source = str(existing.source_state or "")
             # A replay repeats no admission check and no backend move, but it does finish the
             # idempotent board cleanup the first attempt may have lost. The comment is the one
             # follow-up it never repeats: it is not idempotent, and the released reconciliation
             # never recreated one either.
-            result = self._transition_card(
-                reference=reference,
-                target=target_state,
+            comment = ""
+        else:
+            override_payload = self._guard_sprint_write(
                 role=role,
                 actor=actor,
-                reason=_transition_reason(reason, target),
+                project=task["project"],
+                card_sprint=str(task.get("sprint") or ""),
+                linked_sprint=None,
+                sprint_override=sprint_override,
+                sprint_override_reason=sprint_override_reason.strip(),
                 request_id=request_id,
-                outcome_owed=outcome_owed,
-                terminal_taxonomy=terminal_taxonomy,
-                release_merge=release_merge,
-                wait_outcome=wait_outcome,
-                rejected_candidate=rejected_candidate,
-                finish=self._transition_cleanup(
-                    task,
-                    source=str(existing.source_state or ""),
-                    target=target,
-                    reason="",
-                    role=role,
-                    release_claim=release_claim,
-                ),
+                reference=reference,
+                steward_report=_is_steward_report_card(task),
             )
-            replay = {
-                "action": "moved",
-                "task": self.reader.show(reference),
-                "event_id": result.event.event_id,
-                "replayed": True,
-            }
-            if outcome_owed is not None:
-                replay["outcome_owed"] = outcome_owed
-            self._steward_needs_human(task, role=role, target=target, reason=reason, moved=replay)
-            return replay
-        override_payload = self._guard_sprint_write(
-            role=role,
-            actor=actor,
-            project=task["project"],
-            card_sprint=str(task.get("sprint") or ""),
-            linked_sprint=None,
-            sprint_override=sprint_override,
-            sprint_override_reason=sprint_override_reason.strip(),
-            request_id=request_id,
-            reference=reference,
-            steward_report=_is_steward_report_card(task),
-        )
-        source = task["state"]
-        _check_execution_record(task)
-        if source == "post_merge_ci" or (target == "post_merge_ci" and source != "assessment"):
-            raise TaskError(
-                "transition_forbidden",
-                "the post-merge watch owns this transition; a non-green "
-                "result is closed only by `task dispose-post-merge`",
-                3,
-            )
-        if target == "post_merge_ci":
-            if task.get("type") != "code" or release_merge is None:
-                raise TaskError("transition_forbidden", "Post-merge CI requires a code release merge", 3)
-            self._check_release_merge(release_merge)
-        elif release_merge is not None:
-            raise TaskError("transition_forbidden", "a merged release must enter Post-merge CI", 3)
-        if role == "observer" and not override_payload and not self._sprint_holds_project(task["project"]):
-            raise TaskError("role_forbidden", "role is not permitted for this operation", 3)
-        try:
-            admit_card_move(role, source, target, self._move_facts(task, reason))
-        except CardMoveReasonRequired as exc:
-            raise TaskError("validation", str(exc), 2) from None
-        except CardTransitionForbidden as exc:
-            raise TaskError("transition_forbidden", str(exc), 3) from None
-        target_state = CardState(target)
-        self._check_decision(task, source, target, decision, role, automatic_release=automatic_release)
+            source = task["state"]
+            _check_execution_record(task)
+            if source == "post_merge_ci" or (target == "post_merge_ci" and source != "assessment"):
+                raise TaskError(
+                    "transition_forbidden",
+                    "the post-merge watch owns this transition; a non-green "
+                    "result is closed only by `task dispose-post-merge`",
+                    3,
+                )
+            if target == "post_merge_ci":
+                if task.get("type") != "code" or release_merge is None:
+                    raise TaskError("transition_forbidden", "Post-merge CI requires a code release merge", 3)
+                self._check_release_merge(release_merge)
+            elif release_merge is not None:
+                raise TaskError("transition_forbidden", "a merged release must enter Post-merge CI", 3)
+            if (
+                role == "observer"
+                and not override_payload
+                and not self._sprint_holds_project(task["project"])
+            ):
+                raise TaskError("role_forbidden", "role is not permitted for this operation", 3)
+            try:
+                admit_card_move(role, source, target, self._move_facts(task, reason))
+            except CardMoveReasonRequired as exc:
+                raise TaskError("validation", str(exc), 2) from None
+            except CardTransitionForbidden as exc:
+                raise TaskError("transition_forbidden", str(exc), 3) from None
+            target_state = CardState(target)
+            self._check_decision(task, source, target, decision, role, automatic_release=automatic_release)
+            comment = reason
         result = self._transition_card(
             reference=reference,
             target=target_state,
@@ -1933,7 +1910,7 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
                 task,
                 source=source,
                 target=target,
-                reason=reason,
+                reason=comment,
                 role=role,
                 release_claim=release_claim,
             ),
@@ -1942,7 +1919,7 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
             "action": "moved",
             "task": self.reader.show(reference),
             "event_id": result.event.event_id,
-            "replayed": False,
+            "replayed": existing is not None,
         }
         if outcome_owed is not None:
             moved["outcome_owed"] = outcome_owed
