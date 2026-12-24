@@ -6,7 +6,9 @@ skipped on a kernel without Landlock or seccomp user notification.
 
 from __future__ import annotations
 
+import contextlib
 import errno
+import io
 import ipaddress
 import json
 import os
@@ -178,14 +180,39 @@ class PolicyTests(Layout):
                 self.assertEqual(body.parent, self.data / "artifacts" / "bodies" / sandbox.card_token(ref))
                 self.assertNotIn("..", body.relative_to(self.data).parts)
 
-    def test_the_dispatcher_s_artifact_overrides_are_followed(self) -> None:
-        environ = {"BOARD_ROLE": "reviewer", "UMMANU_HEAD_CARD": "app-7",
-                   "UMMANU_DISPATCHER_BODY_DIR": str(self.root / "bodies") + "/",
-                   "UMMANU_DISPATCHER_PROMPT_DIR": str(self.root / "prompts")}
-        read, write = sandbox.role_paths(self.data, environ)
-        self.assertEqual((read[0], write[0]), (self.root / "prompts" / "app-7", self.root / "bodies" / "app-7"))
-        with self.assertRaises(sandbox.SandboxError):
-            sandbox.role_paths(self.data, {**environ, "UMMANU_DISPATCHER_BODY_DIR": "relative/bodies"})
+    def test_the_dispatcher_s_artifact_overrides_reach_the_sandbox_past_the_role_env(self) -> None:
+        """An override set in runtime.env is stripped from the role env; the launch command carries it."""
+        from ummanu.dispatch.host_runtime.packets import _body_file_path
+        from ummanu.runtime import role_env
+        from ummanu.runtime.head.command import sandboxed
+
+        overrides = {"UMMANU_DISPATCHER_BODY_DIR": str(self.root / "bodies") + "/",
+                     "UMMANU_DISPATCHER_PROMPT_DIR": str(self.root / "prompts")}
+        env_file = self.root / "runtime.env"
+        env_file.write_text("".join(f"{name}={value}\n" for name, value in overrides.items()), encoding="utf-8")
+        identity = {"HOME": str(self.home), "PATH": "/usr/bin:/bin", "UMMANU_HEAD_CARD": "app-7"}
+        environ = role_env.runtime_env("reviewer", base_env={**identity, **overrides}, env_file=env_file)
+        self.assertFalse(overrides.keys() & environ.keys())
+        with mock.patch.dict(os.environ, overrides):
+            command = sandboxed("true", {"sandbox": True}, str(self.workspace))
+            body = Path(_body_file_path(self.data, "verdict", "app-7", 1))
+        argv = shlex.split(command)
+        args = sandbox.parse_args(argv[argv.index("--workspace"):])
+        read, write = sandbox.role_paths(
+            self.data, environ, prompt_root=args.prompt_dir, body_root=args.body_dir
+        )
+        self.assertEqual((read[0], write[0]), (self.root / "prompts" / "app-7", body.parent))
+
+    def test_a_relative_artifact_override_refuses_the_launch(self) -> None:
+        base = ["--workspace", str(self.workspace), "--product-root", str(self.product)]
+        for flag in ("--prompt-dir", "--body-dir"):
+            with (
+                self.subTest(flag=flag),
+                contextlib.redirect_stderr(io.StringIO()) as errors,
+                self.assertRaises(SystemExit),
+            ):
+                sandbox.parse_args([*base, flag, "relative/dir", "--", "true"])
+            self.assertIn("relative/dir must be absolute", errors.getvalue())
 
     def test_a_planted_link_at_a_sprint_lock_refuses_the_launch(self) -> None:
         (self.data / "sprints").mkdir(parents=True)

@@ -133,9 +133,6 @@ CARD_WRITE = "artifacts/bodies"
 SPRINT_ROLES = ("worker", "reviewer", "observer")
 SPRINT_READ = "sprints"
 SPRINT_LOCKS = ("sprints/active-repositories.lock", "sprints/admission.lock")
-# The dispatcher's overrides of the artifacts roots (`dispatch.host_runtime.packets`).
-BODY_DIR_ENV = "UMMANU_DISPATCHER_BODY_DIR"
-PROMPT_DIR_ENV = "UMMANU_DISPATCHER_PROMPT_DIR"
 # A rule binds the inode, and the dispatcher replaces its state files atomically, so its directory is
 # the read root: `ummanu sprint status` and `task show` read the production state from there.
 DATA_READ = ("dispatcher", "data-manifest.json")
@@ -320,8 +317,17 @@ def card_token(reference: str) -> str:
     return re.sub(r"[^A-Za-z0-9_.-]+", "-", reference).strip("-") or "empty"
 
 
-def role_paths(data_dir: Path, environ: Mapping[str, str]) -> tuple[list[Path], list[Path]]:
-    """Extra read and write roots of this head's role, made private (0700) before the ruleset."""
+def role_paths(
+    data_dir: Path,
+    environ: Mapping[str, str],
+    *,
+    prompt_root: Path | None = None,
+    body_root: Path | None = None,
+) -> tuple[list[Path], list[Path]]:
+    """Extra read and write roots of this head's role, made private (0700) before the ruleset.
+
+    `prompt_root` and `body_root` are the dispatcher's overrides of the artifacts roots.
+    """
     role = environ.get(ROLE_ENV, "").strip()
     card = environ.get(CARD_ENV, "").strip()
     read: list[Path] = []
@@ -330,11 +336,8 @@ def role_paths(data_dir: Path, environ: Mapping[str, str]) -> tuple[list[Path], 
         token = card_token(card)
         if token in (".", ".."):
             raise SandboxError(f"card {card!r} names no directory of its own")
-        prompt_root = Path(environ.get(PROMPT_DIR_ENV, "").strip() or data_dir / CARD_READ).expanduser()
-        body_root = Path(environ.get(BODY_DIR_ENV, "").strip().rstrip("/") or data_dir / CARD_WRITE).expanduser()
-        if not (prompt_root.is_absolute() and body_root.is_absolute()):
-            raise SandboxError("the dispatcher's prompt and body directories must be absolute")
-        prompts, bodies = prompt_root / token, body_root / token
+        prompts = (prompt_root or data_dir / CARD_READ) / token
+        bodies = (body_root or data_dir / CARD_WRITE) / token
         for path in (prompts.parent, prompts, bodies.parent, bodies):
             _owned_private_dir(path)
         read.append(prompts)
@@ -947,14 +950,17 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     parser.add_argument("--claude", action="store_true", help="give Claude Code its own config dir")
     parser.add_argument("--read", action="append", default=[], type=Path)
     parser.add_argument("--loopback-port", action="append", default=[], type=int)
+    parser.add_argument("--prompt-dir", type=Path, help="the dispatcher's override of the prompts root")
+    parser.add_argument("--body-dir", type=Path, help="the dispatcher's override of the bodies root")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args(list(argv))
     if args.command[:1] == ["--"]:
         args.command = args.command[1:]
     if not args.command:
         parser.error("a command to run is required after --")
-    for path in (args.workspace, args.product_root, *([args.state] if args.state else []), *args.read):
-        if not path.is_absolute():
+    named = (args.workspace, args.product_root, args.state, args.prompt_dir, args.body_dir, *args.read)
+    for path in named:
+        if path is not None and not path.is_absolute():
             parser.error(f"{path} must be absolute")
     return args
 
@@ -984,7 +990,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         if data_dir is not None:
             data_dir = data_dir.resolve()
             prepare_data_locks(data_dir)
-            role_read, role_write = role_paths(data_dir, os.environ)
+            role_read, role_write = role_paths(
+                data_dir, os.environ, prompt_root=args.prompt_dir, body_root=args.body_dir
+            )
             args.read += role_read
             private += role_write
         policy = build_policy(

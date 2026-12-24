@@ -46,6 +46,9 @@ CLAUDE_SETTINGS_KEY = "claude_settings"
 SANDBOX_KEY = "sandbox"
 SANDBOX_READ_KEY = "sandbox_read"
 SANDBOX_SCRIPT = Path("src") / "ummanu" / "runtime" / "head" / "sandbox.py"
+# The dispatcher's overrides of a card's document roots (`dispatch.host_runtime.packets`). They travel
+# as launcher arguments: the role env drops a name runtime.env sets outside the role's allowlist.
+SANDBOX_DIR_FLAGS = (("--prompt-dir", "UMMANU_DISPATCHER_PROMPT_DIR"), ("--body-dir", "UMMANU_DISPATCHER_BODY_DIR"))
 
 # Interactive adapters receive prompts through their live pane.
 PROMPT_AFTER_START_ADAPTERS = {"codex"}
@@ -192,6 +195,10 @@ def sandboxed(command: str, profile: Mapping[str, Any], workspace: str) -> str:
     ]
     for path in (*reads, *([settings] if settings else [])):
         args += ["--read", path]
+    for flag, name in SANDBOX_DIR_FLAGS:
+        directory = os.environ.get(name, "").strip()
+        if directory:
+            args += [flag, os.path.expanduser(directory)]
     return f"{shlex.join(args)} -- {command}"
 
 
