@@ -70,11 +70,16 @@ SUITES = (
     "unit",
     "component",
     "runtime-component",
+    "runtime-launch",
     "integration-recovery",
+    "integration-cleanup",
     "integration-memory",
     "integration-board",
+    "integration-web",
     "integration-dispatcher",
+    "integration-gates",
     "integration-heads",
+    "integration-po",
     "packaging",
 )
 

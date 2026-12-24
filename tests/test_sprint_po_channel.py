@@ -2,7 +2,7 @@
 
 Unit-level: the sprint writer and reader run over a mock board client and an in-memory PO store
 (`tests.po_fake_store`), and the SQL adapter over a client that answers its queries by hand. The
-PostgreSQL path of the same create is covered by the integration-board suite.
+PostgreSQL path of the same create is covered by the integration-po suite.
 """
 
 from __future__ import annotations

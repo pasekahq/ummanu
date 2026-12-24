@@ -56,9 +56,9 @@ pinned Ruff as in [Python lint](#python-lint).
 | Suite | Locally | Needs | Why it is usually left to CI |
 | --- | --- | --- | --- |
 | unit, component | yes, `python3 -m tests.broad` | nothing outside the venv | — |
-| integration-board, integration-dispatcher, integration-heads, integration-recovery | possible | Docker + `postgres:16`; psycopg/SQLAlchemy/Alembic (core deps) | Each test process starts a throwaway `postgres:16` on a random loopback port (`tests/sql_backend_fixtures.py`). A missing Docker is a setup failure, not a skip |
+| every `integration-*` suite except integration-memory | possible | Docker + `postgres:16`; psycopg/SQLAlchemy/Alembic (core deps) | Each test process starts a throwaway `postgres:16` on a random loopback port (`tests/sql_backend_fixtures.py`). A missing Docker is a setup failure, not a skip |
 | integration-memory | possible | `.[memory]` extras (model downloads) | Heavy dependencies |
-| runtime-component | possible | Linux PTYs; some proofs need real systemd scopes | Scope and memory-kill proofs run only when `GITHUB_ACTIONS=true` |
+| runtime-component, runtime-launch | possible | Linux PTYs; some proofs need real systemd scopes | Scope and memory-kill proofs run only when `GITHUB_ACTIONS=true` |
 | packaging | partial | `pip install --require-hashes --no-deps -r .github/requirements/packaging-build.txt`; root for clean-host fixtures | Root-only fixtures skip without `euid 0`; use a throwaway VM/container, never a real host |
 
 The PostgreSQL fixtures never read `DATABASE_URL`/`PG*`. A board client is built only from an
@@ -95,7 +95,7 @@ consumer. Before you add a helper, check `tests/support` first.
 | Location | Stands in for | Main consumers |
 | --- | --- | --- |
 | `tests/__init__.py`, `tests/support/shell.py` | Host home, shell rc files, temp dir, pipeline state, Codex home | Every run (hermetic defaults) |
-| `tests/sql_backend_fixtures.py`, `tests/container_cleanup.py`, `tests/integration_setup.py` | The board's PostgreSQL: one throwaway `postgres:16` per process, a database per test; typed `RequiredIntegrationSetup` when Docker is missing | integration-board/-dispatcher/-heads/-recovery |
+| `tests/sql_backend_fixtures.py`, `tests/container_cleanup.py`, `tests/integration_setup.py` | The board's PostgreSQL: one throwaway `postgres:16` per process, a database per test; typed `RequiredIntegrationSetup` when Docker is missing | Every `integration-*` suite except integration-memory |
 | `tests/fakes/tasks.py`, `tests/fakes/sprints.py`, `tests/fakes/dispatcher.py` (`dispatcher_seed`, `FakeHost`, `FakeCatalog`) | Board seed data (cards, sprints) and the dispatcher host: heads, git, GitHub, checkpoint and push | Dispatcher, sprint, web and task suites |
 | `tests/fakes/board.py`, `tests/fakes/marker_audit.py`, `tests/fakes/tick_board.py`, `tests/fakes/card_restore.py`, `tests/fakes/review_packet.py` | In-memory board/audit doubles (policy differences: [tests/fakes/README.md](../tests/fakes/README.md)) | Board rows, writer, tick snapshot, restore and review-packet tests |
 | `tests/fakes/installation.py`, `tests/fakes/upgrade.py`, `tests/fakes/snapshot_remote.py`, `tests/fakes/observer.py`, `tests/fakes/cleanup.py` | Installation/checkpoint layout, systemd unit installer, a local bare remote for snapshots, observer skill registry, cleanup clocks | Installation, upgrade, recovery, observer and cleanup suites |
@@ -121,20 +121,29 @@ the local-PTY suites' `_kill`/`_alive`, and the `_dead_pid` variants in `tests/d
 
 Dispatcher-owned exact-SHA GitHub CI is the complete test contract. Every pull request,
 push to `main` and manual dispatch starts the workflow and publishes the terminal required
-aggregate `test`. `tests/ci-shards.txt` defines nine owners; a validated execution plan
-determines which owners and modules apply to a PR. Pushes and manual dispatches run all nine:
+aggregate `test`. `tests/ci-shards.txt` defines the owners; a validated execution plan
+determines which owners and modules apply to a PR. Pushes and manual dispatches run all of them:
 
 | Suite | CI job | Scope |
 | --- | --- | --- |
 | unit | test / unit | Isolated product and protocol behaviour. |
 | component | test / component | Individual Ummanu components and their direct adapters. |
-| runtime-component | test / runtime-component | Runtime and local-PTY component boundaries. |
+| runtime-component | test / runtime-component | Local-PTY supervisor and head runtime, process locks, child cleanup and runtime deadlines. |
+| runtime-launch | test / runtime-launch | Dispatcher and automation launches over the local PTY, the Docker guard and the head sandbox. |
 | integration-recovery | test / integration-recovery | Backup, checkpoint, restore and recovery flows. |
+| integration-cleanup | test / integration-cleanup | Owned cleanup, its ownership locks and its journals. |
 | integration-memory | test / integration-memory | Memory and curator integration flows. |
-| integration-board | test / integration-board | Board, sprint, task and web protocol integration flows over a card store. |
-| integration-dispatcher | test / integration-dispatcher | Dispatcher host: claims, ticks, gates and project git access. |
-| integration-heads | test / integration-heads | Head launch, vitality, observer, review lifecycle and attempt accounting. |
+| integration-board | test / integration-board | Board schema, tasks, CLI and the after-merge e2e stage over a card store. |
+| integration-web | test / integration-web | Sprints, product issues, status and the web protocol, transport and pages over a card store. |
+| integration-dispatcher | test / integration-dispatcher | Dispatcher host: claims, ticks, launches, parking, local checks and project git access. |
+| integration-gates | test / integration-gates | Gate, report, review and rework rounds, and the pre-merge e2e stage and budget. |
+| integration-heads | test / integration-heads | Head launch, vitality, review lifecycle and attempt accounting. |
+| integration-po | test / integration-po | PO service, turns and web operations, and the sprint observer. |
 | packaging | test / packaging | Bootstrap, installation, provisioning and upgrade flows. |
+
+Suites are balanced by measured seconds, because the slowest job sets the wall clock of a full run.
+Add a module to the suite whose scope it matches. When a suite outgrows the others, move modules by
+the times in `timing.modules` of its `report.json` ([CI evidence](#ci-evidence)), not by file count.
 
 `tests.test_installation_boundary` (unit) guards the thin installation namespace, directed owner
 imports, shared type identity, bounded file sizes, baseline definition ASTs, representative result
@@ -205,7 +214,7 @@ the new fixture on base store bytes with unchanged supporting helpers, not a pri
 whole-suite run. Historical whole-store equivalence is extraction evidence; future changes to
 supported store, record and diagnostic contracts are governed by their current contract tests.
 The original web run/sprint protocol, transport and staged-reference recovery cases remain in
-integration-board; the original uncut coupling scanner remains in CI. Historical whole-store
+integration-web; the original uncut coupling scanner remains in CI. Historical whole-store
 packet equality does not describe the added INEF-04 derived files; canonical/request-index bytes
 and replay remain the supported contract. The write-fault fixture still targets canonical/request
 writes, and counts its canonical orphan independently of the derived lookup.
@@ -336,9 +345,9 @@ The shared Python setup lives in `.github/actions/python-setup`.
 
 - `integration-memory` needs `ummanu[memory]`;
 - PostgreSQL tests (for example `tests.test_board_store_schema`, `tests.test_postgres_recovery`,
-  and the `integration-board`, `integration-dispatcher` and `integration-heads` card-store fixtures) need Docker, Compose, `postgres:16`, psycopg,
-  SQLAlchemy and Alembic. They use throwaway containers or disposable Compose projects and volumes
-  on dynamically selected loopback ports.
+  and the card-store fixtures of every `integration-*` suite except `integration-memory`) need Docker,
+  Compose, `postgres:16`, psycopg, SQLAlchemy and Alembic. They use throwaway containers or disposable
+  Compose projects and volumes on dynamically selected loopback ports.
 
 Fixtures use only temporary state. No test contacts a live board or reads or writes the live
 installation, its Compose project or volume. Real host, systemd, credential, live GitHub
@@ -519,9 +528,9 @@ cold imports, checks shared identities and mocked lock acquisition/order, and us
 for replay waits, nested deadlines, before-effect reservation and publication after work exhaustion.
 Small released-source journal goldens compare persisted byte hashes for state, retained head evidence,
 v1 migration and copy/publication/archive crash recovery. Actual concurrent locks and runtime effects
-remain in integration-dispatcher (`owned_cleanup`, `narrow_cleanup_lock`, `cleanup_journal_layout`),
-integration-recovery (`bounded_cleanup_replay`, `cleanup_journal_migration`, `bulk_ownership_lane`)
-and integration-board (`cleanup_lock_sql`). These suites run in CI only.
+remain in integration-cleanup (`owned_cleanup`, `narrow_cleanup_lock`, `cleanup_journal_layout`,
+`bounded_cleanup_replay`, `cleanup_journal_migration`, `bulk_ownership_lane`, `cleanup_lock_sql`).
+This suite runs in CI only.
 
 The historical ummanu-202 routing baseline, measured on the control host on 2026-10-10, contained
 141 modules and 2,644 tests:
@@ -557,9 +566,9 @@ its exact duration, content tree, count and import provenance. After the documen
 final released-head readiness, its controlled-load receipt and production generation are an
 operator closeout step; later timing variation does not replace this dated figure without evidence.
 
-All moved checks remain in the same nine-suite manifest and execute when selected, or on every
-full run: interpreter preparation and
-cleanup journals run in `integration-dispatcher`; real PO sockets, turns and role launches in
+All moved checks remain in the suite manifest and execute when selected, or on every
+full run: interpreter preparation runs in `integration-dispatcher`; cleanup journals in
+`integration-cleanup`; real PO sockets and turns in `integration-po`; role launches in
 `integration-heads`; process locks, child cleanup and native doctor execution in `runtime-component`;
 snapshot export/recovery and bulk restore in `integration-recovery`; native CLI flows in
 `integration-board`; installation, rename and web-process upgrade flows in `packaging`. The real
@@ -801,7 +810,7 @@ and markers, parameterized selectors, failure statuses and receipt preservation.
 
 ## Runtime deadline boundary
 
-`runtime-component` owns real local-PTY, process-group, socket and lifecycle tests. None of them belongs
+`runtime-component` and `runtime-launch` own real local-PTY, process-group, socket and lifecycle tests. None of them belongs
 in `--fast`; the fast-profile regression rejects that. Expiry, retry, termination and recovery tests
 inject short bounds instead of waiting for shipped deadlines.
 
@@ -904,7 +913,7 @@ Where a change's tests live. Behaviour contracts are in [Recovery](RECOVERY.md),
 | Cold archive and PostgreSQL restore | `tests.test_backup`, `tests.test_postgres_recovery` | integration-recovery |
 | PostgreSQL schema, roles, privileges | `tests.test_board_store_schema` | integration-board |
 | Published web path | `tests.test_web_front` | unit |
-| | `tests.test_web_transport`, `tests.test_web_read_protocol`, `tests.test_web_run_protocol` | integration-board |
+| | `tests.test_web_transport`, `tests.test_web_read_protocol`, `tests.test_web_run_protocol` | integration-web |
 
 Notes:
 
@@ -922,7 +931,7 @@ Notes:
     tests.test_bulk_comment_restore.DurableAuditBenchmark.test_full_production_shape_real_audit
   ```
 
-- `tests.test_web_run_protocol` (in `integration-board`, not `runtime-component`) has two suites that
+- `tests.test_web_run_protocol` (in `integration-web`, not `runtime-component`) has two suites that
   start real processes on real terminals under `LocalPtyHeadRuntime`: `RealHeadOwnershipTests` (a head stopped from a `HeadRun` rebuilt from the
   write-ahead record) and `RealBackendContractTests` (`run_start`/`run_review` against the real backend;
   only the head binary is substituted).
@@ -945,7 +954,7 @@ or invalid native timing is explicitly unavailable/incomplete, without manufactu
 CI applies strict >5 seconds/test and >90 seconds/module budgets only to unit and component.
 A violation is a product failure reported by exact identifier, observed duration and limit in
 JSON, JUnit, logs and the job summary. Existing test failures and infrastructure/cancellation
-classification remain intact. Integration, runtime-component and packaging retain their own
+classification remain intact. Integration, runtime and packaging suites retain their own
 budgets, and workflow timeouts are unchanged. Codegen retains its native 0.5s/test and 240s CPU
 budgets; these Ummanu thresholds do not apply to its runner.
 
@@ -969,13 +978,13 @@ a separate CI proof PR and must never enter the candidate or main.
 
 Timing rollout exposed four modules containing real integration work. Their assertions and
 fixtures are retained in CI: `test_docker_guard` executes installed role wrappers and native
-tool subprocesses in runtime-component; `test_owned_cleanup` (integration-dispatcher) and
-`test_bounded_cleanup_replay` (integration-recovery) exercise real Git, process termination,
+tool subprocesses in runtime-launch; `test_owned_cleanup` and
+`test_bounded_cleanup_replay` (integration-cleanup) exercise real Git, process termination,
 journals and runtime cleanup;
-`test_measurement_script` runs loopback HTTP in integration-board.
+`test_measurement_script` runs loopback HTTP in integration-web.
 The original component CI report observed a 94.627437s cleanup replay module, a 10.425188s
 guard test and an 18.513881s measurement test. The journal-layout tests run in
-integration-dispatcher.
+integration-cleanup.
 Since ummanu-240 the measurement module keeps the poll's three-second cadence and 100 ms
 tolerance on a virtual clock injected through the script's `CLOCK` seam: a case chooses whether a
 poll starts late, and the stub orders answers by events rather than sleeps. A virtual poll is

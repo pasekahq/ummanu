@@ -117,7 +117,7 @@ class TimingBudgetTests(unittest.TestCase):
             def test_slow_fake_clock(self):
                 now[0] += 6
 
-        for suite in ("unit", "component", "runtime-component", "integration-heads", "packaging"):
+        for suite in SUITES:
             with tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 log = BoundedTee(StringIO(), root / "test-output.log")
@@ -729,16 +729,19 @@ class CiTestSuiteManifestTests(unittest.TestCase):
             ),
         )
 
-        runtime_component_modules = {
-            "tests/test_local_pty_supervisor.py",
-            "tests/test_local_pty_head_runtime.py",
-            "tests/test_automations_dispatch_local_pty.py",
-            "tests/test_runtime_deadline_contract.py",
+        runtime_modules = {
+            "runtime-component": {
+                "tests/test_local_pty_supervisor.py",
+                "tests/test_local_pty_head_runtime.py",
+                "tests/test_runtime_deadline_contract.py",
+            },
+            "runtime-launch": {"tests/test_automations_dispatch_local_pty.py"},
         }
         grouped = load_manifest(root)
-        self.assertTrue(runtime_component_modules.issubset(grouped["runtime-component"]))
+        for suite, owned in runtime_modules.items():
+            self.assertLessEqual(owned, set(grouped[suite]))
         self.assertFalse(
-            set(FAST_MODULES) & set(modules(sorted(runtime_component_modules))),
+            set(FAST_MODULES) & set(modules(sorted(set().union(*runtime_modules.values())))),
             "the fast profile must never run real local-PTY or runtime-deadline proofs",
         )
 

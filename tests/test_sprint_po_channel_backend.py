@@ -401,7 +401,7 @@ class StandalonePoExecutionBackendTests(SprintFixture):
 class SprintPoChannelBackendTests(SprintFixture):
     def test_context_rollover_native_store_adapter_seed_audit_and_restart(self):
         # Use the supported app role for PO session/request/feed writes and the
-        # integration-board fixture's normal sprint writer and complete cleanup.
+        # integration-po fixture's normal sprint writer and complete cleanup.
         credentials = PostgresBoard.shared().config(self.client.credentials.dbname).for_role("app")
         store = PoStore(credentials)
         data = Path(self.tmp.name) / "po-data"

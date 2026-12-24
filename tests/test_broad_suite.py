@@ -26,11 +26,16 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 OTHER_CI_SUITES = (
     "runtime-component",
+    "runtime-launch",
     "integration-board",
+    "integration-web",
     "integration-dispatcher",
+    "integration-gates",
     "integration-heads",
+    "integration-po",
     "packaging",
     "integration-recovery",
+    "integration-cleanup",
     "integration-memory",
 )
 
@@ -63,8 +68,8 @@ class BroadSuiteCompositionTests(unittest.TestCase):
         self.assertTrue(expected, "the manifest defines no unit/component modules at all")
         self.assertEqual(broad.broad_modules(), expected)
 
-    def test_it_leaves_the_other_five_ci_suites_to_the_exact_sha_gate(self) -> None:
-        """The composition is a local profile, never a replacement for the seven-suite taxonomy."""
+    def test_it_leaves_the_other_ci_suites_to_the_exact_sha_gate(self) -> None:
+        """The composition is a local profile, never a replacement for the full suite taxonomy."""
         manifest = broad.MANIFEST.read_text(encoding="utf-8")
         others = set(_modules_of(manifest, OTHER_CI_SUITES))
 
@@ -77,7 +82,7 @@ class BroadSuiteInvocationTests(unittest.TestCase):
 
     This is not pedantry about an argument vector. `unittest.main(module=None, ...)` ignores
     `defaultTest` when the argument vector names no tests and silently falls back to
-    repository-wide discovery — the 402-second, all-seven-suites run this profile replaces. The
+    repository-wide discovery, the 402-second run of every suite that this profile replaces. The
     first version of this module did exactly that, ran 3812 tests, and printed nothing to say it
     had. The names go into the vector explicitly, and these pin that they do.
     """

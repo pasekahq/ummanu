@@ -1,7 +1,7 @@
 """Run the manifest's unit and component suites with package-owned hermetic defaults.
 
 The manifest parser is shared with CI; invalid or incomplete membership fails loudly.
-The other seven suites stay in exact-SHA CI. See docs/TESTING.md for the profile contract.
+The other suites stay in exact-SHA CI. See docs/TESTING.md for the profile contract.
 """
 
 from __future__ import annotations
