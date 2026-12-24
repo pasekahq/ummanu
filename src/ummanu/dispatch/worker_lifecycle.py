@@ -498,32 +498,33 @@ class WorkerContinuationLiveness:
                 "unavailable liveness episode is not safely recoverable",
                 legacy_busy_attempts=legacy_busy_attempts,
             )
+        liveness = cls(
+            version=CONTINUATION_LIVENESS_VERSION,
+            state=state,
+            reason=str(value.get("reason") or "")[:240],
+            head_run_id=run_id,
+            head_run_fingerprint=fingerprint,
+            first_observed_at=numeric["first_observed_at"],
+            first_busy_at=numeric["first_busy_at"],
+            last_provider_progress_at=numeric["last_provider_progress_at"],
+            last_provider_observed_at=numeric["last_provider_observed_at"],
+            provider_cursor=cursor,
+            provider_source=source,
+            provider_source_fingerprint=source_fingerprint,
+            baseline_established=baseline_established,
+            no_progress_evidence=str(value.get("no_progress_evidence") or "")[:80],
+            busy_attempts=busy_attempts,
+            recovery_rung=rung,
+            recovery_attempted_at=numeric["recovery_attempted_at"],
+            recovery_response_deadline=numeric["recovery_response_deadline"],
+            recovery_attempts=recovery_attempts,
+            recovery_resume_used=bool(value.get("recovery_resume_used", False)),
+            terminal_outcome=outcome,
+            source_rejected=state == ContinuationLivenessState.UNKNOWN,
+            legacy_busy_attempts=legacy_busy_attempts,
+        )
         if state == ContinuationLivenessState.UNKNOWN:
-            return cls(
-                version=CONTINUATION_LIVENESS_VERSION,
-                state=state,
-                reason=str(value.get("reason") or "")[:240],
-                head_run_id=run_id,
-                head_run_fingerprint=fingerprint,
-                first_observed_at=numeric["first_observed_at"],
-                first_busy_at=numeric["first_busy_at"],
-                last_provider_progress_at=numeric["last_provider_progress_at"],
-                last_provider_observed_at=numeric["last_provider_observed_at"],
-                provider_cursor=cursor,
-                provider_source=source,
-                provider_source_fingerprint=source_fingerprint,
-                baseline_established=baseline_established,
-                no_progress_evidence=str(value.get("no_progress_evidence") or "")[:80],
-                busy_attempts=busy_attempts,
-                recovery_rung=rung,
-                recovery_attempted_at=numeric["recovery_attempted_at"],
-                recovery_response_deadline=numeric["recovery_response_deadline"],
-                recovery_attempts=recovery_attempts,
-                recovery_resume_used=bool(value.get("recovery_resume_used", False)),
-                terminal_outcome=outcome,
-                source_rejected=True,
-                legacy_busy_attempts=legacy_busy_attempts,
-            )
+            return liveness
         if rung == ContinuationRecoveryRung.TERMINAL:
             if not outcome:
                 return cls.unknown(
@@ -552,31 +553,7 @@ class WorkerContinuationLiveness:
             return cls.unknown(
                 "safe recovery resume is incoherent", legacy_busy_attempts=legacy_busy_attempts
             )
-        return cls(
-            version=CONTINUATION_LIVENESS_VERSION,
-            state=state,
-            reason=str(value.get("reason") or "")[:240],
-            head_run_id=run_id,
-            head_run_fingerprint=fingerprint,
-            first_observed_at=numeric["first_observed_at"],
-            first_busy_at=numeric["first_busy_at"],
-            last_provider_progress_at=numeric["last_provider_progress_at"],
-            last_provider_observed_at=numeric["last_provider_observed_at"],
-            provider_cursor=cursor,
-            provider_source=source,
-            provider_source_fingerprint=source_fingerprint,
-            baseline_established=baseline_established,
-            no_progress_evidence=str(value.get("no_progress_evidence") or "")[:80],
-            busy_attempts=busy_attempts,
-            recovery_rung=rung,
-            recovery_attempted_at=numeric["recovery_attempted_at"],
-            recovery_response_deadline=numeric["recovery_response_deadline"],
-            recovery_attempts=recovery_attempts,
-            recovery_resume_used=bool(value.get("recovery_resume_used", False)),
-            terminal_outcome=outcome,
-            source_rejected=False,
-            legacy_busy_attempts=legacy_busy_attempts,
-        )
+        return liveness
 
 
 def _fingerprint(value: str) -> bool:

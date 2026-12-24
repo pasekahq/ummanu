@@ -158,7 +158,7 @@ def recorded_heads(record: Any, history: Iterable[dict[str, Any]] | None) -> lis
                 ).resolved(data)
     if record is not None:
         for kind, role in _ROLES:
-            raw = record.review_head_run if kind == "review" else record.worker_head_run
+            raw = record.role_head_run(kind)
             run_id = _run_id(raw.get("run_id") if isinstance(raw, dict) else None)
             if not run_id:
                 continue

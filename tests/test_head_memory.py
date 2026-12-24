@@ -14,6 +14,7 @@ from unittest import mock
 
 from ummanu.dispatch import review, wait_vitality
 from ummanu.dispatch.head_vitality_episode import VitalityVerdict
+from ummanu.dispatch.state import DispatcherRecord
 from ummanu.runtime.head.command import with_pid_heartbeat
 from ummanu.runtime.head.local_pty import protocol, scope_bootstrap, scope_launcher
 from ummanu.runtime.head.local_pty.client import LocalPtySpawnError, spawn_head
@@ -578,8 +579,10 @@ class HeadMemoryTests(unittest.TestCase):
                 mock.patch.object(review, "_supervised", return_value=True),
             ):
                 run = {"run_id": f"{kind}-run"}
-                record = SimpleNamespace(workspace="/tmp/work", worker_head_run=run,
-                                         review_head_run=run, worker_leaf="", review_leaf="")
+                record = DispatcherRecord(
+                    worker="worker", handle="", workspace="/tmp/work", head="head", review_head="head",
+                    attempt_id="attempt", comment_baseline=0, review_baseline=0, state="claimed", claimed_at=0,
+                    worker_head_run=run, review_head_run=run)
                 host = SimpleNamespace(mode="real", head_loss_reason=lambda _run: "memory_limit")
                 status = review.command_terminal_status(host, {"ref": "card:1"}, record, kind=kind)
                 self.assertEqual(status["head_loss_reason"], "memory_limit")

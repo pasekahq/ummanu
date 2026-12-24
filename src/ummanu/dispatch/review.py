@@ -312,8 +312,8 @@ def command_terminal_status(
         return {"known": True, "live": True, "reason": "noop"}
     if not record.workspace:
         raise HostError(f"{kind} workspace is unavailable")
-    run = record.review_head_run if kind == "review" else record.worker_head_run
-    leaf = record.review_leaf if kind == "review" else record.worker_leaf
+    run = record.role_head_run(kind)
+    leaf = record.role_head_leaf(kind)
     pid_status = _head_run_process_status(
         _pid_file_path(kind, task["ref"]),
         run=run,
@@ -431,7 +431,7 @@ def _provider_progress_for_status(
         provider_progress = {"state": "unavailable", "reason": "provider-progress probe failed"}
     return _admitted_provider_progress_for_status(
         provider_progress,
-        record.review_head_run if kind == "review" else record.worker_head_run,
+        record.role_head_run(kind),
     )
 
 

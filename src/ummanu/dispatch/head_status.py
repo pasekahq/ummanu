@@ -94,7 +94,7 @@ class HeadStatusHost:
     mode: str = "real"
 
     def provider_progress(self, _task: dict[str, Any], record: DispatcherRecord, kind: str) -> dict[str, str]:
-        run = record.review_head_run if kind == "review" else record.worker_head_run
+        run = record.role_head_run(kind)
         return provider_progress_for_persisted_run(run)
 
 
@@ -134,7 +134,7 @@ def head_status(runtime: Any, *, workspace: str, now: float | None = None) -> di
     # Each row's backend is the one its durable run names, never the current profile's: a head
     # raised on one backend is read through that backend, whatever the registry says now.
     held = [
-        (ref, record, kind, role, _durable_head_run(_recorded_run(record, kind)))
+        (ref, record, kind, role, _durable_head_run(record.role_head_run(kind)))
         for ref, record in sorted(records.items())
         if _normalised(record.workspace) == target
         for kind, role in _ROLES
@@ -163,10 +163,6 @@ def head_status(runtime: Any, *, workspace: str, now: float | None = None) -> di
     }
 
 
-def _recorded_run(record: DispatcherRecord, kind: str) -> dict[str, Any]:
-    return record.review_head_run if kind == "review" else record.worker_head_run
-
-
 def _legacy_row(
     host: Any,
     ref: str,
@@ -178,7 +174,7 @@ def _legacy_row(
     observed_at: float,
 ) -> dict[str, Any]:
     """One legacy head: what its pid heartbeat proved, with no pane read for it."""
-    run_payload = record.review_head_run if kind == "review" else record.worker_head_run
+    run_payload = record.role_head_run(kind)
     run_id = str((run_payload or {}).get("run_id") or "")
     row: dict[str, Any] = {
         "ref": ref,
@@ -321,8 +317,8 @@ def _terminal_status(host: Any, ref: str, record: DispatcherRecord, kind: str) -
     try:
         return command_terminal_status(host, {"ref": ref}, record, kind=kind), ""
     except HostError as exc:
-        run = record.review_head_run if kind == "review" else record.worker_head_run
-        leaf = record.review_leaf if kind == "review" else record.worker_leaf
+        run = record.role_head_run(kind)
+        leaf = record.role_head_leaf(kind)
         pid_status = head_run_process_status(
             pid_file_path(kind, ref),
             run=run,

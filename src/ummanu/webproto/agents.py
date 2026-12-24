@@ -53,9 +53,9 @@ def agent_rows(record: DispatcherRecord, ref: str) -> list[dict[str, Any]]:
 
 
 def _row(record: DispatcherRecord, ref: str, *, kind: str, role: str) -> dict[str, Any]:
-    run = record.review_head_run if kind == "review" else record.worker_head_run
-    leaf = record.review_leaf if kind == "review" else record.worker_leaf
-    pid_file = record.review_pid_file if kind == "review" else record.worker_pid_file
+    run = record.role_head_run(kind)
+    leaf = record.role_head_leaf(kind)
+    pid_file = record.role_head_pid_file(kind)
     pid_file = pid_file or pid_file_path(kind, ref)
     lifecycle = str(run.get("lifecycle") or "") if isinstance(run, dict) else ""
     run_id = str(run.get("run_id") or "") if isinstance(run, dict) else ""

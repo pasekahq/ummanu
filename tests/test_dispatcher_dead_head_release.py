@@ -40,7 +40,7 @@ class DeadReviewerReleaseTests(DispatcherRuntimeFixture, unittest.TestCase):
         self.host.stop_review = self.stop_reviewer
 
     def stop_reviewer(self, record, initiator) -> None:
-        """The host's reviewer stop: the runtime's receipt decides, as `stop_review_head` does."""
+        """The host's reviewer stop: the runtime's receipt decides, as `stop_head` does."""
         run = replace(HeadRun.from_json(record.review_head_run), pid_file=record.review_pid_file)
         receipt = self.backend.stop(run, StopInitiator(actor=initiator))
         if not receipt.ok:

@@ -581,7 +581,7 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
     def provider_progress(self, task: dict[str, Any], record: DispatcherRecord, kind: str) -> dict[str, str]:
         """Read an opaque provider cursor for this exact role's persisted HeadRun."""
         kind = card_kind(kind)
-        run = record.review_head_run if kind == "review" else record.worker_head_run
+        run = record.role_head_run(kind)
         expected_workspace = record.workspace
         try:
             lifecycle_run = head_ops.HeadRun.from_json(run)
@@ -600,10 +600,7 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         if lifecycle_run.spec.adapter == "claude":
             updated = _bind_claude_provider_progress_source(lifecycle_run)
             if updated != lifecycle_run:
-                if kind == "review":
-                    self._commit_review_run(record, updated)
-                else:
-                    self._commit_worker_run(record, updated)
+                self._commit_role_run(record, kind, updated)
                 lifecycle_run = updated
         return _provider_progress_for_run(lifecycle_run)
 
@@ -612,7 +609,7 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         if self.mode == "noop":
             return {"state": "unavailable", "reason": "noop host"}
         kind = card_kind(kind)
-        run = record.review_head_run if kind == "review" else record.worker_head_run
+        run = record.role_head_run(kind)
         try:
             lifecycle_run = head_ops.HeadRun.from_json(run)
         except (head_ops.HeadRunError, TypeError, ValueError):
@@ -635,7 +632,7 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         self, _task: dict[str, Any], record: DispatcherRecord, kind: str
     ) -> dict[str, Any]:
         """This role's head's turn and progress, read from its own supervisor's journal."""
-        run = record.review_head_run if kind == "review" else record.worker_head_run
+        run = record.role_head_run(kind)
         return head_run_turn_reading(self._local_pty_root(), str((run or {}).get("run_id") or ""))
 
     def head_loss_reason(self, run: Any) -> str | None:
@@ -1834,14 +1831,11 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         )
 
     def _record_heartbeat_status(self, record: DispatcherRecord, kind: str) -> dict[str, Any]:
-        field = "review_head_run" if kind == "review" else "worker_head_run"
-        pid_file = record.review_pid_file if kind == "review" else record.worker_pid_file
-        leaf = record.review_leaf if kind == "review" else record.worker_leaf
         return self._head_status(
-            pid_file,
-            run=getattr(record, field, {}),
+            record.role_head_pid_file(kind),
+            run=record.role_head_run(kind),
             role=kind,
-            leaf=leaf,
+            leaf=record.role_head_leaf(kind),
         )
 
     def _launch_failure(
@@ -1962,12 +1956,7 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
     def prompt_worker_report(self, task: dict[str, Any], record: DispatcherRecord) -> None:
         """Ask a live worker to run the open round's ordinary report command. Nothing else."""
         self._refuse_legacy_record(record, "deliver to the worker of")
-        status = self._head_status(
-            record.worker_pid_file,
-            run=record.worker_head_run,
-            role="worker",
-            leaf=record.worker_leaf,
-        )
+        status = self._record_heartbeat_status(record, "worker")
         if not _heartbeat_is_live_match(status):
             raise HostError("worker session exited")
         if status.get("stopped"):
@@ -1988,12 +1977,7 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
     def prompt_review_verdict(self, task: dict[str, Any], record: DispatcherRecord) -> None:
         """Remind a live reviewer of its round's body file and verdict commands. Nothing else."""
         self._refuse_legacy_record(record, "deliver to the reviewer of")
-        status = self._head_status(
-            record.review_pid_file,
-            run=record.review_head_run,
-            role="review",
-            leaf=record.review_leaf,
-        )
+        status = self._record_heartbeat_status(record, "review")
         if not _heartbeat_is_live_match(status):
             raise HostError("reviewer session exited")
         if status.get("stopped"):
@@ -2003,7 +1987,7 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         body_file, commands = self._review_verdict_protocol(
             task["ref"], record.attempt_id, record.review_baseline
         )
-        run = self.review_lifecycle_run(record)
+        run = self.role_lifecycle_run(record, "review")
         ingress = self._codex_provider_ingress(run)
         try:
             receipt = self.head_runtime_for(run).deliver(
@@ -2036,12 +2020,7 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
             return False
         if not record.workspace or not Path(record.workspace).is_dir():
             return False
-        status = self._head_status(
-            record.worker_pid_file,
-            run=record.worker_head_run,
-            role="worker",
-            leaf=record.worker_leaf,
-        )
+        status = self._record_heartbeat_status(record, "worker")
         return _heartbeat_is_live_match(status) and not status.get("stopped")
 
     def deliver_worker_comments(self, task: dict[str, Any], record: DispatcherRecord) -> None:
@@ -2083,12 +2062,7 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         An uncertain handoff retains the bound run and pending stage.
         """
         self._refuse_legacy_record(record, "resume the worker of")
-        status = self._head_status(
-            record.worker_pid_file,
-            run=record.worker_head_run,
-            role="worker",
-            leaf=record.worker_leaf,
-        )
+        status = self._record_heartbeat_status(record, "worker")
         if not _heartbeat_is_live_match(status):
             raise HostError("retained worker session exited")
         if not self._continuation_addressable(record):
@@ -2202,7 +2176,7 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         if not self.head_handoffs():
             return False
         try:
-            backend = self.head_runtime_for(self.worker_lifecycle_run(record))
+            backend = self.head_runtime_for(self.role_lifecycle_run(record, "worker"))
         except (HostError, LegacyDispatcherRecord, LegacyHeadRecordError, UnknownHeadRuntimeError):
             return True
         return _takes_handoffs(backend)
@@ -2216,7 +2190,7 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
             return None
         try:
             self._refuse_legacy_record(record, "open a handoff to the worker of")
-            run = self.worker_lifecycle_run(record)
+            run = self.role_lifecycle_run(record, "worker")
             runtime = self.head_runtime_for(run)
         except (HostError, LegacyDispatcherRecord, LegacyHeadRecordError, UnknownHeadRuntimeError):
             return None
@@ -2232,7 +2206,7 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         if handoff is None or self.mode == "noop":
             return HANDOFF_NOT_STARTED
         try:
-            run = self.worker_lifecycle_run(record)
+            run = self.role_lifecycle_run(record, "worker")
             runtime = self.head_runtime_for(run)
         except (HostError, LegacyDispatcherRecord, LegacyHeadRecordError, UnknownHeadRuntimeError):
             return HANDOFF_UNKNOWN
@@ -2256,7 +2230,7 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         Keep uncertain handoff bound to its original run.
         """
         self._refuse_legacy_record(record, "deliver to the worker of")
-        run = self.worker_lifecycle_run(record)
+        run = self.role_lifecycle_run(record, "worker")
         ingress = self._codex_provider_ingress(run)
         if (
             run.spec.adapter == "codex"

@@ -855,11 +855,11 @@ def _sigcont_head(
     """
     if getattr(runtime.host, "mode", "real") == "noop":
         return False
-    pid_file = record.review_pid_file if kind == "review" else record.worker_pid_file
+    pid_file = record.role_head_pid_file(kind)
     if not pid_file:
         return False
-    run = record.review_head_run if kind == "review" else record.worker_head_run
-    leaf = record.review_leaf if kind == "review" else record.worker_leaf
+    run = record.role_head_run(kind)
+    leaf = record.role_head_leaf(kind)
     try:
         status = _guard_head_run_identity(
             pid_file,
@@ -985,8 +985,7 @@ def _vitality_guard_decision(
         getattr(record, field_name),
         action,
         time.time(),
-        current_run_id=current_run_id
-        or str((record.review_head_run if kind == "review" else record.worker_head_run).get("run_id") or ""),
+        current_run_id=current_run_id or str(record.role_head_run(kind).get("run_id") or ""),
         pid_only_outer_ceiling_seconds=float(_stall_seconds(kind)),
     )
 
@@ -1124,7 +1123,7 @@ def reduce_and_store_vitality_episode(
     """
     field_name = f"{kind}_vitality_episode"
     previous = getattr(record, field_name)
-    run_payload = record.review_head_run if kind == "review" else record.worker_head_run
+    run_payload = record.role_head_run(kind)
     run_id = str(run_payload.get("run_id") or "")
     if not run_id:
         # Without a durable run identity there is nothing an episode may bind to. Leaving any
@@ -1317,7 +1316,7 @@ def _respawn_wait(
     # the record only for the bring-up below and is never persisted.
     record.respawn_interrupted_command = _interrupted_command_note(
         getattr(record, f"{kind}_vitality_episode"),
-        str((record.review_head_run if kind == "review" else record.worker_head_run).get("run_id") or ""),
+        str(record.role_head_run(kind).get("run_id") or ""),
     )
     try:
         return _respawn_wait_bring_up(
