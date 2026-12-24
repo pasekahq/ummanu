@@ -40,6 +40,7 @@ outside it (§3.11).
 | `board/sql_cards.py` | `SqlCardClient`: the board vocabulary over cards (§7.1) |
 | `board/sql_product_issues.py`, `board/sql_sprints.py` | Product/Issue and Sprint rows over the same client |
 | `board/sql_audit.py` | `SqlTaskAudit`: the audit owner over `requests`/`board_events` (§7.3) |
+| `board/sql_host.py`, `board/host_protocol/` | `SqlBoardHost`: entity reads and Card transitions; the package holds its Product/Issue mutations, Sprint transitions and Card markers |
 | `board/postgres_recovery.py` | PostgreSQL archive restore helpers (see RECOVERY.md) |
 
 ### 2.2 Client construction

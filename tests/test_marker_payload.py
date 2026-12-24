@@ -165,7 +165,10 @@ class MarkerCommentReadTests(unittest.TestCase):
             ReportPayload("done", "complete"),
             request_id="round-1",
         )
-        with mock.patch("ummanu.board.sql_host.TaskReader", return_value=card):
+        with (
+            mock.patch("ummanu.board.sql_host.TaskReader", return_value=card),
+            mock.patch("ummanu.board.host_protocol.card_markers.TaskReader", return_value=card),
+        ):
             return host.marker_comment(operation)
 
     def test_a_marker_reads_the_card_once_per_step_and_its_replay_once(self) -> None:
