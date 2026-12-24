@@ -58,8 +58,8 @@ def _stop_observer(
     try:
         event = _stage_stop(runtime, ref, record, request_id, reason)
     except OSError as exc:
-        # The event has to be on disk before the terminal is gone, so an unwritable audit parks
-        # the stop rather than performing an unrecordable one. The head stays up and is retried.
+        # An unwritable audit parks the stop rather than performing an unrecordable one; the head stays up and
+        # the stop is retried.
         _mark_stop_pending(record, STATE_STOP_PENDING, reason)
         return reconcile_outcome(
             "degraded",
@@ -85,7 +85,7 @@ def _stop_observer(
 
 
 def _mark_stop_pending(record: ObserverRecord, state: str, reason: str) -> None:
-    """Keep the head on the books after a refused stop, handle included, so the retry can find it."""
+    """Keep a head whose stop was refused on the books, handle included, so the retry can find it."""
     now = time.time()
     record.state = state
     record.state_reason = reason
@@ -153,8 +153,8 @@ def _mark_stopped_by_pause(record: ObserverRecord, reason: str) -> None:
 def retry_pending_observer_stops(runtime: Any, payload: dict[str, Any]) -> list[dict[str, Any]]:
     """Retry pending observer stops, returning one classified result per attempt.
 
-    Run this path even when production reconciliation is frozen. Repeated refusal
-    must be visible as degraded instead of silently leaving a head running.
+    Runs even when production reconciliation is frozen. A repeated refusal is visible as degraded instead of
+    silently leaving a head running.
     """
     observers = load_observers(payload)
     pending = {
@@ -224,8 +224,8 @@ def resume_observers(payload: dict[str, Any]) -> list[str]:
         return []
     resumed: list[str] = []
     for ref, record in sorted(observers.items()):
-        # A freeze-stop the host refused is cleared too: the sprint is running again, so the head
-        # that survived the freeze is the head of this sprint and the tick can find it alive.
+        # A refused freeze-stop is cleared too: the head that survived the freeze is this sprint's head, and
+        # the tick can find it alive.
         if record.state not in (STATE_STOPPED_BY_PAUSE, STATE_PAUSE_STOP_PENDING):
             continue
         record.state = "pending"

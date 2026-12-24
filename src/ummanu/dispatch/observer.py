@@ -1,14 +1,11 @@
 """Observer lifecycle: one head per open sprint, reconciled each production tick.
 
-Open sprints launch or retain their observer; confirmed-dead heads may be replaced,
-and closed sprints are stopped. Observers never claim cards.
+Observers never claim cards. The launch intent is persisted before the host is called, and lifecycle events
+are staged before their effects. Refused stops and failed post-pane launches stay addressable, and an
+unreadable heartbeat is never read as death.
 
-Persist launch intent before calling the host, and stage lifecycle events before
-their effects. Keep ambiguous or refused stops and failed post-pane launches
-addressable; do not equate an unreadable heartbeat with death.
-
-Sent deliveries use an acknowledgement deadline. Bound provider evidence wins
-over pane idleness; the legacy turn ceiling applies only without attested source.
+A sent delivery has an acknowledgement deadline. Admitted provider evidence wins over pane idleness; without
+it a turn ceiling bounds how long a busy head may hold a batch.
 """
 
 from __future__ import annotations
@@ -70,10 +67,9 @@ from ummanu.sprint_observer import (
 def reconcile_observers(
     runtime: Any, payload: dict[str, Any], *, pause_mode: str = ""
 ) -> list[dict[str, Any]]:
-    """Reconcile observer heads with open sprints.
+    """Reconcile observer heads with open sprints; nothing tracked and nothing open is a no-op.
 
-    Keep fenced sprints in reconciliation: their card fence cannot clear until
-    their observer has been adopted. No tracked heads and no open sprints is a no-op.
+    Fenced sprints stay in reconciliation: their card fence cannot clear until their observer is adopted.
     """
     observers = load_observers(payload)
     try:
@@ -85,8 +81,7 @@ def reconcile_observers(
     except (TaskError, HostError) as exc:
         if not observers:
             return []
-        # The board could not be asked. A record is never dropped on that evidence: an unreachable
-        # sprint board must not read as a closed sprint and take a live head down with it.
+        # An unreachable sprint board must not read as a closed sprint and take a live head down with it.
         return [
             reconcile_outcome(
                 "degraded", None, "sprint-board-unavailable", reason=getattr(exc, "message", str(exc))
@@ -113,9 +108,8 @@ def reconcile_observers(
                 )
             )
     finally:
-        # Whatever went wrong above, the heads that were started or stopped before it are already
-        # real. The records go back into the payload so the caller saves them: a lost record means
-        # an unattended terminal and a second head on the same sprint next tick.
+        # Heads started or stopped before a failure are real: a lost record means an unattended terminal and a
+        # second head on the same sprint next tick.
         put_observers(payload, observers)
     return outcomes
 
@@ -134,28 +128,21 @@ def _reconcile_open_sprint(
     try:
         decision = observer_decision(runtime, sprint)
     except ObserverMetadataError as exc:
-        # The fence has already stopped this sprint's cards and said so durably.  Nothing is
-        # launched, nothing is probed and no live head is taken down on the strength of a value
-        # nobody can read: a corrupt declaration is repaired by an operator, not guessed at here.
+        # The fence already holds this sprint's cards. A corrupt declaration is repaired by an operator:
+        # nothing is launched, probed or stopped on the strength of it.
         return reconcile_outcome(
             "degraded", ref, "observer-declaration-invalid", reason=exc.message, observer_reason=exc.reason
         )
     if decision["kind"] == KIND_NONE:
-        # A sprint that declares no observer gets no head and no probe.  A record left from an
-        # earlier declaration is stopped, or the sprint would keep paying for a head it no longer
-        # declares.
+        # A record left from an earlier declaration is stopped, or its head would stay up undeclared.
         if record is not None:
             return _stop_observer(runtime, payload, observers, ref, reason="sprint declares no observer")
         return reconcile_outcome("ok", ref, "observer-none", reason="sprint declares no observer")
     declared = str(decision["head"])
     if record is not None and record.head != declared and record.state != "launching":
-        # The declaration moved to another profile while this record was kept (a `sprint reopen
-        # --observer` over a live record). The fence holds the sprint on `observer_head_mismatch`
-        # for as long as the record names the old head, and nothing else retires it, so the sprint
-        # stayed fenced for good (issue:c61deb40b2d2b0745f37). The old head is stopped and its
-        # record dropped, exactly as a close would; the next tick launches the declared head. A
-        # bring-up still in flight is resolved first, by the branch below, and meets this on the
-        # tick after.
+        # The fence holds the sprint on `observer_head_mismatch` while the record names the old head, and
+        # nothing else retires that head. The next tick launches the declared one. A bring-up still in flight
+        # is resolved first, below.
         return _stop_observer(
             runtime,
             payload,
@@ -164,9 +151,8 @@ def _reconcile_open_sprint(
             reason=f"sprint declares observer {declared}, not {record.head or '(none recorded)'}",
         )
     if record is not None and record.state == "blocked":
-        # A provider-policy refusal has no retry condition inside the dispatcher.  Keep this
-        # sprint-visible record and typed evidence until an independently attested launch replaces
-        # it; treating it as a normal deferred launch would quietly keep probing forbidden panes.
+        # A provider-policy refusal is not retried: a retry would keep probing forbidden panes. The record and
+        # its typed evidence stay until an independently attested launch replaces them.
         return reconcile_outcome(
             "blocked",
             ref,
@@ -176,31 +162,25 @@ def _reconcile_open_sprint(
             reason=record.deferred_reason,
         )
     if record is not None and _head_may_be_running(record):
-        # Recovery has to re-install the exact launch binding before it looks at any new provider
-        # event.  The source verifier rejects a missing/mismatched cursor rather than attributing
-        # a same-workspace journal to this observer.
+        # The exact launch binding is reinstalled before any new provider event is read, so a same-workspace
+        # journal is never attributed to this observer.
         failure = _poll_codex_provider_ingress(runtime, payload, observers, ref, record)
         if failure is not None:
             return failure
-    # A record still in `launching` is a bring-up whose tick did not live to record the outcome.
-    # It is resolved before anything else, because until it is, neither "a head is running here"
-    # nor "this sprint is headless" is known.
+    # A bring-up whose outcome was never recorded. It is resolved first: until then neither "a head is running
+    # here" nor "this sprint is headless" is known.
     unresolved_intent = record is not None and record.state == "launching"
     if record is not None and unresolved_intent:
         adopted = _adopt_launch_intent(runtime, payload, observers, ref, record)
         if adopted is not None:
             return adopted
         _abandon_launch_intent(runtime, ref, record)
-        # Abandoning is a state transition, not a reason for the rest of this tick to keep
-        # treating the record as unresolved. In particular, the now-pending dead head must pass
-        # the same durable-cursor gate as every other relaunch before the host is touched.
+        # Abandoning resolves the record: the now-pending dead head must pass the same durable-cursor gate as
+        # every other relaunch.
         unresolved_intent = record.state == "launching"
-    # A head from before the sprint binding is retired here, whatever its pid says. Its writes are
-    # all refused as `observer_identity_unbound`, so it is a live process that cannot work the
-    # sprint, and nothing it does can bind it: the binding is in the environment it started with.
-    # Stopping it is the changeover — this tick closes the terminal, the next one brings the head
-    # back up bound. It comes before the drain check on purpose: a drained pipeline is a reason to
-    # start nothing, not a reason to keep a head that can only be refused.
+    # An unbound head's writes are all refused, and nothing can bind a head after its start, so it is stopped
+    # whatever its pid says and a later tick launches a bound one. This comes before the drain check on
+    # purpose: a drain is a reason to start nothing, not to keep a head that can only be refused.
     if (
         record is not None
         and not unresolved_intent
@@ -215,17 +195,13 @@ def _reconcile_open_sprint(
             ref,
             reason="observer head predates the sprint binding and cannot authenticate its writes",
         )
-    # A terminal left over from an aborted bring-up is skipped here whatever its pid says: that
-    # head never received its sprint, and reading it as the live observer would park the sprint
-    # forever on a head that is doing nothing.
     pending_event: dict[str, Any] | None = None
     event_state: dict[str, Any] | None = None
-    # Whether this tick's launch, if it reaches one, is the replacement of a head that is
-    # positively dead with nothing owed to it. Only that launch leaves a cooldown behind.
+    # Set when this tick replaces a positively dead head that is owed nothing; only that launch leaves a
+    # cooldown.
     dead_head_bringup = False
-    # A durable cursor is a prerequisite for every existing head path, including a legacy record
-    # left in `pending`. Otherwise a dead/missing head can be relaunched from an unknowable point
-    # and replay or skip board work before the normal recovery branch gets a chance to validate it.
+    # Every existing head path, `pending` included, needs a cursor the audit can place: a relaunch from an
+    # unknowable point would replay or skip board work.
     if (
         record is not None
         and not unresolved_intent
@@ -237,42 +213,30 @@ def _reconcile_open_sprint(
         event_state = _observer_event_state(runtime, ref, record)
         if not event_state.get("known", True):
             return _cursor_unavailable(ref, record, event_state["reason"])
-    # Whether a head of this record may still be up, and whether it is the live observer of this
-    # sprint. The two are separated because the answer to the second is the tick's judgement that
-    # this head is finished, and everything a rotation further down hands to the conditional stop
-    # is that judgement: the head's epoch, and the pid-heartbeat fact read right here.
     head_may_be_running = record is not None and _head_may_be_running(record)
-    # The pid-heartbeat answer about this head's process, read once for both readers of it: the
-    # liveness judgement here, and the conditional stop further down, which is owed the fact rather
-    # than allowed to re-derive it from a pane. `head_is_live` is narrower — an unresolved bring-up
-    # intent and an abandoned handle both mean "not the live observer of this sprint" whatever the
-    # process is doing — so the two are kept apart instead of one standing in for the other.
+    # Read once, for the liveness judgement here and the conditional stop below, which must not re-derive it
+    # from a pane. `head_is_live` is narrower: an unresolved intent or an abandoned terminal, whose head never
+    # received the sprint, is not the live observer whatever its process does.
     head_status = observer_head_status(record) if head_may_be_running else {}
     head_end = observer_head_end(runtime, record, head_status) if head_may_be_running else None
     head_liveness = observer_alive(record, end=head_end, status=head_status) if head_may_be_running else {}
     head_process_alive = bool(head_liveness.get("alive"))
-    # Positive death of this record's launch identity, from the same reading. It is what makes a
-    # bring-up over a headless open sprint conditional on the head rather than on the queue: a
-    # process that is provably gone cannot be woken and cannot be the second head a launch would
-    # put beside a live one.
+    # A provably gone process cannot be woken and cannot be a second head beside its replacement, so its death
+    # alone permits a bring-up on a quiet queue.
     head_is_dead = head_may_be_running and observer_head_is_dead(head_status, head_end)
     head_is_live = (
         head_may_be_running and not unresolved_intent and not record.abandoned_handle and head_process_alive
     )
     if head_is_live:
         if record.state in PENDING_STOP_STATES:
-            # The sprint is open again and the head that was to be stopped is still the head of
-            # this sprint: the pending stop is moot, so the record reads as running once more.
+            # The sprint is open again and this is still its head, so the pending stop is moot.
             record.state = "running"
             record.state_reason = ""
             record.stopped_reason = ""
             record.paused_at = 0.0
         if record.launch_next_at and record.state not in {"deferred", "launching", "pending"}:
-            # A replacement that stuck: this head was seen alive on a tick after its bring-up, so
-            # the cooldown that bring-up left behind has done its job and the next dead head of
-            # this sprint starts its own series rather than inheriting this one's. A record whose
-            # state says a launch is still owed keeps its deadline: that one is a launch this tick
-            # has yet to make, not a bound on the head it is looking at.
+            # Alive on a tick after its bring-up: the replacement held, so the next dead head starts its own
+            # backoff series. A record whose state still owes a launch keeps its deadline.
             record.launch_attempts = 0
             record.launch_next_at = 0.0
             record.deferred_reason = ""
@@ -317,12 +281,9 @@ def _reconcile_open_sprint(
         if record.state in {"waiting", "idle-grace"}:
             _set_observer_state(record, "running")
         return reconcile_outcome("ok", ref, "observer-live", head=record.head, launches=record.launches)
-    # A process recovery happens for work an observer has not durably acknowledged, and — since
-    # secretary-1478 — for a head whose own launch identity says it is dead, queue or no queue.
-    # A quiet queue is a reason not to *wake* a head that is there; it is not a reason to leave an
-    # open sprint without one. The fence over this sprint's cards asks the same pid heartbeat and
-    # holds until a head is adopted, so leaving a positively dead head alone here fenced the sprint
-    # until an operator commented on one of its cards (issue:5733409d4a74ad3ce8a8).
+    # Recovery runs for unacknowledged work and for a positively dead head, queue or no queue. The fence asks
+    # the same heartbeat, so a dead head left alone on a quiet queue would hold the sprint until an operator
+    # commented on a card.
     if (
         record is not None
         and not unresolved_intent
@@ -336,12 +297,8 @@ def _reconcile_open_sprint(
         if event["pending"]:
             pending_event = event
         elif record.state == "deferred":
-            # The quiet queue answers only for a record no later branch of this tick still owns.
-            # `deferred` is owned below: it is a bring-up this tick owes, held to the backoff its
-            # last attempt persisted, and the deferral branch is what decides whether the backoff
-            # has run out. Answering `idle` over it dropped that launch and its counter, so a
-            # bring-up whose replacement the host refused was never attempted again — this card's
-            # own deadlock, reached by another route (secretary-1478 round 3).
+            # `deferred` is a bring-up this tick still owes, held to its persisted backoff by the deferral
+            # branch below. Answering `idle` here would drop that launch and its counter.
             dead_head_bringup = head_is_dead
         elif not head_is_dead and head_liveness and not head_liveness["pid_known"] and not head_process_alive:
             # The fence holds this sprint on the same unread identity, so it is not an idle head.
@@ -364,9 +321,8 @@ def _reconcile_open_sprint(
                 "ok", ref, "observer-idle", head=record.head, launches=record.launches, reason=event["reason"]
             )
         elif time.time() < record.launch_next_at:
-            # A dead head with nothing owed to it, replaced recently enough that the cooldown that
-            # replacement left has not run out. It is what keeps a head that dies the moment it
-            # comes up to one attempt per backoff window instead of one per tick.
+            # The cooldown of the last replacement: it holds a head that dies as it comes up to one attempt
+            # per backoff window instead of one per tick.
             return reconcile_outcome(
                 "degraded",
                 ref,
@@ -376,18 +332,13 @@ def _reconcile_open_sprint(
                 or "the replacement of this dead observer head is waiting out its backoff",
             )
         else:
-            # The bring-up over a dead head with nothing owed to it. It carries no batch: there is
-            # no unacknowledged event to hand the replacement, and inventing one would replay work
-            # the previous head already acknowledged. Everything below it is the ordinary launch
-            # path — the drain, the deferral backoff, the conditional stop — because a dead head is
-            # not a reason to skip any of them.
+            # It carries no batch: inventing one would replay work the previous head acknowledged. The drain,
+            # the backoff and the conditional stop below still apply.
             dead_head_bringup = True
     if pause_mode == "drain":
-        # A drain claims nothing new. A dead observer is a bring-up, so it waits for the resume
-        # exactly like a Ready card does. The record is still written: an open sprint has to be
-        # readable from outside with its head profile and the reason nothing is running on it,
-        # and the resume then relaunches from that same record. Neither the readiness gate nor
-        # the host is touched here — only the head profile is resolved, to fill the record.
+        # A dead observer is a bring-up, so under a drain it waits for the resume and the host is not touched.
+        # The record is still written: outside readers need the head profile and the reason, and the resume
+        # relaunches from it.
         return _defer(
             runtime,
             payload,
@@ -397,8 +348,8 @@ def _reconcile_open_sprint(
             head=_observer_head_or_blank(runtime, sprint),
             reason=DRAIN_DEFERRED_REASON,
             action="observer-launch-skipped",
-            # An intent nobody could resolve stays an intent through the drain: the resume then
-            # closes what it may have started instead of opening a head beside it.
+            # An unresolved intent stays one through the drain, so the resume closes what it may have started
+            # instead of opening a head beside it.
             keep_state=unresolved_intent,
             retry=False,
         )
@@ -412,20 +363,14 @@ def _reconcile_open_sprint(
             "degraded", ref, "observer-launch-deferred", head=record.head, reason=record.deferred_reason
         )
     if record is None:
-        # The first observer launch renders the current sprint board. Card history from before
-        # that head existed is therefore its baseline, not a second turn immediately after its
-        # own initial queue. Later transitions still enter the delivery machine normally.
+        # A first launch renders the current board, so older card history is its baseline, not a second turn
+        # right after its initial queue.
         record = ObserverRecord(sprint=ref)
         baseline = _observer_event_state(runtime, ref, record)
         if baseline.get("pending"):
             record.delivery.acknowledged_through = str(baseline.get("event_id") or "")
-    # The judgement this tick made about the previous head, assembled where its consumer is rather
-    # than at the branch that made it: every path between the two returns without reaching a
-    # launch, and none of them touches the head runtime for this run — `_observer_event_state` and
-    # `_observer_head_or_blank` read the board and the sprint, not the head. What must not happen
-    # is the read sliding *past* here, into the stop itself, where it would already contain
-    # whatever the head did in between; everything `_launch_observer` does before the stop —
-    # `head_readiness`, `observer_skill_delivery`, the wake-liveness write — happens after it.
+    # Assembled before `_launch_observer` does anything: read inside the stop, the epoch would already contain
+    # whatever the head did in between.
     judgement = QuietStopJudgement(
         activity_epoch=(
             _observer_activity_epoch(runtime, record) if head_may_be_running and not head_is_live else 0
@@ -441,18 +386,15 @@ def _reconcile_open_sprint(
         record,
         pending_event=pending_event,
         head=str(decision["head"]),
-        # The rotation, and the one stop that is conditional: this tick judged the previous head
-        # finished, and it hands that judgement down rather than letting the stop re-read it.
+        # The one conditional stop: this tick judged the previous head finished and hands that judgement down
+        # rather than letting the stop re-read it.
         conditional_stop=True,
         judgement=judgement,
     )
     if dead_head_bringup and outcome.get("action") in {"observer-launched", "observer-relaunched"}:
-        # A launch that fails is already on the persisted backoff `_defer` keeps, and its counter
-        # is the one this attempt continued. A launch that *succeeds* clears that counter, which
-        # is right for every other caller and wrong for exactly this one: the head this tick
-        # replaced was dead with no work owed to it, so nothing but the passage of time separates
-        # this bring-up from the next one over a head that dies the same way. The cooldown is what
-        # that time is, and a head seen alive on a later tick clears it again.
+        # A failed launch keeps its backoff in `_defer`, but a successful one clears the counter. Only time
+        # separates this bring-up from the next over a head that dies the same way, so it leaves a cooldown,
+        # which a head seen alive on a later tick clears.
         _hold_dead_head_bringup(record, attempts=attempted + 1)
         observers[ref] = record
         _persist_quietly(runtime, payload, observers)
@@ -466,10 +408,10 @@ def _cursor_unavailable(ref: str, record: ObserverRecord, reason: str) -> dict[s
 
 
 def _observer_work_state(runtime: Any, ref: str, record: ObserverRecord) -> dict[str, Any]:
-    """Classify the live observer without turning an ordinary card wait into a restart.
+    """Whether the live observer is idle, without turning an ordinary card wait into a restart.
 
-    A pane Orca reports ready for input means the observer is idle even while a card is in flight:
-    the card's next durable transition, not a periodic idle check, provides its next model turn.
+    A pane ready for input is idle even while a card is in flight: the card's next durable transition, not a
+    periodic idle check, provides the next model turn.
     """
     try:
         runtime.sprints.show(ref, include_resume_freshness=False)
@@ -493,7 +435,7 @@ def _observer_work_state(runtime: Any, ref: str, record: ObserverRecord) -> dict
 
 
 def _mark_idle_grace(record: ObserverRecord, *, since: float, reason: str) -> None:
-    """Persist a completed queue while it waits for a new linked-card event."""
+    """Mark a live head that owes nothing as idle until a new linked-card event."""
     if record.state == "idle-grace" and record.idle_since == since and record.idle_reason == reason:
         return
     now = time.time()
@@ -506,10 +448,9 @@ def _mark_idle_grace(record: ObserverRecord, *, since: float, reason: str) -> No
 
 
 def _observer_activity_epoch(runtime: Any, record: ObserverRecord) -> int:
-    """Read the runtime's activity epoch for a conditional stop.
+    """The head's activity epoch for a conditional stop.
 
-    Use zero if unavailable, making the conditional stop fail closed rather than
-    turning it into an unconditional stop.
+    Zero when unreadable: the stop still compares it and never becomes unconditional.
     """
     try:
         return int(runtime.host.observer_activity_epoch(record))

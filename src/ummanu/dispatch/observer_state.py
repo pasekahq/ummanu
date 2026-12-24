@@ -23,18 +23,17 @@ class DeliveryStage(str, Enum):
 class ObserverWakeLiveness(WorkerContinuationLiveness):
     """The exact-run provider-progress episode for one observer event batch.
 
-    Records no provider text and is never rebound from a workspace scan: a new observer HeadRun
-    opens a new episode, while a recovered episode accepts only the binding it already names.
+    Holds no provider text and is never rebound from a workspace scan: a new HeadRun opens a new episode, a
+    recovered episode accepts only the binding it already names.
     """
 
 
 @dataclass(frozen=True)
 class QuietStopJudgement:
-    """Evidence for a conditional observer stop at the tick's decision point.
+    """Evidence for a conditional observer stop, captured together at the tick's decision point.
 
-    Capture both the head's activity epoch and pid-heartbeat liveness together.
-    A later read could miss intervening activity; a pane's busy state cannot
-    distinguish a working head from a dead head's leftover shell.
+    A later read could miss intervening activity, and a pane's busy state cannot tell a working head from a
+    dead head's leftover shell.
     """
 
     activity_epoch: int
@@ -45,8 +44,8 @@ class QuietStopJudgement:
 class ObserverDelivery:
     """One causal delivery cursor, independent of observer process lifecycle.
 
-    `through_event` is fixed before a terminal send or replacement launch, and events appended after
-    the intent are deliberately left for the next batch.
+    `through_event` is fixed before a terminal send or replacement launch; later events belong to the next
+    batch.
     """
 
     stage: DeliveryStage = DeliveryStage.IDLE
@@ -57,7 +56,7 @@ class ObserverDelivery:
     delivery_id: str = ""
     method: str = ""
     through_event: str = ""
-    # Legacy resume cursors fail closed until the acknowledgement deadline.
+    # The latest resume when the batch was sent. Recorded only: no decision reads these two.
     resume_cursor: str = ""
     resume_cursor_known: bool = True
     sent_at: float = 0.0
@@ -183,28 +182,23 @@ class ObserverRecord:
     deferred_reason: str = ""
     stopped_reason: str = ""
     paused_at: float = 0.0
-    # The last time the pane was confirmed ready explains why a live head is waiting for a card
-    # event.
+    # The pane's last activity, and why the head behind it is idle rather than working.
     idle_since: float = 0.0
     idle_reason: str = ""
-    # The event cursor is dispatcher-owned state. A resume entry stays its established six-field
-    # document; this delivery machine carries the causal acknowledgement for its fixed batch.
+    # Dispatcher-owned event cursor, with the causal acknowledgement of one fixed batch.
     delivery: ObserverDelivery = field(default_factory=ObserverDelivery)
-    # Launch failures are retried on the same bounded schedule as terminal nudges.  They are
-    # separate because a sprint can be headless without having a linked-card event to wake for.
+    # Launch retries, apart from the delivery's own: a sprint can be headless with no event to wake for.
     launch_attempts: int = 0
     launch_next_at: float = 0.0
     run: dict[str, Any] = field(default_factory=dict)
-    # `run` is routing telemetry.  This is the actual runtime HeadRun used to bind the heartbeat.
+    # The runtime HeadRun that binds the heartbeat; `run` is routing telemetry.
     head_run: dict[str, Any] = field(default_factory=dict)
-    # Exact-HeadRun provider progress for an event delivery held by this observer.  A missing or
-    # malformed value is historical/unknown, never permission to bind today's workspace journal.
+    # Provider progress of this exact HeadRun. A missing or malformed value is unknown, never permission to
+    # bind a workspace journal.
     wake_liveness: ObserverWakeLiveness = field(default_factory=ObserverWakeLiveness)
-    # The terminal episode of the immediately retired HeadRun.  This is audit-only: all decisions
-    # use ``wake_liveness``, which is always bound to the current HeadRun after a replacement.
+    # The retired HeadRun's terminal episode, audit-only: every decision uses `wake_liveness`.
     retired_wake_liveness: dict[str, Any] = field(default_factory=dict)
-    # The profile actually running when a provider fallback put the observer on another head of the
-    # declared profile's chain (ummanu-108); empty when it runs on the declared `head` itself.
+    # The fallback profile actually running; empty when the declared `head` itself runs.
     fallback_head: str = ""
 
     def to_json(self) -> dict[str, Any]:
@@ -262,17 +256,13 @@ class ObserverRecord:
             pid_file=str(payload.get("pid_file") or ""),
             launches=_int(payload.get("launches")),
             pending_launch=_int(payload.get("pending_launch")),
-            # A record written before this field existed carries a handle when a head is up, so
-            # the handle is what it falls back to rather than a blanket "nothing is running".
+            # A record without this field is judged by its handle, never assumed to have nothing running.
             head_possible=bool(payload.get("head_possible", bool(payload.get("handle")))),
-            # Likewise: a record written before this field existed names a workspace only once a
-            # bring-up has been through it, and the host reads Orca to tell a registered one from
-            # a path it never learned about.
+            # Likewise judged by its workspace: a bring-up may have registered it.
             workspace_live=bool(payload.get("workspace_live", bool(payload.get("workspace")))),
             abandoned_handle=bool(payload.get("abandoned_handle")),
-            # No default beyond False: a record written before this field existed describes a head
-            # launched without a binding, and reading it as bound is exactly the head that would be
-            # left running and refused on every write.
+            # Absent means unbound: read as bound, such a head would be left running and refused on every
+            # write.
             bound=bool(payload.get("bound")),
             state=str(payload.get("state") or "pending"),
             launched_at=_float(payload.get("launched_at")),
@@ -316,9 +306,8 @@ def put_observers(payload: dict[str, Any], observers: dict[str, ObserverRecord])
 def delivery_evidence_summary(delivery: Any) -> str:
     """One line of delivery evidence for the head that has to report it, or an empty string.
 
-    Deliberately counts and a reason, never a retry instruction: redelivery is the dispatcher's, and
-    a head reading this is reporting history. It reads its numbers defensively because a host seam
-    may hand it any record shape.
+    Counts and a reason, never a retry instruction: redelivery is the dispatcher's. Fields are read
+    defensively because a host seam may hand it any record shape.
     """
     wake_failures = _int(getattr(delivery, "wake_failures", 0))
     launch_failures = _int(getattr(delivery, "launch_delivery_failures", 0))

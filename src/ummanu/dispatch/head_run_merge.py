@@ -10,7 +10,7 @@ from ummanu.runtime.head import operations as head_ops
 
 
 def _merge_launch_head_runs(current: head_ops.HeadRun, later: head_ops.HeadRun) -> head_ops.HeadRun:
-    """Merge verified pane/lifecycle evidence without ever discarding a bound source."""
+    """Merge pane and lifecycle evidence of one run without discarding a bound source."""
     if (
         not current.same_run(later)
         or current.spec != later.spec
@@ -67,8 +67,7 @@ def _newer_provider_policy(current: dict[str, Any], later: dict[str, Any]) -> di
             raise HostError("persisted provider source is incomplete")
         return dict(later)
     if not isinstance(later_source, dict):
-        # A pane/lifecycle writer that knows nothing about a source has no authority to erase
-        # either the preflight baseline or the source binding it was handed.
+        # A writer that knows no source may not erase the baseline or binding it was handed.
         return dict(current)
     current_state = str(current_source.get("state") or "")
     later_state = str(later_source.get("state") or "")
@@ -90,8 +89,7 @@ def _newer_provider_policy(current: dict[str, Any], later: dict[str, Any]) -> di
             return dict(later)
         return dict(current)
     if current_state != "bound":
-        # This is a typed unavailable/identity-mismatch record.  It is intentionally not healed
-        # by a later local result which happens to carry a well-formed source.
+        # A typed unavailable or mismatched record is never healed by a later well-formed source.
         raise HostError("persisted provider source is unavailable")
     if later_state != "bound":
         return dict(current)

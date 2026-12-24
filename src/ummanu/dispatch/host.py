@@ -176,10 +176,7 @@ _PREPARED_SOURCE_IDENTITY_KEYS = (
 
 
 def _blocked_actions_and_their_infrastructure_twins(*actions: str) -> tuple[str, ...]:
-    """Each blocked action and the token its infrastructure-classified form writes.
-
-    Pair blocked outcomes with their infrastructure-classified tokens for replay.
-    """
+    """Each blocked action and the token its infrastructure-classified form writes."""
     seen: dict[str, None] = {}
     for action in actions:
         seen.setdefault(action, None)
@@ -225,9 +222,8 @@ class DispatcherHeadTransport:
     adapter: str = ""
     role: str = ""
     before_send: Callable[[], head_ops.HeadRun | None] | None = None
-    # The caller's acknowledgement arrives somewhere other than this delivery. Only the observer
-    # wake sets it: it holds both proofs a delivery can have and quotes the delivery id in the
-    # resume written from the turn it starts, so the weaker of the two must not refuse it.
+    # Set only by the observer wake, whose acknowledgement arrives as the resume written from the turn it
+    # starts, not through this delivery.
     ack_out_of_band: bool = False
 
 
@@ -248,41 +244,33 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
     ) -> None:
         self.catalog = catalog
         self.data_dir = data_dir
-        # TASK.md is a durable projection, so its feedback selector reads the same card audit as
-        # the dispatcher rather than depending on a live record or wall-clock ordering. The
-        # dispatcher hands its own in (`dispatch.bootstrap.runtime_from_args`), which is the only
-        # production construction of this host. There is no default: built from the data dir alone
-        # it would be the file journal, which nobody writes, and its silence would render a TASK.md
-        # without the review the round was bound to. A host standing on its own -- what a test
-        # builds -- refuses the read by name instead (`_card_audit`).
+        # The card audit the TASK.md feedback selector reads, handed in by the dispatcher. It has no default:
+        # an audit built from the data dir would be a journal nobody writes, and its silence would render a
+        # TASK.md without the review the round is bound to. `_card_audit` refuses when it is unset.
         self.audit = audit
         self.sprint_reader = sprint_reader
         # Reads the Issues a card closes, for the `Fixes` lines of its pull request.
         self.issue_reader = issue_reader
         self.mode = mode
-        # Fixed once for this dispatcher process. Every lifecycle fence asks this same value rather
-        # than independently guessing an interpreter, checkout or workspace namespace.
+        # One value for the whole process: every lifecycle fence asks it instead of guessing an interpreter,
+        # checkout or workspace namespace.
         self.production_runtime = production_runtime or ProductionRuntime.current(
             configured_product_root(), git_workspaces_root=Path(data_dir) / GIT_WORKSPACES_DIR
         )
-        # Where a head run is flushed the moment an operation commits it, ahead of the tick's own
-        # save. Its durable-state owner installs this only while it holds the record's file: this
-        # host has a record, not that file. Unset, a run reaches disk with the tick's records.
+        # Flushes a head run the moment an operation commits it, ahead of the tick's own save. The
+        # durable-state owner lends it only while it holds the record's file (`committing`); unset, a run
+        # reaches disk with the tick's records.
         self.commit_state: Callable[[], None] | None = None
         self.cleanup_owner: Any | None = None
-        # The first preflight fixes a provider source's baseline before its pane exists. A launch
-        # may attest the same run again immediately before opening that pane, but that second
-        # read must not replace the durable baseline with a listing taken later in bring-up.
-        # Codex also has a live ingress below; Claude has no ingress because its source is bound
-        # by the retained HeadRun's read-only progress probe.
+        # The first preflight fixes a Claude source's baseline before its pane exists. The launch attests the
+        # same run again before opening the pane, and that later listing must not replace the baseline. A
+        # Codex run's prepared source lives in its ingress below.
         self._prepared_provider_runs: dict[str, head_ops.HeadRun] = {}
-        # The owner installs one entry before it asks this host to open a Codex pane, keyed by the
-        # HeadRun id in that intent so a same-workspace respawn cannot inherit a predecessor's source.
+        # Installed by the launch owner before the Codex pane opens and keyed by HeadRun id, so a
+        # same-workspace respawn cannot inherit a predecessor's source.
         self._codex_provider_ingresses: dict[str, CodexProviderEventIngress] = {}
-        # The boundaries a head's life is lived through, one per backend a profile can name. Held
-        # rather than rebuilt per access, because the turn leases and the activity epoch are what
-        # they hold: a runtime rebuilt on every access would have no memory of the turns it handed
-        # out. Built lazily and cached by name.
+        # One held instance per backend name, never rebuilt per access: it holds the turn leases and activity
+        # epochs.
         self._head_runtimes: dict[str, Any] = {}
 
     def configure_codex_provider_ingress(
@@ -305,7 +293,7 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         )
 
     def poll_codex_provider_ingress(self, run: head_ops.HeadRun) -> None:
-        """Best-effort read new provider events through the run-bound launch ingress."""
+        """Read new provider events through this run's launch ingress; nothing when none is installed."""
         ingress = self._codex_provider_ingresses.get(run.run_id)
         if ingress is None:
             # The collector is process-local: missing fan-out telemetry is not a lifecycle decision.
@@ -339,7 +327,7 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         pid_file: str,
         run_id: str,
     ) -> head_ops.HeadRun:
-        """Create and attest the durable run that exists before this Codex pane does."""
+        """Create this launch's durable run before its pane exists, with its adapter's provider source."""
         profile = self.catalog.head_profile(head)
         spec = self._head_spec(head, str(profile.get("adapter") or "unknown"))
         run = head_ops.HeadRun(
@@ -385,7 +373,8 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
     def _retain_prepared_provider_source(self, attested: head_ops.HeadRun) -> head_ops.HeadRun:
         """Keep the pre-pane provider source this exact run was already prepared with.
 
-        Retain only exact run/spec/workspace/role/task/pid/source identity; preserve bound sources.
+        Applies only when run, spec, workspace, role, task, pid file and source identity all match; otherwise
+        the fresh attestation stands.
         """
         ingress = self._codex_provider_ingresses.get(attested.run_id)
         prepared = ingress.run if ingress is not None else self._prepared_provider_runs.get(attested.run_id)
@@ -404,8 +393,7 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         prepared_source = prepared.fanout_policy.get(source_key)
         fresh_source = attested.fanout_policy.get(source_key)
         if not isinstance(prepared_source, dict) or not isinstance(fresh_source, dict):
-            # A fresh attestation that established no source of its own has nothing to hand over,
-            # and never erases the durable one; the handoff merge keeps what is already on disk.
+            # Nothing to hand over. The durable source is not erased: the handoff merge keeps what is on disk.
             return attested
         if any(prepared_source.get(key) != fresh_source.get(key) for key in _PREPARED_SOURCE_IDENTITY_KEYS):
             return attested
@@ -467,9 +455,8 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
                 self._run_setup(project, workspace)
         else:
             if require_existing_workspace:
-                # The card was requeued onto the checkout its own last attempt preserved, and that
-                # checkout is gone with no free branch to restore it from. No host repairs it and no later tick finds it: this is the one
-                # bring-up family that is about the card rather than the host.
+                # The checkout a requeued card must resume in is gone and no free branch restores it. No host
+                # or later tick repairs that, so the cause is the card's, not the host's.
                 raise HostError("resume workspace is missing", bring_up_cause=CAUSE_WORKSPACE_CONTRACT)
             if self.mode == "noop":
                 Path(workspace).mkdir(parents=True, exist_ok=True)
@@ -533,8 +520,7 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         if self.mode == "noop":
             workspace.mkdir(parents=True, exist_ok=True)
         elif not workspace.is_dir():
-            # Same family as the missing resume workspace above: the checkout this card's rework
-            # continues in is not there, which is this card's own bring-up contract, not the host's.
+            # The checkout this rework continues in is gone: the card's own bring-up contract, not the host's.
             raise HostError("rework workspace is missing", bring_up_cause=CAUSE_WORKSPACE_CONTRACT)
         self._prepare_workspace_environment(str(workspace), project=str(task["project"]))
         self._require_workspace_environment(str(workspace))
@@ -604,7 +590,7 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         return _provider_progress_for_run(lifecycle_run)
 
     def provider_failure(self, task: dict[str, Any], record: DispatcherRecord, kind: str) -> dict[str, Any]:
-        """Whether this role's exact HeadRun ended its last turn on a provider error (secretary-1799, ummanu-108)."""
+        """Whether this role's exact HeadRun ended its last turn on a provider error."""
         if self.mode == "noop":
             return {"state": "unavailable", "reason": "noop host"}
         kind = card_kind(kind)
@@ -704,9 +690,9 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         except HeadLaunchAborted as aborted:
             if handoff is None or not handoff_pending_stage(aborted.evidence):
                 raise
-            # A production launch: the reviewer is up and nothing has been typed into it. The writer
-            # fence is made now, before any of its prompt, and every later pass that types into it
-            # checks the fence again first (`nudge_review_delivery`).
+            # The reviewer is up and nothing has been typed into it: fence the worker before any of its
+            # prompt. A later pass fences again unless the intent already records the fence
+            # (`nudge_review_delivery`).
             try:
                 self._fence_worker_for_reviewer(record)
             except HostError as exc:
@@ -725,8 +711,8 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         try:
             self._fence_worker_for_reviewer(record)
         except HostError as exc:
-            # The reviewer pane is up and the worker would not stop: neither head can be reported as
-            # absent, so the pane goes back with the failure and the caller keeps its launch intent.
+            # The reviewer pane is up and the worker would not stop: neither head is absent, so the pane goes
+            # back with the failure and the caller keeps its launch intent.
             raise HeadLaunchAborted(
                 f"worker freeze failed: {exc}",
                 handle=launched.handle,
@@ -747,18 +733,14 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         )
 
     def _fence_worker_for_reviewer(self, record: DispatcherRecord) -> None:
-        """Make sure the worker cannot write the checkout the reviewer judges, or raise.
-
-        A reviewer may judge only after worker writes are provably fenced.
-        """
+        """Make sure the worker cannot write the checkout the reviewer judges, or raise."""
         if record.worker_continuation.retained and self.worker_retained_vanished(record):
-            # The retained worker is provably gone (its pid heartbeat resolves to a dead pid), so
-            # there is no second writer to freeze. The freeze path here would loop
-            # `review-launch-aborted` over a head that can never confirm suspended.
+            # Provably gone (its heartbeat names a dead pid), so there is no second writer. Freezing here
+            # would loop `review-launch-aborted` over a head that can never confirm suspended.
             return
         if record.worker_continuation.retained:
-            # A retained worker is already SIGSTOPed and its conversation is what a red verdict
-            # continues. Confirm that suspension rather than trusting the record.
+            # Already SIGSTOPed, and its conversation is what a red verdict continues: confirm the suspension
+            # rather than trust the record.
             self.confirm_worker_retained(record)
             return
         self._freeze_worker(record)
@@ -769,9 +751,10 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         record: DispatcherRecord,
         intent: dict[str, Any],
     ) -> dict[str, Any]:
-        """Retry the document nudge for the exact reviewer a busy launch intent retained.
+        """Retry the document nudge for the exact reviewer that a busy launch intent retained.
 
-        Deliver to the exact retained reviewer only behind the worker fence.
+        A production handoff is typed only behind the worker fence; any other delivery leaves the fence to
+        adoption.
         """
         self._refuse_legacy_record(record, "deliver to the reviewer of")
         if not record.workspace:
@@ -793,8 +776,8 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         ingress = self._codex_provider_ingress(run)
         if ingress is not None:
             ingress.commit_run(run)
-            # A recovered, already-bound source is consumed before another delivery can act. An
-            # unbound source belongs to a prior busy pre-send and is bound by the same boundary.
+            # An already bound source is consumed before another delivery can act; an unbound one is bound by
+            # that delivery's `before_send`.
             if ingress.source.get("state") == "bound":
                 ingress.poll()
         local_run_policy = self._frozen_local_run_policy(
@@ -863,8 +846,10 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         self.stop_head(record, "review", initiator)
 
     def head_commit(self, record: DispatcherRecord) -> str:
-        """Commit the workspace checkout currently sits on, or "" when it cannot be read. Pinned
-        at review start and re-read at merge time so a verdict can be tied to a code state."""
+        """The commit the workspace checkout sits on, or "" when it cannot be read.
+
+        Pinned at review start and re-read at merge time, which ties a verdict to a code state.
+        """
         if self.mode == "noop" or not record.workspace:
             return ""
         try:
@@ -908,10 +893,10 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         reviewed_commit: str,
         current_commit: str,
     ) -> dict[str, str | int] | ReconcileRefusal:
-        """The reconciliation facts when `reviewed_commit..current_commit` is base history plus clean
-        merges leaving every reviewed path byte-identical, otherwise the one refusal that decided it.
+        """The facts that carry a verdict over to a moved HEAD, or the one refusal that decided against it.
 
-        All refs are local objects already fetched by the gate.
+        Facts only when `reviewed_commit..current_commit` is base history plus clean merges that leave every
+        reviewed path byte-identical. All refs are local objects already fetched by the gate.
         """
         if self.mode == "noop" or not record.workspace:
             raise HostError("review reconciliation needs a real host and a workspace checkout")
@@ -1044,7 +1029,7 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         return result
 
     def rerun_failed_ci(self, task: dict[str, Any], record: DispatcherRecord, result: GateResult) -> None:
-        """The gate owns the GitHub Actions write needed to retry its classified failed run."""
+        """Rerun the failed GitHub Actions run that the gate classified."""
         _rerun_failed_ci(self, result)
 
     def verify_worker_result(self, task: dict[str, Any], record: DispatcherRecord) -> None:
@@ -1054,8 +1039,8 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         if not workspace.is_dir():
             raise HostError("worker workspace is missing")
         if not has_candidate(task):
-            # No candidate is published for a research/infra card, and its report artifacts may sit
-            # uncommitted in the checkout until the release moves them.
+            # A research or infra card publishes no candidate, and its report artifacts may stay uncommitted
+            # in the checkout until the release moves them.
             return
         completed = self._run(
             ["git", "-C", str(workspace), "status", "--porcelain"],
@@ -1094,9 +1079,10 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         )
 
     def _require_worker_admission(self, task: dict[str, Any], record: DispatcherRecord) -> None:
-        """Recovered Validate/review needs the original admission, not a new worker run.
+        """Refuse a candidate without its round's original admitted worker receipt.
 
-        Retain original admission; do not upgrade recovery to gate attestation.
+        The admitted commit must match its receipt tree and be an ancestor of HEAD; a gate attestation is no
+        substitute. Cards without a candidate and projects without a `broad_check` pass.
         """
         if self.mode == "noop" or not has_candidate(task):
             return
@@ -1170,8 +1156,8 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
     def restore_workspace(self, task: dict[str, Any], worker: str) -> str:
         """Where this card's worker checkout lives, new or already cut.
 
-        Always `<data_dir>/workspaces/<project id>/<worker>`, the git worktree `GitWorkspaceManager`
-        places, whatever the card's heads are: placement asks no runtime.
+        On a real host always `<data_dir>/workspaces/<project id>/<worker>`, whatever the card's heads are:
+        placement asks no runtime.
         """
         if self.mode == "noop":
             return str(self.data_dir / "dispatcher" / "workspaces" / worker)
@@ -1188,9 +1174,10 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         return self._git_workspaces.owns(workspace)
 
     def _legacy_workspace(self, workspace: str) -> bool:
-        """Whether a recorded card workspace is an Orca worktree: under the Orca workspaces root and
-        not a git worktree this host owns. The root is read to recognise such a record, never to
-        place one."""
+        """Whether a recorded card workspace is an Orca worktree: under the Orca root and not host-owned.
+
+        The root is read only to recognise such a record, never to place one.
+        """
         if self.mode == "noop" or not workspace or self._is_git_workspace(workspace):
             return False
         return _resolved_path(Path(workspace)).is_relative_to(_resolved_path(orca_workspaces_root()))
@@ -1233,7 +1220,7 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
     def complete_green(self, task: dict[str, Any], record: DispatcherRecord) -> MergeLanding | None:
         """Land the reviewed branch on the card's integration base and say what landed.
 
-        Return MergeLanding only for a real integration-base merge; otherwise None.
+        None when nothing was merged: a noop host, no workspace, or automerge off.
         """
         with tick_stage("release_runtime"):
             self._require_production_runtime("release-before")
@@ -1242,7 +1229,7 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         self._decide_workspace_environment_ownership(record.workspace)
         if os.environ.get("UMMANU_DISPATCHER_AUTOMERGE", "on").strip().lower() == "off":
             return None
-        # Admission refuses such a card; one claimed before that refusal existed lands nowhere.
+        # Admission refuses such a card too, but one already claimed must also land nowhere.
         refusal = live_root_project_refusal(self.catalog, str(task.get("project") or ""))
         if refusal:
             raise HostError(f"nothing was merged: {refusal}")
@@ -1255,12 +1242,9 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
             self._require_runtime_after(landing)
             return landing
         repo = Path(str(self.catalog.binding(task["project"])["repo"])).expanduser()
-        # Publish onto the card's integration base (a non-fast-forward push is rejected, never
-        # force-landed), then fast-forward the checkout: that is how a merged self-modification
-        # reaches the next oneshot tick. The base is read from the card rather than hard-coded to
-        # `main`: `integration_bases` makes a non-default base sanctioned for the first time
-        # (secretary-1541), and pushing a card that declared one onto `main` anyway would land an
-        # increment on a branch it was never validated against.
+        # Push to the card's own integration base, never a hard-coded `main`: the increment was validated
+        # against that base only. A non-fast-forward push is rejected, never forced. Fast-forwarding the
+        # checkout then is how a merged self-modification reaches the next tick.
         project = task["project"]
         landing = MergeLanding(sha=sha, base=base, path="push", ci=ci, branch=branch)
         with tick_stage("release_merge"):
@@ -1375,8 +1359,11 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         return self._merged_pr_commit(record, _legacy_worker_branch(task["ref"]), base, sha) is not None
 
     def _merged_pr_commit(self, record: DispatcherRecord, branch: str, base: str, sha: str) -> str | None:
-        """The merge commit of the pull request that merged exactly `sha` into `base`, "" while GitHub
-        does not name it, None when no such pull request is merged."""
+        """The merge commit of the pull request that merged exactly `sha` into `base`.
+
+        "" while GitHub does not name it, None when no such pull request is merged. GateTransportError when
+        GitHub does not say.
+        """
         args = [
             "gh",
             "pr",
@@ -1427,19 +1414,16 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
     def _merge_github_pr(
         self, task: dict[str, Any], record: DispatcherRecord, branch: str, base: str, sha: str
     ) -> MergeLanding:
-        """Land a github-CI project through its PR, then fast-forward the project's own checkout so the next
-        worktree bases on the merged tree.
+        """Land a github-CI project through its pull request, then fast-forward the project's own checkout.
 
-        Verify PR base before merge; GitHub refuses the merge unless the PR head is still `sha`.
-        Local refresh is best-effort except production activation refusal.
+        The refresh is best-effort: after the merge only a refused production activation is raised.
         """
         with tick_stage("release_merge"):
             merged = self._land_pr(record, branch, base, sha)
         repo = Path(str(self.catalog.binding(task["project"])["repo"])).expanduser()
         default_branch = self.catalog.project_default_branch(task["project"])
-        # `gh pr merge` is the irreversible delivery boundary. Refreshing this checkout afterwards is
-        # only a convenience for future worktree bases, and a preserved local commit can make
-        # ff-only impossible: never report an already-merged card as failed because it did not apply.
+        # The merge is irreversible and the refresh only serves future worktree bases: never report a merged
+        # card as failed because a preserved local commit made ff-only impossible.
         try:
             refresh_branch = base if base == default_branch else default_branch
             with tick_stage("release_refresh"):
@@ -1460,10 +1444,10 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         return MergeLanding(sha=sha, base=base, path="github-pr", ci="github", branch=branch)
 
     def teardown(self, record: DispatcherRecord) -> dict[str, Any] | None:
-        """Request owned Done cleanup and return its actual durable disposition.
+        """Request the owned Done cleanup and return its actual durable disposition.
 
-        Code delivery and cleanup settlement are separate facts. Pending stop or
-        Git failures retain every owner in the journal for dispatcher retry.
+        Code delivery and cleanup are separate facts: a pending stop or Git failure keeps every owner in the
+        journal for the dispatcher to retry.
         """
         if self.mode == "noop" or not record.workspace:
             return
@@ -1472,8 +1456,8 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         owner = getattr(self, "cleanup_owner", None)
         if owner is None:
             raise HostError("teardown has no durable cleanup owner")
-        # Release owns the subsequent Done transition and claim settlement. A
-        # failed cleanup remains replayable even after that record is discarded.
+        # Release owns the Done transition and claim settlement that follow; a failed cleanup stays replayable
+        # after this record is discarded.
         subject = f"the dispatcher record of {record.worker or record.head or 'an unnamed card'}"
         task_ref = ""
         for role, raw in (("worker", record.worker_head_run), ("reviewer", record.review_head_run)):
@@ -1499,8 +1483,10 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         return {"status": result["status"], "reason": result["reason"], "progress": result["progress"]}
 
     def production_runtime_provenance(self, within: Callable[[], float] | None = None) -> RuntimeProvenance:
-        """Structured, secret-free observation used by every production runtime fence; its probe
-        child waits only within a caller's deadline, when one is given."""
+        """The structured, secret-free observation every production runtime fence uses.
+
+        `within` bounds the wait for the probe child by the caller's deadline.
+        """
         return self.production_runtime.probe() if within is None else self.production_runtime.probe(within)
 
     def _require_production_runtime(
@@ -1548,9 +1534,9 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         local_run_policy: tuple[dict[str, Any] | None, bool] | None = None,
         handoff: PromptHandoff | None = None,
     ) -> LaunchedHead:
-        """Bring one head up and hand back the pane together with the configuration it started with.
+        """Bring one head up and return its pane with the configuration it started with.
 
-        A failed bring-up after opening a pane carries its stage evidence.
+        A bring-up that fails after opening a pane carries its stage evidence.
         """
         if role in {WORKER_ROLE, REVIEW_ROLE, "reviewer"}:
             self._require_production_runtime(f"{role}-launch")
@@ -1559,9 +1545,8 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         pid_file = _pid_file_path(_watchdog_kind(role), task["ref"]) if task else ""
         task_ref = self._task_ref(task, role, prompt_document)
         run_id = heartbeat_run_id or head_ops.new_run_id()
-        # `preflight_codex_run` is deliberately reached even by noop: a fake transport is not an
-        # exemption from the policy boundary. A refused attestation opens no pane and clears no
-        # predecessor state.
+        # Noop attests too: a fake transport is no exemption from the policy boundary. A refused attestation
+        # opens no pane and clears no predecessor state.
         if self.mode == "noop":
             try:
                 preflight_run = self._preflight_launch_run(
@@ -1617,9 +1602,9 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
             except memory_access.MemoryAccessError as exc:
                 raise HostError(f"memory access binding could not be issued: {exc}") from None
             memory_identity = grant.launch_identity
-        # A worker or reviewer head writes the board as the profile it runs (`BOARD_ACTOR`). The
-        # memory bearer is not part of the command: sudo logs the command line of a scoped launch to
-        # the system journal. It reaches the head through the environment the backend is handed.
+        # The head writes the board as the profile it runs (`BOARD_ACTOR`). The memory bearer reaches it
+        # through the backend's environment, never the command: sudo logs a scoped launch's command line to
+        # the system journal.
         launch_identity: dict[str, str] = {}
         if role in {"worker", "reviewer"}:
             launch_identity[BOARD_ACTOR_ENV] = head
@@ -1628,16 +1613,15 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         # The backend is the profile's, whatever adapter the command turns out to run.
         heartbeat_owner = self.head_runtime_for(self._head_spec(head, ""))
         if pid_file and not _runtime_writes_launch_identity(heartbeat_owner):
-            # Drop any pid a previous launch in this workspace left behind, so a respawn cannot read
-            # a dead predecessor's pid as this launch's liveness before the new head overwrites it.
-            # A runtime that writes the identity itself reads this file first, to refuse a bring-up
-            # over a live head of the same run, and the head it raises then replaces it.
+            # Drop a predecessor's pid, or it would be read as this launch's liveness. A runtime that writes
+            # the identity itself must read this file first, to refuse a bring-up over a live head of the same
+            # run.
             _clear_head_heartbeat(pid_file)
         command = os.environ.get(env_name)
         launch = HeadCommand(command) if command else None
         if command:
-            # A raw command override bypasses the catalog launcher and its pid heartbeat wrapper:
-            # deliberate for tests and manual overrides, with the inactivity ceiling as the fallback.
+            # A raw command override bypasses the catalog launcher and its pid heartbeat wrapper: deliberate
+            # for tests and manual overrides, with the inactivity ceiling as the fallback.
             self.catalog.prepare_head_workspace(head, workspace, role=role)
         else:
             policy_binding: dict[str, str] = {}
@@ -1666,10 +1650,9 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         subject = f"{role or 'head'}-launch"
         pointer = None
         if launch and launch.prompt_after_start:
-            # Which of the two prompt shapes this head is in is decided by the rendered command, not
-            # the profile: a raw command override runs a provider no profile describes. An empty
-            # pointer text is the legacy shape, not an empty prompt — that head is sent the prompt
-            # file's own contents; a caller with a task document passes the bounded line naming it.
+            # Decided by the rendered command, not the profile: a raw override runs a provider no profile
+            # describes. An empty pointer text is the legacy shape: that head is sent the prompt file's own
+            # contents.
             pointer = head_ops.NudgePointer(text=launch_prompt or "", document=prompt_document)
         spec = self._head_spec(head, adapter)
         backend = self.head_runtime_for(spec)
@@ -1703,8 +1686,8 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         if not receipt.ok:
             failed_run = receipt.run
             if pid_file and failed_run is not None and failed_run.leaf:
-                # Delivery can refuse with a live pane before the bring-up returns normally. Bind
-                # that pane to the written heartbeat before persisting the failed launch intent.
+                # Delivery can refuse with a live pane: bind that pane to the written heartbeat before the
+                # failed launch intent is persisted.
                 _bind_head_heartbeat(pid_file, expected=heartbeat, leaf=failed_run.leaf)
             if receipt.handoff_stage and failed_run is not None:
                 # Up, and its prompt is not taken yet: the intent keeps this exact head and the next
@@ -1719,10 +1702,8 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
                     head_run=failed_run.to_json(),
                 ) from None
             if receipt.failure is None:
-                # A refusal the boundary made on its own terms, before any operation ran: a
-                # bring-up over a turn this runtime is still holding is the one that exists. It
-                # carries no `HeadOperationError` to translate, so the reason is the message —
-                # `_launch_failure(None, ...)` would have raised `HostError("None")`.
+                # The boundary refused before any operation ran (it still holds a turn), so there is no
+                # `HeadOperationError` to translate: the reason is the message.
                 raise HostError(receipt.reason) from None
             raise self._launch_failure(receipt.failure, workspace, pid_file, subject) from None
         if pid_file:
@@ -1731,9 +1712,8 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
             _bind_head_heartbeat(pid_file, expected=heartbeat, leaf=receipt.run.leaf)
         lifecycle_run = receipt.run
         if lifecycle_run.spec.adapter == "claude":
-            # Claude creates its jsonl after its pane starts.  Capture the one transcript that the
-            # pre-pane baseline identifies before routing records this bring-up, so the journal has
-            # the provider's session id rather than asking analytics to reconstruct it from cwd.
+            # Claude writes its transcript after the pane starts. Bind the one the pre-pane baseline
+            # identifies before routing records this bring-up, so the journal has the provider's session id.
             lifecycle_run = _bind_claude_provider_progress_source(lifecycle_run)
         delivery = receipt.delivery
         return self._launched(
@@ -1788,9 +1768,8 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
             "version": f"sha256:{hashlib.sha256(content).hexdigest()}",
         }
         captured = run.with_fanout_policy(policy)
-        # The Codex ingress owns the exact run it hands back immediately before delivery. Keep
-        # that handoff aligned with the launch-time prompt fact, or its later provider binding
-        # would otherwise return the pre-capture record and erase this identity.
+        # The ingress hands its own run back right before delivery: keep it aligned, or its later provider
+        # binding would erase this identity.
         ingress = self._codex_provider_ingresses.get(run.run_id)
         if ingress is not None:
             ingress.run = captured
@@ -1807,9 +1786,7 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         before_send: Callable[[], head_ops.HeadRun | None] | None = None,
         ack_out_of_band: bool = False,
     ) -> DispatcherHeadTransport:
-        """This product's delivery and close semantics, for the operation to perform through
-        the host it is running on.
-        """
+        """This host's delivery and close semantics, for a head operation to perform through it."""
         return DispatcherHeadTransport(
             self,
             workspace,
@@ -1896,14 +1873,11 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         )
 
     def head_runtime_for(self, subject: Any = None) -> Any:
-        """The backend this head is held by — the one place a `runtime` value becomes an object.
-
-        Observe, deliver and stop through its persisted backend.
-        """
+        """The backend holding this head: the one place a persisted `runtime` value becomes an object."""
         return self._head_runtime_named(_head_runtime_name(subject))
 
     def _head_runtime_named(self, name: str) -> Any:
-        """Build — or hand back — the one instance of the backend called `name`."""
+        """Build or reuse the one instance of the backend called `name`."""
         held = self._head_runtimes.get(name)
         if held is not None:
             return held
@@ -2106,13 +2080,11 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         if not status.get("stopped") and (
             _provider_turn_started(str(workspace), continuation.sent_at, adapter=adapter) is True
         ):
-            # The dispatcher may have died after the provider started but before it recorded that
-            # confirmation. Returning lets recovery checkpoint it without touching TASK.md.
+            # The dispatcher may have died after the provider started but before recording it: returning lets
+            # recovery checkpoint the confirmation without touching TASK.md.
             return
         base = self.catalog.integration_base(task["project"], task.get("workspace", {}).get("base_branch"))
-        # One generation and one decision, read once: the document the worker is sent back to and
-        # the prompt that sends it there name the same round and adjudication because they share
-        # these values, not because separate call sites happen to agree.
+        # Read once: the document and the prompt that points at it must name the same round and adjudication.
         generation = record.report_generation
         decision = record.report_decision
         protocol_prerequisites = record.report_protocol_prerequisites
@@ -2133,9 +2105,8 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
                 local_run_policy=local_run_policy,
             ),
         )
-        # The continuation travels as a pointer at the document just written, not as the round typed
-        # into the composer: that is the delivery shape that has never lost a prompt. It is built
-        # before the wake-up, because finding out after SIGCONT leaves a woken head nothing to read.
+        # A pointer at the document just written, never the round typed into the composer. It is built before
+        # the wake-up: a failure after SIGCONT would leave a woken head nothing to read.
         try:
             pointer = head_ops.NudgePointer.at_document(
                 str(workspace / "TASK.md"), _continuation_note(generation, decision)
@@ -2144,8 +2115,8 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
             raise HostError(f"the continuation pointer could not be built: {exc}") from None
         activate = None
         if status.get("stopped"):
-            # The delivery transport waits for `tui-idle` before this callback: a readiness timeout
-            # saying the pane is busy leaves the retained HeadRun frozen, never SIGCONT'd.
+            # The transport waits for `tui-idle` before this callback, so a busy pane's timeout leaves the
+            # retained head frozen, never SIGCONT'd.
             activate = lambda: self._signal_head(
                 record.worker_pid_file,
                 signal.SIGCONT,
@@ -2165,8 +2136,7 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
     def head_handoffs(self) -> bool:
         """Whether this host's worker and reviewer prompts are production handoffs inside a pass.
 
-        True wherever it raises real heads. A noop host raises none, so it has no head to hand a
-        prompt to and keeps the flow it always had.
+        False only on a noop host, which raises no head to hand a prompt to.
         """
         return self.mode != "noop"
 
@@ -2181,7 +2151,7 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         return _takes_handoffs(backend)
 
     def worker_handoff_floor(self, record: DispatcherRecord) -> int | None:
-        """The worker journal's sequence now: where a production continuation handoff opens.
+        """The worker journal's current sequence, where a production continuation handoff opens.
 
         None when the worker's own supervisor does not answer, or this host raises no heads.
         """
@@ -2197,9 +2167,9 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         return floor(run) if callable(floor) else None
 
     def worker_handoff_started(self, record: DispatcherRecord) -> str:
-        """Whether this continuation's handoff has written to the worker: none, started, unknown, deferred.
+        """Whether this continuation's handoff has written to the worker, by its supervisor's evidence.
 
-        Use bounded supervisor evidence: none, started, unknown or deferred.
+        Not started, started, unknown or deferred; unknown when the worker's run or backend cannot be asked.
         """
         handoff = record.worker_continuation.handoff
         if handoff is None or self.mode == "noop":
@@ -2224,9 +2194,9 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         before_send: Callable[[], None] | None = None,
         handoff: PromptHandoff | None = None,
     ) -> None:
-        """Point this card's live worker at one thing, through the head operation (secretary-1412).
+        """Point this card's live worker at one thing, through the head operation.
 
-        Keep uncertain handoff bound to its original run.
+        A pending handoff raises, and the record keeps the run it was bound to before typing.
         """
         self._refuse_legacy_record(record, "deliver to the worker of")
         run = self.role_lifecycle_run(record, "worker")
@@ -2242,7 +2212,7 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
                     before_send()
                 try:
                     return ingress.bind_before_delivery()
-                except Exception:  # noqa: BLE001 — provider telemetry cannot refuse a delivery
+                except Exception:  # noqa: BLE001 - provider telemetry cannot refuse a delivery
                     return ingress.run
 
             delivery_hook: Callable[[], head_ops.HeadRun | None] | None = activate_and_bind
@@ -2328,10 +2298,7 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
 
     @staticmethod
     def _canonical_decision_binding(body: str) -> str:
-        """The one comparison form for raw observer decision bodies.
-
-        Preserve raw submitted bodies; normalize only for comparisons.
-        """
+        """The one comparison form of raw observer decision bodies; the submitted body stays raw."""
         return body.strip()
 
     @staticmethod
@@ -2494,10 +2461,12 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         extra_env: dict[str, str] | None = None,
         timeout: float | None = None,
     ) -> subprocess.CompletedProcess[str]:
-        """Like _run but returns the CompletedProcess regardless of exit status (the gate reads a
-        non-zero code as a red verdict, not a host failure). Still raises HostError when the process
-        can't run at all, and HostCommandTimeout past `timeout` (the host bound when None).
-        `extra_env` is added to this process's environment for the child."""
+        """`_run` that returns the CompletedProcess whatever its exit status.
+
+        The gate reads a non-zero code as a red verdict, not a host failure. HostError when the process cannot
+        run at all, HostCommandTimeout past `timeout` (the host bound when None). `extra_env` is added to this
+        process's environment for the child.
+        """
         try:
             return _run_bounded(args, cwd, extra_env, timeout)
         except subprocess.TimeoutExpired as exc:
@@ -2515,10 +2484,7 @@ def _run_bounded(
     extra_env: dict[str, str] | None = None,
     timeout: float | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    """Run one host child to completion, and on a timeout take its descendants down with it.
-
-    On timeout terminate the process group, not just its leader.
-    """
+    """Run one host child to completion; a timeout ends its whole process group, not just the leader."""
     env = {**os.environ, **extra_env} if extra_env else None
     bound = HOST_COMMAND_TIMEOUT_SECONDS if timeout is None else timeout
     return _proc.run_isolated(args, cwd=cwd, env=env, timeout=bound)
@@ -2580,6 +2546,5 @@ def _verdict_nudge_prompt(reference: str, body_file: str, commands: dict[str, st
 
 
 def _watchdog_kind(role: str) -> str:
-    """`_launch`'s `role` ("worker"/"reviewer") to the `kind` the wait watchdog and
-    `command_terminal_status` key their pid-heartbeat file on ("worker"/"review")."""
+    """The `kind` ("worker"/"review") keying the pid-heartbeat file of a role ("worker"/"reviewer")."""
     return card_kind(role)
