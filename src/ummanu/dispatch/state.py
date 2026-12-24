@@ -21,23 +21,21 @@ from ummanu.routing_journal import RoutingHeadSnapshot
 from ummanu.runtime.head import HeadRun
 from ummanu.runtime.tui_delivery import DeliveryEvidence
 
-# ``VitalityEpisode`` is imported lazily in ``DispatcherRecord.from_json``: the episode module
-# reads the heartbeat vocabulary from ``watchdog``, whose own imports reach back into
-# this module, so an eager import here would close a cycle at load time. A deferred import keeps
-# the record's typed persistence without making the state module an ancestor of the vocabulary.
+# `VitalityEpisode` is imported at call time (`_vitality_episode_from_json`): its module reaches back
+# into this one through `watchdog`, so an eager import would close a cycle.
 
 if TYPE_CHECKING:
     from ummanu.dispatch.gate_receipt import GateReceipt
     from ummanu.dispatch.head_vitality_episode import VitalityEpisode
 
-    # Registry of claim skips: Ready records these and continues scanning.
+# Claim skips: the pass records one for a Ready card and goes on to the next.
 CLAIM_SKIP_RESOURCE_NOT_READY = "resource-not-ready"
 CLAIM_SKIP_FAILOVER_COLLAPSE = "failover-collapses-roles"
-# The project's remote gave the bounded Git access preflight no answer: nothing is known about the
-# credential, so the card stays Ready rather than being blocked on silence.
+# The project's remote did not answer the bounded Git access preflight. That proves nothing about the
+# credential, so the card stays Ready instead of being blocked.
 CLAIM_SKIP_GIT_ACCESS_UNREACHABLE = "project-git-access-unreachable"
-# A code card linked to no sprint whose project's sprint reservations could not be verified. Nothing
-# is written: the Blocked move would meet the same unverifiable index at the write guard.
+# A code card of no sprint whose project's sprint reservations could not be verified. Nothing is
+# written: the Blocked move would meet the same unverifiable index at the write guard.
 CLAIM_SKIP_SPRINT_RESERVATION_UNVERIFIABLE = "sprint-reservation-unverifiable"
 # A previous head of the card could not be confirmed stopped, so no new head may share its checkout.
 CLAIM_SKIP_OLD_HEAD_STOP_UNCONFIRMED = "old-head-stop-unconfirmed"
@@ -55,29 +53,27 @@ CLAIM_SKIP_ACTIONS = frozenset(
 class OutcomeTerminalPath(str, Enum):
     """Whether a terminal effect follows the round's accepted worker report.
 
-    This is deliberately independent of the report handoff.  The handoff may
-    be unavailable precisely when the terminal obligation needs to say that
-    its forward lineage is incomplete.
+    Independent of the report handoff, which may be unavailable exactly when the terminal effect must
+    say that its forward lineage is incomplete.
     """
 
     NO_ACCEPTED_REPORT = "no_accepted_report"
     FOLLOWS_ACCEPTED_REPORT = "follows_accepted_report"
 
 
-# `rejected_failure_reason` of a checkout a red review rejected, as opposed to one a mechanical
-# gate bounced: both rejections are `substantive`, and only the reason tells them apart.
+# `rejected_failure_reason` of a checkout a red review rejected. A mechanical gate's rejection is
+# `substantive` too, so only the reason tells them apart.
 REVIEW_REJECTION_REASON = "red-review"
 
 
 def outcome_terminal_path(value: Any, *, state: str) -> OutcomeTerminalPath:
-    """Read the durable path, conservatively classifying pre-field records."""
+    """Read the durable path, conservatively classifying records without one."""
     if value in {path.value for path in OutcomeTerminalPath}:
         return OutcomeTerminalPath(str(value))
     if value not in (None, ""):
         raise DispatcherError("invalid_outcome_terminal_path", f"unknown outcome terminal path {value!r}")
-    # A record from before the explicit field can already have accepted a
-    # report and left In progress.  Its state is the dispatcher-owned path
-    # fact, never a source-handoff or marker lookup.
+    # A record without the field may already have accepted a report. Its dispatcher-owned state decides,
+    # never a source-handoff or marker lookup.
     if state in {"validate", "ci", "review", "review_starting", "reviewing", "assessment"}:
         return OutcomeTerminalPath.FOLLOWS_ACCEPTED_REPORT
     return OutcomeTerminalPath.NO_ACCEPTED_REPORT
@@ -138,7 +134,7 @@ class GatePublishedRef:
 
 
 class _PersistedMapping(dict[str, Any]):
-    """Preserve a raw shallow mapping while subclasses own their typed-view policy."""
+    """A raw shallow mapping kept as persisted; subclasses own their typed-view policy."""
 
     __slots__ = ()
 
@@ -150,7 +146,7 @@ class _PersistedMapping(dict[str, Any]):
             payload = dict(value)
         else:
             payload = {}
-        # Initialize before parsing: parser normalization must never rewrite durable keys.
+        # Fill the mapping before parsing: parser normalization must never rewrite durable keys.
         dict.__init__(self, payload)
         self._cache_view(typed, payload)
 
@@ -435,8 +431,7 @@ class PersistedLaunchIntent(_PersistedMapping):
 
     @property
     def intent(self) -> LaunchIntent | None:
-        # Launch recovery still has legacy in-place mapping writes. Parse the current mapping on
-        # access so the typed view cannot go stale while those call sites are migrated.
+        # Launch recovery still writes this mapping in place: parse on access so the view cannot go stale.
         return LaunchIntent.from_json(self)
 
 
@@ -518,22 +513,15 @@ class PersistedHeadlessRecoveryEpisode(_PersistedMapping):
 
     @property
     def episode(self) -> HeadlessRecoveryEpisode | None:
-        # Recovery annotates the episode in place with its final refusal. Keep the typed view live.
+        # Recovery annotates the episode in place with its final refusal: parse on access.
         return HeadlessRecoveryEpisode.from_json(self)
 
 
 class PersistedHeadRun(_PersistedMapping):
     """One durable lifecycle HeadRun with an exact compatibility projection.
 
-    The released dispatcher state stores the lifecycle run as a JSON object and a large amount of
-    existing recovery/status code still treats that object as a mapping.  A13 starts the migration
-    without rewriting that wire contract: the value keeps the exact mapping for those callers while
-    also parsing a canonical typed ``HeadRun`` once at the record boundary.
-
-    Historical/minimal records that predate the complete HeadRun schema remain byte-for-byte
-    readable.  They deliberately expose ``run is None`` instead of being silently upgraded into a
-    typed run whose missing identity fields would be invented.  Current complete records carry the
-    canonical value in ``run``.
+    The mapping keeps the released JSON for the callers that read it. `run` is the typed value, or None
+    for a payload without the complete HeadRun schema: missing identity fields are never invented.
     """
 
     __slots__ = ("_run",)
@@ -559,13 +547,8 @@ class PersistedHeadRun(_PersistedMapping):
 class PersistedRoutingHeadSnapshot(_PersistedMapping):
     """One durable routing snapshot with an exact compatibility projection.
 
-    The task journal already has the canonical immutable RoutingHeadSnapshot, but dispatcher state
-    historically stored worker_run/review_run as raw dictionaries. This boundary parses a typed
-    snapshot once while retaining the exact released mapping for restart and status callers.
-
-    Empty values still mean "no routing snapshot". Historical partial mappings remain readable;
-    their typed view is normalized by RoutingHeadSnapshot.from_json while to_json() preserves the
-    exact persisted keys that were loaded.
+    Empty means no snapshot. A partial mapping stays readable: `from_json` normalizes only the typed view,
+    and `to_json` returns the exact keys that were loaded.
     """
 
     __slots__ = ("_snapshot",)
@@ -590,13 +573,11 @@ class PersistedRoutingHeadSnapshot(_PersistedMapping):
 
 @dataclass
 class PoSubmission:
-    """A `decision`/`operation` card handed to its sprint's PO session (secretary-1758).
+    """A `decision`/`operation` card handed to its sprint's PO session; `kind` is empty on any other card.
 
-    Empty (`kind == ""`) on every record of a card a head runs. The request ids are derived at
-    claim from the card ref and the claim attempt and never change afterwards: an unanswered resolve
-    or submit is repeated under the same id, because a fresh one can open a second PO session. The
-    input text is frozen the first time it is composed for the same reason, since the service binds
-    a submit id to its exact text.
+    The request ids are derived at claim from the card ref and the claim attempt and never change: an
+    unanswered resolve or submit is repeated under its id, because a fresh one can open a second PO
+    session. The input text is frozen when first composed, since a submit id is bound to its exact text.
     """
 
     kind: str = ""
@@ -604,15 +585,15 @@ class PoSubmission:
     session_request_id: str = ""
     submit_request_id: str = ""
     complete_request_id: str = ""
-    # The id the input offers the PO for `task handover` (secretary-1761); empty on a record of card 3.
+    # The id the input offers the PO for `task handover`; empty on a record written without it.
     handover_request_id: str = ""
-    # The resolve's answer: the session, and whether the service opened it (`created`) or the
-    # sprint already recorded it (`recorded`).
+    # The resolve's answer: the session, and whether the service opened it (`created`) or the sprint
+    # already recorded it (`recorded`).
     session_id: str = ""
     session_outcome: str = ""
     text: str = ""
-    # The card facts the submit carries beside the text (secretary-1764), frozen with it: the service
-    # binds the submit id to both. Empty on a record from before them.
+    # The card facts submitted beside the text and frozen with it: the service binds the submit id to
+    # both. Empty on a record written without them.
     card: dict[str, Any] = field(default_factory=dict)
     # The submit's answer: accepted, and the turn it became once the service has claimed it.
     submitted: bool = False
@@ -620,9 +601,9 @@ class PoSubmission:
     # Consecutive resolve/submit calls the service did not answer, and what the last one said.
     unanswered: int = 0
     last_error: str = ""
-    # The latest follow-up input carrying the owner's answer to a card the PO handed to the owner
-    # (secretary-1761): the owner comment's event id it answers, its request id (derived from the
-    # card ref and that event id), its frozen text, and whether the service accepted it.
+    # The latest follow-up input carrying the owner's answer to a card the PO handed over: the owner
+    # comment's event id, the request id derived from the card ref and that event id, the frozen text,
+    # and whether the service accepted it.
     owner_event_id: str = ""
     owner_request_id: str = ""
     owner_text: str = ""
@@ -734,169 +715,136 @@ class DispatcherRecord:
     state: str
     claimed_at: float
     activation_recovery: ActivationRecovery | None = None
-    # Durable report round advances only when a new round opens, never on respawn.
-    # The head each role was preferred on when the claim had to leave that preference behind
-    # (secretary-1165), empty when it did not. The claim walks the canon's fallback chain when the
-    # preferred head's resource is red or spent, and `head`/`review_head` above then name another
-    # family. Kept here because the preference is a claim-time fact: re-reading `role_defaults` at
-    # document-build time would answer a different question, and an operator who repoints a role
-    # mid-attempt would turn a faithful record into a false one.
+    # The head each role preferred at claim, set only when the claim fell back from it down the canon's
+    # chain. A claim-time fact: `role_defaults` may be repointed while the attempt runs.
     preferred_head: str = ""
     preferred_review_head: str = ""
+    # Durable report round: advances only when a new round opens, never on respawn.
     report_generation: int = 0
     # One validated policy per role round, persisted before packet rendering and launch.
     worker_local_run_snapshot: dict[str, Any] = field(default_factory=dict)
     review_local_run_snapshot: dict[str, Any] = field(default_factory=dict)
-    # Frozen when the dispatcher accepts a worker report, before any source
-    # handoff is consulted.  Every later terminal effect reads this one typed
-    # classification, so losing a report handoff cannot redefine the path.
+    # Frozen when a worker report is accepted, before any source handoff is consulted, so losing the
+    # handoff cannot redefine the path of a later terminal effect.
     outcome_terminal_path: OutcomeTerminalPath = OutcomeTerminalPath.NO_ACCEPTED_REPORT
-    # The observer decision that opened the round `report_generation` names, empty when no decision
-    # opened it (secretary-1064). Frozen here with the generation, in the same write, because the
-    # worker of the round must be handed the adjudication its round was opened on: reading "the
-    # latest decision comment" at document-build time answers a different question, and a decision
-    # recorded while the round runs would silently replace the instruction. Assigned, like the
-    # generation, whenever a red transition opens a round, so a gate-red round carries no stale
-    # decision from the review round before it.
+    # The observer decision that opened round `report_generation`, empty when none did. Frozen in the
+    # same write as the generation: a decision recorded while the round runs must not replace its
+    # instruction. Assigned whenever a red transition opens a round, so no stale decision is inherited.
     report_decision: str = ""
-    # Canonical source frozen with the rework generation; empty in released records.
+    # That decision's canonical source, frozen with the generation; empty in released records.
     report_decision_id: str = ""
-    # The revision-bound protocol prerequisite names that opened this worker round. The dispatcher
-    # writes them only after resolving the observer declaration through the ownership registry.
+    # The revision-bound protocol prerequisites that opened this round, written only after the observer
+    # declaration was resolved through the ownership registry.
     report_protocol_prerequisites: tuple[str, ...] = ()
-    # Mechanical validation gate (secretary-633): "" until the gate is green for the current code
-    # state, then "green". Reset to "" on every fresh entry to validate so a reworked card re-runs
-    # the gate instead of coasting on a stale pass, except for an observer-directed report-only
-    # research continuation whose accepted receipt still names its unchanged candidate. gate_pending_since
-    # stamps when a github CI rollup first went non-terminal, driving the pending watchdog.
+    # Mechanical validation gate: "" or "green" for the current code state. Every fresh entry to validate
+    # resets it, except an observer-directed report-only research continuation whose accepted receipt still
+    # names its unchanged candidate. `gate_pending_since` is when a CI rollup first went non-terminal and
+    # drives the pending watchdog.
     gate_state: str = ""
     gate_pending_since: float = 0.0
-    # SHA-bound result of the last green mechanical gate.  It is an evidence receipt, not a
-    # cache key: release still re-runs the gate immediately before merge.
+    # SHA-bound receipt of the last green gate: evidence, not a cache key. Release re-runs the gate
+    # immediately before merge.
     gate_attestation: PersistedGateReceipt = field(default_factory=PersistedGateReceipt)
-    # Comment effects are frozen independently of the latest observation receipt. Keyed by
-    # full receipt semantics and delivery context, with original bytes saved before the write.
+    # Comment effects, frozen apart from the latest receipt and keyed by full receipt semantics and
+    # delivery context. The original bytes are saved before the write.
     gate_attestation_effects: dict[str, Any] = field(default_factory=dict)
     gate_attestation_failure: dict[str, Any] = field(default_factory=dict)
-    # Consecutive times the gate backend failed to answer at all (secretary-1164), and the last
-    # such failure. A transport failure decides nothing about the card, so it is counted here and
-    # retried on the next tick; only the exhausted count blocks the card, naming the transport.
-    # Both reset the moment any answer — green, red or pending — comes back.
+    # Consecutive times the gate backend did not answer, and the last failure. It decides nothing about
+    # the card and is retried; only the exhausted count blocks. Any answer resets both.
     gate_transport_failures: int = 0
     gate_transport_error: str = ""
-    # When GitHub began declining the gate's questions with a rate limit; the wait is bounded by time
-    # and leaves the count above alone. Reset with it.
+    # When GitHub began rate limiting the gate: the wait is bounded by time and leaves the count above
+    # alone. Reset with it.
     gate_rate_limited_since: float = 0.0
-    # The rerun is a second backend operation after an answered red result.  It has the same
-    # transport ceiling, but keeps its own consecutive count so that rereading the red result does
-    # not erase an unanswered rerun POST on the following tick.
+    # A rerun request has the same transport ceiling but its own count, so rereading the red result does
+    # not erase an unanswered rerun POST.
     gate_rerun_transport_failures: int = 0
     gate_rerun_transport_error: str = ""
-    # Recovery of a classified CI-service red is bounded separately from transport retries.  It is
-    # anchored to the SHA and exact Actions run the gate reran, so a rework starts clean while an
-    # unchanged checkout cannot spin on the old terminal check-run.
+    # Recovery of a classified CI-service red, bounded separately from transport retries and anchored to
+    # the SHA and the exact Actions run that was rerun: a rework starts clean, while an unchanged checkout
+    # cannot spin on the old terminal check-run.
     gate_infrastructure_reruns_sha: str = ""
     gate_infrastructure_reruns: int = 0
     gate_infrastructure_rerun_run_id: str = ""
     gate_infrastructure_rerun_reason: str = ""
-    # Gate-authored PR identity lives outside editable PR text; absence forbids refresh.
+    # Gate-authored PR identity lives outside the editable PR text; without it a refresh is forbidden.
     gate_pr_authorship: PersistedGatePrAuthorship = field(default_factory=PersistedGatePrAuthorship)
-    # The card branch and object id the gate last published (secretary-1540).  A held worker
-    # rebases, so publication is a rewrite of the ref the dispatcher itself wrote; this durable
-    # observation is the lease that rewrite is fenced against, and a remote sitting anywhere else
-    # is a foreign push the gate refuses instead of clobbering.
+    # The card branch and object id the gate last published: the lease that fences its next rewrite of
+    # that ref. A remote sitting anywhere else is a foreign push the gate refuses to clobber.
     gate_published_ref: PersistedGatePublishedRef = field(default_factory=PersistedGatePublishedRef)
     # The pull request merge this release asked GitHub for: its exact `sha` and the count of `attempts`.
     # Written before the request, so a later tick can ask whether that merge landed.
     release_merge_intent: dict[str, Any] = field(default_factory=dict)
-    # Last checkout rejected by a mechanical gate or red review in this attempt.  The class and
-    # reason come from the gate's structured result, before any card comment is made.  A same-SHA
-    # report after an infrastructure red may retry that gate; every other same-SHA report is still
-    # the stale-result safeguard and returns to rework once before escalating.
+    # The last checkout a mechanical gate or red review rejected in this attempt, classified from the
+    # structured result before any card comment. A same-SHA report may retry the gate after an
+    # infrastructure red; any other returns to rework once before escalating.
     rejected_sha: str = ""
     rejected_failure_class: str = "substantive"
     rejected_failure_reason: str = ""
     # The suite evidence artifacts a red gate comment was rendered from: run_id, suite, artifact.
     rejected_gate_evidence: list[dict[str, str]] = field(default_factory=list)
     rejected_done_reports: int = 0
-    # When the dispatcher last put a question to the worker head that the head has not answered:
-    # the instant a done report was bounced back to rework (secretary-1543). It is a fact about
-    # the board conversation, not an observation of the head, and the vitality reducer takes it as
-    # a declared input -- with an ended turn and no progress since, it is an explicit stall signal
-    # instead of something the outer ceiling notices hours later. Cleared when a report is
-    # accepted, and when a replacement head that never saw the rejection takes over.
+    # When a done report was bounced back to a worker head that has not answered yet. A declared input of
+    # the vitality reducer: with an ended turn and no progress since, it is an explicit stall signal.
+    # Cleared when a report is accepted or a replacement head that never saw the rejection takes over.
     worker_answer_owed_since: float = 0.0
-    # Transient, never serialised (secretary-1692): the factual line a wait-watchdog respawn hands
-    # the successor about the command its predecessor was stopped in, set by ``_respawn_wait`` for
-    # the one bring-up it calls and cleared right after. Keeping it off the durable record means
-    # no later rework, review or restart can ever render a stale one.
+    # Transient, never serialized: which command the predecessor was stopped in. `_respawn_wait` sets it
+    # for its one bring-up and clears it, so no later rework, review or restart can render a stale one.
     respawn_interrupted_command: str = field(default="", compare=False)
     # Reviewer leaf is stable across handle aliases; its commit fences verdicts to its checkout.
     review_handle: str = ""
     review_leaf: str = ""
     review_commit: str = ""
-    # Re-review packet: the accepted predecessor checkout and full verdict body.
-    # These survive rework so the next independent reviewer can inspect the delta.
+    # The accepted predecessor checkout and full verdict body survive rework, so the next independent
+    # reviewer can inspect the delta.
     previous_reviewed_sha: str = ""
     previous_blockers: str = ""
     previous_review_id: str = ""
     # An open targeted review round: `reviewed_sha` of the green verdict it re-judges and its
     # card `label`. Set from the round's opening until a verdict of that round is consumed.
     targeted_review: dict[str, str] = field(default_factory=dict)
-    # The worker pane has the same handle-alias problem as the reviewer pane.  Keep its leafId
-    # too, so an inventory alias cannot turn a live worker into a missing-terminal respawn.
+    # The worker pane's stable leafId, so a handle alias cannot turn a live worker into a
+    # missing-terminal respawn.
     worker_leaf: str = ""
     # Heartbeats preserve head identity across lost pane handles; clear only on confirmed stop.
     worker_pid_file: str = ""
     review_pid_file: str = ""
-    # A Ready record keeps its workspace so the next claim can reuse the checkout. Once
-    # reconciliation has stopped that workspace, remember the result separately from the head
-    # identities so later ticks do not stop the same checkout again.
+    # Whether reconciliation has already stopped the workspace a Ready record keeps for reuse, so later
+    # ticks do not stop it again. Separate from the head identities.
     workspace_settled: bool = False
-    # Wait watchdogs (secretary-654): when the current wait for a worker report / review
-    # verdict started, and how many times that wait has already respawned its head. Both
-    # reset whenever the card enters a fresh wait of that kind.
+    # When the current wait for the role's report or verdict started, and how often it respawned its head.
+    # Both reset whenever the card enters a fresh wait of that kind.
     worker_waiting_since: float = 0.0
     worker_respawns: int = 0
-    # Most recent output from the tracked head pane.  This is deliberately pane-scoped: output
-    # from an unrelated shell in the same worktree must not keep a broken head alive.
     worker_started_at: float = 0.0
     # The kernel boot the worker head was launched in; empty on a record that never stored one.
     worker_launch_boot: str = ""
+    # Most recent output of the tracked head pane only: an unrelated shell in the same worktree must not
+    # keep a broken head alive.
     worker_progress_at: float = 0.0
-    # Since when the head has been ready for input with nothing delivered for the round being
-    # waited on (secretary-1063), 0.0 when it is working or its readiness cannot be read. A head
-    # that finished its turn and went back to its prompt holds a live pid, so this is the only
-    # signal that separates it from one that is still thinking.
+    # Released fields of the record: the dispatcher only ever resets the idle clock and count.
     worker_idle_since: float = 0.0
-    # The idle watchdog only takes a destructive action after two separate dispatcher ticks
-    # observe the same aged idle episode.  It replaces the former second, microsecond-adjacent
-    # probe: a fresh tick gives a resumed turn a real chance to report busy.
     worker_idle_confirmations: int = 0
-    # The one report prompt this round may spend on a confirmed-idle worker (secretary-1172),
-    # before the watchdog stops or replaces it. Durable and keyed on the report generation, so the
-    # bound survives a restart and belongs to the round rather than to a tick.
+    # The one report prompt this round may spend on a stalled worker before it is stopped or replaced.
+    # Durable and keyed on the report generation, so the bound outlives a restart.
     worker_report_nudge: WorkerReportNudge = field(default_factory=WorkerReportNudge)
     # The waited worker round's start and its one stale-round record (`dispatch.stale_round`).
     worker_stale_round: StaleRound = field(default_factory=StaleRound)
-    # The PO, owner and observer comments this card's live worker was pointed at mid-round
-    # (secretary-1768), by the key `worker_comments.comment_key` gives each: its audit event id.
-    # Written before the pointer is sent, so a tick repeat or a restarted dispatcher never sends the
-    # same comment twice. A new round's TASK.md carries every comment anyway.
+    # Audit event ids (`worker_comments.comment_key`) of the PO, owner and observer comments this card's
+    # live worker was pointed at mid-round. Written before the pointer is sent, so no tick repeat or
+    # restart sends one twice. A new round's TASK.md carries every comment anyway.
     worker_comment_deliveries: tuple[str, ...] = ()
-    # Comment keys whose pointer a mid-turn head refused: TASK.md already holds them, so only this
-    # keeps them owed until a later tick points the worker at them.
+    # Keys whose pointer a mid-turn head refused: TASK.md already holds them, so only this keeps them
+    # owed until a later tick.
     worker_comments_owed: tuple[str, ...] = ()
-    # Durable worker ownership while validation has the checkout. This is deliberately one typed
-    # state value rather than four optional fields whose combinations callers would have to infer.
+    # Durable worker ownership while validation has the checkout, as one typed state.
     worker_continuation: WorkerContinuation = field(default_factory=WorkerContinuation)
-    # Provider progress during a retained red continuation.  This stays beside the continuation
-    # rather than inside its transient delivery stage so the terminal outcome remains auditable
-    # after a confirmed stop hands the card to its one replacement head.
+    # Provider progress of a retained red continuation. Kept beside the continuation, not inside its
+    # delivery stage, so the terminal outcome stays auditable after a replacement head takes over.
     worker_continuation_liveness: WorkerContinuationLiveness = field(
         default_factory=WorkerContinuationLiveness
     )
-    # Shadow vitality episodes are telemetry only; `None` means no episode was recorded.
+    # What the wait policy and its destructive guard decide from; None means no episode was recorded.
     worker_vitality_episode: VitalityEpisode | None = None
     review_vitality_episode: VitalityEpisode | None = None
     review_waiting_since: float = 0.0
@@ -907,75 +855,48 @@ class DispatcherRecord:
     review_idle_confirmations: int = 0
     # The review head run that has spent its one verdict reminder; another quiet turn respawns it.
     review_verdict_prompted_run: str = ""
-    # Pause (secretary-731): when a freeze stopped this card's worker / reviewer head, 0.0 when it
-    # did not. A head with an empty handle is otherwise indistinguishable from one that died, so
-    # these are what let the tick log and pause-status say "stopped on purpose". Cleared on resume,
-    # by the relaunch or by the decision not to relaunch.
+    # When a pipeline freeze stopped this card's worker / reviewer head, else 0.0. Only this tells a head
+    # stopped on purpose from one that died. Cleared on resume, relaunched or not.
     paused_worker_at: float = 0.0
     paused_reviewer_at: float = 0.0
-    # Routing telemetry (secretary-716). attempt_round counts the card's worker rounds: claim opens
-    # round 1, every rework bounce (red verdict, red gate) opens the next one. worker_run/review_run
-    # are the launch snapshots of the heads currently serving that round, kept here so the verdict
-    # record reports the configuration the heads actually started with rather than re-reading a
-    # `heads.toml` that may have been edited since. Canon is the journal; this is the live copy.
+    # The card's worker round, continuing the routing journal's count; every rework opens the next.
+    # `worker_run`/`review_run` below are the launch snapshots of the heads serving it, so a verdict
+    # reports what they started with and not a since-edited `heads.toml`. The journal is canon.
     attempt_round: int = 0
-    # The worker head's own run, as the three head operations keep it (secretary-1412): an identity
-    # that survives Orca aliasing its pane handle, the lifecycle it has reached, and — once a stop
-    # has begun — who initiated that stop. `worker_run` beside it is the routing snapshot of the
-    # configuration the head launched with; this is the state of the head itself, and it is durable
-    # for the same reason the pane identity is: the process that spawned a head is not necessarily
-    # the process that ends it, and a restarted dispatcher must still be able to say who was
-    # ending this one.
+    # The state of each role's head itself: an identity that outlives pane handle aliasing, the lifecycle it
+    # reached and who initiated its stop. Durable, because a restarted dispatcher may end a head another
+    # process spawned.
     worker_head_run: PersistedHeadRun = field(default_factory=PersistedHeadRun)
-    # The reviewer's own run, kept for exactly the same reasons (secretary-1414). The reviewer is
-    # the head this dispatcher stops most often and from the most places — a red verdict, a stalled
-    # reviewer's respawn, a pipeline freeze, launch recovery, reconciliation — and until it had a
-    # run of its own, none of those left a record of who was ending it.
     review_head_run: PersistedHeadRun = field(default_factory=PersistedHeadRun)
     worker_run: PersistedRoutingHeadSnapshot = field(default_factory=PersistedRoutingHeadSnapshot)
     review_run: PersistedRoutingHeadSnapshot = field(default_factory=PersistedRoutingHeadSnapshot)
-    # Aborted reviewer bring-ups (issue:aa9a8ae4): consecutive ticks whose reviewer launch came up
-    # but could not confirm the worker was frozen, so it handed the pane back as
-    # `review-launch-aborted` and kept its intent. This never blocks the card on
-    # its own — the head may still be running — so without a bound it repeats silently. Past the
-    # stuck ceiling one operator escalation is emitted. Reset the moment a reviewer does take the
-    # checkout, so the count covers one stuck episode rather than the card's whole history.
+    # Consecutive ticks whose reviewer launch came up but could not be finished and kept its intent. This
+    # never blocks the card, since the head may still be running; past the stuck ceiling one operator
+    # escalation is emitted. Reset when a reviewer takes the checkout.
     review_launch_aborts: int = 0
-    # Reviewer infrastructure failures over a green candidate (secretary-1401): consecutive ticks
-    # whose reviewer bring-up failed outright — a split that would not open, an inventory the
-    # runtime would not answer — with no head left behind and nothing said about the candidate. A
-    # reviewer that cannot be started is a failure of the review stage, not a verdict on the code,
-    # so the card keeps this record: the gate receipt, the candidate SHA, the report round and the
-    # held worker session all stay exactly as the green gate left them, and the next tick launches
-    # the reviewer again against that same evidence. Only the ceiling blocks the card, for an
-    # operator, and `review_infra_error` is what the last attempt failed on. Reset the moment a
-    # reviewer does take the checkout, so the count covers one outage rather than the card's life.
+    # Consecutive ticks whose reviewer bring-up failed outright over a green candidate, and the last
+    # error. That is no verdict on the code, so the gate receipt, candidate SHA, report round and held
+    # worker stay, and the next tick launches again. Only the ceiling blocks the card. Reset when a
+    # reviewer takes the checkout.
     review_infra_failures: int = 0
     review_infra_error: str = ""
-    # A reviewer whose first turn ended on a provider error and whose fallback chain had no
-    # launchable head (secretary-1799): the card stays in Validate with no reviewer, and this is the
-    # visible reason it waits. While it is set, `start_review` walks the chain again on every tick
-    # and launches the reviewer on the first head that can run, charging no infrastructure retry.
-    # Cleared by that launch.
+    # Why the card waits in Validate with no reviewer: its reviewer's provider failed and no head of the
+    # fallback chain could launch. `start_review` walks the chain again every tick, charging no
+    # infrastructure retry, and clears this when it finds a head.
     review_provider_hold: str = ""
-    # Reviewer prompt deliveries this card lost, and the bounded evidence of the last one, from
-    # the same delivery boundary the observer's wakes go through. Unlike the counter above these
-    # are not reset by a reviewer that later takes the checkout: a card whose first reviewer never
-    # received its prompt must still read that way afterwards, which is the whole point of keeping
-    # delivery evidence rather than delivery state. Payload size and hash only, never prompt text.
+    # Reviewer prompt deliveries this card lost, and the last delivery's bounded evidence (payload size
+    # and hash, never prompt text). A reviewer that later takes the checkout does not reset them, so a
+    # card whose first reviewer never received its prompt still reads that way.
     review_delivery_failures: int = 0
     review_delivery_evidence: PersistedDeliveryEvidence = field(default_factory=PersistedDeliveryEvidence)
-    # Same bounded evidence for worker launch, rework and one-turn continuation delivery.  It is
-    # retained across recovery so an attempted body/submit pair is never mistaken for an absent
-    # prompt when the next tick chooses whether a head may be replaced.
+    # The same for worker launch, rework and continuation delivery. Kept across recovery, so an attempted
+    # body/submit pair is never mistaken for an absent prompt when a head may be replaced.
     worker_delivery_failures: int = 0
     worker_delivery_evidence: PersistedDeliveryEvidence = field(default_factory=PersistedDeliveryEvidence)
     # Launch intent is persisted before host creation and cleared after its answer.
     launch_intent: PersistedLaunchIntent = field(default_factory=PersistedLaunchIntent)
-    # A card standing in an active execution state with no worker identity and no launch debt
-    # (secretary-1544).  Written before the recovery decides, so a tick that cannot finish the
-    # decision still leaves the degradation on the record instead of an empty handle that reads
-    # as work in progress.  Cleared by the replacement launch that ends the episode.
+    # An active card with no worker identity and no launch debt. Written before the recovery decides, so an
+    # unfinished decision leaves the degradation on the record. Cleared by the replacement launch.
     worker_headless: PersistedHeadlessRecoveryEpisode = field(
         default_factory=PersistedHeadlessRecoveryEpisode
     )
@@ -986,9 +907,7 @@ class DispatcherRecord:
     head_changes_owed: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def __setattr__(self, name: str, value: Any) -> None:
-        # All producers, including legacy host/dispatcher code that still assigns JSON dictionaries,
-        # cross this normalization point. The durable mapping surface remains compatible while the
-        # in-memory lifecycle and routing values gain canonical typed views.
+        # Every producer, including those that assign plain JSON dictionaries, is normalized here.
         if name in {"worker_head_run", "review_head_run"}:
             value = PersistedHeadRun.from_value(value)
         elif name in {"worker_run", "review_run"}:
@@ -1054,7 +973,7 @@ class DispatcherRecord:
             "gate_infrastructure_rerun_reason": self.gate_infrastructure_rerun_reason,
             "gate_pr_authorship": self.gate_pr_authorship.to_json(),
             "gate_published_ref": self.gate_published_ref.to_json(),
-            # Only once a release asked for its merge, so other records keep their released shape.
+            # Omitted when empty, like the conditional keys below, so other records keep their released shape.
             **(
                 {"release_merge_intent": dict(self.release_merge_intent)} if self.release_merge_intent else {}
             ),
@@ -1124,7 +1043,6 @@ class DispatcherRecord:
             "review_launch_aborts": self.review_launch_aborts,
             "review_infra_failures": self.review_infra_failures,
             "review_infra_error": self.review_infra_error,
-            # Only while a reviewer waits for a provider, so every other record keeps its shape.
             **({"review_provider_hold": self.review_provider_hold} if self.review_provider_hold else {}),
             "review_delivery_failures": self.review_delivery_failures,
             "review_delivery_evidence": self.review_delivery_evidence.to_json(),
@@ -1135,15 +1053,12 @@ class DispatcherRecord:
             "worker_waiting_since": self.worker_waiting_since,
             "workspace": self.workspace,
             "workspace_settled": self.workspace_settled,
-            # Only on a PO-executed card's record, so every other record keeps its released shape.
             **({"po_submission": self.po_submission.to_json()} if self.po_submission else {}),
-            # Only once a worker wait has observed a round, so other records keep their released shape.
             **(
                 {"worker_stale_round": self.worker_stale_round.to_json()}
                 if self.worker_stale_round.generation
                 else {}
             ),
-            # Only while a stopped head's change is owed, so other records keep their released shape.
             **(
                 {"head_changes_owed": copy.deepcopy(self.head_changes_owed)} if self.head_changes_owed else {}
             ),
@@ -1188,10 +1103,8 @@ class DispatcherRecord:
             launch_intent=PersistedLaunchIntent.from_value(payload.get("launch_intent")),
             comment_baseline=int(payload.get("comment_baseline") or 0),
             review_baseline=int(payload.get("review_baseline") or 0),
-            # A record written before the generation existed carries its round key in
-            # `review_baseline`, which is the number the worker in that checkout was handed. Taking
-            # it over is what keeps the first generation this dispatcher opens above every id the
-            # previous one issued for the round still running.
+            # A record without the generation keyed its round on `review_baseline`, the number its worker
+            # was handed. Taking it over keeps new generations above every id already issued.
             report_generation=int(payload.get("report_generation") or payload.get("review_baseline") or 0),
             worker_local_run_snapshot=(
                 dict(payload["worker_local_run_snapshot"])
@@ -1272,8 +1185,7 @@ class DispatcherRecord:
             worker_progress_at=float(payload.get("worker_progress_at") or 0.0),
             worker_idle_since=float(payload.get("worker_idle_since") or 0.0),
             worker_idle_confirmations=int(payload.get("worker_idle_confirmations") or 0),
-            # Absent on every record written before the prompt existed, which is exactly a round
-            # that has not spent one: the empty value opens the same single prompt for it.
+            # Absent means this round has not spent its prompt.
             worker_report_nudge=WorkerReportNudge.from_json(payload.get("worker_report_nudge")),
             worker_stale_round=StaleRound.from_json(payload.get("worker_stale_round")),
             worker_comment_deliveries=tuple(
@@ -1288,10 +1200,8 @@ class DispatcherRecord:
             worker_continuation_liveness=WorkerContinuationLiveness.from_json(
                 payload.get("worker_continuation_liveness")
             ),
-            # Absence is "no episode yet", not an empty one: a record from before the field
-            # existed, or a role whose head has never been observed, carries no claim. A present
-            # but damaged payload raises - a corrupt shadow verdict must stop the load rather
-            # than be silently dropped, or the record would look observed when it was not.
+            # Absent means no episode was recorded. A damaged payload raises: dropping it silently would
+            # make the record look unobserved.
             worker_vitality_episode=(
                 _vitality_episode_from_json(payload["worker_vitality_episode"])
                 if payload.get("worker_vitality_episode") is not None
@@ -1322,12 +1232,7 @@ class DispatcherRecord:
 
 
 def _vitality_episode_from_json(payload: Any) -> VitalityEpisode:
-    """Load one persisted vitality episode, importing its module lazily.
-
-    See the import note at the top of this module: the episode vocabulary sits above
-    ``watchdog`` in the dependency order, so the record reads it at call time instead
-    of at load time.
-    """
+    """Load one persisted vitality episode; the late import avoids the cycle noted above."""
     from ummanu.dispatch.head_vitality_episode import VitalityEpisode
 
     return VitalityEpisode.from_json(payload)
@@ -1431,12 +1336,8 @@ def record_divergence(
         "expected": expected,
         "actual": actual,
         "details": details,
-        # Opening rule: every divergence starts open. Closing rule lives with the
-        # production tick (see `_reconcile_production` in dispatch/production.py):
-        # a divergence closes once its card leaves the active dispatcher cycle
-        # (in_progress/validate), whatever state it lands in. A divergence with no
-        # "status" is a pre-existing record from before this field existed and is
-        # treated as open.
+        # The production tick closes it once the card leaves the active dispatcher cycle
+        # (`_close_divergences_for_ref`). A stored divergence with no status counts as open.
         "status": "open",
     }
     divergences.append(divergence)

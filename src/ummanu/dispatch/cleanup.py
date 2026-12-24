@@ -1,8 +1,7 @@
 """Durable ownership and settlement of card and observer Git residue.
 
-CleanupJournal is the only producer of dispatcher/cleanup/. CleanupOwner is
-its replay owner; inventory is its supported reader. Board archive and close
-only request settlement. They never destroy work from inside a board transaction.
+CleanupJournal alone writes dispatcher/cleanup/, CleanupOwner replays it and inventory reads it. Board
+archive and close only request settlement and never destroy work inside a board transaction.
 The installation lock covers journal publication and ownership admission only.
 """
 
@@ -106,11 +105,9 @@ def _run_git(
 ) -> subprocess.CompletedProcess[str]:
     """One cleanup Git child, bounded by `GIT_TIMEOUT`.
 
-    Inside an automatic replay it runs in its own process group (`_proc.run_isolated`) within what
-    is left of the allowance: a child still running then gets `SIGTERM` to its whole group, so Git
-    removes the lock files of an unfinished ref transaction itself and a hook it runs ends with it,
-    then the group is killed and reaped. Nothing it started is left to act after the call, which
-    is that replay's deferral. Every other caller keeps the direct child's bound as it was.
+    Under an automatic replay's allowance it runs in its own process group: at the bound SIGTERM lets
+    Git remove its own ref lock files, then the group is killed and reaped, so nothing it started acts
+    after the deferral.
     """
     allowance = _ALLOWANCE.get()
     what = "Git " + (argv[3] if len(argv) > 3 else "")
@@ -140,8 +137,7 @@ def _run_git(
 
 
 def _read_git(repo: Path | str, *args: str) -> subprocess.CompletedProcess[str]:
-    """Every Git read of the cleanup owner: with no optional locks, `status` never refreshes the
-    index, so inventory and manifest planning write nothing into a repository or worktree."""
+    """A Git read without optional locks: `status` never refreshes an index, so planning writes nothing."""
     return _run_git(["git", "-C", str(repo), *args], env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"})
 
 
@@ -221,10 +217,9 @@ def _open_below(root: int, parts: tuple[str, ...]) -> int:
 class _ConfinedDirectories:
     """Parent directories below one pinned root, for one pass over Git's path-sorted rows.
 
-    Every component is opened from its real parent with O_NOFOLLOW, exactly as `_open_below` does;
-    only a directory the previous row already reached is not opened again. At most one descriptor
-    per depth of the current path is held, and the pass closes them all. A held directory renamed
-    away mid-pass stays the one this pass reached through real parents; no link is ever entered.
+    Every component is opened from its real parent with O_NOFOLLOW and only those shared with the previous
+    row are reused, so no link is entered and one descriptor per depth is held. A held directory renamed
+    mid-pass stays the one reached through real parents.
     """
 
     def __init__(self, root: int) -> None:
@@ -259,8 +254,10 @@ class _ConfinedDirectories:
 
 
 def _entry_parts(name: str) -> tuple[str, ...]:
-    """The components of one relative Git path row (a directory row ends with `/`); a HostError for
-    an absolute path or one with an empty, `.` or `..` component."""
+    """The components of one relative Git path row (a directory row ends with `/`).
+
+    Refuses an absolute path and an empty, `.` or `..` component.
+    """
     parts = tuple(name.removesuffix("/").split("/"))
     if any(part in {"", ".", ".."} for part in parts):
         raise HostError("cleanup entry is not a plain relative path: " + name)
@@ -275,9 +272,10 @@ class _Disposal:
 
 
 def _dispose_entry(directories: _ConfinedDirectories, name: str, disposal: _Disposal) -> None:
-    """Remove one entry below the pinned root: a real directory emptied entry by entry, anything else
-    (a file or a link, never its target) unlinked as the entry it is. No link on the way is followed,
-    and an entry already gone is already disposed of."""
+    """Remove one entry below the pinned root without following any link.
+
+    A real directory is emptied first; a file or link is unlinked itself. An entry already gone is done.
+    """
     parts = _entry_parts(name)
     parent = directories.parent(parts)
     try:
@@ -325,11 +323,11 @@ def _build_cache(directories: _ConfinedDirectories, name: str) -> bool:
 
 
 def _remove_namespace(namespace: Path, disposal: _Disposal) -> None:
-    """Remove the exactly owned environment namespace like `shutil.rmtree`: every directory opened
-    without following a link, every entry unlinked relative to its parent's descriptor, and the
-    current allowance checked between entries. A cut leaves a smaller namespace whose retained
-    identity (`generated_environment`) the next attempt resumes from. Every other caller keeps
-    `shutil.rmtree` itself."""
+    """Remove the owned environment namespace; under an allowance, link-safe and checked per entry.
+
+    A cut leaves a smaller namespace whose retained identity (`generated_environment`) the next attempt
+    resumes from.
+    """
     if _allowance() is None:
         shutil.rmtree(namespace)
         return
@@ -346,9 +344,10 @@ def _remove_namespace(namespace: Path, disposal: _Disposal) -> None:
 
 
 def _clear_directory(directory: int, what: str, disposal: _Disposal) -> None:
-    """Empty one directory, the allowance checked before each entry is read and removed. Entries are
-    removed as the scan yields them, never collected first; a scan that removed anything is
-    repeated, since removing while reading may leave entries the scan did not return."""
+    """Empty one directory, checking the allowance before each entry.
+
+    A scan that removed anything is repeated, since removing while reading may hide entries.
+    """
     while True:
         removed = False
         with os.scandir(directory) as scan:
@@ -375,9 +374,8 @@ def _clear_directory(directory: int, what: str, disposal: _Disposal) -> None:
 def _pinned_root(identity: dict[str, Any]) -> Iterator[int]:
     """The recorded workspace directory itself, opened from `/` without following any component.
 
-    A substituted ancestor or workspace (a symlink anywhere on the path) fails to open, and a
-    replaced directory fails the recorded device/inode check. Everything read or unlinked through
-    the descriptor is that exact directory, whatever later happens to the path.
+    A symlink anywhere on the path fails to open and a replaced directory fails the device/inode check.
+    The descriptor stays that exact directory, whatever later happens to the path.
     """
     path = Path(identity["workspace"])
     if not path.is_absolute():
@@ -410,8 +408,7 @@ def _read_pinned_git(root: int, *args: str) -> subprocess.CompletedProcess[str]:
 
 def _identity(repo: Path, workspace: str, branch: str) -> dict[str, Any]:
     repo = _canonical(repo)
-    # One Git call answers several questions here; each known path is matched as a prefix of the
-    # answer rather than split off it, so a path may hold a newline.
+    # Each known path is matched as a prefix of the answer, never split off it: a path may hold a newline.
     located = _git(repo, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir")
     if not located.startswith(f"{repo}\n"):
         raise HostError("cleanup catalog repository Git root differs")
@@ -496,8 +493,7 @@ class CleanupOwner:
                 try:
                     identity = _identity(Path(binding["repo"]), record.workspace, "pipeline/" + reference)
                 except HostError:
-                    # Retain unknown/legacy records too, before reconciliation
-                    # can drop them. Absence of proof authorizes no effects.
+                    # Unknown and legacy records are still journaled; without proof no effect is authorized.
                     pass
         return identity
 
@@ -506,12 +502,10 @@ class CleanupOwner:
         return self.journal.remember(task, record.to_json(), identity=identity)
 
     def remember_record(self, reference: str, record: Any, card: Callable[[], dict[str, Any]]) -> str:
-        """`remember` for the dispatcher's record flush: no journal read or write while unchanged.
+        """`remember` for the dispatcher's record flush: no journal content is read or written while unchanged.
 
-        The projection is what the journal would store (the cleanup record and the workspace
-        identity) under its intent key. It is published through `remember`, with all of its
-        ownership checks, whenever it differs from the last one this owner published, the attempt
-        changed, or the intent file was replaced by anyone since (a stat, no bytes read).
+        Publishes when the attempt or the projection (cleanup record and workspace identity) differs from
+        what this owner last published, or the intent file was replaced by anyone since (a stat).
         """
         raw = record.to_json()
         key = _intent_key(reference, str(raw.get("attempt_id") or ""))
@@ -581,8 +575,7 @@ class CleanupOwner:
         raw = record.to_json()
         raw.update(attempt_id=record.generation + ":" + str(record.launches), worker=record.generation)
         identity = None
-        # Classify replacement before any workspace read: a replaced launch's
-        # workspace pathname now names its successor's checkout.
+        # Classify replacement before any workspace read: a replaced launch's path names its successor's checkout.
         replaced = self._observer_successor({"task": task, "record": raw})
         if record.workspace:
             if record.workspace != self.runtime.host.observer_workspace(record.sprint):
@@ -601,8 +594,8 @@ class CleanupOwner:
     def _close_committed(self, intent: dict[str, Any], current: dict[str, Any]) -> bool:
         """Whether the close that staged this observer closeout committed; True for any other intent.
 
-        An open sprint is still closing, maybe by this very observer, or reopened: only a committed
-        close left an event naming the handoff.
+        An open sprint may still be closing or be reopened: only a committed close left an event naming
+        the handoff.
         """
         if (
             intent["task"].get("kind") != "observer"
@@ -629,8 +622,7 @@ class CleanupOwner:
                 raise HostError("cleanup observer sprint identity changed")
             if not close_committed:
                 raise HostError(CLOSE_UNFINISHED)
-            # A replaced generation may settle only its own recorded runs; the
-            # workspace belongs to its successor from now on.
+            # A replaced generation settles only its own recorded runs; the workspace is its successor's.
             return {**current, "claim": {}, "successor": self._observer_successor(intent)}
         if current is None:
             current = self.runtime.reader.show(task["ref"])
@@ -643,8 +635,7 @@ class CleanupOwner:
         state = self._state()
         successor = self._card_successor(intent, current, state.get("records", {}))
         if successor:
-            # This admits only the predecessor's recorded head obligation. The
-            # current board state and claim continue to belong to the successor.
+            # Admits only the predecessor's head obligation; board state and claim are the successor's.
             return {**current, "successor": successor}
         if (
             current.get("state") in {"in_progress", "validate", "ci", "review", "assessment", "ready"}
@@ -687,10 +678,10 @@ class CleanupOwner:
         return current
 
     def _card_successor(self, intent: dict[str, Any], card: dict[str, Any], records: dict[str, Any]) -> str:
-        """Prove a live replacement using the dispatcher's record and owned journal identity.
+        """The live attempt that replaced this one, or "" when there is no replacement to classify.
 
-        Called only inside ownership admission, before any workspace or claim effect.
-        No workspace is inspected: its recorded ownership belongs to the successor.
+        Runs inside ownership admission, before any workspace or claim effect. An unproven replacement
+        raises; no workspace is inspected, because it belongs to the successor.
         """
         from ummanu.runtime.head import HeadRun
 
@@ -704,8 +695,7 @@ class CleanupOwner:
             return ""
         attempt, successor = record.get("attempt_id"), current.get("attempt_id")
         if not attempt or not successor:
-            # No replacement classification: the ordinary active-owner guards
-            # still refuse this record, including an empty legacy obligation.
+            # Not a replacement: the ordinary active-owner guards still refuse this record.
             return ""
         if (
             not isinstance(attempt, str)
@@ -821,9 +811,8 @@ class CleanupOwner:
     ) -> Iterator[dict[str, Any]]:
         """The one cleanup/launch ownership admission and commit barrier.
 
-        Effects are ordered against board state/claim mutations by the per-card
-        fence. Only the live key/claim check holds cleanup.lock; host work does not.
-        The same barrier is used again after unlocked proofs, before destruction.
+        The per-card fence orders effects against board state and claim mutations; cleanup.lock covers only
+        the live key/claim check, never host work. Re-enter after unlocked proofs, before destruction.
         """
         reader = self.runtime.sprints if task.get("kind") == "observer" else self.runtime.reader
         client = getattr(reader, "client", None)
@@ -831,8 +820,7 @@ class CleanupOwner:
         with reference_lock(self.data_dir, task["ref"]):
             with transaction() if transaction is not None else contextlib.nullcontext():
                 current = self._admission_check(task, reader, client, intent=intent, launch=launch)
-            # Only the effect fence spans disposal or Popen. The short row
-            # transaction above is committed before any subprocess or unlink.
+            # Only the effect fence spans disposal or Popen: the row transaction commits before either.
             yield current
 
     def _admission_check(
@@ -844,8 +832,7 @@ class CleanupOwner:
             "lockOwnershipReference", reference=task["ref"], observer=task.get("kind") == "observer"
         ):
             raise OwnershipChanged("cleanup/launch primary key no longer exists")
-        # The SQL row fence keeps this key read stable through this short
-        # check. Network reads and row contention precede the flock.
+        # The row fence keeps this read stable; network reads and row contention precede the flock.
         current = (
             reader.show(task["ref"], include_cards=False)
             if task.get("kind") == "observer"
@@ -919,8 +906,8 @@ class CleanupOwner:
         return ""
 
     def _unsettled_cards(self, sprint: str) -> list[str]:
-        # A terminal outcome is settled for this dependency only with its own stop and claim
-        # proof: no replay will ever change it, and its residue stays visible in the inventory.
+        # A terminal outcome settles this dependency only with its own stop and claim proof: no replay
+        # changes it, and its residue stays visible in the inventory.
         return sorted(
             key
             for key, other in self.journal.read()["intents"].items()
@@ -1012,8 +999,7 @@ class CleanupOwner:
             self._no_current_record(intent)
             raise Preserved(_LEGACY_REASON, verified=True)
         if not _no_workspace_attempt(intent):
-            # An attempt whose identity was never captured: the identity-specific refusal must not
-            # hide a project that is no longer registered (after the owner and head fences above).
+            # The identity-specific refusal must not hide a project that is no longer registered.
             if intent["task"].get("kind") != "observer":
                 self._registration(str(intent["task"]["project"]))
             raise Preserved("missing exact workspace/attempt ownership proof")
@@ -1053,8 +1039,7 @@ class CleanupOwner:
             # Inside an automatic replay a terminal scope's native disappearance proof is cut to it.
             bound = {} if allowance is None else {"remaining": allowance.remaining}
             if replaced:
-                # Only the recorded runs' own scope owners and bindings; the
-                # workspace-wide inspection would reach the successor's scopes.
+                # Only the recorded runs' scopes: a workspace-wide inspection would reach the successor's.
                 fence(intent["record"].get("workspace", ""), reference, runs, recorded_only=True, **bound)
             else:
                 fence(intent["record"].get("workspace", ""), reference, runs, **bound)
@@ -1067,9 +1052,8 @@ class CleanupOwner:
     def _registration(self, project: str) -> None:
         """Raise Terminal when the catalog's readable registration table does not name the project.
 
-        Decided from the table, never from a refusal's text: a registered but disabled project, or a
-        catalog with no readable table, is still the binding's own (retryable) refusal. No
-        repository is searched for, read or changed for an unregistered one.
+        A registered but disabled project, or a catalog with no readable table, stays the binding's own
+        retryable refusal, so the table decides and never a refusal's text.
         """
         catalog = self.runtime.catalog
         registered = getattr(catalog, "registered_bindings", None)
@@ -1117,8 +1101,8 @@ class CleanupOwner:
         environment = getattr(self.runtime.host, "_decide_workspace_environment_ownership", None)
         if workspace_owned and intent["record"].get("workspace") and callable(environment):
             self._environment_owner(intent, Path(intent["record"]["workspace"]))
-        # A malformed/unknown head is never absence evidence. Keep the original
-        # identities after a stop; its receipt can be retried after a crash.
+        # A malformed or unknown head is never evidence of absence. The original identities outlive a
+        # stop, so its receipt can be retried after a crash.
         record = intent["record"]
         if (
             intent["task"].get("kind") == "observer"
@@ -1151,8 +1135,8 @@ class CleanupOwner:
             ):
                 raise HostError("cleanup head belongs to another workspace or card")
             guard = getattr(self.runtime.host, "_guard_head_run", None)
-            # A replaced attempt's pid file now names its successor: never read it. A scoped run
-            # is fenced by its own run directory's heartbeat, as its stop below is addressed.
+            # A replaced attempt's pid file names its successor: never read it. A scoped run is fenced by
+            # its own run directory's heartbeat, as its stop below is addressed.
             if callable(guard) and workspace_owned:
                 pid_file = (
                     str(head_run_pid_file(self._heads_root(), run.run_id))
@@ -1169,12 +1153,11 @@ class CleanupOwner:
             if not run.scope_generation and run.settled:
                 continue  # Deployed unscoped runs retain their confirmed stop receipt.
             runs.append(run)
-        # Fence every recorded identity before stopping the first head. A
-        # foreign reviewer must not cause us to stop a worker and only then refuse.
+        # Every recorded identity is fenced above before the first stop, so a foreign reviewer cannot
+        # cause a refusal after the worker is already down.
         for run in runs:
-            # A role's shared pid file names only its latest generation, and a replaced attempt's
-            # names its successor. A scoped run, and every run of a replaced attempt, is addressed
-            # by its own run directory instead; the runtime still proves its own identity and scope.
+            # A shared pid file names a role's latest generation, or a replaced attempt's successor, so
+            # scoped and replaced runs are addressed by run directory; the runtime still proves identity.
             target = run if workspace_owned and not run.scope_generation else replace(run, pid_file="")
             if self._planned is not None:
                 self._planned.append(
@@ -1187,8 +1170,7 @@ class CleanupOwner:
                 )
                 continue
             allowance = _allowance()
-            # Inside an automatic replay the runtime's own waits (supervisor exchange, scope stop,
-            # exit confirmation) are cut to what is left; an unconfirmed stop is a pending receipt.
+            # The runtime's own waits are cut to the allowance; an unconfirmed stop is a pending receipt.
             bound = {} if allowance is None else {"remaining": allowance.remaining}
             if allowance is not None:
                 allowance.timeout(GIT_TIMEOUT, "head stop")
@@ -1222,16 +1204,11 @@ class CleanupOwner:
         return Path(root()) if callable(root) else self.data_dir / "heads"
 
     def _unlaunched_placeholder(self, intent: dict[str, Any], run: Any) -> bool:
-        """An identity a re-stop of a settled head once minted and never launched (secretary-1918).
+        """An identity that a re-stop of a settled head minted and nothing ever launched.
 
-        The boundary is evidence that the run was never launched, and all of it must hold:
-        no scope_generation; role ''; a card task_ref naming this attempt's worker id, which is
-        not the card ref; the intent's workspace; no run directory (lexists) for the run_id; and
-        a pid file that is absent, dead or names another run.
-
-        The entry's own lifecycle is neither a qualifier nor a disqualifier: a stop that addressed
-        no run directory recorded `exited` without any head behind it. Anything else is still a
-        foreign head and keeps the refusal.
+        All of it must hold: no scope_generation or role; a card task_ref naming this attempt's worker id,
+        not the card ref; the intent's workspace; no run directory; a pid file absent, dead or naming
+        another run. Its lifecycle proves nothing: a stop that addressed no run directory recorded `exited`.
         """
         from ummanu.runtime.head.identity import head_process_status
         from ummanu.runtime.local_pty_head import head_run_directory
@@ -1270,8 +1247,7 @@ class CleanupOwner:
         if allowance is None:
             require(boundary)
             return
-        # The provenance probe is a child process: inside an automatic replay it runs within the
-        # allowance, and one cut short is the allowance's refusal, not a provenance verdict.
+        # The probe is a child process; one cut short is the allowance's refusal, not a provenance verdict.
         allowance.timeout(GIT_TIMEOUT, "runtime provenance " + boundary)
         try:
             require(boundary, allowance.remaining)
@@ -1286,8 +1262,7 @@ class CleanupOwner:
 
     def _settle_claim_admitted(self, intent: dict[str, Any], current: dict[str, Any]) -> None:
         if intent["task"].get("kind") != "observer" and current.get("successor"):
-            # Only the old attempt's duty is complete. Never release or wait on
-            # the successor's claim, even when the board is Blocked or Validate.
+            # Only the old attempt's duty is complete: never release or wait on the successor's claim.
             intent["progress"]["claim_settled"] = True
             intent["progress"]["handoff"] = {
                 "attempt_id": intent["record"]["attempt_id"],
@@ -1315,11 +1290,10 @@ class CleanupOwner:
     ) -> tuple[list[str], list[str]]:
         """The one dirty predicate of planning, inventory and execution: dirty rows, ignored entries.
 
-        Work is a tracked change, an untracked file other than exact bytes the prompt producer
-        wrote, or a `.ummanu-report/` that differs from its knowledge archive. Every other Git-ignored
-        entry is disposable, listed as Git matched it (a matched directory is one row); the
-        dispatcher's own environment namespace is left to its ownership contract. Status reads the
-        recorded directory through its pinned descriptor (`root`, or one pinned here). It reads only.
+        Work is a tracked change, an untracked file other than the prompt producer's exact bytes, or a
+        `.ummanu-report/` that differs from its knowledge archive. Other Git-ignored entries are disposable,
+        except the dispatcher's environment namespace, which its ownership contract governs. Reads only,
+        through the pinned descriptor `root` (or one pinned here).
         """
         if root is None:
             with _pinned_root(intent["identity"]) as pinned:
@@ -1370,8 +1344,8 @@ class CleanupOwner:
     def _build_caches(
         self, intent: dict[str, Any], path: Path, directories: _ConfinedDirectories, ignored: list[str]
     ) -> list[str]:
-        """The rebuildable build caches of a workspace: ignored cache directories (`_build_cache`) and
-        the temporary and tool-cache directories of the dispatcher's own environment namespace."""
+        """The rebuildable caches of a workspace: ignored cache directories (`_build_cache`) and the
+        temporary and tool-cache directories of the dispatcher's own environment namespace."""
         caches = [name for name in ignored if _build_cache(directories, name)]
         if self._environment_owner(intent, path) == "dispatcher":
             for directory in (WORKSPACE_TMPDIR, *WORKSPACE_TOOL_CACHES.values()):
@@ -1390,8 +1364,8 @@ class CleanupOwner:
     def _resumable(self, intent: dict[str, Any], disposal: _Disposal) -> Iterator[None]:
         """An allowance cut after this attempt removed anything leaves the intent due at once.
 
-        Removed entries stay removed, so the next tick resumes a smaller workspace instead of
-        waiting out the cooldown; a cut that removed nothing keeps it, so no intent spins.
+        The next tick then resumes a smaller workspace without waiting out the cooldown; a cut that
+        removed nothing keeps the cooldown, so no intent spins.
         """
         try:
             yield
@@ -1402,11 +1376,11 @@ class CleanupOwner:
             raise
 
     def _drop_build_caches(self, intent: dict[str, Any], repo: Path, path: Path) -> None:
-        """Remove the build caches (`_build_caches`) of a preserved workspace once the card's release
-        merge has landed; its work, commits and every other ignored entry stay."""
+        """Remove a preserved workspace's build caches (`_build_caches`) once the card's release merge has
+        landed; its work, commits and every other ignored entry stay."""
         state = (self._admitted or {}).get("state")
-        # `_validate_owner` admits an Assessment card only to the release teardown, which runs after
-        # the merge has landed and before the card moves to Post-merge CI or Done.
+        # `_validate_owner` admits an Assessment card only to the release teardown, which runs after the
+        # merge has landed.
         released = state in {"post_merge_ci", "done"} or (
             state == "assessment" and intent["disposition"] == "done"
         )
@@ -1458,7 +1432,7 @@ class CleanupOwner:
         self.journal.commit_intent(key, intent)
 
     def _shared_removal_proof(self, intent: dict[str, Any]) -> str:
-        """An attempt can reuse a directory whose later owner settled its Git effects."""
+        """The intent of this card that already removed exactly this workspace, or ""."""
         identity = intent["identity"]
         fields = ("repo", "common", "workspace", "device", "inode", "admin", "gitfile", "branch")
         for key, other in self.journal.read()["intents"].items():
@@ -1472,7 +1446,7 @@ class CleanupOwner:
         return ""
 
     def _admitted_registration(self, intent: dict[str, Any], repo: Path) -> None:
-        """The retained admin entry can finish a previously admitted Git effect."""
+        """Refuse unless the retained admin entry can finish a previously admitted Git removal."""
         path = _canonical(intent["identity"]["workspace"])
         if not intent["progress"].get("removal_started") or path.exists() or path.is_symlink():
             raise HostError("cleanup missing directory has no admitted removal proof")
@@ -1515,7 +1489,7 @@ class CleanupOwner:
     def _verify_commits(
         self, intent: dict[str, Any], repo: Path, *, preservation_verified: bool = True
     ) -> None:
-        """Every exact HEAD needs a persistent publication/retention witness."""
+        """Require a persistent publication or retention witness for the exact HEAD."""
         identity = intent["identity"]
         tip = identity["tip"]
         if self._published(repo, tip):
@@ -1534,9 +1508,8 @@ class CleanupOwner:
         """Record the owned observer root as the tip's retention witness, when it is one."""
         if intent["task"].get("kind") != "observer":
             return False
-        # The existing observer producer cuts detached worktrees from this
-        # empty, parentless root commit. Its named branch already retains
-        # it. No user commit or arbitrary local ref gains this authority.
+        # The observer producer cuts detached worktrees from this empty, parentless root commit, which its
+        # named branch retains. No user commit or arbitrary local ref gains this authority.
         from ummanu.dispatch.host_runtime.observer_io import OBSERVER_REPO_BRANCH
 
         ref = "refs/heads/" + OBSERVER_REPO_BRANCH
@@ -1552,10 +1525,9 @@ class CleanupOwner:
     def _retention_witness(self, intent: dict[str, Any], repo: Path) -> str:
         """A ref that retains the recorded tip, before a registered Git attempt may end terminally.
 
-        A remote-tracking ref containing the tip, the owned observer root, or the attempt's own
-        candidate ref still containing it. Recorded in `commit_proof` and returned for the reason.
-        Without one the work behind the tip may be lost: that stays a retryable refusal, with the
-        obligation and the claim kept. A head stop receipt is no such witness.
+        A remote-tracking ref, the owned observer root or the attempt's candidate ref, recorded in
+        `commit_proof`. Without one the work may be lost, so it is a retryable refusal that keeps the
+        obligation and the claim; a head stop receipt is no such witness.
         """
         identity = intent["identity"]
         tip = str(identity.get("tip") or "")
@@ -1598,13 +1570,11 @@ class CleanupOwner:
             admin = _canonical(identity["admin"])
             if admin.exists():
                 raise HostError("cleanup retained admin registration changed its workspace mapping")
-            # Interrupted Git removal is resumable only from an effect already
-            # admitted against this exact identity and durably recorded.
+            # An interrupted removal resumes only from an effect durably admitted for this exact identity.
             if not intent["progress"].get("removal_started"):
                 shared = self._shared_removal_proof(intent)
                 if not shared:
-                    # Current facts, just read: no directory, no registration, no admin entry, and a
-                    # ref that still retains the recorded tip.
+                    # Just read: no directory, registration or admin entry, and a ref retaining the tip.
                     witness = self._retention_witness(intent, repo)
                     raise Terminal(
                         "workspace-disappeared",
@@ -1668,9 +1638,8 @@ class CleanupOwner:
         disposal = _Disposal()
         with self.admission(intent["task"], intent=intent), self._resumable(intent, disposal):
             if not missing:
-                # Board and journal admission does not cover the filesystem: the exact recorded
-                # workspace is revalidated and pinned, and the same predicate runs again inside it.
-                # Its ignored entries go through that descriptor, before Git sees the directory.
+                # Admission does not cover the filesystem: revalidate and pin the recorded workspace, rerun
+                # the dirty predicate inside it, and remove ignored entries through that descriptor.
                 if (
                     _identity(
                         repo,
@@ -1691,14 +1660,14 @@ class CleanupOwner:
                         for name in ignored:
                             _check("ignored entry removal")
                             _dispose_entry(directories, name, disposal)
-            # No forced removal: first delete only exact generated bytes whose
-            # ownership was validated above. Git independently refuses dirty work.
+            # No forced removal: delete only generated files whose bytes still match their recorded digest.
+            # Git independently refuses dirty work.
             generated = self.journal.generated_digests()
             for name, digest in generated.items():
                 _check("generated file removal")
                 file = Path(name)
-                # Nested generated files, such as an editable install's metadata, qualify only through
-                # real directories of this workspace: a symlinked parent never leads the unlink outside.
+                # Nested files qualify only through real directories of this workspace: a symlinked parent
+                # never leads the unlink outside.
                 if (
                     file.is_relative_to(path)
                     and file != path
@@ -1731,7 +1700,7 @@ class CleanupOwner:
                 argv = ["git", "-C", str(cwd), *args]
                 capture = getattr(self.runtime.host, "run_capture", None)
                 if allowance is not None or not callable(capture):
-                    # An automatic replay's removal runs within its allowance (`_run_git`).
+                    # An automatic replay's removal runs within its allowance.
                     return _run_git(argv)
                 return capture(argv, "owned cleanup Git")
 
@@ -1810,8 +1779,8 @@ class CleanupOwner:
         if allowance is not None:
             allowance.require(EFFECT_FLOOR, "ref deletion admission")
         with self.admission(intent["task"], intent=intent):
-            # The integration witness and candidate tip are locked and verified in
-            # one native Git ref transaction. Never use branch -D after a stale probe.
+            # One native Git ref transaction locks and verifies the integration witness and candidate tip:
+            # never use branch -D after a stale probe.
             command = f"start\nverify refs/heads/{base} {main}\ndelete {ref} {tip}\nprepare\ncommit\n"
             intent["progress"]["ref_delete_admitted"] = {"ref": ref, "tip": tip, "integration_tip": main}
             self._checkpoint_intent(intent)
@@ -1834,9 +1803,8 @@ class CleanupOwner:
     def replay_one(self, key: str, *, force: bool = False) -> dict[str, Any]:
         """Attempt one intent when the eligibility policy says it is due; else return it untouched.
 
-        Every entrypoint (automatic replay, targeted replay, close, archive and teardown) reaches its
-        effects only through here. Only the operator's `settle_one` passes `force`, which skips the
-        cooldown and nothing else.
+        Every entrypoint (automatic or targeted replay, close, archive, teardown) reaches its effects only
+        through here. `force`, passed only by the operator's `settle_one`, skips the cooldown alone.
         """
         intent, self._local.attempted = self._attempt(key, force=force)
         return intent
@@ -1845,7 +1813,7 @@ class CleanupOwner:
     def settle_one(self, key: str) -> dict[str, Any]:
         """Replay one open obligation now, by its journal id, whatever its retry delay.
 
-        The replay keeps every fence and proof, so an unproven head stop leaves the intent pending.
+        Every fence and proof still applies, so an unproven head stop leaves the intent pending.
         `replayed` says whether an attempt ran, `settled` whether the stored outcome is final for its
         heads; a `refused` answer wrote nothing.
         """
@@ -1878,8 +1846,8 @@ class CleanupOwner:
         # Replay plans against the stored (migrated) form, which its checkpoints compare with.
         self.journal.migrate()
         task = self.journal.intent(key)["task"]
-        # An automatic replay never queues behind another owner's lifecycle operation on the card:
-        # a busy lane is that card's turn elsewhere, skipped before any reservation (`Deferred`).
+        # An automatic replay never queues behind another owner's operation on the card: a busy lane is
+        # skipped before any reservation (`Deferred`).
         with (
             reference_lock(self.data_dir, task["ref"], lane="lifecycle", blocking=_allowance() is None),
             self.journal.targeted({key}),
@@ -1889,14 +1857,13 @@ class CleanupOwner:
             reserved = self.journal.reserve_attempt(key, self.clock(), force=force)
             if reserved is None:
                 return self.journal.intent(key), False
-            # Only this intent: whole-journal proofs (owners, shared removal, observer order) read
-            # the journal themselves, and every checkpoint writes back only this key.
+            # Only this intent: whole-journal proofs read the journal themselves, and every checkpoint
+            # writes back only this key.
             value = {"intents": {key: reserved}}
             try:
                 return self._replay(value, key), True
             except HostError as exc:
-                # A checkpoint/final publication can lose a same-intent race.
-                # It is a retryable obligation, not a failure of the whole tick.
+                # A publication can lose a same-intent race: a retryable obligation, not a failed tick.
                 try:
                     return self.journal.defer_intent(key, value["intents"][key], str(exc)), True
                 except HostError as publication:
@@ -1928,8 +1895,8 @@ class CleanupOwner:
             with self.admission(intent["task"], intent=intent) if successor else contextlib.nullcontext():
                 self._stop(intent, workspace_owned=not successor)
             if successor:
-                # Revalidate the specific successor after the unlocked stop proof,
-                # and checkpoint only the old head obligation under the effect fence.
+                # Revalidate this successor after the unlocked stop proof, and checkpoint only the old
+                # head obligation under the effect fence.
                 with self.admission(intent["task"], intent=intent):
                     intent["progress"]["heads_stopped"] = True
                     self._checkpoint_intent(intent)
@@ -1944,12 +1911,12 @@ class CleanupOwner:
                     "to the successor",
                     verified=True,
                 )
-            # Each stop receipt is already durable (`_stop`). The flag is published with the first
-            # checkpoint that follows: before any workspace or ref effect, or with the outcome.
+            # Stop receipts are already durable (`_stop`); this flag is published with the next checkpoint,
+            # before any workspace or ref effect, or with the outcome.
             intent["progress"]["heads_stopped"] = True
             if intent["disposition"] == "observer-close" and current["status"] == "closed":
-                # The head is down; only workspace removal and completion wait for the cards.
-                # A reopened sprint's cards are live work and hold nothing.
+                # Only workspace removal and completion wait for the cards. A reopened sprint's cards are
+                # live work and hold nothing.
                 waiting = self._unsettled_cards(intent["task"]["ref"])
                 if waiting:
                     intent["progress"]["awaits_cards"] = waiting
@@ -1984,8 +1951,8 @@ class CleanupOwner:
                         self._settle_claim_admitted(intent, current)
                         intent["progress"]["preservation_verified"] = exc.verified
                         if successor and intent["task"].get("kind") != "observer":
-                            # Ownership was handed off permanently. A later disappearance
-                            # of the successor record can never return its workspace to us.
+                            # The handoff is permanent: the successor record's later disappearance never
+                            # returns its workspace to this attempt.
                             intent["progress"]["terminal"] = {
                                 "kind": "attempt-replaced",
                                 "reason": str(exc)[:1000],
@@ -2015,12 +1982,10 @@ class CleanupOwner:
     def replay(self, *, limit: int = 20, allowance: float | None = None) -> list[dict[str, Any]]:
         """Attempt up to `limit` due intents, rotating from the stored cursor.
 
-        With `allowance` (the production tick's automatic replay) the whole invocation, selection
-        and final cursor publication included, runs on one monotonic allowance: every lock wait, Git
-        child, head stop, board row lock and traversal it admits is cut to what is left, a due intent
-        is reserved only while `ATTEMPT_FLOOR` remains, and one cut short stays pending with its
-        durable progress. Every other caller passes none and keeps its waits as they were.
-        `last_replay` describes the invocation for the tick's telemetry.
+        `allowance` (the production tick's automatic replay) bounds the whole invocation, selection and
+        cursor publication included, on one monotonic clock: every admitted wait is cut to what is left, a
+        due intent is reserved only while `ATTEMPT_FLOOR` remains, and one cut short stays pending with its
+        durable progress. `last_replay` describes the invocation for telemetry.
         """
         if not 1 <= limit <= 100:
             raise HostError("cleanup replay limit must be between 1 and 100")
@@ -2042,8 +2007,7 @@ class CleanupOwner:
         try:
             with contextlib.ExitStack() as bounded:
                 if budget is not None:
-                    # Every board read and write of this invocation, standalone or in a transaction,
-                    # waits only for what is left of the same work allowance.
+                    # Every board read and write, in a transaction or not, waits only for what is left.
                     for client in self._board_clients():
                         bounded.enter_context(
                             client.within(budget.remaining, lambda what, budget=budget: budget.defer(what))
@@ -2083,10 +2047,9 @@ class CleanupOwner:
             result: list[dict[str, Any]] = []
             attempted: list[str] = []
             lost: set[str] = set()
-            # A due key is not a reservation: only an attempt this owner reserved takes a slot. One
-            # lost to a concurrent owner is skipped, and the next due one is tried. One skipped before
-            # its reservation (no allowance left, or its card's lifecycle lane busy) consumes no
-            # cooldown and stays ahead of the cursor for the next invocation.
+            # Only an attempt this owner reserved takes a slot. A key lost to a concurrent owner, or
+            # skipped before its reservation (no allowance left, busy lifecycle lane), consumes neither
+            # a slot nor a cooldown.
             for key in selection:
                 due.append(key)
                 if budget is not None and budget.remaining() < ATTEMPT_FLOOR:
@@ -2119,13 +2082,9 @@ class CleanupOwner:
         report.update(
             due=len(due), attempted=len(attempted), unread=max(0, self.journal.selection_size - len(read))
         )
-        # The cursor moves past everything this invocation observed: attempted, lost, skipped at
-        # the floor, refused by a busy lane or owner, or read as not due. A due intent left this way
-        # was never reserved (its due time is untouched) and is reached again on the next rotation;
-        # a slow first read can therefore never hold every later intent back. When the selection
-        # read the whole journal every due intent was observed, and the cursor rests on the last
-        # attempt as before. Written once, and only when there was due work or the selection
-        # stopped short, so an idle invocation writes nothing. `cursor` says whether it advanced.
+        # The cursor moves past everything observed, attempted or not, so a slow first read never holds
+        # later intents back; a due intent never reserved is reached again on the next rotation. When the
+        # whole journal was read it rests on the last attempt. An idle invocation writes nothing.
         frontier = read[-1] if read else cursor
         if attempted and not report["unread"]:
             frontier = attempted[-1]
@@ -2157,15 +2116,12 @@ class CleanupOwner:
 
     @owner_operation
     def inventory(self, *, project: str | None = None) -> dict[str, Any]:
-        """Read actual registered Git residue, including archived cards with no record.
+        """Registered Git residue, including archived cards with no record, and the effect manifest.
 
-        Old workspaces lacking exact runtime identity remain visible and preserved,
-        rather than guessed from a glob.
-
-        It writes nothing and carries the effect manifest: for every row and journaled
-        intent, its target id with the effects a replay would perform, in order, or its
-        refusal, and a digest the targeted replay must match. A named project is read
-        alone; an unregistered one is refused before any read.
+        Writes nothing. Each row and journaled intent carries its target id, the effects a replay would
+        perform in order or its refusal, and a digest the targeted replay must match. Workspaces without
+        exact runtime identity stay visible and preserved, never guessed. A named project is read alone;
+        an unregistered one is refused before any read.
         """
         bindings = self._bindings(project)
         rows = []
@@ -2356,7 +2312,7 @@ class CleanupOwner:
             "disposition": intent["disposition"],
             "status": intent["status"],
             "identity": intent.get("identity"),
-            # The stored form: the same digest before and after the v1 journal is migrated.
+            # The stored form, so the digest survives the v1 journal migration.
             "heads": _compact_heads([_compact_run(head) for head in intent["heads"]]),
         }
         effects: list[dict[str, Any]] = []
@@ -2426,9 +2382,9 @@ class CleanupOwner:
     def replay_targets(self, project: str, targets: list[tuple[str, str]]) -> list[dict[str, Any]]:
         """Replay only the named targets of one registered project, each at the manifest read.
 
-        Before its effects, each target's manifest is recomputed; a differing digest, an
-        unknown target or another project's target is refused with nothing written. Other
-        intents and the replay cursor are never touched.
+        Each manifest is recomputed before its effects; a differing digest, an unknown target or another
+        project's target is refused with nothing written. Other intents and the replay cursor are never
+        touched.
         """
         binding = self._bindings(project)[project]
         self.journal.migrate()
@@ -2468,7 +2424,7 @@ class CleanupOwner:
             if admit is None:
                 results.append({**outcome, "status": entry["outcome"], "reason": entry["reason"]})
                 continue
-            # Saves write back only this target's intent; the rest of the journal stays as stored.
+            # Saves write back only this target's intent.
             with self.journal.targeted({key}):
                 try:
                     if admit() != key:
@@ -2593,9 +2549,9 @@ class Preserved(HostError):
 
 
 class Terminal(Preserved):
-    """A dead end decided from current facts: the obligation ends without removal or retention proof.
+    """A dead end decided from current facts: the obligation ends without a removal by cleanup.
 
-    Never verified retention and never a completed removal; its residue stays retained and visible.
+    Never reported as verified retention or completed removal; its residue stays retained and visible.
     """
 
     def __init__(self, kind: str, reason: str):

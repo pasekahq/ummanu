@@ -12,11 +12,9 @@ from ummanu.runtime.tui_delivery import COMPOSER_EMPTY, COMPOSER_UNKNOWN
 
 BUSY_RETRY_INITIAL_SECONDS = 30
 BUSY_RETRY_MAX_SECONDS = 5 * 60
-# A readiness refusal deliberately is not a failure on its own.  It is nevertheless not allowed
-# to keep one red continuation in the same backoff forever: after this many *unchanged provider*
-# observations the dispatcher takes the one safe-recovery rung it knows about, or goes to the
-# already identity-fenced replacement path.  This count is kept on the liveness record, not in a
-# process-local retry loop, so a restart does not buy another episode.
+# How many unchanged provider observations one red continuation may spend in readiness backoff before the
+# dispatcher takes the one safe-recovery rung or the identity-fenced replacement. The count lives on the
+# liveness record, so a restart does not buy another episode.
 CONTINUATION_NO_PROGRESS_BUSY_ATTEMPTS = 3
 CONTINUATION_LIVENESS_VERSION = 1
 
@@ -35,9 +33,8 @@ class ContinuationLivenessState(StrEnum):
 class ContinuationProviderCondition(StrEnum):
     """Narrow provider-source conditions a retained-continuation policy may act on.
 
-    Protocol classifications, not host error text: an unavailable transport, malformed evidence or a
-    source that fails the HeadRun fence must not acquire this condition merely because its diagnostic
-    resembles an unbound source.
+    A protocol classification, never host error text: an unavailable transport, malformed evidence or a
+    source that fails the HeadRun fence must not acquire it by resembling an unbound source.
     """
 
     LEGACY_UNBOUND_V1 = "legacy_unbound_v1"
@@ -77,15 +74,12 @@ def residual_composer_class(evidence: dict[str, Any]) -> str:
 
 @dataclass
 class WorkerContinuationLiveness:
-    """Versioned provider-progress evidence for a retained red continuation.
+    """Versioned provider-progress evidence for a prompt handed to one exact HeadRun.
 
-    Separate from the delivery receipt: the receipt says whether the continuation prompt reached the
-    pane, this answers whether the *same provider run* has made progress while readiness keeps saying
-    busy. Only opaque cursors and classifications, never composer or prompt text.
-
-    A record missing this value is never upgraded into an episode. A v1 episode is created
-    exclusively when a new delivery boundary is written for an already retained HeadRun, which
-    prevents a recovered same-workspace pane from being bound after the fact.
+    The delivery receipt says whether the prompt reached the pane; this says whether the same provider run
+    progressed while readiness stays busy. It holds opaque cursors and classifications, never pane text.
+    Only `begin`, at a new delivery boundary of an already recorded HeadRun, opens an episode: a missing or
+    malformed value stays unknown, so a recovered same-workspace pane is never bound after the fact.
     """
 
     version: int = CONTINUATION_LIVENESS_VERSION
@@ -93,8 +87,7 @@ class WorkerContinuationLiveness:
     reason: str = "missing"
     head_run_id: str = ""
     head_run_fingerprint: str = ""
-    # The first probe of this exact HeadRun episode.  It is distinct from busy timing and is
-    # written for progressing, idle and unavailable evidence alike.
+    # The first probe of this episode, whatever it answered; unlike busy timing.
     first_observed_at: float = 0.0
     first_busy_at: float = 0.0
     last_provider_progress_at: float = 0.0
@@ -103,9 +96,7 @@ class WorkerContinuationLiveness:
     provider_source: str = ""
     provider_source_fingerprint: str = ""
     baseline_established: bool = False
-    # A text-free explanation of why unchanged progress is not treated as a completed turn.
-    # `residual_composer` requires equal composer and output fingerprints; everything else stays
-    # active-or-unknown rather than guessing from a screen snapshot.
+    # A text-free classification of unchanged progress (`residual_composer_class`).
     no_progress_evidence: str = ""
     busy_attempts: int = 0
     recovery_rung: ContinuationRecoveryRung = ContinuationRecoveryRung.NONE
@@ -114,12 +105,11 @@ class WorkerContinuationLiveness:
     recovery_attempts: int = 0
     recovery_resume_used: bool = False
     terminal_outcome: str = ""
-    # A rejected source does not erase a real episode into a clean, re-baselinable value.  The
-    # retained HeadRun, baseline and ladder stay as audit evidence while the state becomes typed
-    # unknown, so a later tick cannot reinterpret an identity failure as a new first observation.
+    # Seals a rejected episode: its HeadRun, baseline and ladder stay as audit evidence, so a later tick
+    # cannot read an identity failure as a new first observation.
     source_rejected: bool = False
-    # Kept solely to explain an historical record.  It is intentionally never copied into
-    # ``busy_attempts`` and therefore cannot spend a recovery rung.
+    # Explains a record without an exact-source episode; never copied into `busy_attempts`, so it cannot
+    # spend a recovery rung.
     legacy_busy_attempts: int = 0
 
     @classmethod
@@ -171,13 +161,11 @@ class WorkerContinuationLiveness:
     def observe_provider(self, evidence: Any, now: float, *, head_run: Any) -> str:
         """Apply the sole provider admission rule before any ladder decision.
 
-        The host can report only an opaque cursor, but it must also attest the run and source that
-        produced it. This method never invents that binding.
+        The evidence must attest the run and source that produced its opaque cursor; this method never
+        invents that binding.
         """
         if self.source_rejected:
-            # A card with a rejected source is sent to the identity-fenced blocked path.  In
-            # particular, do not let a later, superficially well-formed reply re-admit it and
-            # restart the preserved no-progress ladder.
+            # A later, well-formed reply must not re-admit the source and restart the preserved ladder.
             return "unknown"
         expected_run_id, expected_fingerprint = head_run_binding(head_run)
         if (
@@ -201,10 +189,9 @@ class WorkerContinuationLiveness:
             and str(evidence.get("continuation_condition") or "")
             == ContinuationProviderCondition.LEGACY_UNBOUND_V1.value
         ):
-            # The producer emits this only for a complete v1 preflight descriptor that still says
-            # `unbound` for this exact run.  It is not a source admission and therefore cannot be
-            # re-baselined here, but the dispatcher may safely take its already-fenced replacement
-            # route instead of parking the card for an observer to move back to Ready.
+            # Emitted only for a complete v1 preflight descriptor that still says `unbound` for this exact
+            # run. No source is admitted, but the dispatcher may take its fenced replacement route instead
+            # of blocking the card.
             self.state = ContinuationLivenessState.UNAVAILABLE
             self.reason = "Codex provider source remains legacy-unbound for v1 progress"
             self.last_provider_observed_at = now
@@ -404,8 +391,8 @@ class WorkerContinuationLiveness:
                 "historical v1 liveness lacks a baseline", legacy_busy_attempts=legacy_busy_attempts
             )
         if state == ContinuationLivenessState.UNKNOWN:
-            # A foreign or changing source seals an otherwise exact episode.  Its retained
-            # fields are audit-only: no retry may read them back as a new source baseline.
+            # A foreign or changing source seals the episode: its fields are audit-only, never a new
+            # source baseline.
             if not source_rejected:
                 return cls.unknown(
                     "unknown liveness episode lacks a source-rejection fence",
@@ -460,11 +447,8 @@ class WorkerContinuationLiveness:
                     "incoherent bound liveness baseline", legacy_busy_attempts=legacy_busy_attempts
                 )
         elif state == ContinuationLivenessState.UNAVAILABLE:
-            # An unavailable probe is a durable observation of this already-bound episode, not an
-            # unbound historical value.  In particular, preserve it across a reload so a missing
-            # source cannot be re-baselined from a later workspace scan.  A prior admitted baseline
-            # and its bounded ladder are audit evidence too: a later exact source may report real
-            # progress, but it cannot start a fresh episode.
+            # An unavailable probe is a durable observation of this bound episode. Its baseline and ladder
+            # survive a reload, so a later exact source may report progress but never starts a fresh episode.
             if source_rejected:
                 return cls.unknown(
                     "unavailable liveness carries a source-rejection fence",
@@ -562,26 +546,19 @@ def _fingerprint(value: str) -> bool:
 
 class ReportNudgeStage(StrEnum):
     NONE = "none"
-    # The intent is on disk and nothing has been sent yet, or the tick that sent it died before it
-    # could say so. The two are one stage on purpose: they are indistinguishable from the record.
+    # The intent is on disk; whether its prompt was sent is unknown, because a tick that died after sending
+    # leaves the same record.
     PENDING = "pending"
     DELIVERED = "delivered"
 
 
 @dataclass
 class WorkerReportNudge:
-    """The one reminder a report round may spend on a live worker that has stopped working.
+    """The one prompt a report round may spend on a stalled worker before anything destructive.
 
-    Replacing a head that has finished the work and only missed the report throws that work away, so
-    the round gets a single prompt at the confirmed-idle boundary before anything destructive happens.
-
-    Bounded by `generation`, which is the report round: a second confirmed-idle episode in the same
-    round finds the intent already spent and escalates, and a round that opens later gets its own
-    prompt. That is also why nothing has to remember to clear this.
-
-    `PENDING` is deliberately as spent as `DELIVERED`. A tick that died between the intent and its
-    confirmation may or may not have typed into a live conversation, and re-entering the delivery to
-    find out would be the second prompt this bound exists to prevent.
+    Replacing a head that only missed its report would throw finished work away. Bounded by the report
+    `generation`, so a later round gets its own prompt and nothing has to clear this. `PENDING` is as spent
+    as `DELIVERED`: a tick that died in between may already have typed into the live conversation.
     """
 
     stage: ReportNudgeStage = ReportNudgeStage.NONE
@@ -610,9 +587,8 @@ class WorkerReportNudge:
             raise ValueError(f"cannot confirm a report prompt from {self.stage}")
         self.stage = ReportNudgeStage.DELIVERED
 
-    # Deliberately no `clear()`, unlike the continuation below. Nothing ever has to reset this:
-    # the generation invalidates a spent prompt on its own, and a mutator that could unspend one
-    # is exactly how a round would end up prompting a live conversation twice.
+    # No `clear()`: a new generation already invalidates a spent prompt, and unspending one would prompt a
+    # live conversation twice.
 
     def to_json(self) -> dict[str, Any]:
         if self.stage == ReportNudgeStage.NONE:
@@ -638,8 +614,8 @@ class WorkerReportNudge:
 class StaleRound:
     """When report round `generation` opened, and its one stale record once a tick found it stale.
 
-    `body` and `fact` are frozen before the comment and `recorded` set after it, so a replay
-    resends the same record.
+    `body` and `fact` are frozen before the comment and `recorded` set after it, so a replay resends the
+    same record.
     """
 
     generation: int = 0
@@ -674,10 +650,8 @@ class WorkerContinuationStage(StrEnum):
     NONE = "none"
     VALIDATION_MOVE_PENDING = "validation_move_pending"
     RETAINED = "retained"
-    # A substantive reviewer verdict, before and after the board move that parks the card in
-    # Assessment. The two are separate stages for the same reason the red transition splits its
-    # move: the intent has to be on disk before anything observable happens, and recovery has to
-    # be able to tell "the move may not have landed" from "the card is parked and waiting".
+    # A substantive reviewer verdict before and after the board move into Assessment. The intent must be on
+    # disk before anything observable, and recovery must tell an unproven move from a parked card.
     ASSESSMENT_PENDING = "assessment_pending"
     ASSESSMENT_PARKED = "assessment_parked"
     RED_TRANSITION_PENDING = "red_transition_pending"
@@ -734,9 +708,8 @@ class WorkerContinuation:
     intent has to be durable whether or not anything can take the continuation, and a confirmed
     stop in the middle of one drops the session without dropping the transition.
     """
-    # A readiness timeout is evidence that the owned head is working, not a failed continuation.
-    # This bounded retry clock keeps that distinction durable across dispatcher restarts. It never
-    # becomes evidence that the head died or that the prompt was acknowledged.
+    # A busy readiness refusal means the owned head is working. The retry clock is durable and never
+    # evidence that the head died or acknowledged the prompt.
     busy_attempts: int = 0
     busy_next_at: float = 0.0
     handoff: PromptHandoff | None = None
@@ -797,9 +770,8 @@ class WorkerContinuation:
     def begin_park(self, phase: str, report_baseline: int, move_reason: str, verdict_outcome: str) -> None:
         """Record the reviewer's verdict before the card is parked in Assessment.
 
-        The verdict is durable here, and nothing has yet merged, resumed a worker or moved the board. A
-        tick that dies between this write and the move is recovered by finishing the move, never by
-        re-deciding what the verdict meant. Re-entry from `ASSESSMENT_PENDING` is allowed.
+        A tick that dies before the move is recovered by finishing the move, never by re-deciding the
+        verdict, so re-entry from `ASSESSMENT_PENDING` is allowed.
         """
         if self.stage not in {
             WorkerContinuationStage.NONE,
@@ -843,14 +815,11 @@ class WorkerContinuation:
         decision_body: str = "",
         decision_protocol_prerequisites: tuple[str, ...] = (),
     ) -> None:
-        """Record the red verdict before the board is moved.
+        """Record the red verdict before the board is moved, whether or not a session is held.
 
-        Without this the record of a crashed tick still names the report that closed the previous round,
-        and recovery reads that report as a new completion instead of finishing the red transition.
-
-        Opening one over a round that holds no session is the same transition, not a lesser case. An open
-        transition is immutable: it carries everything its own completion needs, so a tick that finds one
-        finishes it rather than opening a second one over a freshly read verdict.
+        Without it, recovery would read the closed round's report as a new completion. An open transition is
+        immutable and carries all its completion needs: a tick that finds one finishes it, never opens a
+        second.
         """
         if self.stage not in {
             WorkerContinuationStage.NONE,
@@ -871,8 +840,7 @@ class WorkerContinuation:
         self.decision_protocol_prerequisites = decision_protocol_prerequisites
 
     def begin_delivery(self, phase: str, now: float) -> None:
-        # `DELIVERY_PENDING` is allowed back in: a tick that died between the send and its
-        # checkpoint is recovered by re-entering the same delivery, not by a different path.
+        # `DELIVERY_PENDING` may re-enter: that is how a tick that died before its checkpoint recovers.
         if self.stage not in {
             WorkerContinuationStage.RETAINED,
             WorkerContinuationStage.RED_TRANSITION_PENDING,
@@ -880,8 +848,8 @@ class WorkerContinuation:
         }:
             raise ValueError(f"cannot resume worker from {self.stage}")
         if self.stage != WorkerContinuationStage.DELIVERY_PENDING:
-            # The earliest send is what a turn is looked for after. Moving this forward on a retry
-            # would hide a turn the first send already started and cost the worker a second prompt.
+            # A turn is looked for after the earliest send: moving this on a retry would hide a turn the
+            # first send started and cost the worker a second prompt.
             self.sent_at = now
         self.stage = WorkerContinuationStage.DELIVERY_PENDING
         self.phase = phase
@@ -919,9 +887,8 @@ class WorkerContinuation:
     def drop_session(self) -> None:
         """The session is gone, by a confirmed stop or by its own death.
 
-        A retention that has nothing else pending disappears with it; a park and a red transition do not.
-        Losing the red transition's intent here is what would let a later tick read the closed round's
-        report as a new completion.
+        A bare retention disappears with it. A park or a red transition stays: without that intent a later
+        tick would read the closed round's report as a new completion.
         """
         self.session_held = False
         if self.stage in {
@@ -979,22 +946,19 @@ class WorkerContinuation:
             retained_at=float(value.get("retained_at") or 0.0),
             sent_at=float(value.get("sent_at") or 0.0),
             report_baseline=int(value.get("report_baseline") or 0),
-            # 0 for a transition written before the reservation existed. Its completion falls back
-            # to advancing the record's own generation, which is what it did when it was written.
+            # 0 without a reservation: completion then advances the record's own generation.
             reserved_generation=int(value.get("reserved_generation") or 0),
             move_reason=str(value.get("move_reason") or ""),
             verdict_outcome=str(value.get("verdict_outcome") or ""),
             decision=str(value.get("decision") or ""),
-            # A transition written before the decision text was frozen carries none. Its round then
-            # renders the way it did when it was written: reviewer findings only.
+            # Absent on a transition stored without the text: its round renders reviewer findings only.
             decision_body=str(value.get("decision_body") or ""),
             decision_protocol_prerequisites=tuple(
                 item
                 for item in value.get("decision_protocol_prerequisites", ())
                 if isinstance(item, str) and item
             ),
-            # Records written before the session flag existed only ever reached a stage by
-            # retaining one.
+            # A record without the flag reached any stage only by retaining a session.
             session_held=bool(value.get("session_held", stage != WorkerContinuationStage.NONE)),
             busy_attempts=int(value.get("busy_attempts") or 0),
             busy_next_at=float(value.get("busy_next_at") or 0.0),

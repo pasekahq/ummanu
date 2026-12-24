@@ -1,26 +1,14 @@
-"""What the dispatcher's heads in one live workspace are: alive, absent or unproven, and why.
+"""Whether the dispatcher's heads in one workspace are alive, absent or unproven, and why.
 
-An operator who opens a card's workspace and sees no head reads it as "the worker never started"
-and intervenes by hand -- drops the claim, kills the workspace, restarts the card -- and destroys
-live work. The measurement behind ``issue:84c0ae4f796f994a7c1d`` (2026-08-24, card
-secretary-1450) was the counter-example: an Orca pane nothing drew, and the head behind it working.
-So this command answers "is the head alive?" from the sources that observe the head, and says
-which of them proved it and which could not answer.
+An operator who takes a working head for absent destroys live work by hand, so each row names the source
+that proved its answer and the sources that could not answer.
 
-Every head the dispatcher raises runs under a `local-pty` supervisor, and its row reads what that
-backend keeps: the pid heartbeat, the supervisor's own answer, its lock and its journal. No pane
-is read for any row (A20 step 5, secretary-1723). A legacy record -- a run on `orca-legacy`, or a
-head identity with no durable run -- is shown as one (`legacy_record`, by the product's one
-predicate `is_legacy_record`) and read through its pid heartbeat alone; it is never inventoried
-through Orca.
+A `local-pty` head is read from its pid heartbeat and its supervisor's answer, lock and journal. A legacy
+record (a run on `orca-legacy`, or a head identity with no durable run) is marked `legacy_record` and read
+through its pid heartbeat and the provider source of its persisted run. No pane is read for any row.
 
-``head_vitality``'s invariant -- pane and terminal readings are advisory and never by themselves
-evidence of death -- is still printed on every row, so an operator reading one needs no module
-knowledge to read it correctly.
-
-Read-only, in the strong sense: it starts nothing, stops nothing, repairs nothing and writes
-neither the dispatcher's state nor the head's, and a head whose channel cannot answer is reported
-unproven rather than probed harder.
+Strictly read-only: nothing is started, stopped, repaired or written, and a head whose channel cannot
+answer is reported unproven rather than probed harder.
 """
 
 from __future__ import annotations
@@ -55,23 +43,21 @@ from ummanu.runtime.head_runtime_backends import build_head_runtime, head_runtim
 from ummanu.runtime.head_runtimes import LOCAL_PTY_RUNTIME, ORCA_LEGACY_RUNTIME
 from ummanu.runtime.local_pty_head import head_run_journal_read, head_run_supervisor_lease
 
-# What this command may say about a head. Three words, deliberately: the two facts a snapshot can
-# prove, and the honest third that keeps an unanswerable channel from being rounded to either.
+# The two facts a snapshot can prove, and a third that keeps an unanswerable channel from being rounded to
+# either.
 HEAD_ALIVE = "alive"
 HEAD_ABSENT = "absent"
 HEAD_UNPROVEN = "unproven"
 
-# Printed on every answer, next to every head. An operator reading a row must not have to know the
-# module invariant to read the row correctly.
+# Printed beside every head, so an operator needs no module knowledge to read a row correctly.
 PANE_ADVISORY_INVARIANT = (
     "pane readings are advisory: a pane with no runtime pane, a disconnected pane, a pane no "
     "inventory names and an unreadable pane channel are all facts about the window, and none of "
     "them is evidence that a head is absent"
 )
 
-# A source the observation carried no reading from at all. Distinct from `unavailable`, which is a
-# channel that was asked and could not answer, because reporting the two as one word would make an
-# unsampled source look like a broken one.
+# A source this observation carried no reading from, unlike `unavailable`: a channel that was asked and
+# could not answer.
 NOT_OBSERVED = "not_observed"
 
 #: What a legacy row says about itself, in place of anything a pane could have said.
@@ -86,9 +72,8 @@ _ROLES = (("worker", "worker"), ("review", "reviewer"))
 class HeadStatusHost:
     """Everything `command_terminal_status` asks a host for, answered without a single write.
 
-    The provider cursor comes from the run already persisted on the record: the dispatcher's own
-    reader may bind a Claude source and commit that binding back onto the record, which is a write,
-    and an observer reports "this channel did not answer" instead of performing one.
+    The provider cursor comes from the run persisted on the record: the dispatcher's own reader may bind a
+    Claude source and commit that binding back onto the record.
     """
 
     mode: str = "real"
@@ -99,12 +84,10 @@ class HeadStatusHost:
 
 
 def head_status(runtime: Any, *, workspace: str, now: float | None = None) -> dict[str, Any]:
-    """Answer, for every head the dispatcher holds in ``workspace``, whether it is alive and why.
+    """Answer, for the heads the dispatcher holds in `workspace`, whether each is alive and why.
 
-    One row per head identity the dispatcher actually carries for that workspace, so a workspace
-    the dispatcher holds nothing in answers with no rows rather than with a guess. Nothing here
-    consults a wait ceiling, a threshold or a recovery ladder: the row states what the sources
-    said, which of them could not answer, and which one proved what.
+    One row per head identity of a card, and one per sprint observer a local-pty supervisor holds; none
+    means no rows, never a guess. No wait ceiling, threshold or recovery ladder decides a row.
     """
     observed_at = time.time() if now is None else float(now)
     target = _normalised(workspace)
@@ -119,8 +102,7 @@ def head_status(runtime: Any, *, workspace: str, now: float | None = None) -> di
         }
     mode = str(getattr(runtime.host, "mode", "real") or "real")
     if mode == "noop":
-        # A noop host answers "live" to every question by construction. Reporting that as a head
-        # would be exactly the fabricated observation the vitality vocabulary refuses to make.
+        # A noop host answers "live" by construction: a row would be a fabricated observation.
         return {
             "status": "degraded",
             "step": "head-status",
@@ -131,8 +113,7 @@ def head_status(runtime: Any, *, workspace: str, now: float | None = None) -> di
         }
     payload = runtime.production_state.load()
     records = runtime.production_state.records(payload)
-    # Each row's backend is the one its durable run names, never the current profile's: a head
-    # raised on one backend is read through that backend, whatever the registry says now.
+    # A row's backend is the one its durable run names, whatever the current profile says.
     held = [
         (ref, record, kind, role, _durable_head_run(record.role_head_run(kind)))
         for ref, record in sorted(records.items())
@@ -173,15 +154,13 @@ def _legacy_row(
     role: str,
     observed_at: float,
 ) -> dict[str, Any]:
-    """One legacy head: what its pid heartbeat proved, with no pane read for it."""
+    """One legacy head: what its pid heartbeat and provider cursor proved, with no pane read for it."""
     run_payload = record.role_head_run(kind)
     run_id = str((run_payload or {}).get("run_id") or "")
     row: dict[str, Any] = {
         "ref": ref,
         "role": role,
-        # A head that lived in an Orca pane, or one with no durable run. A legacy record is shown,
-        # never launched or delivered to; `legacy_record` says which rows are one by the product's
-        # one predicate (a run with no runtime, or `orca-legacy`).
+        # Every row here is spelled as legacy; `legacy_record` is the product's one predicate for it.
         "runtime": ORCA_LEGACY_RUNTIME,
         "legacy_record": is_legacy_record(run),
         "run_id": run_id or None,
@@ -189,9 +168,8 @@ def _legacy_row(
         "invariant": PANE_ADVISORY_INVARIANT,
     }
     if not run_id:
-        # Criterion of the whole vocabulary: a snapshot is bound to a run. With no durable HeadRun
-        # there is nothing to bind one to, and borrowing another run's evidence is the exact lie
-        # the binding exists to prevent -- so the row says so and proves nothing.
+        # A snapshot binds to a run: without a durable HeadRun the row proves nothing rather than borrow
+        # another run's evidence.
         row.update(
             head=HEAD_UNPROVEN,
             process=ProcessState.UNKNOWN.value,
@@ -231,8 +209,7 @@ def _legacy_row(
         reason=refusal,
     )
     if episode is not None and bound_episode is None:
-        # Someone else's conclusion about someone else's run. Naming the refusal is what keeps a
-        # stale episode from being read as this head's silence.
+        # Named, so a stale episode of another run is not read as this head's silence.
         row["episode_note"] = "the persisted vitality episode names another run and was not used"
     row["summary"] = _summary(row)
     return row
@@ -247,15 +224,9 @@ def _episode_row(
 ) -> dict[str, Any] | None:
     """The persisted conclusion, plus what an operator needs when a head goes quiet.
 
-    A head frozen behind a dark progress source used to be readable only as
-    ``healthy_quiet`` plus a basis token, which is precisely the state
-    ``issue:7bff833fef6d9d9b404d`` sat in for 65 minutes. So the row answers the four questions
-    that state raises: which progress source is missing or dark and since when, how long the head
-    has been quiet, what the last meaningful progress was (the episode's own advancement, and the
-    card's pane-output stamp beside it), and when the next recovery rung falls due.
-
-    Derived, never re-observed: every number comes from the persisted episode and the record this
-    command already read, through the reducer's own arithmetic (``recovery_outlook``).
+    Which progress source is missing or dark and since when, how long the head has been quiet, its last
+    meaningful progress, and when the next recovery rung falls due. Derived from the persisted episode and
+    the record through the reducer's own arithmetic (`recovery_outlook`), never re-observed.
     """
     if episode is None:
         return None
@@ -267,8 +238,7 @@ def _episode_row(
         "updated_at": episode.updated_at,
         "reason": episode.reason,
         "quiet_seconds": outlook["quiet_seconds"],
-        # Both halves of "which source is missing": one that answered and stopped is dark with a
-        # stamp, one this observation never carried is simply absent from the map.
+        # A source that answered and stopped is dark, with a stamp; one never seen is missing.
         "dark_progress_sources": outlook["dark_sources"],
         "missing_progress_sources": [
             source.value
@@ -280,8 +250,7 @@ def _episode_row(
         "last_progress": {
             "at": episode.last_progress_at,
             "source": episode.last_progress_source or "",
-            # The workspace half: the card's own pane-output stamp, which is not vitality
-            # evidence and is reported beside the episode rather than folded into it.
+            # The card's own pane-output stamp is not vitality evidence, so it stays beside the episode.
             "pane_output_at": float(getattr(record, f"{kind}_progress_at", 0.0) or 0.0),
             "waiting_since": float(getattr(record, f"{kind}_waiting_since", 0.0) or 0.0),
         },
@@ -289,8 +258,8 @@ def _episode_row(
         "deadline_note": outlook["note"],
         "answer_owed_since": (float(record.worker_answer_owed_since or 0.0) if kind == "worker" else 0.0),
         "turn_ended_at": episode.turn_ended_at,
-        # The child command a respawn would name (secretary-1692), and how long the head's
-        # children have been holding it healthy while the head itself was silent.
+        # The child command a respawn would name, and how long the head's children have been holding it
+        # healthy while the head itself was silent.
         "child_activity": {
             "command": episode.last_child_command,
             "output": episode.last_child_output,
@@ -310,9 +279,8 @@ _REPORTED_SOURCES = (
 def _terminal_status(host: Any, ref: str, record: DispatcherRecord, kind: str) -> tuple[dict[str, Any], str]:
     """The observation the wait tick makes, falling back to the pid heartbeat alone.
 
-    `command_terminal_status` refuses a record with no workspace, and an operator looking at such
-    a record is exactly the person who must not be told the head is gone. So the refusal is
-    recorded as a fact about that channel and the same pid probe is made directly.
+    A refused status channel (a record with no workspace) must not read as a head that is gone, so the
+    same pid probe is made directly and the refusal is returned beside it.
     """
     try:
         return command_terminal_status(host, {"ref": ref}, record, kind=kind), ""
@@ -335,12 +303,11 @@ def _terminal_status(host: Any, ref: str, record: DispatcherRecord, kind: str) -
 def _verdict(
     by_source: dict[SnapshotSource, VitalitySnapshot],
 ) -> tuple[str, ProcessState, SnapshotSource | None]:
-    """Alive, absent or unproven -- from the snapshots alone, and never from the pane.
+    """Alive, absent or unproven, from the snapshots alone and never from the pane.
 
-    The pid heartbeat is the only source that may say a head is gone, because it is the only one
-    that observes the process. A bound provider cursor that moved proves the opposite direction
-    only: work advanced, so something is running it. Everything else leaves the answer unproven,
-    which is a statement about this observation and not about the head.
+    Only the pid heartbeat observes the process, so only it may say a head is gone. A provider cursor that
+    advanced proves a head alive. Everything else is unproven: a statement about this observation, not
+    about the head.
     """
     pid = by_source.get(SnapshotSource.PID_HEARTBEAT)
     if pid is not None and pid.availability is SourceAvailability.AVAILABLE:
@@ -388,11 +355,7 @@ def _not_observed(source: SnapshotSource) -> dict[str, Any]:
 
 
 def _summary(row: dict[str, Any]) -> str:
-    """One sentence an operator can act on without interpreting anything.
-
-    The verdict first, then the quiet half when there is one, then what the row is: a legacy
-    record, about which nothing is read from a pane.
-    """
+    """One sentence an operator can act on: the verdict and its proof, the quiet half, the legacy notice."""
     head = row["head"]
     run = row["run_id"] or "no run id"
     who = f"{row['role']} head of {row['ref']} ({ORCA_LEGACY_RUNTIME} run {run})"
@@ -415,12 +378,9 @@ def _summary(row: dict[str, Any]) -> str:
 
 
 def _episode_sentence(row: dict[str, Any]) -> str:
-    """The quiet half, said only when there is something an operator has to act on.
+    """The quiet half, said only when a progress source is dark or a recovery rung is pending.
 
-    A live head whose progress channel is dark reads as ``alive`` on the head axis, and until
-    secretary-1543 that is all the summary said -- the
-    one line an operator reads named neither the missing channel nor the deadline. It does now,
-    and only then: a head with no dark source and no pending rung adds no words.
+    Without it a live head whose progress channel is dark would read as plain `alive`.
     """
     episode = row.get("episode") or {}
     dark = episode.get("dark_progress_sources") or []
@@ -531,20 +491,14 @@ def _supervised_row(
     role: str,
     observed_at: float,
 ) -> dict[str, Any]:
-    """One head a local-pty supervisor holds, read from what that backend keeps instead of a pane.
+    """One head a local-pty supervisor holds, read from what that backend keeps.
 
-    Four sources, each reported as answering or not: the launch identity (`process` reads the pid
-    heartbeat the caller classifies for this role), the supervisor's own `status` answer,
-    the supervisor lock and who holds it, and the last records of the head's journal. Read-only
-    like the rest of this module: `observe` asks the supervisor one question and everything else
-    is read from disk; nothing is delivered, drained or stopped. As with a pane, only the pid
-    heartbeat may say the head is gone -- a supervisor that did not answer, a lock nobody holds and
-    an unreadable journal are facts about those channels.
+    Four sources, each reported as answering or not: the pid heartbeat (`process`), the supervisor's
+    `status`, its lock and the journal tail. Only the heartbeat may say the head is gone; silence of the
+    others is a fact about those channels. Nothing is delivered, drained or stopped.
 
-    Every source is read through `_source`, so nothing any of them holds can make head-status fail:
-    a read or an interpretation that raises is that source not answering. What the verdict and the
-    summary read of a source is only `answered`, `state` and `reason`, the keys every shape carries;
-    anything else they look at is read with a default.
+    Each is read through `_source`, so none can make the command fail. Consumers rely only on `answered`,
+    `state` and `reason`, and read any other key with a default.
     """
     root = Path(runtime.data_dir) / "heads"
     run_dir = root / run.run_id
@@ -585,11 +539,9 @@ def _supervised_row(
 def _source(name: str, read: Callable[[], dict[str, Any]], **empty: Any) -> dict[str, Any]:
     """One supervised source's answer, or the uniform shape of a source that did not answer.
 
-    The one place a supervised row guards what it reads. Heartbeat files, the supervisor's reply,
-    the lock files and the journal are all outside this process's control, so any exception their
-    read or interpretation raises is this source not answering -- never a failed command and never
-    a verdict. `empty` is the source's own empty evidence (a journal's `tail`, say), so a consumer
-    of the payload finds the same keys either way.
+    The one guard over input outside this process's control: any exception is this source not answering,
+    never a failed command or a verdict. `empty` is the source's own empty evidence, so a consumer finds
+    the same keys either way.
     """
     try:
         return read()
@@ -708,11 +660,9 @@ def _supervisor_lease(run_dir: Path) -> dict[str, Any]:
 def _journal_tail(run_dir: Path) -> dict[str, Any]:
     """The last records of the head's journal, or why it could not be read.
 
-    Everything the rest of the module reads from the answer is normalised here -- each tail
-    record's `at` is a finite positive float or absent -- so no consumer parses a raw journal field.
-    A journal that cannot be read is an unavailable source; one read only in part is degraded.
-    Neither says anything about the head. Content that cannot be interpreted at all raises, and
-    `_source` reports that as the journal not answering.
+    Each tail record's `at` is a finite positive float or absent, so no consumer parses a raw journal
+    field. An unreadable journal is unavailable and one read in part is degraded; neither says anything
+    about the head. Content that cannot be interpreted raises, and `_source` reports it.
     """
     try:
         read = head_run_journal_read(run_dir)
@@ -745,7 +695,7 @@ def _journal_tail(run_dir: Path) -> dict[str, Any]:
         damage.append(f"{untimed} tail record(s) carry no usable time")
     if not damage:
         return {"answered": True, "state": SourceAvailability.AVAILABLE.value, "reason": "", "tail": tail}
-    # The journal answered, but not in full: its tail is what could be read, never a clean record.
+    # Degraded: the tail is what could be read, never a clean record.
     return {
         "answered": True,
         "state": JOURNAL_DEGRADED,
@@ -757,11 +707,7 @@ def _journal_tail(run_dir: Path) -> dict[str, Any]:
 
 
 def _journal_time(value: Any) -> float | None:
-    """A journal record's `at` as seconds, or `None` for any value that is not a usable time.
-
-    Total: a bool, a string, a container, an int too large for a float, an infinity or a NaN, or
-    anything else that fails to convert gives `None` rather than raising.
-    """
+    """A journal record's `at` as seconds, or None for anything but a finite positive number; never raises."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     try:
