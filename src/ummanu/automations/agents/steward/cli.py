@@ -32,6 +32,7 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
+from ummanu.board.models import CardState
 from ummanu.runtime.redact import scrub_secrets
 from ummanu.runtime.state import PRECHECK_BOARD_UNREACHABLE, PRECHECK_SKIP, BoardUnavailable
 
@@ -77,7 +78,9 @@ def cmd_advance(reader: signals.StewardSignalReader | None = None) -> int:
         board = signals.resolve_reader(reader)
         notified = set(pending["notified_blocked"])
         since_scan = {
-            c["reference"] for c in board.active_cards(states={"blocked"}) if c["steward_report"] != "1"
+            c["reference"]
+            for c in board.active_cards(states={CardState.BLOCKED.value})
+            if c["steward_report"] != "1"
         } - notified
         pending["notified_blocked"] = sorted(notified | board.blocked_by_steward(since_scan))
         STATE.save_watermark(pending)

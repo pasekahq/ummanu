@@ -21,6 +21,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol, TypedDict
 
+from ummanu.board.legacy_codec import TASK_STATE_BY_COLUMN
+from ummanu.board.models import CardState
 from ummanu.runtime.paths import env_value
 from ummanu.runtime.state import AgentState
 
@@ -65,20 +67,6 @@ class StewardSignalReader(Protocol):
     ) -> list[StewardSignalCard]: ...
 
     def blocked_by_steward(self, references: set[str]) -> set[str]: ...
-
-
-_STATE_COLUMNS = {
-    "issues": "Issues",
-    "ready": "Ready",
-    "in_progress": "In progress",
-    "validate": "Validate",
-    "ci": "CI",
-    "review": "Review",
-    "assessment": "Assessment",
-    "post_merge_ci": "Post-merge CI",
-    "blocked": "Blocked",
-    "done": "Done",
-}
 
 
 def resolve_reader(reader: StewardSignalReader | None = None) -> StewardSignalReader:
@@ -363,7 +351,7 @@ def _blocked_signals(mark: dict, reader: StewardSignalReader | None = None) -> t
     # sweep. Stale still catches report cards left in In progress after a dead head.
     blocked = [
         c["reference"]
-        for c in resolve_reader(reader).active_cards(states={"blocked"})
+        for c in resolve_reader(reader).active_cards(states={CardState.BLOCKED.value})
         if c["steward_report"] != "1"
     ]
     seen = set(mark["notified_blocked"])
@@ -387,7 +375,7 @@ def _stale_signals(mark: dict, reader: StewardSignalReader | None = None) -> tup
     hits = []
     next_notified = {}
     cards = resolve_reader(reader).active_cards(
-        states={state for state, column in _STATE_COLUMNS.items() if column in STALE_COLUMNS}
+        states={TASK_STATE_BY_COLUMN[column] for column in STALE_COLUMNS}
     )
     # Keep the historical JSON/markdown order: stale columns in their documented
     # order, and cards inside each column in the reader's stable board order.

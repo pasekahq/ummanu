@@ -50,9 +50,9 @@ _CLASSIFICATION = re.compile(r"\Aclassification\s*:\s*[^\s.,;]+[.,;]?\s*", re.IG
 
 #: Whose head a tile names in a column: the chosen head first, then the resolved one.
 HEAD_FIELDS: dict[str, tuple[str, str]] = {
-    "in_progress": ("head_override", "worker_head"),
-    "validate": ("review_head_override", "review_head"),
-    "review": ("review_head_override", "review_head"),
+    CardState.IN_PROGRESS: ("head_override", "worker_head"),
+    CardState.VALIDATE: ("review_head_override", "review_head"),
+    CardState.REVIEW: ("review_head_override", "review_head"),
 }
 
 LINKED = "linked"
@@ -84,7 +84,9 @@ def board_document(
         tile = _tile(row, state, now=now)
         record = records.value.get(row.get("ref")) if records.answered else None
         tile["pipeline"] = pipeline_summary(row, record, records.source)
-        tile["ready_skip"] = skips.value.get(row.get("ref")) if state == "ready" and skips.answered else None
+        tile["ready_skip"] = (
+            skips.value.get(row.get("ref")) if state == CardState.READY and skips.answered else None
+        )
         placed[state].append(tile)
     return _document(
         now,
@@ -148,7 +150,7 @@ def _tile(row: dict[str, Any], state: str, *, now: float) -> dict[str, Any]:
         "sprint": _sprint(row.get("sprint")),
         "head": _head(row, state),
         "moved": _moved(row.get("moved"), now=now),
-        "blocked_reason": _blocked_reason(row) if state == "blocked" else None,
+        "blocked_reason": _blocked_reason(row) if state == CardState.BLOCKED else None,
         "waiting_owner": waiting_owner({"extensions": row.get("extensions")}),
         "review_required": review_required(row),
     }

@@ -7,7 +7,7 @@ from typing import Any
 
 import yaml
 
-from ummanu.board.models import IssueCloseReason
+from ummanu.board.models import CardState, IssueCloseReason
 from ummanu.board.sprint_close import SprintCloseDecision, SprintCloseDecisions
 from ummanu.kernel.errors import TaskError
 
@@ -17,7 +17,7 @@ ALREADY_MOVED = "already_moved"
 _CLOSE_REASONS = tuple(sorted(reason.value for reason in IssueCloseReason))
 ISSUE_VERDICTS = _CLOSE_REASONS + (KEEP_OPEN, ALREADY_CLOSED)
 CARD_DISPOSITIONS = ("done", "drop", ALREADY_MOVED)
-DISPOSITION_TARGETS = {"done": "done", "drop": "ready"}
+DISPOSITION_TARGETS = {"done": CardState.DONE.value, "drop": CardState.READY.value}
 CONFIRMABLE_CARD_STATES = tuple(sorted(set(DISPOSITION_TARGETS.values())))
 CONFIRMATIONS = {
     "issue": (ALREADY_CLOSED, _CLOSE_REASONS),

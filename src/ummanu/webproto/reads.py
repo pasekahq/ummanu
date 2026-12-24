@@ -19,6 +19,7 @@ from typing import Any
 
 from ummanu.board.backend import CARD, board_client
 from ummanu.board.completion_evidence import review_required
+from ummanu.board.models import CardState
 from ummanu.board.owner_handover import waiting_owner
 from ummanu.board.production_rights import touches_production
 from ummanu.checkpoint import rpo_problem
@@ -51,15 +52,8 @@ from ummanu.webproto.section import Reading, read_source
 SCHEMA_VERSION = 1
 
 #: The states a card is "current" in: what the pipeline carries now (not `issues` backlog or `done`).
-CURRENT_TASK_STATES = (
-    "ready",
-    "in_progress",
-    "validate",
-    "ci",
-    "review",
-    "assessment",
-    "post_merge_ci",
-    "blocked",
+CURRENT_TASK_STATES = tuple(
+    state.value for state in CardState if state not in {CardState.ISSUES, CardState.DONE}
 )
 
 #: How many of a card's most recent events its task snapshot opens with.
@@ -792,7 +786,7 @@ def _work(card: dict[str, Any] | None) -> dict[str, Any]:
     result.update(found)
     # The outcome is the card's latest answer of any kind; only `terminal` (state `done`) says it is finished.
     if latest is not None:
-        latest["terminal"] = _text(card.get("state")) == "done"
+        latest["terminal"] = _text(card.get("state")) == CardState.DONE
         result["outcome"] = latest
     return result
 
