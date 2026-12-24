@@ -87,7 +87,7 @@ if (reviewForm) reviewForm.addEventListener('submit', async (event) => {
   const key = 'ummanu.web.review.' + worker + '.' + profile;
   let id = sessionStorage.getItem(key);
   if (!id) {
-    id = 'web-' + (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random());
+    id = freshId('web-');
     sessionStorage.setItem(key, id);
   }
   feedback.textContent = 'starting the review...';

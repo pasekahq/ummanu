@@ -18,6 +18,7 @@ ASSETS = (
     "_SPRINT_FORM_SCRIPT",
     "_PO_FORM_SCRIPT",
     "_PO_SESSION_SCRIPT",
+    "_REQUEST_ID_SCRIPT",
 )
 
 

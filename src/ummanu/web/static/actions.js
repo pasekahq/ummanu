@@ -3,11 +3,10 @@
 // the answer where the form is. The request id belongs to this browser and is kept until the
 // operation answers success: a retry after a network failure repeats the same request, and the
 // next comment is a new one.
-function freshId() { return 'web-' + (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random()); }
 function keptId(key) {
   const name = 'ummanu.web.request.' + key;
   let id = sessionStorage.getItem(name);
-  if (!id) { id = freshId(); sessionStorage.setItem(name, id); }
+  if (!id) { id = freshId('web-'); sessionStorage.setItem(name, id); }
   return id;
 }
 function forgetId(key) { sessionStorage.removeItem('ummanu.web.request.' + key); }

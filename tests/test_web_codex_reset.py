@@ -508,9 +508,11 @@ class ButtonTests(unittest.TestCase):
 
     def test_every_page_carries_the_click_script_and_it_confirms_before_it_posts(self) -> None:
         script = page_assets._RESET_SCRIPT
-        self.assertIn(script, page_shell._page("t", "<p>x</p>"))
-        with pages.from_post(True):
-            self.assertIn(script, page_shell._page("t", "<p>x</p>"))
+        for from_post in (False, True):
+            with self.subTest(from_post=from_post), pages.from_post(from_post):
+                page = page_shell._page("t", "<p>x</p>")
+                self.assertIn(script, page)
+                self.assertIn(page_assets._REQUEST_ID_SCRIPT, page)
         self.assertLess(script.index("window.confirm(button.dataset.confirm)"), script.index("fetch("))
         self.assertIn("/api/providers/codex/reset-limit", script)
         self.assertIn("ummanuReloadWhenIdle", script)

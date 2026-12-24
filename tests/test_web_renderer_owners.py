@@ -175,7 +175,7 @@ class PresentationResourcesTests(unittest.TestCase):
             *WEB.joinpath("static").glob("*.js"),
         ]
         self.assertTrue(any(p.suffix == ".css" for p in source))
-        self.assertEqual(sum(p.suffix == ".js" for p in source), 8)
+        self.assertEqual(sum(p.suffix == ".js" for p in source), 9)
         for path in source:
             text = path.read_text(encoding="utf-8")
             self.assertNotIn("del limits", text, path.name)
