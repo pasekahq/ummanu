@@ -1445,7 +1445,8 @@ accepted position; predecessor positions and frozen request targets remain uncha
 sprint/predecessor rollover IDs and caller bindings reuse `po_requests.po_sprint_session`; transition
 measurement, threshold and seed pointers reuse the first service input's queue/feed metadata.
 
-`metadata.source` explicitly classifies `dispatcher` and `po-service` inputs.
+`metadata.source` explicitly classifies `dispatcher` and `po-service` inputs, and `metadata.input`
+is the `input` of a dispatcher input's card facts.
 `metadata.summary` is visible on `/po`; the complete accepted prompt, including
 instructions, comments, rights and native full-text pointers, is in a closed HTML
 `details` element. Owner text stays ordinary text. Released queue records and

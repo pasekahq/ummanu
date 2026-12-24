@@ -22,6 +22,7 @@ from tests.fakes.tasks import open_sprint, reader_seed, writer_seed
 from tests.sql_backend_fixtures import CardStoreCase
 from ummanu.board import backend
 from ummanu.board.sql_cards import _COLUMN_ID_BY_STATE
+from ummanu.board.steward_reports import StewardSignalBoard
 from ummanu.tasks import TaskError, TaskReader, TaskWriter
 
 
@@ -135,6 +136,16 @@ class SqlTaskWriterTests(SqlBoardCase):
         self.client = self.client_for(writer_seed())
         self.writer = TaskWriter(self.client, data_dir=self.tmpdir.name)  # type: ignore[arg-type]
         self.reader = TaskReader(self.client)  # type: ignore[arg-type]
+
+    def test_the_steward_signal_board_names_the_cards_the_steward_blocked_last(self) -> None:
+        board = StewardSignalBoard(self.reader)
+        cards = {"ummanu-468", "old-1"}
+
+        for role, target, expected in (("dispatcher", "in_progress", set()), ("steward", "blocked", {"ummanu-468"}),
+                                       ("po", "ready", set()), ("dispatcher", "in_progress", set()),
+                                       ("dispatcher", "blocked", set())):
+            self.writer.move(role=role, actor="a", reference="ummanu-468", target=target, reason="why")
+            self.assertEqual(board.blocked_by_steward(cards), expected, f"{role} to {target}")
 
     # --- the transition's transaction boundary ---------------------------------------
 

@@ -1040,7 +1040,7 @@ What each kind means:
 | `sprint_closed` | notice | a sprint was closed | read its closeout on the sprint page |
 | `sprint_stopped` | notice | a sprint's budget reached the hard limit and it was stopped | decide whether to reopen it |
 | `sprint_stalled` | stalled | an open sprint's cards and decisions have not moved for 30 minutes; the text names its open cards and their states, Blocked cards, ready-skip reasons and the observer's record | look at the sprint and its observer; it is marked read when the sprint moves again or leaves open |
-| `po_session_moved_account` | needs the owner | a PO turn left an account: it moved to another account of its CLI (the text names both resources, the hold's end and whether the conversation continued), or to the other CLI after an auth, plan or quota refusal (the text names the picked and running heads); or a refused turn failed because no PO account is ready (the text names every account and its reset time) | fix the login or the subscription; a session moved to the other CLI stays there |
+| `po_session_moved_account` | needs the owner | a PO turn left an account: it moved to another account of its CLI (the text names both resources, the hold's end and whether the conversation continued), or to the other CLI after an auth, plan or quota refusal (the text names the picked and running heads); or a refused turn failed because no PO account is ready (the text names every account and its reset time, and the card when the turn carried a card's result) | fix the login or the subscription; a session moved to the other CLI stays there; for a named card, ask the session to read it once an account is ready, because its result is not sent again |
 | `po_session_moved` | notice | a PO session moved to the other CLI after any other provider refusal | read the session on `/po` |
 | `provider_red` | notice | a provider's key expired or its login is missing, found by doctor, a probe, a head stuck on its login screen or a refused turn; one per resource and UTC day | renew the login or the plan |
 
@@ -1138,8 +1138,8 @@ command. `kinds` lists the owner event kinds sent and defaults to `sprint_closed
 `steward_needs_human` and `provider_red`. A malformed section fails instance validation.
 
 The dispatcher keeps a cursor over `owner_events` in its production state (`owner_inbox`). The first
-configured tick sets it to the newest event and sends no backlog. Each later tick, after every other
-step, reads the events past the cursor in id order: an event of another kind only moves the cursor,
+configured tick sets it to the newest event and sends no backlog. Each later tick, a frozen one
+included, after every other step, reads the events past the cursor in id order: an event of another kind only moves the cursor,
 and an event of a sent kind goes to the relay, at most 10 sends per tick and 20 s each. An event
 written before the step runs leaves in that tick; the timer starts a tick 60 s after the last one
 ended. Each event is sent as:
@@ -2635,8 +2635,9 @@ For a resume of a freeze in that state, `restored` lists are `null`, not empty.
 - `not-running` — no head and not stopped by the pause: not reached yet, or a break
   ([Waiting watchdogs](#waiting-watchdogs)).
 
-A frozen tick answers `skipped` with the reason and a pause snapshot; the health probe answers ok. The
-independent checkpoint service keeps its cadence and pushes.
+A frozen tick answers `skipped` with the reason and a pause snapshot; the health probe answers ok. It
+sends new owner events to the [owner inbox](#pushing-owner-events-to-the-inbox). The independent
+checkpoint service keeps its cadence and pushes.
 
 ### A freeze that lifts itself
 

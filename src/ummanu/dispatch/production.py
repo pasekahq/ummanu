@@ -677,7 +677,7 @@ def _production_tick_with_snapshot(
 
 
 def _frozen_tick(runtime: Any, pause: dict[str, Any], auto_resume: dict[str, Any] | None) -> dict[str, Any]:
-    """A frozen tick moves no card; the independent checkpoint keeps its cadence."""
+    """A frozen tick moves no card; owner events still go out and the checkpoint keeps its cadence."""
     result: dict[str, Any] = {
         "status": "skipped",
         "step": "production-tick",
@@ -736,6 +736,12 @@ def _frozen_tick_body(runtime: Any, payload: dict[str, Any], result: dict[str, A
     if card_stops:
         result["actions"] = [*result.get("actions", []), *card_stops]
         if degraded_actions(card_stops):
+            result["status"] = "degraded"
+    # Sending an owner event moves no card, and a freeze may outlast anything the owner should hear of.
+    published = publish_owner_events(runtime, payload)
+    if published:
+        result["actions"] = [*result.get("actions", []), *published]
+        if degraded_actions(published):
             result["status"] = "degraded"
     payload["last_frozen_tick_at"] = now_rfc3339()
     # A freeze is a deliberate stop, so this tick is recorded as a healthy terminal one — and it

@@ -26,6 +26,7 @@ from typing import Any
 from ummanu.board import owner_events
 from ummanu.board.production_rights import (
     CARD_INPUT,
+    HANDED_OVER_INPUTS,
     NO_PRODUCTION,
     OPERATION_KIND,
     OWNER_ANSWER_INPUT,
@@ -76,6 +77,7 @@ from ummanu.po.sprints import (
 )
 from ummanu.po.store import (
     CLIS,
+    OWNER,
     SEND,
     SESSION_CLOSED,
     SESSION_CREATE,
@@ -313,20 +315,36 @@ class PoService:
         )
 
     def _no_account(self, session: Session, seq: int, held: dict[str, HeadReadiness]) -> None:
-        """One `po_session_moved_account` per set of red PO accounts and their reset times."""
+        """One `po_session_moved_account` per set of red PO accounts and their reset times.
+
+        A turn that carried a card's result gets its own, naming the card: nothing sends that result again.
+        """
         kind = owner_events.PO_SESSION_MOVED_ACCOUNT
         named = ", ".join(
             f"{resource} {verdict.status} until {until_text(verdict.until)}" for resource, verdict in held.items()
         )
-        owner_events.record(
-            kind,
-            owner_events.po_session_subject(session.session_id),
-            f"PO session {session.session_id} turn {seq} failed: no PO account is ready: {named}",
-            f"{kind}:no-account:" + ",".join(
-                f"{resource}@{int(verdict.until)}" for resource, verdict in sorted(held.items())
-            ),
-            to=self.owner_events,
+        text = f"PO session {session.session_id} turn {seq} failed: no PO account is ready: {named}"
+        key = f"{kind}:no-account:" + ",".join(
+            f"{resource}@{int(verdict.until)}" for resource, verdict in sorted(held.items())
         )
+        lost = self._carried_result(session.session_id, seq)
+        if lost:
+            text += (
+                f"; it carried the result of {lost}, which is not sent again: once an account is ready, ask "
+                "this session to read the card and do what follows from it"
+            )
+            key = f"{kind}:lost-result:{session.session_id}:{seq}"
+        owner_events.record(
+            kind, owner_events.po_session_subject(session.session_id), text, key, to=self.owner_events
+        )
+
+    def _carried_result(self, session_id: str, seq: int) -> str:
+        """The card whose result the input of failed turn `seq` carried, or `""` for any other input."""
+        for entry in self.store.feed(session_id):
+            metadata = entry.metadata or {}
+            if entry.turn_seq == seq and entry.role == OWNER and metadata.get("input") in HANDED_OVER_INPUTS:
+                return str(metadata["summary"])
+        return ""
 
     # --- the queue --------------------------------------------------------------------------
 
@@ -504,7 +522,7 @@ class PoService:
         """
         from ummanu.po.input_context import comment_position, comments_note
 
-        metadata = {"source": DISPATCHER_SOURCE,
+        metadata = {"source": DISPATCHER_SOURCE, "input": card["input"],
                     "summary": card.get("display_summary") or f"{card['card_ref']} ({card['kind']})"}
         if "deliver_sprint_comments" in card and type(card["deliver_sprint_comments"]) is not bool:
             raise Refused("validation", "deliver_sprint_comments is an explicit boolean")
