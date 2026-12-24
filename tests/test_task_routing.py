@@ -2,24 +2,26 @@ from __future__ import annotations
 
 import unittest
 
+from ummanu.board.marker_payload import (
+    BLOCK_CLASSIFICATION_VALUES,
+    DECISION_VALUES,
+    BlockClassification,
+    TaskDecision,
+)
 from ummanu.board.models import CardState
 from ummanu.board.task_routing import (
     ACTIVE_STATES,
-    BLOCK_CLASSIFICATION_VALUES,
     DECIDED_TARGETS,
     DECISION_TARGETS,
-    DECISION_VALUES,
     EDITABLE_STATES,
     FAMILY_PREFERENCE_VALUES,
     ROUTING_PHASE_VALUES,
     TASK_COMPLEXITY_VALUES,
     TASK_TYPE_VALUES,
     UNDECIDED_EXITS,
-    BlockClassification,
     FamilyPreference,
     RoutingPhase,
     TaskComplexity,
-    TaskDecision,
     TaskMetadata,
     TaskReview,
     TaskRouting,

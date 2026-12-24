@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from ummanu.board.marker_payload import REVIEW_GREEN, REVIEW_RED
+
 BLOCKER = r"BLOCKER-[A-Za-z0-9][A-Za-z0-9_-]*"
 
 
@@ -22,9 +24,9 @@ def repeated_open_blockers(task: dict[str, Any]) -> tuple[str, ...]:
     verdicts = [
         comment
         for comment in task.get("comments") or []
-        if comment.get("marker") in {"review:red", "review:green"}
+        if comment.get("marker") in {REVIEW_RED, REVIEW_GREEN}
     ]
-    if len(verdicts) < 2 or any(c["marker"] != "review:red" for c in verdicts[-2:]):
+    if len(verdicts) < 2 or any(c["marker"] != REVIEW_RED for c in verdicts[-2:]):
         return ()
     previous, current = (open_blockers(c["body"]) for c in verdicts[-2:])
     if previous is None or current is None:

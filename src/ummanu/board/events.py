@@ -10,7 +10,8 @@ from typing import Any, TypeVar
 
 from ummanu.board.attempt_outcome import AttemptOutcomePayload
 from ummanu.board.attempt_usage import AttemptUsagePayload
-from ummanu.board.models import Event, EventKind
+from ummanu.board.marker_payload import ReportStatus
+from ummanu.board.models import MARKER_EVENT_KINDS, Event, EventKind
 
 T = TypeVar("T")
 
@@ -64,15 +65,12 @@ def render_marker_comment(event: Event) -> str:
     (`models._validate_control_marker_event`): no marker event exists whose marker, body, status
     or classification that check refused, so this only spells what it accepted.
     """
-    if event.kind not in _MARKER_KINDS:
+    if event.kind not in MARKER_EVENT_KINDS:
         raise ValueError("event is not a Card marker occurrence")
     marker, body = event.data["marker"], event.data["body"]
-    if event.kind is EventKind.CARD_REPORTED and event.data.get("status") == "blocked":
+    if event.kind is EventKind.CARD_REPORTED and event.data.get("status") == ReportStatus.BLOCKED:
         return f"[{marker}]\nclassification: {event.data['classification']}\n\n{body}"
     return f"[{marker}]\n{body}"
-
-
-_MARKER_KINDS = frozenset({EventKind.CARD_REPORTED, EventKind.CARD_VERDICTED, EventKind.CARD_DECIDED})
 
 
 class BoardEventPending(RuntimeError):

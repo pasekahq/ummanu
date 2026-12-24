@@ -15,6 +15,7 @@ from typing import Any
 from ummanu.board.card_transitions import CARD_TRANSITIONS
 from ummanu.board.completion_evidence import review_required
 from ummanu.board.legacy_codec import TASK_STATE_BY_COLUMN
+from ummanu.board.marker_payload import REPORT_BLOCKED
 from ummanu.board.models import CardState
 from ummanu.board.owner_handover import waiting_owner
 from ummanu.board.sql_rows import comment_marker
@@ -40,9 +41,6 @@ BLOCKING_MARKERS: tuple[str, ...] = tuple(
         if any(target is CardState.BLOCKED for _source, target in edges)
     )
 )
-
-#: The marker of the worker's own block report, whose body holds the reason a relay only names.
-WORKER_BLOCKED_REPORT = "report:blocked"
 
 #: What a reason line may start with that says nothing yet: a heading's marks, a `Blocker:` label
 #: and a `classification: <value>` clause.
@@ -73,7 +71,7 @@ def board_document(
     rows = client.board_cards(
         done_since=datetime.fromtimestamp(now - DONE_WINDOW_HOURS * 3600, UTC),
         blocking_markers=BLOCKING_MARKERS,
-        report_marker=WORKER_BLOCKED_REPORT,
+        report_marker=REPORT_BLOCKED,
         project=project,
         sprint=None if sprint == NO_SPRINT else sprint,
         no_sprint=sprint == NO_SPRINT,

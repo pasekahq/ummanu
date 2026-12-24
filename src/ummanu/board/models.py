@@ -20,7 +20,15 @@ from ummanu.board.attempt_outcome import (
     ATTEMPT_OUTCOME_VERDICTS as ATTEMPT_OUTCOME_VERDICTS,
     validate_attempt_outcome_data,
 )
-from ummanu.board.marker_payload import REPORT_STATUSES, check_report_fields
+from ummanu.board.marker_payload import (
+    DECISION_VALUES,
+    REPORT_STATUSES,
+    VERDICT_STATUSES,
+    check_report_fields,
+    decision_marker,
+    report_marker,
+    review_marker,
+)
 from ummanu.board.roles import Role
 from ummanu.board.sql_rows import parse_rfc3339, rfc3339
 from ummanu.board.terminal_taxonomy import (
@@ -76,6 +84,10 @@ class EventKind(StrEnum):
     # A completed attempt's final lifecycle disposition.  This is deliberately
     # an observation, never an edge the lifecycle reader may consume.
     ATTEMPT_OUTCOME = "attempt.outcome"
+
+
+#: The Card facts a marker comment renders: a report, a verdict and a decision.
+MARKER_EVENT_KINDS = frozenset({EventKind.CARD_REPORTED, EventKind.CARD_VERDICTED, EventKind.CARD_DECIDED})
 
 
 class AttemptUsageOutcome(StrEnum):
@@ -587,12 +599,7 @@ def _validate_control_marker_event(
         ):
             raise ValueError("Card decision refusal needs declared protocol prerequisites")
         return
-    marker_kinds = {
-        EventKind.CARD_REPORTED,
-        EventKind.CARD_VERDICTED,
-        EventKind.CARD_DECIDED,
-    }
-    if kind not in marker_kinds:
+    if kind not in MARKER_EVENT_KINDS:
         return
     if entity_kind is not EntityKind.CARD:
         raise ValueError("control-plane marker events require a Card subject")
@@ -604,17 +611,17 @@ def _validate_control_marker_event(
         raise ValueError("control-plane marker event reason must match its body")
     if kind is EventKind.CARD_REPORTED:
         status = data.get("status")
-        if status not in REPORT_STATUSES or marker != f"report:{status}":
+        if status not in REPORT_STATUSES or marker != report_marker(status):
             raise ValueError("Card report event has an unsupported marker payload")
         check_report_fields(status, data.get("classification"), data.get("partial_commit"))
         return
     if kind is EventKind.CARD_VERDICTED:
         status = data.get("status")
-        if status not in {"green", "red"} or marker != f"review:{status}":
+        if status not in VERDICT_STATUSES or marker != review_marker(status):
             raise ValueError("Card verdict event has an unsupported marker payload")
         return
     decision = data.get("decision")
-    if decision not in {"accept", "rework", "reslice"} or marker != f"decision:{decision}":
+    if decision not in DECISION_VALUES or marker != decision_marker(decision):
         raise ValueError("Card decision event has an unsupported marker payload")
     # The field was added after `card.decided` was released. Historical records declare no
     # protocol prerequisite, while every newly written value remains shape-checked below.

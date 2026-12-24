@@ -32,6 +32,7 @@ from ummanu.board.host import (
 )
 from ummanu.board.legacy_codec import positive_int as _positive_int
 from ummanu.board.models import (
+    MARKER_EVENT_KINDS,
     BoardEntity,
     Card,
     CardState,
@@ -740,7 +741,7 @@ class SqlBoardHost:
             event = self.canon.event(request_id)
             if event is None or event.entity_kind is not EntityKind.CARD:
                 raise BoardProtocolError("pending event is not a recoverable Card marker occurrence")
-            if event.kind not in {EventKind.CARD_REPORTED, EventKind.CARD_VERDICTED, EventKind.CARD_DECIDED}:
+            if event.kind not in MARKER_EVENT_KINDS:
                 raise BoardProtocolError("pending event is not a recoverable Card marker occurrence")
             self.render_marker(event)
             task = TaskReader(self.client).show(event.ref)

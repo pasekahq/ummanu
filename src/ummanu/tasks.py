@@ -59,6 +59,21 @@ from ummanu.board.legacy_codec import (
     positive_int as _positive_int,
     text as _text,
 )
+from ummanu.board.marker_payload import (
+    BLOCK_CLASSIFICATION_VALUES,
+    DECISION_VALUES,
+    REPORT_DONE,
+    REPORT_STATUSES,
+    REVIEW_GREEN,
+    VERDICT_STATUSES,
+    BlockClassification,
+    ReportStatus,
+    TaskDecision,
+    VerdictStatus,
+    decision_marker,
+    report_marker,
+    review_marker,
+)
 from ummanu.board.models import Actor, CardState, EntityKind, EventKind, RelatedRefs
 from ummanu.board.owner_handover import (
     CLEAR_MARK,
@@ -91,14 +106,10 @@ from ummanu.board.roles import (
 )
 from ummanu.board.task_routing import (
     ACTIVE_STATES,
-    BLOCK_CLASSIFICATION_VALUES,
     DECIDED_TARGETS,
     DECISION_TARGETS,
-    DECISION_VALUES,
     EDITABLE_STATES,
     UNDECIDED_EXITS,
-    BlockClassification,
-    TaskDecision,
     TaskMetadata,
     TaskReview,
     impact_bounds_refusal,
@@ -1069,16 +1080,16 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
         """
         role = self._role(role, {Role.WORKER}, actor=actor)
         body = self._redact_for_board(body)
-        if kind not in {"done", "blocked", "partial"} or not body.strip():
+        if kind not in REPORT_STATUSES or not body.strip():
             raise TaskError("validation", "reports require a non-empty body", 2)
         classification = classification.strip()
-        if kind == "blocked" and classification not in BLOCK_CLASSIFICATION_VALUES:
+        if kind == ReportStatus.BLOCKED and classification not in BLOCK_CLASSIFICATION_VALUES:
             raise TaskError(
                 "validation",
                 "blocked reports require --classification, one of " + ", ".join(BLOCK_CLASSIFICATION_VALUES),
                 2,
             )
-        if kind in {"done", "partial"} and classification:
+        if kind in {ReportStatus.DONE, ReportStatus.PARTIAL} and classification:
             raise TaskError("validation", f"a {kind} report carries no classification", 2)
         if kind == "partial":
             _fields, refusal = partial_report_fields(body)
@@ -1108,7 +1119,7 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
             # than asking a later terminal projection to guess from a mutable
             # card description.
             current = self.reader.show(reference)
-            if kind == "done":
+            if kind == ReportStatus.DONE:
                 if has_candidate(current):
                     self._require_committed_workspace()
                     from ummanu.broad_check import BroadCheckError
@@ -1167,7 +1178,7 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
             reason=body,
             request_id=request_id,
             data={
-                "marker": f"report:{kind}",
+                "marker": report_marker(kind),
                 "status": kind,
                 "body": body,
                 "body_sha256": _digest(body),
@@ -1415,14 +1426,14 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
     ) -> dict[str, Any]:
         role = self._role(role, {Role.REVIEWER}, actor=actor)
         body = self._redact_for_board(body)
-        if kind == "red" and open_blockers(body) is None:
+        if kind == VerdictStatus.RED and open_blockers(body) is None:
             raise TaskError(
                 "validation",
                 "a red verdict requires exactly one line listing at least one open blocker: "
                 "Open blockers: BLOCKER-a, BLOCKER-b",
                 2,
             )
-        if kind not in {"green", "red"} or not body.strip():
+        if kind not in VERDICT_STATUSES or not body.strip():
             raise TaskError("validation", "verdicts require a non-empty body", 2)
         current = self.reader.show(reference)
         revision = specification_revision(self.audit.events(reference), current["description"])
@@ -1435,7 +1446,7 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
             reason=body,
             request_id=request_id,
             data={
-                "marker": f"review:{kind}",
+                "marker": review_marker(kind),
                 "status": kind,
                 "body": body,
                 "body_sha256": _digest(body),
@@ -1487,7 +1498,7 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
                 if tuple(owned_data.get("protocol_prerequisites") or ()) != declared_prerequisites:
                     raise TaskError("validation", "request id belongs to another operation or payload", 2)
                 replay_data = {
-                    "marker": f"decision:{kind}",
+                    "marker": decision_marker(kind),
                     "decision": kind,
                     "body": body,
                     "body_sha256": _digest(body),
@@ -1548,7 +1559,7 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
                 else assessment_resolution([*committed_events, *pending_decisions])
             )
             marker_data = {
-                "marker": f"decision:{kind}",
+                "marker": decision_marker(kind),
                 "decision": kind,
                 "body": body,
                 "body_sha256": _digest(body),
@@ -2218,7 +2229,7 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
                 report, verdict = marker, ""
             elif event.get("kind") in {"verdict", "card.verdict"} and event_role == "reviewer":
                 verdict = marker
-        return report == "report:done" and (not review_required(task) or verdict == "review:green")
+        return report == REPORT_DONE and (not review_required(task) or verdict == REVIEW_GREEN)
 
     def admit_release(
         self,

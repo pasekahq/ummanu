@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ummanu.board.marker_payload import REVIEW_RED
 from ummanu.board.task_routing import ACTIVE_STATES
 
 #: `_budget_event_type` spells these; the SQL below repeats them as literals, and the test that
@@ -78,7 +79,7 @@ def is_candidate(event: dict[str, Any]) -> bool:
     kind = _member(event, "kind")
     target = _member(event, "transition", "target")
     moved_to = _member(event, "payload", "to") if kind == "moved" else None
-    if kind in _VERDICT_KINDS and "review:red" in (
+    if kind in _VERDICT_KINDS and REVIEW_RED in (
         _member(event, "payload", "marker"),
         _member(event, "data", "marker"),
     ):
