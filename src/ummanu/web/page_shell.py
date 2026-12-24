@@ -8,7 +8,7 @@ from html import escape
 from typing import Any
 
 from ummanu.web.doctor import DOCTOR_NOT_BUILT, unreadable as doctor_unreadable
-from ummanu.web.page_assets import _REFRESH_SCRIPT, _RESET_SCRIPT, STYLE
+from ummanu.web.page_assets import _REFRESH_SCRIPT, _REQUEST_ID_SCRIPT, _RESET_SCRIPT, STYLE
 from ummanu.web.page_parts import (
     READING_PREDATES_RESET,
     _age,
@@ -397,7 +397,7 @@ def _page(
 })();</script>""",
             # Every page refreshes (never while a form holds typed text) except a POST answer,
             # where a reload would make the browser re-send the submission.
-            f"<script>{script}{'' if _FROM_POST.get() else _REFRESH_SCRIPT}{_RESET_SCRIPT}</script>",
+            f"<script>{_REQUEST_ID_SCRIPT}{script}{'' if _FROM_POST.get() else _REFRESH_SCRIPT}{_RESET_SCRIPT}</script>",
             "</body></html>",
         ]
     )

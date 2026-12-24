@@ -66,16 +66,15 @@ from ummanu.web import page_parts, pages
 from ummanu.webproto import sources
 from ummanu.webproto.reads import _card_value
 from ummanu.webproto.section import Reading, SourceSet, render
-from ummanu.webproto.sprint_reads import (
-    SECTIONS,
+from ummanu.webproto.sprint_sections import SECTIONS
+from ummanu.webproto.sprint_sources import (
     SOURCE_CARDS,
     SOURCE_JOURNAL,
     SOURCE_LIVENESS,
     SOURCE_SPRINTS,
-    WAITING_BLOCKED,
-    WAITING_WAITING,
     _Production,
 )
+from ummanu.webproto.sprint_waits import WAITING_BLOCKED, WAITING_WAITING
 
 
 class AssignedOwnerEpisodeTests(HandedOverFixture):

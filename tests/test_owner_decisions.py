@@ -142,7 +142,7 @@ class DecisionTests(unittest.TestCase):
 
     def test_native_page_exposes_ids_quotes_and_attribution_with_html_escaping(self):
         from ummanu.web.page_sprint import _sprint_tabs
-        from ummanu.webproto.sprint_reads import _sprint_value
+        from ummanu.webproto.sprint_sections import _sprint_value
         entry = recorded(dict(answer(), quotation="<script>quoted</script>"))
         value = _sprint_value({"owner_decisions": [entry], "dod": sprint_dod.section(None)})
         rendered = _sprint_tabs("sprint:7", value, {})

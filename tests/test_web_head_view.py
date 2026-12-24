@@ -9,6 +9,8 @@ any state is a page rather than a 500.
 
 from __future__ import annotations
 
+import copy
+import fcntl
 import json
 import os
 import subprocess
@@ -31,9 +33,10 @@ from tests.web_head_view_fixtures import (
     _routing,
     _run,
 )
+from ummanu.config import validate
 from ummanu.dispatch.observer_state import ObserverRecord
 from ummanu.runtime.head_runtimes import LOCAL_PTY_RUNTIME, ORCA_LEGACY_RUNTIME
-from ummanu.web.app import ROUTES
+from ummanu.web.routes import ROUTES
 from ummanu.webproto import head_view as head_reads
 
 
@@ -58,15 +61,15 @@ class TheCardPageListsItsHeadsTests(HeadViewFixture):
         self.assertEqual((worker["role"], worker["state"], worker["local_pty"]), ("worker", "finished", True))
         self.assertTrue(worker["current"])
         legacy = rows[LEGACY]
-        self.assertEqual((legacy["role"], legacy["runtime"], legacy["local_pty"]), ("reviewer", ORCA_LEGACY_RUNTIME, False))
+        self.assertEqual(
+            (legacy["role"], legacy["runtime"], legacy["local_pty"]), ("reviewer", ORCA_LEGACY_RUNTIME, False)
+        )
         self.assertEqual(legacy["reason"], head_reads.LEGACY_NOTICE)
         # Named only by the history and with no run directory: a head no supervisor ever held.
         self.assertEqual(rows[FINISHED_EARLIER]["reason"], head_reads.LEGACY_NOTICE)
         self.assertFalse(rows[FINISHED_EARLIER]["local_pty"])
 
     def test_a_held_supervisor_lock_reads_as_running(self) -> None:
-        import fcntl
-
         directory = self.run_dir(WORKER)
         fd = os.open(directory / "supervisor.lock", os.O_RDWR)
         self.addCleanup(os.close, fd)
@@ -92,7 +95,10 @@ class AFinishedHeadTests(HeadViewFixture):
         document = json.loads(response.body)
         self.assertEqual(document["kind"], "head_view")
         self.assertNotIn("transcript", document)
-        self.assertEqual({key for record in document["journal"]["tail"] for key in record} - set(head_reads.JOURNAL_KEYS), set())
+        self.assertEqual(
+            {key for record in document["journal"]["tail"] for key in record} - set(head_reads.JOURNAL_KEYS),
+            set(),
+        )
 
     def test_a_legacy_head_has_no_local_pty_journal(self) -> None:
         status, page = self.get(f"/tasks/{REF}/heads/{LEGACY}")
@@ -103,10 +109,7 @@ class AFinishedHeadTests(HeadViewFixture):
 
 class NothingSecretReachesThePageTests(HeadViewFixture):
     def test_a_planted_memory_token_is_on_neither_the_page_nor_the_document(self) -> None:
-        tail = (
-            f"export UMMANU_MEMORY_ACCESS_TOKEN={TOKEN}\r\n"
-            f"the token is {TOKEN} ok\r\n"
-        ).encode()
+        tail = (f"export UMMANU_MEMORY_ACCESS_TOKEN={TOKEN}\r\nthe token is {TOKEN} ok\r\n").encode()
         directory = self.run_dir(WORKER, tail=tail, subject=f"deliver {TOKEN}")
         # The plant is really there, in both places, before the page is asked for.
         self.assertIn(TOKEN, (directory / "journal.jsonl").read_text())
@@ -118,7 +121,6 @@ class NothingSecretReachesThePageTests(HeadViewFixture):
                 self.assertNotIn(TOKEN, body)
                 self.assertNotIn(SECRET, body)
                 self.assertNotIn("--dangerously", body, "run.started's command is never shown")
-
 
 
 class OnlyTheCardsOwnRunsTests(HeadViewFixture):
@@ -135,7 +137,13 @@ class OnlyTheCardsOwnRunsTests(HeadViewFixture):
 
     def test_path_traversal_in_the_run_id_is_not_found(self) -> None:
         (self.data_dir / "secret.txt").write_text("outside the heads root")
-        for run_id in ("..", "..%2F..%2Fsecret.txt", "..%2Fdispatcher", "%2Fetc%2Fpasswd", f"{WORKER}%2F..%2F.."):
+        for run_id in (
+            "..",
+            "..%2F..%2Fsecret.txt",
+            "..%2Fdispatcher",
+            "%2Fetc%2Fpasswd",
+            f"{WORKER}%2F..%2F..",
+        ):
             for prefix in ("/tasks", "/api/tasks"):
                 with self.subTest(prefix=prefix, run_id=run_id):
                     status, body = self.get(f"{prefix}/{REF}/heads/{run_id}")
@@ -154,10 +162,13 @@ class OnlyTheCardsOwnRunsTests(HeadViewFixture):
 
     def test_the_view_is_read_only(self) -> None:
         views = [route for route in ROUTES if route.operation == "reads.head_view"]
-        self.assertEqual({(route.method, route.pattern) for route in views}, {
-            ("GET", "/tasks/{ref}/heads/{run_id}"),
-            ("GET", "/api/tasks/{ref}/heads/{run_id}"),
-        })
+        self.assertEqual(
+            {(route.method, route.pattern) for route in views},
+            {
+                ("GET", "/tasks/{ref}/heads/{run_id}"),
+                ("GET", "/api/tasks/{ref}/heads/{run_id}"),
+            },
+        )
         self.run_dir(WORKER)
         response = self.app().handle("POST", f"/tasks/{REF}/heads/{WORKER}", headers={})
         self.assertEqual(response.status, 405)
@@ -184,7 +195,10 @@ class ASourceInAnyStateIsAPageTests(HeadViewFixture):
     def test_every_reader_raising_is_still_a_page(self) -> None:
         self.run_dir(WORKER)
         for name in ("head_run_first_record", "head_run_supervisor_lease", "head_run_journal_tail"):
-            with self.subTest(reader=name), mock.patch.object(head_reads, name, side_effect=RuntimeError("boom")):
+            with (
+                self.subTest(reader=name),
+                mock.patch.object(head_reads, name, side_effect=RuntimeError("boom")),
+            ):
                 for path in (f"/tasks/{REF}", f"/tasks/{REF}/heads/{WORKER}"):
                     status, _body = self.get(path)
                     self.assertEqual(status, 200, f"{path} with {name} raising")
@@ -265,7 +279,10 @@ class HostileJournalValuesTests(HeadViewFixture):
 
         self.run_dir(WORKER, tail=b"x\n")
         for section in ("_head_header", "_head_journal"):
-            with self.subTest(section=section), mock.patch.object(page_card, section, side_effect=RuntimeError("boom")) as failed:
+            with (
+                self.subTest(section=section),
+                mock.patch.object(page_card, section, side_effect=RuntimeError("boom")) as failed,
+            ):
                 status, page = self.get(f"/tasks/{REF}/heads/{WORKER}")
                 failed.assert_called_once()
                 self.assertEqual(status, 200)
@@ -305,6 +322,93 @@ class TheSprintObserverHeadTests(HeadViewFixture):
         self.assertEqual(status, 200)
         self.assertIn("belongs to another sprint", page)
         self.assertNotIn("meant for another sprint", page)
+
+
+class TheDocumentIsPublishedTests(HeadViewFixture):
+    """Every state a head view can answer in is a `web-head` document."""
+
+    def document(self, run_id: str, path: str = f"/api/tasks/{REF}") -> dict[str, Any]:
+        document = json.loads(self.app().handle("GET", f"{path}/heads/{run_id}").body)
+        self.assertEqual(validate(document, "web-head", run_id), [], json.dumps(document))
+        return document
+
+    def states(self, run_id: str = WORKER) -> tuple[str, str]:
+        document = self.document(run_id)
+        return document["head"]["state"], document["journal"]["state"]
+
+    def test_a_local_pty_head_validates_from_its_launch_to_a_damaged_journal(self) -> None:
+        self.assertEqual(self.states(), ("unknown", "available"))
+        directory = self.run_dir(WORKER)
+        self.assertEqual(self.states(), ("finished", "available"))
+        with open(directory / "supervisor.lock", "r+b") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertEqual(self.states(), ("running", "available"))
+        for name, states in (
+            ("head_run_first_record", ("unknown", "available")),
+            ("head_run_journal_tail", ("finished", "unavailable")),
+        ):
+            with (
+                self.subTest(reader=name),
+                mock.patch.object(head_reads, name, side_effect=RuntimeError("boom")),
+            ):
+                self.assertEqual(self.states(), states)
+        with open(directory / "journal.jsonl", "ab") as journal:
+            journal.write(b"{not json\n torn")
+        self.assertEqual(self.states(), ("finished", "degraded"))
+
+    def test_a_head_without_a_journal_of_this_task_validates(self) -> None:
+        self.run_dir(WORKER, ref=OTHER)
+        for run_id in (LEGACY, FINISHED_EARLIER, WORKER):
+            with self.subTest(run_id=run_id):
+                self.assertEqual(self.states(run_id), ("unknown", "not_applicable"))
+
+    def test_a_row_with_its_launch_configuration_and_resolved_model_validates(self) -> None:
+        self.run_dir(WORKER)
+        launched = _routing(REF, (WORKER, "worker", "claude-local-pty"))
+        launched["payload"]["attempt"] = 2
+        launched["payload"]["heads"][0].update(
+            adapter="claude", model="opus", model_source="profile", effort="high"
+        )
+        usage = {
+            "launch_id": WORKER,
+            "report_generation": 1,
+            "resolved_model": "claude-opus-5-5",
+            "resolved_models": ["claude-opus-5-5"],
+            "resolved_effort": "high",
+        }
+        self.history[REF] += [launched, {"kind": "attempt.usage", "ref": REF, "payload": usage}]
+        head = self.document(WORKER)["head"]
+        self.assertEqual(
+            (head["attempt"], head["model"], head["resolved_model"]), (2, "opus", "claude-opus-5-5")
+        )
+
+    def test_an_observer_head_validates(self) -> None:
+        run = _run(SPRINT, OBSERVER, role="observer", runtime=LOCAL_PTY_RUNTIME)
+        self.observers[SPRINT] = ObserverRecord(
+            sprint=SPRINT, head="claude-opus-high", head_run=run
+        ).to_json()
+        self.write_production()
+        self.run_dir(OBSERVER, task=SPRINT)
+        document = self.document(OBSERVER, path=f"/api/sprints/{SPRINT}")
+        self.assertEqual((document["task_kind"], document["head"]["state"]), ("sprint", "finished"))
+
+    def test_a_document_the_view_never_answers_is_refused(self) -> None:
+        self.run_dir(WORKER)
+        document = self.document(WORKER)
+        record = document["journal"]["tail"][0]
+        for why, section, change in (
+            ("a journal key outside the whitelist", "journal", {"tail": [{**record, "command": "claude"}]}),
+            ("a count past what a browser holds", "journal", {"tail": [{**record, "seq": 2**53 + 1}]}),
+            ("a degraded journal without its reason", "journal", {"state": "degraded"}),
+            ("a local-pty head whose journal does not apply", "journal", {"state": "not_applicable"}),
+            ("a head of another task with a journal", "head", {"local_pty": False, "state": "unknown"}),
+            ("a state the lock cannot say", "head", {"state": "exited"}),
+            ("a row field the schema does not name", "head", {"transcript": ""}),
+        ):
+            with self.subTest(why):
+                changed = copy.deepcopy(document)
+                changed[section].update(change)
+                self.assertNotEqual(validate(changed, "web-head", why), [])
 
 
 class NoOrcaOnThesePathsTests(HeadViewFixture):

@@ -11,7 +11,7 @@ answer, the answer is a change to the layer, not a second collector here.
 
 Three properties are the point, and each has a test:
 
-**Only named operations are reachable.** The route table in :mod:`ummanu.web.app` is the whole
+**Only named operations are reachable.** The route table in :mod:`ummanu.web.routes` is the whole
 surface, and every route is one layer call. There is no endpoint that takes a command, a script, a
 path or a module name to run, and `tests/test_web_transport.py` fails if the table grows one. The
 sprint form and the sprint page added by secretary-1570 are the same shape: three routes over
@@ -34,7 +34,10 @@ the only way in from off the host rather than one of two doors.
 
 from __future__ import annotations
 
-from ummanu.web.app import ROUTES, Response, WebApp, cross_origin_reason
+from ummanu.web.app import WebApp
+from ummanu.web.origin import cross_origin_reason
+from ummanu.web.responses import Response
+from ummanu.web.routes import ROUTES
 from ummanu.web.server import DEFAULT_HOST, DEFAULT_PORT, LOOPBACK_ONLY, build_server, serve
 from ummanu.web.statuses import HTTP_STATUS_BY_CODE, UNMAPPED_CODE_STATUS, status_for
 

@@ -52,8 +52,12 @@ from ummanu.tasks import _STATE_BY_COLUMN, TaskError, TaskWriter, task_audit_for
 from ummanu.webproto import (
     section as section_module,
     sources,
+    sprint_card_state,
+    sprint_observers,
     sprint_reads as sprint_reads_module,
     sprint_requests,
+    sprint_sections,
+    sprint_waits,
     store_io,
 )
 from ummanu.webproto.boundary import GUARDED, operations
@@ -67,14 +71,13 @@ from ummanu.webproto.errors import (
     ValidationRefused,
 )
 from ummanu.webproto.runs import RunStoreError
-from ummanu.webproto.sprint_ops import (
-    COMMENT_PENDING_REASON,
-    PENDING_REASON,
-    SPRINT_CLOSE_OPERATION,
-    SPRINT_COMMENT_OPERATION,
-    SprintOperationLayer,
+from ummanu.webproto.sprint_card_state import (
+    TRANSITION_ABSENT,
+    TRANSITION_NOT_APPLICABLE,
+    TRANSITION_RECORDED,
+    TRANSITION_UNKNOWN,
 )
-from ummanu.webproto.sprint_reads import (
+from ummanu.webproto.sprint_observers import (
     ACCEPTANCE_ISSUE,
     COMMENT_ABSENT,
     COMMENT_SAVED,
@@ -89,12 +92,15 @@ from ummanu.webproto.sprint_reads import (
     OBSERVER_NOT_STARTED,
     OBSERVER_RUNNING,
     OBSERVER_UNAVAILABLE,
-    TRANSITION_ABSENT,
-    TRANSITION_NOT_APPLICABLE,
-    TRANSITION_RECORDED,
-    TRANSITION_UNKNOWN,
-    SprintReadLayer,
 )
+from ummanu.webproto.sprint_ops import (
+    COMMENT_PENDING_REASON,
+    PENDING_REASON,
+    SPRINT_CLOSE_OPERATION,
+    SPRINT_COMMENT_OPERATION,
+    SprintOperationLayer,
+)
+from ummanu.webproto.sprint_reads import SprintReadLayer
 from ummanu.webproto.sprint_requests import SprintRequestStore
 
 #: What a call to the board writes with. Reads of this layer make none of these, and the sprint
@@ -589,7 +595,7 @@ class SprintStateTests(SprintProtocolFixture):
         reference = self.reference_of(self.create())
         self._observer_record(reference, alive=False)
         launch = self.reads().sprint_state(reference)["observer"]["launch"]
-        self.assertEqual(launch["state"], sprint_reads_module.OBSERVER_STOPPED)
+        self.assertEqual(launch["state"], sprint_observers.OBSERVER_STOPPED)
         self.assertFalse(launch["record"]["alive"])
 
     def test_a_watched_sprint_carries_its_goal_dod_links_pins_status_card_and_resume(self) -> None:
@@ -759,7 +765,16 @@ class LayerPropertyTests(SprintProtocolFixture):
         )
         root = Path(__file__).resolve().parents[1] / "src" / "ummanu" / "webproto"
         offenders: list[str] = []
-        for name in ("sprint_ops.py", "sprint_reads.py", "sprint_requests.py"):
+        for name in (
+            "sprint_card_state.py",
+            "sprint_observers.py",
+            "sprint_ops.py",
+            "sprint_reads.py",
+            "sprint_requests.py",
+            "sprint_sections.py",
+            "sprint_sources.py",
+            "sprint_waits.py",
+        ):
             tree = source_trees.parse((root / name).read_text(encoding="utf-8"), filename=name)
             for node in ast.walk(tree):
                 imported = []
@@ -1181,16 +1196,16 @@ class SprintListTests(SprintWorkFixture):
         self.assertIsNone(ended["current_task"]["ref"])
         self.assertFalse(ended["current_task"]["live"])
         self.assertEqual(ended["current_task"]["reason"], "sprint:1001 is closed; it has no current card")
-        self.assertEqual(ended["waiting"]["state"], sprint_reads_module.WAITING_ENDED)
-        self.assertEqual(ended["checks"]["state"], sprint_reads_module.CHECKS_NOT_APPLICABLE)
+        self.assertEqual(ended["waiting"]["state"], sprint_waits.WAITING_ENDED)
+        self.assertEqual(ended["checks"]["state"], sprint_card_state.CHECKS_NOT_APPLICABLE)
         # The second defect: a sprint that ended is not one whose observer has not come up.
-        self.assertEqual(ended["observer"]["launch"]["state"], sprint_reads_module.OBSERVER_ENDED)
+        self.assertEqual(ended["observer"]["launch"]["state"], sprint_observers.OBSERVER_ENDED)
         self.assertNotEqual(ended["observer"]["launch"]["state"], OBSERVER_NOT_STARTED)
 
         without = self._entry(document, "sprint:1030")
         self.assertIsNone(without["current_task"]["ref"])
         self.assertFalse(without["current_task"]["live"])
-        self.assertEqual(without["observer"]["launch"]["state"], sprint_reads_module.OBSERVER_ENDED)
+        self.assertEqual(without["observer"]["launch"]["state"], sprint_observers.OBSERVER_ENDED)
 
     def test_a_watched_closed_sprint_answers_the_way_the_listing_does(self) -> None:
         """Criterion 2: one question, one answer, whichever operation is asked."""
@@ -1228,7 +1243,7 @@ class SprintListTests(SprintWorkFixture):
 
         checks = self._entry(self.reads().sprint_list(), reference)["checks"]
 
-        self.assertEqual(checks["state"], sprint_reads_module.CHECKS_GREEN)
+        self.assertEqual(checks["state"], sprint_card_state.CHECKS_GREEN)
         self.assertEqual(checks["card"], card)
         self.assertEqual(checks["gate"]["attested_sha"], "abc123")
         self.assertEqual(checks["gate"]["base_sha"], "def456")
@@ -1242,9 +1257,9 @@ class SprintListTests(SprintWorkFixture):
 
         entry = self._entry(self.reads().sprint_list(), reference)
 
-        self.assertEqual(entry["checks"]["state"], sprint_reads_module.CHECKS_NOT_GREEN)
+        self.assertEqual(entry["checks"]["state"], sprint_card_state.CHECKS_NOT_GREEN)
         self.assertIn("has not passed", entry["checks"]["reason"])
-        self.assertEqual(entry["waiting"]["state"], sprint_reads_module.WAITING_WORKING)
+        self.assertEqual(entry["waiting"]["state"], sprint_waits.WAITING_WORKING)
         self.assertIn("rework", entry["waiting"]["reason"])
 
     def test_a_current_card_no_record_names_is_unknown_and_never_not_green(self) -> None:
@@ -1255,10 +1270,10 @@ class SprintListTests(SprintWorkFixture):
 
         entry = self._entry(self.reads().sprint_list(), reference)
 
-        self.assertEqual(entry["checks"]["state"], sprint_reads_module.CHECKS_UNKNOWN)
+        self.assertEqual(entry["checks"]["state"], sprint_card_state.CHECKS_UNKNOWN)
         self.assertIsNone(entry["checks"]["gate"])
         self.assertIn("no record", entry["checks"]["reason"])
-        self.assertEqual(entry["waiting"]["state"], sprint_reads_module.WAITING_WAITING)
+        self.assertEqual(entry["waiting"]["state"], sprint_waits.WAITING_WAITING)
 
     def test_an_unreadable_pipeline_board_marks_its_own_sections_and_no_others(self) -> None:
         reference = self.reference_of(self.create())
@@ -1291,8 +1306,8 @@ class SprintListTests(SprintWorkFixture):
         entry = self._entry(document, reference)
 
         self.assertEqual(document["liveness"]["source"]["state"], "unavailable")
-        self.assertEqual(entry["checks"]["state"], sprint_reads_module.CHECKS_UNKNOWN)
-        self.assertEqual(entry["waiting"]["state"], sprint_reads_module.WAITING_UNKNOWN)
+        self.assertEqual(entry["checks"]["state"], sprint_card_state.CHECKS_UNKNOWN)
+        self.assertEqual(entry["waiting"]["state"], sprint_waits.WAITING_UNKNOWN)
         # And it says what the board did establish, so the `unknown` is not read as "nothing at all
         # is known about this card".
         self.assertIn("in progress", entry["waiting"]["reason"])
@@ -1431,12 +1446,12 @@ class WaitingSourceIsolationTests(SprintWorkFixture):
         for operation, work in self._work(reference):
             with self.subTest(operation=operation):
                 waiting = work["waiting"]
-                self.assertEqual(waiting["state"], sprint_reads_module.WAITING_BLOCKED)
+                self.assertEqual(waiting["state"], sprint_waits.WAITING_BLOCKED)
                 self.assertIn("waiting for an operator", waiting["reason"])
                 # Sourced from the listing that established it, not from the state that refused.
                 self.assertEqual(waiting["source"]["state"], "available")
                 # And the sections that really do need the dispatcher still say it is missing.
-                self.assertEqual(work["checks"]["state"], sprint_reads_module.CHECKS_UNKNOWN)
+                self.assertEqual(work["checks"]["state"], sprint_card_state.CHECKS_UNKNOWN)
                 self.assertIsNone(work["degraded_cards"]["items"])
                 self.assertEqual(work["cards"]["states"], {"blocked": [card]})
 
@@ -1448,7 +1463,7 @@ class WaitingSourceIsolationTests(SprintWorkFixture):
 
         for operation, work in self._work(reference):
             with self.subTest(operation=operation):
-                self.assertEqual(work["waiting"]["state"], sprint_reads_module.WAITING_BLOCKED)
+                self.assertEqual(work["waiting"]["state"], sprint_waits.WAITING_BLOCKED)
                 self.assertIn("waiting for an operator", work["waiting"]["reason"])
 
     def test_a_blocked_card_with_no_recorded_reason_says_that_rather_than_nothing(self) -> None:
@@ -1458,7 +1473,7 @@ class WaitingSourceIsolationTests(SprintWorkFixture):
 
         waiting = self._entry(self.reads().sprint_list(), reference)["waiting"]
 
-        self.assertEqual(waiting["state"], sprint_reads_module.WAITING_BLOCKED)
+        self.assertEqual(waiting["state"], sprint_waits.WAITING_BLOCKED)
         self.assertIn("no reason recorded on the card", waiting["reason"])
 
     def test_a_card_nobody_has_claimed_is_waiting_even_with_no_production_state(self) -> None:
@@ -1470,7 +1485,7 @@ class WaitingSourceIsolationTests(SprintWorkFixture):
         for operation, work in self._work(reference):
             with self.subTest(operation=operation):
                 waiting = work["waiting"]
-                self.assertEqual(waiting["state"], sprint_reads_module.WAITING_WAITING)
+                self.assertEqual(waiting["state"], sprint_waits.WAITING_WAITING)
                 self.assertEqual(waiting["source"]["state"], "available")
                 self.assertIn("nothing has claimed it", waiting["reason"])
 
@@ -1481,7 +1496,7 @@ class WaitingSourceIsolationTests(SprintWorkFixture):
 
         waiting = self._entry(self.reads().sprint_list(), reference)["waiting"]
 
-        self.assertEqual(waiting["state"], sprint_reads_module.WAITING_WAITING)
+        self.assertEqual(waiting["state"], sprint_waits.WAITING_WAITING)
         self.assertIn("cut the next card", waiting["reason"])
 
     def test_a_finished_card_under_post_merge_ci_waits_on_that_ci_until_it_answers(self) -> None:
@@ -1499,7 +1514,7 @@ class WaitingSourceIsolationTests(SprintWorkFixture):
         for operation, work in self._work(reference):
             with self.subTest(operation=operation):
                 waiting = work["waiting"]
-                self.assertEqual(waiting["state"], sprint_reads_module.WAITING_WAITING)
+                self.assertEqual(waiting["state"], sprint_waits.WAITING_WAITING)
                 self.assertIn(f"watching the CI of {sha[:12]} on main since 2026-09-05T23:13:20Z", waiting["reason"])
                 self.assertEqual(waiting["card"], card)
 
@@ -1513,7 +1528,7 @@ class WaitingSourceIsolationTests(SprintWorkFixture):
         self._production({}, {})
         for operation, work in self._work(reference):
             with self.subTest(operation=operation):
-                self.assertEqual(work["waiting"]["state"], sprint_reads_module.WAITING_WAITING)
+                self.assertEqual(work["waiting"]["state"], sprint_waits.WAITING_WAITING)
                 self.assertIn("waiting for exact green merge CI completion", work["waiting"]["reason"])
                 self.assertEqual(work["waiting"]["card"], card)
 
@@ -1561,7 +1576,7 @@ class WaitingSourceIsolationTests(SprintWorkFixture):
                 for operation, work in self._work(reference):
                     with self.subTest(operation=operation):
                         waiting = work["waiting"]
-                        self.assertEqual(waiting["state"], sprint_reads_module.WAITING_WAITING)
+                        self.assertEqual(waiting["state"], sprint_waits.WAITING_WAITING)
                         self.assertNotIn("waiting for exact green", waiting["reason"])
                         self.assertIn(f"answered {result}", waiting["reason"])
                         self.assertIn("ab12cd34ef56", waiting["reason"])
@@ -1576,13 +1591,13 @@ class WaitingSourceIsolationTests(SprintWorkFixture):
         self._production({}, {})
 
         ready = self._entry(self.reads().sprint_list(), reference)["waiting"]
-        self.assertEqual(ready["state"], sprint_reads_module.WAITING_WAITING)
+        self.assertEqual(ready["state"], sprint_waits.WAITING_WAITING)
         self.assertIn("nothing has claimed it", ready["reason"])
         self.assertEqual(ready["source"]["state"], "available")
 
         self._move(card, "In progress")
         active = self._entry(self.reads().sprint_list(), reference)["waiting"]
-        self.assertEqual(active["state"], sprint_reads_module.WAITING_WAITING)
+        self.assertEqual(active["state"], sprint_waits.WAITING_WAITING)
         self.assertIn("holds no record", active["reason"])
 
     def test_an_open_decision_card_waits_on_the_po_and_then_on_the_owner(self) -> None:
@@ -1605,7 +1620,7 @@ class WaitingSourceIsolationTests(SprintWorkFixture):
         for operation, work in self._work(reference):
             with self.subTest(operation=operation, holder="po"):
                 waiting = work["waiting"]
-                self.assertEqual(waiting["state"], sprint_reads_module.WAITING_WAITING)
+                self.assertEqual(waiting["state"], sprint_waits.WAITING_WAITING)
                 self.assertEqual(waiting["reason"], f"{card} (decision) is with the PO")
                 self.assertEqual(waiting["card"], card)
 
@@ -1617,7 +1632,7 @@ class WaitingSourceIsolationTests(SprintWorkFixture):
         for operation, work in self._work(reference):
             with self.subTest(operation=operation, holder="owner"):
                 waiting = work["waiting"]
-                self.assertEqual(waiting["state"], sprint_reads_module.WAITING_WAITING)
+                self.assertEqual(waiting["state"], sprint_waits.WAITING_WAITING)
                 self.assertEqual(
                     waiting["reason"], f"{card} (decision) is handed to the owner: The owner holds the payment card."
                 )
@@ -1631,7 +1646,7 @@ class WaitingSourceIsolationTests(SprintWorkFixture):
 
         waiting = self._entry(self.reads().sprint_list(), reference)["waiting"]
 
-        self.assertEqual(waiting["state"], sprint_reads_module.WAITING_WORKING)
+        self.assertEqual(waiting["state"], sprint_waits.WAITING_WORKING)
         self.assertIn("reviewing", waiting["reason"])
 
     def test_a_sprint_the_board_could_not_read_says_so_and_claims_nothing_else(self) -> None:
@@ -1650,8 +1665,8 @@ class WaitingSourceIsolationTests(SprintWorkFixture):
         for section in ("current_task", "decision", "cards", "degraded_cards", "checks", "waiting"):
             with self.subTest(section=section):
                 self.assertEqual(work[section]["source"]["state"], "unavailable", section)
-        self.assertEqual(work["waiting"]["state"], sprint_reads_module.WAITING_UNKNOWN)
-        self.assertEqual(work["checks"]["state"], sprint_reads_module.CHECKS_UNKNOWN)
+        self.assertEqual(work["waiting"]["state"], sprint_waits.WAITING_UNKNOWN)
+        self.assertEqual(work["checks"]["state"], sprint_card_state.CHECKS_UNKNOWN)
 
     def test_an_ended_sprint_answers_from_its_own_row_whatever_the_dispatcher_does(self) -> None:
         """A closed sprint is closed: the section may not borrow an unrelated unavailability."""
@@ -1663,8 +1678,8 @@ class WaitingSourceIsolationTests(SprintWorkFixture):
         for section in ("waiting", "checks", "current_task"):
             with self.subTest(section=section):
                 self.assertEqual(work[section]["source"]["state"], "available", section)
-        self.assertEqual(work["waiting"]["state"], sprint_reads_module.WAITING_ENDED)
-        self.assertEqual(work["checks"]["state"], sprint_reads_module.CHECKS_NOT_APPLICABLE)
+        self.assertEqual(work["waiting"]["state"], sprint_waits.WAITING_ENDED)
+        self.assertEqual(work["checks"]["state"], sprint_card_state.CHECKS_NOT_APPLICABLE)
 
 
 class SprintReadCommandTests(SprintProtocolFixture):
@@ -1865,7 +1880,7 @@ class ClosedSprintTruthTests(SprintProtocolFixture):
         self.assertIsNone(work["current_card_state"]["card"])
         self.assertIsNone(work["checks"]["card"])
         self.assertIsNone(work["waiting"]["card"])
-        self.assertEqual(work["waiting"]["state"], sprint_reads_module.WAITING_ENDED)
+        self.assertEqual(work["waiting"]["state"], sprint_waits.WAITING_ENDED)
         self.assertIn(self.CLOSED_CARD, output)
         # The only place the card may appear is where the sprint's cards are listed by column.
         rest = {**document, "work": {key: value for key, value in work.items() if key != "cards"}}
@@ -2528,9 +2543,9 @@ class SectionSeamTests(SprintProtocolFixture):
         return found
 
     def test_every_section_of_both_documents_is_a_guarded_builder(self) -> None:
-        for name in section_module.sections(sprint_reads_module.SprintSections):
+        for name in section_module.sections(sprint_sections.SprintSections):
             with self.subTest(section=name):
-                built = getattr(sprint_reads_module.SprintSections, name)
+                built = getattr(sprint_sections.SprintSections, name)
                 self.assertTrue(getattr(built, section_module.GUARDED, False))
 
     def test_a_builder_that_answers_with_anything_but_a_section_is_caught(self) -> None:
@@ -2863,14 +2878,14 @@ class SourceIsolationMatrixTests(SprintWorkFixture):
             # The fixture's card was put in its column on the board directly, which is a state this
             # installation really has: the journal holds no transition for it, and that is the
             # journal's own answer rather than a zero age.
-            "current_card_state": ("journal", "available", sprint_reads_module.TRANSITION_ABSENT),
+            "current_card_state": ("journal", "available", sprint_card_state.TRANSITION_ABSENT),
             "decision": ("sprints", "available", None),
             "decision.freshness": ("journal", "available", True),
             "cards": ("cards", "available", {"in_progress": [self.card]}),
             "degraded_cards": ("liveness", "available", {}),
-            "checks": ("liveness", "available", sprint_reads_module.CHECKS_NOT_GREEN),
-            "waiting": ("liveness", "available", sprint_reads_module.WAITING_WORKING),
-            "observer.declared": ("sprints", "available", sprint_reads_module.OBSERVER_DECLARED),
+            "checks": ("liveness", "available", sprint_card_state.CHECKS_NOT_GREEN),
+            "waiting": ("liveness", "available", sprint_waits.WAITING_WORKING),
+            "observer.declared": ("sprints", "available", sprint_observers.OBSERVER_DECLARED),
             "observer.launch": ("liveness", "available", OBSERVER_NOT_STARTED),
         }
         return {**healthy, **overrides}
@@ -2889,7 +2904,7 @@ class SourceIsolationMatrixTests(SprintWorkFixture):
                     "current_card_state": (
                         "journal",
                         "unavailable",
-                        sprint_reads_module.TRANSITION_UNKNOWN,
+                        sprint_card_state.TRANSITION_UNKNOWN,
                     ),
                     "decision.freshness": ("journal", "unavailable", False),
                 },
@@ -2906,7 +2921,7 @@ class SourceIsolationMatrixTests(SprintWorkFixture):
                     "current_card_state": (
                         "cards",
                         "unavailable",
-                        sprint_reads_module.TRANSITION_UNKNOWN,
+                        sprint_card_state.TRANSITION_UNKNOWN,
                     ),
                     "decision.freshness": ("cards", "unavailable", False),
                 },
@@ -2918,8 +2933,8 @@ class SourceIsolationMatrixTests(SprintWorkFixture):
             ("production",),
             self._sections(
                 degraded_cards=("liveness", "unavailable", None),
-                checks=("liveness", "unavailable", sprint_reads_module.CHECKS_UNKNOWN),
-                waiting=("liveness", "unavailable", sprint_reads_module.WAITING_UNKNOWN),
+                checks=("liveness", "unavailable", sprint_card_state.CHECKS_UNKNOWN),
+                waiting=("liveness", "unavailable", sprint_waits.WAITING_UNKNOWN),
                 **{
                     "source:liveness": ("liveness", "unavailable"),
                     "observer.launch": ("liveness", "unavailable", OBSERVER_UNAVAILABLE),
@@ -2938,17 +2953,17 @@ class SourceIsolationMatrixTests(SprintWorkFixture):
             ("journal", "production"),
             self._sections(
                 degraded_cards=("liveness", "unavailable", None),
-                checks=("liveness", "unavailable", sprint_reads_module.CHECKS_UNKNOWN),
+                checks=("liveness", "unavailable", sprint_card_state.CHECKS_UNKNOWN),
                 # `waiting` consults the journal for a committed post-merge CI result, and the journal
                 # precedes the production state among the sources.
-                waiting=("journal", "unavailable", sprint_reads_module.WAITING_UNKNOWN),
+                waiting=("journal", "unavailable", sprint_waits.WAITING_UNKNOWN),
                 **{
                     "source:journal": ("journal", "unavailable"),
                     "source:liveness": ("liveness", "unavailable"),
                     "current_card_state": (
                         "journal",
                         "unavailable",
-                        sprint_reads_module.TRANSITION_UNKNOWN,
+                        sprint_card_state.TRANSITION_UNKNOWN,
                     ),
                     "decision.freshness": ("journal", "unavailable", False),
                     "observer.launch": ("liveness", "unavailable", OBSERVER_UNAVAILABLE),
@@ -2963,15 +2978,15 @@ class SourceIsolationMatrixTests(SprintWorkFixture):
             self._sections(
                 cards=("cards", "unavailable", None),
                 degraded_cards=("liveness", "unavailable", None),
-                checks=("liveness", "unavailable", sprint_reads_module.CHECKS_UNKNOWN),
-                waiting=("cards", "unavailable", sprint_reads_module.WAITING_UNKNOWN),
+                checks=("liveness", "unavailable", sprint_card_state.CHECKS_UNKNOWN),
+                waiting=("cards", "unavailable", sprint_waits.WAITING_UNKNOWN),
                 **{
                     "source:cards": ("cards", "unavailable"),
                     "source:liveness": ("liveness", "unavailable"),
                     "current_card_state": (
                         "cards",
                         "unavailable",
-                        sprint_reads_module.TRANSITION_UNKNOWN,
+                        sprint_card_state.TRANSITION_UNKNOWN,
                     ),
                     "decision.freshness": ("cards", "unavailable", False),
                     "observer.launch": ("liveness", "unavailable", OBSERVER_UNAVAILABLE),
@@ -3003,14 +3018,14 @@ class SourceIsolationMatrixTests(SprintWorkFixture):
             {
                 **marks,
                 "current_task": (*refused, None),
-                "current_card_state": (*refused, sprint_reads_module.TRANSITION_UNKNOWN),
+                "current_card_state": (*refused, sprint_card_state.TRANSITION_UNKNOWN),
                 "decision": (*refused, None),
                 "decision.freshness": (*refused, False),
                 "cards": (*refused, None),
                 "degraded_cards": (*refused, None),
-                "checks": (*refused, sprint_reads_module.CHECKS_UNKNOWN),
-                "waiting": (*refused, sprint_reads_module.WAITING_UNKNOWN),
-                "observer.declared": (*refused, sprint_reads_module.OBSERVER_UNKNOWN),
+                "checks": (*refused, sprint_card_state.CHECKS_UNKNOWN),
+                "waiting": (*refused, sprint_waits.WAITING_UNKNOWN),
+                "observer.declared": (*refused, sprint_observers.OBSERVER_UNKNOWN),
                 "observer.launch": (*refused, OBSERVER_UNAVAILABLE),
             },
         )
@@ -3027,7 +3042,7 @@ class SourceIsolationMatrixTests(SprintWorkFixture):
                     self.assertEqual(document[name]["source"]["name"], name)
         self.assertIsNone(watched["sprint"]["value"])
         self.assertEqual(watched["sprint"]["source"]["name"], "sprints")
-        self.assertEqual(watched["observer"]["declared"]["state"], sprint_reads_module.OBSERVER_UNKNOWN)
+        self.assertEqual(watched["observer"]["declared"]["state"], sprint_observers.OBSERVER_UNKNOWN)
 
 
 class CloseFixture(SprintProtocolFixture):
@@ -3186,7 +3201,7 @@ class CloseOperationTests(CloseFixture):
         self.assertEqual(answered["ref"], self.reference)
         self.assertEqual(validate(answered, "web-sprint", answered["kind"]), [])
         closed = answered["result"]["close"]
-        self.assertEqual(closed["state"], sprint_reads_module.CLOSE_RECORDED)
+        self.assertEqual(closed["state"], sprint_sections.CLOSE_RECORDED)
         self.assertEqual(closed["source"]["name"], "journal")
         self.assertEqual(closed["closed_by"], "operator")
         self.assertEqual(closed["closing_reason"], self.REASON)
@@ -3586,7 +3601,7 @@ class CloseResultFaultTests(CloseFixture):
             document = self.result()
 
         close = document["close"]
-        self.assertEqual(close["state"], sprint_reads_module.CLOSE_UNKNOWN)
+        self.assertEqual(close["state"], sprint_sections.CLOSE_UNKNOWN)
         self.assertEqual(close["source"]["name"], "journal")
         self.assertEqual(close["source"]["state"], "unavailable")
         self.assertIsNone(close["issue_decisions"])
@@ -3604,7 +3619,7 @@ class CloseResultFaultTests(CloseFixture):
         self.assertEqual(released["source"]["state"], "unavailable")
         self.assertIsNone(released["released"])
         self.assertIsNone(released["held"])
-        self.assertEqual(document["close"]["state"], sprint_reads_module.CLOSE_RECORDED)
+        self.assertEqual(document["close"]["state"], sprint_sections.CLOSE_RECORDED)
 
     def test_a_board_nobody_can_read_leaves_the_close_and_the_reservations_standing(self) -> None:
         original = self.board.call
@@ -3624,12 +3639,12 @@ class CloseResultFaultTests(CloseFixture):
         self.assertIsNone(document["sprint"]["value"])
         self.assertIsNone(document["reservations"]["declared"])
         self.assertEqual(document["reservations"]["source"]["name"], "sprints")
-        self.assertEqual(document["close"]["state"], sprint_reads_module.CLOSE_RECORDED)
+        self.assertEqual(document["close"]["state"], sprint_sections.CLOSE_RECORDED)
 
     def test_an_identifier_this_sprint_does_not_hold_is_absent_rather_than_unknown(self) -> None:
         self.event_id = "evt_nobody"
         document = self.result()
-        self.assertEqual(document["close"]["state"], sprint_reads_module.CLOSE_ABSENT)
+        self.assertEqual(document["close"]["state"], sprint_sections.CLOSE_ABSENT)
         self.assertEqual(document["close"]["source"]["name"], "journal")
 
     def test_a_close_result_needs_the_identifier_the_close_answered_with(self) -> None:

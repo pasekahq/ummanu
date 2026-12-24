@@ -11,7 +11,7 @@ the production tick raises the observer of an open sprint (`ummanu.dispatch.obse
   the row exists is an `OperationPending` (see :meth:`SprintOperationLayer._after_create`).
 - Comment and close need no request index here: the writer's audit claim (comment) or staged close
   transaction already makes a repeat idempotent. A comment answer says saved, never read or accepted
-  by the observer (`ummanu.webproto.sprint_reads.ACCEPTANCE_ISSUE`).
+  by the observer (`ummanu.webproto.sprint_observers.ACCEPTANCE_ISSUE`).
 - A close is not a completed Definition of Done (:data:`ummanu.sprint_close.CLOSE_NOT_DONE`).
 
 See docs/PROTOCOLS.md, "Opening and watching a sprint".
@@ -27,23 +27,21 @@ from typing import Any
 
 from ummanu.board.backend import SPRINT, board_client
 from ummanu.board.local_run import parse_local_run_exceptions
-from ummanu.config import InstanceReport, validate_instance
+from ummanu.config import InstanceReport
 from ummanu.kernel.errors import TaskError
 from ummanu.sprint_observer import observer_choice
 from ummanu.sprints import SprintWriter
 from ummanu.tasks import _digest
 from ummanu.webproto import sources
-from ummanu.webproto.boundary import ProtocolBoundary
 from ummanu.webproto.errors import (
     IDENTITY_REFUSALS,
-    InstallationUnavailable,
     OperationPending,
     OwnerConflict,
     RuntimeUnavailable,
     TaskNotFound,
     ValidationRefused,
-    installation_refusal,
 )
+from ummanu.webproto.layer import InstallationLayer
 from ummanu.webproto.runs import RequestMismatch, RunStoreError, request_fingerprint
 from ummanu.webproto.sprint_reads import SprintReadLayer
 from ummanu.webproto.sprint_requests import SPRINT_CREATE_OPERATION, SprintRequestStore
@@ -93,7 +91,7 @@ _CODES: dict[str, Any] = {
 }
 
 
-class SprintOperationLayer(ProtocolBoundary):
+class SprintOperationLayer(InstallationLayer):
     """One installation's sprint operations, with no knowledge of who is asking.
 
     Construction does no I/O. `board_client` and `clock` are seams for tests or transports, not modes.
@@ -110,26 +108,8 @@ class SprintOperationLayer(ProtocolBoundary):
         owner_events: Any | None = None,
         clock: Callable[[], float] = time.time,
     ) -> None:
-        self.instance = Path(instance)
-        self._data_dir = Path(data_dir) if data_dir is not None else None
-        self._board_client = board_client
+        super().__init__(instance, data_dir=data_dir, board_client=board_client, clock=clock)
         self.owner_events = owner_events
-        self._clock = clock
-
-    # -- shared plumbing -------------------------------------------------------------------
-
-    def report(self) -> InstanceReport:
-        report = validate_instance(self.instance)
-        if not report.ok or report.data_dir is None:
-            raise InstallationUnavailable(installation_refusal(report))
-        return report
-
-    def data_dir(self, report: InstanceReport | None = None) -> Path:
-        if self._data_dir is not None:
-            return self._data_dir
-        report = report if report is not None else self.report()
-        assert report.data_dir is not None
-        return report.data_dir
 
     # -- operations ------------------------------------------------------------------------
 
@@ -544,9 +524,7 @@ class SprintOperationLayer(ProtocolBoundary):
 
     def _client(self) -> Any:
         """The sprint board of this installation, named through the switch (board/backend.py)."""
-        return self._board_client or board_client(
-            self.instance.parent if self.instance.is_file() else self.instance, serves=(SPRINT,)
-        )
+        return self._board_client or board_client(self._instance_dir(), serves=(SPRINT,))
 
 
 __all__ = [

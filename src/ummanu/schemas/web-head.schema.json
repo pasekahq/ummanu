@@ -1,0 +1,109 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "web-head.schema.json",
+  "title": "Transport-independent read-only view of one head",
+  "description": "The document ummanu.webproto's head view returns for one head run a card or a sprint recorded: its row, as a card's own document lists it, and the last records of its local-pty journal. A run the card or sprint did not record is not found, so it has no document. No source fails the read: one that did not answer is stated in the section it belongs to.",
+  "oneOf": [
+    {"$ref": "#/$defs/head_view"}
+  ],
+  "$defs": {
+    "run_id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$"},
+    "count": {"type": "integer", "minimum": 0, "maximum": 9007199254740992},
+    "text": {"type": "string", "maxLength": 400},
+    "head": {
+      "description": "The row of web-read's `head`, plus what the run directory decided: whether the run is a local-pty one of this task, and whether its record is a legacy Orca one. Only a local-pty run has a state other than `unknown`.",
+      "allOf": [{"$ref": "web-read.schema.json#/$defs/head"}],
+      "required": ["local_pty", "legacy_record"],
+      "properties": {
+        "ref": {"minLength": 1},
+        "role": {"minLength": 1},
+        "run_id": {"$ref": "#/$defs/run_id"},
+        "runtime": {"type": "string", "minLength": 1},
+        "local_pty": {"type": "boolean"},
+        "legacy_record": {"type": "boolean"},
+        "reason": {"minLength": 1}
+      },
+      "if": {"properties": {"local_pty": {"const": true}}},
+      "then": {"properties": {"runtime": {"const": "local-pty"}, "legacy_record": {"const": false}}},
+      "else": {"properties": {"state": {"const": "unknown"}}},
+      "unevaluatedProperties": false
+    },
+    "journal_record": {
+      "type": "object",
+      "description": "One journal record through the view's whitelist. A key the record did not hold, or held out of shape, is absent; no other key is ever shown.",
+      "properties": {
+        "seq": {"$ref": "#/$defs/count"},
+        "kind": {"$ref": "#/$defs/text"},
+        "at": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 253402300800},
+        "turn": {"$ref": "#/$defs/count"},
+        "reason": {"$ref": "#/$defs/text"},
+        "bytes": {"$ref": "#/$defs/count"},
+        "subject": {"$ref": "#/$defs/text"},
+        "output_bytes": {"$ref": "#/$defs/count"},
+        "folded_windows": {"$ref": "#/$defs/count"}
+      },
+      "additionalProperties": false
+    },
+    "journal_read": {
+      "type": "object",
+      "description": "The journal answered. `degraded` names in `reason` what was skipped, torn, out of sequence or left out; `partial` says the shown history does not reach back to the run's first record or has gaps.",
+      "required": ["answered", "state", "reason", "partial", "tail"],
+      "properties": {
+        "answered": {"const": true},
+        "state": {"enum": ["available", "degraded"]},
+        "reason": {"type": "string"},
+        "partial": {"type": "boolean"},
+        "tail": {"type": "array", "maxItems": 40, "items": {"$ref": "#/$defs/journal_record"}}
+      },
+      "if": {"properties": {"state": {"const": "available"}}},
+      "then": {"properties": {"reason": {"const": ""}}},
+      "else": {"properties": {"reason": {"minLength": 1}}},
+      "additionalProperties": false
+    },
+    "journal_unavailable": {
+      "type": "object",
+      "description": "The journal could not be read, and why.",
+      "required": ["answered", "state", "reason", "tail"],
+      "properties": {
+        "answered": {"const": false},
+        "state": {"const": "unavailable"},
+        "reason": {"type": "string", "minLength": 1},
+        "tail": {"type": "array", "maxItems": 0}
+      },
+      "additionalProperties": false
+    },
+    "journal_not_applicable": {
+      "type": "object",
+      "description": "The run has no local-pty journal of this task; `reason` is the row's own.",
+      "required": ["answered", "state", "reason", "source", "text", "tail"],
+      "properties": {
+        "answered": {"const": false},
+        "state": {"const": "not_applicable"},
+        "reason": {"type": "string", "minLength": 1},
+        "source": {"type": "null"},
+        "text": {"const": ""},
+        "tail": {"type": "array", "maxItems": 0}
+      },
+      "additionalProperties": false
+    },
+    "head_view": {
+      "type": "object",
+      "required": ["schema_version", "kind", "observed_at", "ref", "task_kind", "run_id", "head", "read_only", "journal"],
+      "properties": {
+        "schema_version": {"const": 1},
+        "kind": {"const": "head_view"},
+        "observed_at": {"type": "string"},
+        "ref": {"type": "string", "minLength": 1},
+        "task_kind": {"enum": ["card", "sprint"]},
+        "run_id": {"$ref": "#/$defs/run_id"},
+        "head": {"$ref": "#/$defs/head"},
+        "read_only": {"type": "string", "minLength": 1, "description": "The sentence saying that nothing in this view acts on the head."},
+        "journal": {"type": "object"}
+      },
+      "if": {"properties": {"head": {"properties": {"local_pty": {"const": true}}}}},
+      "then": {"properties": {"journal": {"oneOf": [{"$ref": "#/$defs/journal_read"}, {"$ref": "#/$defs/journal_unavailable"}]}}},
+      "else": {"properties": {"journal": {"$ref": "#/$defs/journal_not_applicable"}}},
+      "additionalProperties": false
+    }
+  }
+}

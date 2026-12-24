@@ -38,7 +38,7 @@ from ummanu.dispatch.types import HostError
 from ummanu.po.store import PoStore
 from ummanu.sprints import SprintReader, SprintWriter
 from ummanu.tasks import TaskError, is_significant_card_event
-from ummanu.webproto.sprint_reads import card_waits
+from ummanu.webproto.sprint_waits import card_waits
 
 SPRINT = "sprint:1031"
 OTHER_REPO = "vladmesh/codegen"

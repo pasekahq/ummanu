@@ -15,7 +15,7 @@
   function keep(id) { try { if (id) sessionStorage.setItem(KEY, id); else sessionStorage.removeItem(KEY); } catch (error) {} }
   button.addEventListener('click', async () => {
     if (!window.confirm(button.dataset.confirm)) return;
-    const id = kept() || ('web-codex-reset-' + (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random()));
+    const id = kept() || freshId('web-codex-reset-');
     keep(id);
     button.disabled = true;
     say('sending...', false);

@@ -8,10 +8,10 @@ closeout, issue/card dispositions, replay checks, reopen and observer preimage c
 The released source had 81 writer, 13 reader and two audit traversal methods; there
 are now 98, 14 and two. The proposed seam's estimate of 27 methods was one too high.
 
-`board/sprint_protocol/shared.py` owns `_sql_atomic`, the three lifecycle event kinds,
-and the derived close request identifiers. `reservations.py` owns the existing guard
-index and admission locks, shared by core and lifecycle. Neither owner imports the
-upper facade. The package initializer exports no implementations.
+`board/sprint_protocol/shared.py` owns `_sql_atomic`, `lock_sprint_operations` (the one
+place that takes advisory lock 1600), the three lifecycle event kinds, and the derived
+close request identifiers. `reservations.py` owns the existing guard index and admission
+locks, shared by core and lifecycle. Neither owner imports the upper facade. The package initializer exports no implementations.
 
 The public writer MRO is `SprintWriter`, `SprintLifecycleMixin`, `object`. Its constructor
 stays in the facade; inherited methods continue calling collaborators through `self`.

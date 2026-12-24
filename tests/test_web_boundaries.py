@@ -14,7 +14,9 @@ from unittest import mock
 
 from tests.web_fakes import Recording
 from ummanu.web import page_shell
-from ummanu.web.app import MAX_BODY_BYTES, Response, WebApp
+from ummanu.web.app import WebApp
+from ummanu.web.request_parsing import MAX_BODY_BYTES
+from ummanu.web.responses import Response
 from ummanu.web.server import build_server
 from ummanu.webproto import command_reads, pause_reads
 from ummanu.webproto.po_ops import MAX_ATTACHMENT_BYTES

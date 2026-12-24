@@ -4,7 +4,7 @@ This is the half of the card that has to survive people. A template that happens
 authentication today proves nothing about a file after somebody adds a `handle` block for a new
 route, and a test that lists the protected paths by hand is a list that goes stale the first time
 the route table grows. So the question is asked the other way round: parse the configuration, and
-for every route the transport publishes -- read from `ummanu.web.app.ROUTES`, the same table
+for every route the transport publishes -- read from `ummanu.web.routes.ROUTES`, the same table
 `docs/PROTOCOLS.md` documents -- decide whether a request for it reaches something that answers
 before either the password or the persistent session bearer was checked.
 

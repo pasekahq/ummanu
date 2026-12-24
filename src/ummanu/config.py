@@ -47,6 +47,8 @@ SCHEMAS = {
     "web-command": "web-command.schema.json",
     "web-card": "web-card.schema.json",
     "web-provider": "web-provider.schema.json",
+    "web-head": "web-head.schema.json",
+    "web-po": "web-po.schema.json",
 }
 
 

@@ -52,7 +52,8 @@ from ummanu.runtime.head.runtime import (
 from ummanu.runtime.heads import Registry
 from ummanu.tasks import task_audit_for
 from ummanu.web import page_shell, pages
-from ummanu.web.app import PO_FORM_FIELDS, ROUTES, WebApp
+from ummanu.web.app import WebApp
+from ummanu.web.routes import PO_FORM_FIELDS, ROUTES
 from ummanu.web.server import (
     DEFAULT_HOST,
     LoopbackOnly,

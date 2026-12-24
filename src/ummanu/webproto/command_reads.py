@@ -17,7 +17,6 @@ or repairs. See docs/PROTOCOLS.md, "What has been commanded, and what became of 
 
 from __future__ import annotations
 
-import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,10 +27,10 @@ from ummanu.config import InstanceReport
 from ummanu.tasks import _event_action, task_audit_for
 from ummanu.webproto import sources
 from ummanu.webproto._values import _text, _typed_reason
-from ummanu.webproto.boundary import ProtocolBoundary
 from ummanu.webproto.cursor import Cursor, decode
 from ummanu.webproto.errors import InstallationUnavailable, InvalidCursor, ValidationRefused
 from ummanu.webproto.journal import DEFAULT_LIMIT, MAX_LIMIT
+from ummanu.webproto.layer import InstallationLayer
 from ummanu.webproto.section import (
     Reading,
     Section,
@@ -372,25 +371,11 @@ def _continuation(request_id: str, action: str) -> dict[str, Any]:
 SECTIONS = CommandSections()
 
 
-class CommandReadLayer(ProtocolBoundary):
+class CommandReadLayer(InstallationLayer):
     """One installation's committed commands, read with no knowledge of who is asking.
 
     Construction does no I/O. `clock` and `board_client` are seams for tests or transports, not modes.
     """
-
-    def __init__(
-        self,
-        instance: str | Path,
-        *,
-        data_dir: str | Path | None = None,
-        board_client: Any | None = None,
-        clock: Callable[[], float] = time.time,
-    ) -> None:
-        self.instance = Path(instance)
-        self._data_dir = Path(data_dir) if data_dir is not None else None
-        # The audit both reads consult is the one this client names.
-        self._board_client = board_client
-        self._clock = clock
 
     # -- operations ---------------------------------------------------------------------------
 
@@ -459,13 +444,6 @@ class CommandReadLayer(ProtocolBoundary):
             raise InstallationUnavailable(str(refused.source.reason))
         return report
 
-    def data_dir(self, report: InstanceReport | None = None) -> Path:
-        if self._data_dir is not None:
-            return self._data_dir
-        report = report if report is not None else self.report()
-        assert report.data_dir is not None
-        return report.data_dir
-
     def _installation(self, *, now: float) -> tuple[InstanceReport | None, Reading]:
         """The installation config as a source (:func:`read_installation`); the reading carries no value."""
         report, reading = read_installation(
@@ -523,9 +501,7 @@ class CommandReadLayer(ProtocolBoundary):
         """The card client of this installation: an injected one, or the switch's (§2.2)."""
         from ummanu.board.backend import CARD, board_client
 
-        return self._board_client or board_client(
-            self.instance.parent if self.instance.is_file() else self.instance, serves=(CARD,)
-        )
+        return self._board_client or board_client(self._instance_dir(), serves=(CARD,))
 
     @staticmethod
     def _marks(read: SourceSet) -> dict[str, Any]:

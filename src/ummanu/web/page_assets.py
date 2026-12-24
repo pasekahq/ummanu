@@ -24,6 +24,9 @@ STYLE = STYLE.replace(
 )
 
 
+_REQUEST_ID_SCRIPT = files("ummanu.web").joinpath("static/request-id.js").read_text(encoding="utf-8")
+
+
 _ACTIONS_SCRIPT = files("ummanu.web").joinpath("static/actions.js").read_text(encoding="utf-8")
 
 

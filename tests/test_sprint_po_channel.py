@@ -36,7 +36,8 @@ from ummanu.sprints import (
     SprintWriter,
 )
 from ummanu.tasks import TaskError
-from ummanu.webproto.sprint_reads import _identity, _sprint_value
+from ummanu.webproto.sprint_reads import _identity
+from ummanu.webproto.sprint_sections import _sprint_value
 
 # The metadata of a sprint row as the SQL adapter answers it for a sprint opened before 0016.
 PRE_0016_META = {

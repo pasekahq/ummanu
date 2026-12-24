@@ -5,7 +5,7 @@ the two questions this card has to answer forever -- "is every route the transpo
 authentication" and "does the front proxy anywhere but loopback" -- are questions about a text, and
 a test that needed a running front would be a test nobody runs on the branch that breaks it.
 
-The route list is never written out here. `ummanu.web.app.ROUTES` is the same table
+The route list is never written out here. `ummanu.web.routes.ROUTES` is the same table
 `docs/PROTOCOLS.md` documents and the same one `tests/test_web_transport.py` pins, so a route added
 there enters these assertions with it, and forgetting one is not a thing anybody can do. What is
 written out here instead are the *counter*-examples: configurations that leave a route open, so the
@@ -24,7 +24,8 @@ from ummanu.host import (
     load_packaged_units,
     render_systemd_unit,
 )
-from ummanu.web.app import ROUTES, WebApp
+from ummanu.web.app import WebApp
+from ummanu.web.routes import ROUTES
 from ummanu.web.server import DEFAULT_HOST, DEFAULT_PORT
 from ummanu.webfront.caddyfile import (
     SESSION_COOKIE_MAX_AGE,

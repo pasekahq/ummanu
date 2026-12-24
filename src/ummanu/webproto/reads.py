@@ -22,7 +22,7 @@ from ummanu.board.completion_evidence import review_required
 from ummanu.board.owner_handover import waiting_owner
 from ummanu.board.production_rights import touches_production
 from ummanu.checkpoint import rpo_problem
-from ummanu.config import InstanceReport, validate_instance
+from ummanu.config import InstanceReport
 from ummanu.dispatch.observer_state import load_observers
 from ummanu.dispatch.ready_skips import ready_skip_reasons
 from ummanu.dispatch.state import DispatcherRecord
@@ -35,7 +35,6 @@ from ummanu.status import collect_status
 from ummanu.tasks import TaskReader, task_audit_for
 from ummanu.webproto import agents as agent_reads, board_view as board_reads, head_view as head_reads, sources
 from ummanu.webproto._values import _reason, _text
-from ummanu.webproto.boundary import ProtocolBoundary
 from ummanu.webproto.cursor import Cursor, decode
 from ummanu.webproto.errors import (
     HeadRunNotFound,
@@ -43,9 +42,9 @@ from ummanu.webproto.errors import (
     InvalidCursor,
     ReadError,
     TaskNotFound,
-    installation_refusal,
 )
 from ummanu.webproto.journal import DEFAULT_LIMIT, CommittedAudit, EventPage
+from ummanu.webproto.layer import InstallationLayer
 from ummanu.webproto.pipeline import pipeline_summary, records_from
 from ummanu.webproto.section import Reading, read_source
 
@@ -82,7 +81,7 @@ def hold_store_exclusion(instance: str | Path) -> str | None:
     return None
 
 
-class ReadLayer(ProtocolBoundary):
+class ReadLayer(InstallationLayer):
     """One installation, read three ways, with no knowledge of who is asking.
 
     Construction does no I/O; every operation reads at call time, so nothing is cached from start-up.
@@ -102,38 +101,18 @@ class ReadLayer(ProtocolBoundary):
         offline: bool = False,
         clock: Callable[[], float] = time.time,
     ) -> None:
-        self.instance = Path(instance)
-        self._data_dir = Path(data_dir) if data_dir is not None else None
-        self._board_client = board_client
+        super().__init__(instance, data_dir=data_dir, board_client=board_client, clock=clock)
         self._resolved_client: Any | None = board_client
         self._status_reader = status_reader
         self._health_reader = health_reader
         self.offline = offline
-        self._clock = clock
 
     # -- shared plumbing -------------------------------------------------------------------
-
-    def report(self) -> InstanceReport:
-        """The validated instance, or `InstallationUnavailable`: without it there is no data plane to read."""
-        report = validate_instance(self.instance)
-        if not report.ok or report.data_dir is None:
-            raise InstallationUnavailable(installation_refusal(report))
-        return report
-
-    def data_dir(self, report: InstanceReport | None = None) -> Path:
-        """The data plane, overridden or from config. Resolved once per operation and threaded through."""
-        if self._data_dir is not None:
-            return self._data_dir
-        report = report if report is not None else self.report()
-        assert report.data_dir is not None
-        return report.data_dir
 
     def _client(self) -> Any:
         """The board client: injected, or the switch's (§2.2). Kept once built; a failed build is retried."""
         if self._resolved_client is None:
-            self._resolved_client = self._board_client or board_client(
-                self.instance.parent if self.instance.is_file() else self.instance, serves=(CARD,)
-            )
+            self._resolved_client = self._board_client or board_client(self._instance_dir(), serves=(CARD,))
         return self._resolved_client
 
     def _events(self, data_dir: Path) -> CommittedAudit:

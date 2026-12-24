@@ -36,7 +36,7 @@ from ummanu.secret_store import (
     set_secret,
 )
 from ummanu.state_repo import StateRepoError
-from ummanu.web.app import ROUTES
+from ummanu.web.routes import ROUTES
 from ummanu.webfront.caddyfile import (
     HASH_SECRET_ID,
     PASSWORD_SECRET_ID,

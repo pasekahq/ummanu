@@ -22,9 +22,10 @@ from unittest import mock
 from tests.web_fakes import Recording, system_snapshot
 from tests.webproto_sprint_fixtures import SprintProtocolFixture
 from ummanu.web import pages
-from ummanu.web.app import ROUTES, WebApp
+from ummanu.web.app import WebApp
 from ummanu.web.commands import health_layers
 from ummanu.web.doctor import CACHE_SECONDS, DOCTOR_NOT_BUILT, DoctorLayer
+from ummanu.web.routes import ROUTES
 from ummanu.webproto.errors import InstallationUnavailable
 from ummanu.webproto.reads import (
     PROBLEM_SEVERITY,

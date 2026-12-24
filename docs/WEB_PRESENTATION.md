@@ -57,7 +57,7 @@ source exception and renders an unknown count; provider/doctor callable failures
 their existing boundary behavior. Nested and interleaved copy_context fixtures exercise
 independent values and restoration; no new thread/process timing fixture is needed.
 
-The nine canonical files under `web/static` contain evaluated Python literal values,
+The canonical files under `web/static` contain evaluated Python literal values,
 including leading/trailing newlines and JS escapes. `importlib.resources` loads them once
 into `page_assets`; `STYLE` still expands `TAB_RULES` using the real `MAX_TABS`. Missing
 resources raise at loading, without a checkout fallback. Scripts/styles retain their inline
@@ -88,8 +88,8 @@ regressions: they include full move/global-lookup auditing, deterministic page d
 and an installed-distribution proof. Product changes remain extraction, explicit imports,
 dict normalization and context binding within server-rendered presentation.
 
-DEC-07 and the dict/context portion of DUP-W5 are this change's scope. The historical
-audit counted four JS randomUUID fallbacks; this exact base has three, all preserved
-byte for byte. INEF-04's product-run scan and lifecycle
+DEC-07 and the dict/context portion of DUP-W5 are this change's scope. The request id
+fallback for a page without `crypto.randomUUID` is `freshId` in `static/request-id.js`, which
+`page_shell` puts first in the script of every page. INEF-04's product-run scan and lifecycle
 reads, DUP-W4 persistence consolidation, and the rest of PR668 slot 13 remain separate.
 This change claims neither a measured latency gain nor completion of the entire web DoD.

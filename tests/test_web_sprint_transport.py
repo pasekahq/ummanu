@@ -26,7 +26,9 @@ from urllib.parse import quote, urlencode
 
 from tests.webproto_sprint_fixtures import OBSERVER_PROFILE as PROTOCOL_OBSERVER, SprintProtocolFixture
 from ummanu.board import sprint_dod
-from ummanu.web.app import ROUTES, WebApp, cross_origin_reason
+from ummanu.web.app import WebApp
+from ummanu.web.origin import cross_origin_reason
+from ummanu.web.routes import ROUTES
 from ummanu.web.server import build_server
 from ummanu.webproto.errors import (
     OperationPending,
