@@ -169,7 +169,9 @@ class PublishedSchemaTests(unittest.TestCase):
         with mock.patch.object(CardOperationLayer, "_write", return_value=written):
             documents = [
                 layer.task_comment(request_id="r-1", actor="web", reference="ummanu-1", body="hold on"),
-                layer.task_move(request_id="r-2", actor="web", reference="ummanu-1", target="blocked", reason="x"),
+                layer.task_move(
+                    request_id="r-2", actor="web", reference="ummanu-1", target="blocked", reason="x"
+                ),
             ]
         with mock.patch.object(CardOperationLayer, "_write", return_value={}):
             documents.append(
@@ -205,8 +207,12 @@ class SprintAttentionTests(BrokenInstallation):
 
         served: list[Any] = []
         args = Namespace(
-            instance=str(self.broken), data_dir=str(self.tmp), offline=True, heads_registry=None,
-            host="127.0.0.1", port=0,
+            instance=str(self.broken),
+            data_dir=str(self.tmp),
+            offline=True,
+            heads_registry=None,
+            host="127.0.0.1",
+            port=0,
         )
         with (
             mock.patch.object(web_commands, "hold_store_exclusion", return_value=None),
@@ -218,7 +224,9 @@ class SprintAttentionTests(BrokenInstallation):
         self.assertIs(app.sprint_reads.owner_events, app.owner_events)
 
     def test_one_reading_answers_every_sprint_of_a_document(self) -> None:
-        events = CountingOwnerEventLayer([{"event_id": 7, "subject_ref": "ummanu-9", "sprint_ref": "sprint:2"}])
+        events = CountingOwnerEventLayer(
+            [{"event_id": 7, "subject_ref": "ummanu-9", "sprint_ref": "sprint:2"}]
+        )
         layer = SprintReadLayer(self.broken, data_dir=self.tmp, owner_events=events)
         waits = layer._waits()
         answered = {
