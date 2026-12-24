@@ -4,16 +4,17 @@ Run by absolute path under `-I` in front of the adapter command, outside the hea
 launcher stays the parent: the child gets no_new_privs, a Landlock ruleset (read and execute beneath
 the read roots, full access beneath the write roots, nothing else, and no ptrace of processes outside
 the ruleset) and a seccomp filter that hands every connect() to the launcher. The launcher allows a
-Unix socket beneath a write root, loopback TCP to the board, the memory service or a listener inside
-the sandbox, and any other network address. A kernel without Landlock or seccomp user notification
-refuses the launch; nothing ever runs unconfined.
+Unix socket beneath a write root, a public network address, and on a loopback, host or private address
+only the board, the memory service, DNS or a listener inside the sandbox. A kernel without Landlock or
+seccomp user notification refuses the launch; nothing ever runs unconfined.
 
 What a head reads: the system, its toolchain, the product checkout, its workspace and the git store
 the workspace belongs to, the installation's configuration, and the roots its profile names. What
 it writes: the workspace, its own Claude config dir and temp dir, the cargo caches, its transcript
-directory, the board's lock files and what its role needs (a worker or reviewer: its own card's task
-documents and report/verdict bodies; an observer: the sprint reservation index). The rest of the home (other projects, agent profiles, other
-transcripts, installation state) is refused by the kernel.
+directory, the board's lock files and what its role needs (a worker or reviewer: its own card's
+report/verdict bodies; every sprint role: the two sprint locks). A worker or reviewer also reads its own
+card's task documents, and every sprint role the sprint reservation index. The rest of the home (other
+projects, agent profiles, other transcripts, installation state) is refused by the kernel.
 """
 
 from __future__ import annotations

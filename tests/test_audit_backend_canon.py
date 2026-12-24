@@ -32,10 +32,12 @@ from unittest import mock
 
 import yaml
 
+from tests.fakes.tasks import reader_seed
+from tests.sql_backend_fixtures import CardStoreCase
 from ummanu.board.events import BoardEventCanon, BoardEventCanonUnowned, MutationEventTransaction
-from ummanu.board.sql_host import SqlBoardHost
 from ummanu.board.models import Actor, EntityKind, Event, EventKind
 from ummanu.board.sql_audit import SqlTaskAudit
+from ummanu.board.sql_host import SqlBoardHost
 from ummanu.checkpoint import CheckpointWriter
 from ummanu.sprints import SprintReader
 from ummanu.task_commands import run_task_verify_audit
@@ -53,8 +55,6 @@ from ummanu.webproto.ops import OperationLayer
 from ummanu.webproto.reads import ReadLayer
 from ummanu.webproto.run_events import STARTED, publish_started, request_id_for
 from ummanu.webproto.runs import ProductRun
-from tests.fakes.tasks import reader_seed
-from tests.sql_backend_fixtures import CardStoreCase
 
 #: A committed record of a board that is not this one. Whatever a reader answers, none of this may
 #: be in it: it is the stale projection a migrated installation still has lying under `<data>`.

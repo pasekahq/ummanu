@@ -57,6 +57,9 @@ class EmptyStewardReader:
     def active_cards(self, *, states=None, project=None):
         return []
 
+    def blocked_by_steward(self, references):
+        return set()
+
 
 EMPTY_STEWARD_READER = EmptyStewardReader()
 
@@ -2059,6 +2062,9 @@ class StewardSignalPortTests(unittest.TestCase):
                 if (states is None or card["state"] in states)
                 and (project is None or card["project"] == project)
             ]
+
+        def blocked_by_steward(self, references):
+            return set(references)
 
     def test_injected_reader_covers_signal_reads_and_advance_without_legacy_ops(self) -> None:
         reader = self.Reader()

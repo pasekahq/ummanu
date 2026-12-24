@@ -45,7 +45,7 @@ from ummanu.dispatch.observer import (
 from ummanu.dispatch.observer_fence import fenced_task, observer_fence
 from ummanu.dispatch.origin_returns import reconcile_origin_returns
 from ummanu.dispatch.owner_inbox import publish_owner_events
-from ummanu.dispatch.pause_ops import auto_resume_expired_freeze
+from ummanu.dispatch.pause_ops import auto_resume_expired_freeze, retry_pending_head_stops
 from ummanu.dispatch.po_cards import completion_state
 from ummanu.dispatch.post_merge import WATCHES_KEY, reconcile_post_merge_watches
 from ummanu.dispatch.provider_failure import is_provider_unavailable_return
@@ -677,7 +677,7 @@ def _production_tick_with_snapshot(
 
 
 def _frozen_tick(runtime: Any, pause: dict[str, Any], auto_resume: dict[str, Any] | None) -> dict[str, Any]:
-    """A frozen tick moves no card; the independent checkpoint keeps its cadence."""
+    """A frozen tick moves no card; owner events still go out and the checkpoint keeps its cadence."""
     result: dict[str, Any] = {
         "status": "skipped",
         "step": "production-tick",
@@ -706,7 +706,7 @@ def _frozen_tick(runtime: Any, pause: dict[str, Any], auto_resume: dict[str, Any
 
 def _frozen_tick_body(runtime: Any, payload: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
     # Reconciliation does not run while frozen, so this is the only place a stop the host refused
-    # during the freeze is retried. Nothing else about an observer is touched here.
+    # during the freeze is retried. Nothing else about an observer or a card is touched here.
     try:
         observer_stops = retry_pending_observer_stops(runtime, payload)
     except Exception as exc:  # noqa: BLE001 - one step's failure is recorded, never ends the tick
@@ -726,6 +726,22 @@ def _frozen_tick_body(runtime: Any, payload: dict[str, Any], result: dict[str, A
         # the steward without a signal (secretary-833 review, round 4).
         result["actions"] = observer_stops
         if degraded_actions(observer_stops):
+            result["status"] = "degraded"
+    try:
+        card_stops = retry_pending_head_stops(runtime, payload)
+    except Exception as exc:  # noqa: BLE001 - one step's failure is recorded, never ends the tick
+        card_stops = []
+        result["errors"] = [*result.get("errors", []), _unexpected_error("", exc)]
+        result["status"] = "degraded"
+    if card_stops:
+        result["actions"] = [*result.get("actions", []), *card_stops]
+        if degraded_actions(card_stops):
+            result["status"] = "degraded"
+    # Sending an owner event moves no card, and a freeze may outlast anything the owner should hear of.
+    published = publish_owner_events(runtime, payload)
+    if published:
+        result["actions"] = [*result.get("actions", []), *published]
+        if degraded_actions(published):
             result["status"] = "degraded"
     payload["last_frozen_tick_at"] = now_rfc3339()
     # A freeze is a deliberate stop, so this tick is recorded as a healthy terminal one — and it
@@ -805,7 +821,6 @@ class _ProbeHost:
         "rerun_failed_ci",
         "complete_green",
         "teardown",
-        "stop",
     )
 
     def __init__(self, inner: Any) -> None:
@@ -1587,7 +1602,7 @@ def _production_claim_ready(
         try:
             outcome = claim_ready_task(runtime, task, records, payload, attempt_id, fresh_attempt=True)
         except TaskError as exc:
-            if exc.code in {"capacity_reached", "claim_conflict", "predecessor_open"}:
+            if exc.code in {"capacity_reached", "claim_conflict", "live_work", "predecessor_open"}:
                 skipped.append({"ref": task["ref"], "reason": exc.message})
                 continue
             raise

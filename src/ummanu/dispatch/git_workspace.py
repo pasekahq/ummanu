@@ -90,12 +90,7 @@ class GitWorkspaceManager:
         failure of the creation contract never authorizes destructive cleanup.
         """
         project = str(task["project"])
-        repo = Path(str(self._host.catalog.binding(project)["repo"])).expanduser()
-        if not repo.is_absolute() or not repo.is_dir():
-            raise HostError(f"project repo for {project!r} is unavailable")
-        target = self.path(project, worker_id)
-        if expected and _resolved(Path(expected)) != _resolved(target):
-            raise HostError(f"the worker workspace belongs at {target}, not {expected}")
+        repo, target = self._placement(project, worker_id, expected)
         start = self._host._fetch_seed(repo, seed, project=project)
         branch = _legacy_worker_branch(str(task["ref"]))
         existed = target.exists()
@@ -112,6 +107,41 @@ class GitWorkspaceManager:
                 bring_up_cause=exc.bring_up_cause,
             ) from None
         return str(target)
+
+    def attach_kept_branch(self, task: dict[str, Any], worker_id: str, *, expected: str = "") -> bool:
+        """Check this card's existing branch out into its missing worktree; False when it cannot be.
+
+        Cleanup keeps an unmerged branch after it removed the clean checkout, and the card's commits
+        live there: the branch is never moved, reset or deleted here. A branch any registration
+        still names, a missing directory's included, is not attached.
+        """
+        repo, target = self._placement(str(task["project"]), worker_id, expected)
+        branch = _legacy_worker_branch(str(task["ref"]))
+        ref = f"refs/heads/{branch}"
+        found = self._git(["show-ref", "--verify", "--quiet", ref], repo)
+        if found.returncode == 1:
+            return False
+        listing = self._git(["worktree", "list", "--porcelain", "-z"], repo)
+        if found.returncode or listing.returncode:
+            detail = _tail((found.stderr or listing.stderr or "").strip())
+            raise HostError(f"the card branch {branch} could not be read: {detail}")
+        if any(row.get("branch") == ref for row in git_worktree.parse_list(listing.stdout or "")):
+            return False
+        result = git_worktree.attach(self._git, repo, target, branch)
+        if result.returncode != 0:
+            detail = _tail((result.stderr or result.stdout or "").strip())
+            raise HostError(f"git worktree add of the kept branch {branch} failed: {detail}")
+        return True
+
+    def _placement(self, project: str, worker_id: str, expected: str) -> tuple[Path, Path]:
+        """The project checkout and this card's worktree path, refused when either is not usable."""
+        repo = Path(str(self._host.catalog.binding(project)["repo"])).expanduser()
+        if not repo.is_absolute() or not repo.is_dir():
+            raise HostError(f"project repo for {project!r} is unavailable")
+        target = self.path(project, worker_id)
+        if expected and _resolved(Path(expected)) != _resolved(target):
+            raise HostError(f"the worker workspace belongs at {target}, not {expected}")
+        return repo, target
 
     def verify(self, task: dict[str, Any], workspace: str) -> None:
         """The check a resumed card's workspace passes: this repo's worktree, on this card's branch."""

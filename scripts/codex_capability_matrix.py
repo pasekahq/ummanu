@@ -125,9 +125,7 @@ def run_feature_inventory(*, codex: str) -> dict[str, Any]:
     resolved_codex = shutil.which(codex) if os.path.sep not in codex else codex
     if not resolved_codex:
         raise ValueError("codex executable was not found")
-    version = subprocess.run(
-        [resolved_codex, "--version"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False
-    )
+    version = subprocess.run([resolved_codex, "--version"], capture_output=True, check=False)
     if version.returncode:
         raise RuntimeError("codex --version failed")
     with tempfile.TemporaryDirectory(prefix="ummanu-codex-feature-inventory-") as temporary_root:
@@ -135,8 +133,7 @@ def run_feature_inventory(*, codex: str) -> dict[str, Any]:
         home.mkdir(mode=0o700)
         completed = subprocess.run(
             [resolved_codex, "features", "list"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            capture_output=True,
             check=False,
             env={"CODEX_HOME": str(home), "PATH": os.environ.get("PATH", "")},
         )
@@ -184,7 +181,7 @@ def _string_ids(value: Any, key: str = "") -> set[str]:
         for child in value:
             found.update(_string_ids(child, key))
     elif isinstance(value, str) and (
-        key == "thread_id" or key == "session_id" or key.endswith("_thread_id") or key.endswith("_thread_ids")
+        key == "thread_id" or key == "session_id" or key.endswith(("_thread_id", "_thread_ids"))
     ):
         found.add(value)
     return found
@@ -351,8 +348,7 @@ def _run_variant(
         completed = subprocess.run(
             command,
             stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            capture_output=True,
             check=False,
             env=environment,
             timeout=timeout_seconds,
@@ -419,9 +415,7 @@ def run_matrix(
     resolved_codex = shutil.which(codex) if os.path.sep not in codex else codex
     if not resolved_codex:
         raise ValueError("codex executable was not found")
-    version = subprocess.run(
-        [resolved_codex, "--version"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False
-    )
+    version = subprocess.run([resolved_codex, "--version"], capture_output=True, check=False)
     if version.returncode:
         raise RuntimeError("codex --version failed")
     with tempfile.TemporaryDirectory(prefix="ummanu-codex-capability-") as temporary_root:

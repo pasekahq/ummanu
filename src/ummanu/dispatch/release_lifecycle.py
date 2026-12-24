@@ -32,12 +32,14 @@ from ummanu.dispatch.gate_receipt import (
     ReconcileRefusal,
     ReviewOutcome,
 )
+from ummanu.dispatch.gate_types import GATE_TRANSPORT_MAX_ATTEMPTS, _fingerprint
 from ummanu.dispatch.helpers import scrub_host_output
+from ummanu.dispatch.launch import stop_card_heads
 from ummanu.dispatch.production_checkout import ProductionActivationRefused
 from ummanu.dispatch.state import DispatcherRecord, attempt_request_id as _attempt_request_id
 from ummanu.dispatch.targeted_review import open_targeted_review
 from ummanu.dispatch.tick_telemetry import tick_stage
-from ummanu.dispatch.types import GateTransportError, HostError, MergeLanding
+from ummanu.dispatch.types import GateTransportError, HostError, MergeLanding, ReleaseLandedError
 from ummanu.knowledge_write import (
     KnowledgeError,
     KnowledgeValidationError,
@@ -117,6 +119,27 @@ def rework_reason(outcome: ReviewOutcome) -> str:
     )
 
 
+def comment_pr_text_failure(
+    runtime: Any, task: dict[str, Any], record: DispatcherRecord, result: GateResult, attempt_id: str
+) -> None:
+    """Name on the card, once per distinct failure, a pull request text the gate could not refresh."""
+    if not result.pr_text_failure:
+        return
+    failure = scrub_host_output(result.pr_text_failure)
+    runtime.writer.comment(
+        role="dispatcher",
+        actor=runtime.owner,
+        reference=task["ref"],
+        body=(
+            f"The pull request text was not brought up to date: {failure}. It may describe an earlier "
+            "candidate; the gate's verdict does not depend on it."
+        ),
+        request_id=_attempt_request_id(
+            record.attempt_id or attempt_id, "gate-pr-text", task["ref"], _fingerprint(failure)
+        ),
+    )
+
+
 def merge_readiness(
     runtime: Any, task: dict[str, Any], record: DispatcherRecord
 ) -> tuple[str, GateResult | None, str]:
@@ -136,6 +159,7 @@ def merge_readiness(
         return "transport", None, str(exc)
     except HostError as exc:
         return "failed", None, scrub_host_output(str(exc))
+    comment_pr_text_failure(runtime, task, record, result, "")
     if result.status == "green":
         outcome = review_outcome(runtime, task, record, result.attestation)
         if outcome is not None and outcome.kind == "rework":
@@ -170,7 +194,9 @@ def block_merge_path(
     """A merge path that cannot finish leaves the card Blocked with its heads down."""
     ref = task["ref"]
     with tick_stage("release_teardown"):
-        runtime.host.stop(record)
+        unconfirmed = stop_card_heads(runtime, record, ref, step=step, attempt_id=attempt_id)
+    if unconfirmed is not None:
+        return unconfirmed
     with tick_stage("release_terminal"):
         attempt_accounting.terminal_effect(runtime, 
             task,
@@ -347,8 +373,7 @@ def release_parked(
     automatic: bool = False,
 ) -> dict[str, Any]:
     """Perform an accept decision: re-check the mechanical state, then merge."""
-    from ummanu.dispatch import gate_lifecycle
-
+    ref = task["ref"]
     if not has_candidate(task):
         # Nothing to re-check or merge: the release goes to the completion evidence check. A
         # research card parked by a red verdict reaches here without a transfer, and one parked
@@ -369,6 +394,42 @@ def release_parked(
             decision="" if automatic else "accept",
             verdict=released_verdict(task, record),
         )
+    try:
+        # The gate would refresh the base under a merge that already landed and judge another HEAD.
+        landed = ref in post_merge.watches(payload) or record.activation_recovery is not None
+        if not landed and record.release_merge_intent:
+            with tick_stage("release_gate"):
+                landed = runtime.host.release_landed(task, record)
+    except GateTransportError as exc:
+        return _release_gate_unanswered(runtime, task, record, records, payload, attempt_id, exc)
+    if not landed:
+        stopped = _admit_release_gate(runtime, task, record, records, payload, attempt_id)
+        if stopped is not None:
+            return stopped
+    return release_effect(runtime,
+        task,
+        record,
+        records,
+        payload,
+        attempt_id,
+        step="assessment",
+        move_reason=("green code completion without observer" if automatic else decision_pointer(runtime, task, "accept")),
+        decision="" if automatic else "accept",
+        verdict=released_verdict(task, record),
+    )
+
+
+def _admit_release_gate(
+    runtime: Any,
+    task: dict[str, Any],
+    record: DispatcherRecord,
+    records: dict[str, DispatcherRecord],
+    payload: dict[str, Any],
+    attempt_id: str,
+) -> dict[str, Any] | None:
+    """The release's own e2e stage, gate read and post-review outcome; None once the merge is admitted."""
+    from ummanu.dispatch import gate_lifecycle
+
     # The release audit's e2e stage reads the gate itself and binds to the SHA it validated: a SHA with
     # a green run (or one reconciled to it by a base-only move) is not dispatched again, and one without
     # waits for its own run first. The gate result it read is accepted below, once.
@@ -403,7 +464,7 @@ def release_parked(
             )
         if post_review is not None and post_review.kind == "unanswered":
             return reconcile_retry(task, attempt_id, post_review.facts(), step="assessment")
-        blocked = gate_lifecycle.accept_green_gate(
+        return gate_lifecycle.accept_green_gate(
             runtime,
             task,
             record,
@@ -415,18 +476,28 @@ def release_parked(
             review_outcome=post_review,
             e2e_reconciliation=reconciliation,
         )
-    if blocked is not None:
-        return blocked
-    return release_effect(runtime,
-        task,
-        record,
-        records,
-        payload,
-        attempt_id,
-        step="assessment",
-        move_reason=("green code completion without observer" if automatic else decision_pointer(runtime, task, "accept")),
-        decision="" if automatic else "accept",
-        verdict=released_verdict(task, record),
+
+
+def _release_gate_unanswered(
+    runtime: Any,
+    task: dict[str, Any],
+    record: DispatcherRecord,
+    records: dict[str, DispatcherRecord],
+    payload: dict[str, Any],
+    attempt_id: str,
+    exc: GateTransportError,
+) -> dict[str, Any]:
+    """A release that could not ask GitHub was not refused: retried up to the ceiling, then Blocked."""
+    from ummanu.dispatch import gate_lifecycle
+
+    retry = gate_lifecycle.gate_transport_retry(
+        runtime, task, record, records, payload, attempt_id, exc, step="assessment"
+    )
+    if retry is not None:
+        return retry
+    return gate_lifecycle.block_gate_transport(
+        runtime, task, record, records, payload, attempt_id,
+        step="assessment", action="release-gate-transport-blocked", prefix="Observer decision: accept. ",
     )
 
 
@@ -447,27 +518,8 @@ def read_release_gate(
     ref = task["ref"]
     kind, result, detail = merge_readiness(runtime, task, record)
     if kind == "transport":
-        # A release that could not ask the gate is not a release that was refused.
-        retry = gate_lifecycle.gate_transport_retry(runtime, 
-            task,
-            record,
-            records,
-            payload,
-            attempt_id,
-            GateTransportError(detail),
-            step="assessment",
-        )
-        if retry is not None:
-            return retry, None
-        return gate_lifecycle.block_gate_transport(runtime, 
-            task,
-            record,
-            records,
-            payload,
-            attempt_id,
-            step="assessment",
-            action="release-gate-transport-blocked",
-            prefix="Observer decision: accept. ",
+        return _release_gate_unanswered(
+            runtime, task, record, records, payload, attempt_id, GateTransportError(detail)
         ), None
     if kind != "drift":
         # Only a result handed back to this path clears the transport retry budget.
@@ -504,6 +556,10 @@ def read_release_gate(
         ), None
     if kind == "unanswered":
         return reconcile_retry(task, attempt_id, detail, step="assessment"), None
+    if kind == "red" and result is not None and result.failure_class == "infrastructure":
+        return gate_lifecycle.retry_infrastructure_gate(
+            runtime, task, record, records, payload, attempt_id, result, phase="release"
+        ), None
     if kind != "green":
         summary = (
             f"the merge gate could not be read: {detail}" if kind == "failed"
@@ -617,6 +673,7 @@ def release_effect(
             )
         if post_review is not None and post_review.kind == "unanswered":
             return reconcile_retry(task, attempt_id, post_review.facts(), step=step)
+    landed_refusal = ""
     if has_candidate(task):
         try:
             # Its runtime fence, delivery, refresh and landed-commit read are each their own stage.
@@ -628,6 +685,26 @@ def release_effect(
                 return release_activation.block_refused_activation(
                     runtime, task, record, records, payload, attempt_id, exc, step=step
                 )
+        except ReleaseLandedError as exc:
+            landing, landed_refusal = exc.landing, scrub_host_output(str(exc))
+        except GateTransportError as exc:
+            attempts = int(record.release_merge_intent["attempts"])
+            detail = scrub_host_output(str(exc))
+            if attempts < GATE_TRANSPORT_MAX_ATTEMPTS:
+                return {
+                    "status": "degraded", "step": step, "pilot_ref": ref, "attempt_id": attempt_id,
+                    "action": "release-merge-unanswered",
+                    "reason": (
+                        f"GitHub did not answer the merge (attempt {attempts}/{GATE_TRANSPORT_MAX_ATTEMPTS}): "
+                        f"{detail}; the next tick asks whether it landed before anything else"
+                    ),
+                }
+            return block_merge_path(
+                runtime, task, record, records, payload, attempt_id,
+                blocked_reason="gate", action="merge-unanswered-blocked",
+                reason=f"GitHub never said whether the merge landed, after {attempts} attempts: {detail}",
+                step=step, outcome="merge unanswered",
+            )
         except HostError as exc:
             # A rejected merge must land the card in Blocked rather than escape the tick: an
             # escaping error leaves the verdict standing and every later tick retries the merge.
@@ -647,6 +724,12 @@ def release_effect(
             with tick_stage("release_landed"):
                 watch = post_merge.open_watch(task, payload, landing, workspace=record.workspace, release=release)
                 runtime.save_records(payload, records)
+        if landed_refusal:
+            return {
+                "status": "degraded", "step": step, "pilot_ref": ref, "attempt_id": attempt_id,
+                "action": "release-runtime-refused",
+                "reason": f"the merge landed and is watched; its release goes on next tick: {landed_refusal}",
+            }
         if watch is not None:
             if not watch.get("merge_sha"):
                 watch["merge_sha"] = runtime.host.landed_merge_commit(

@@ -13,7 +13,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from ummanu import _proc, state_repo
 from ummanu._fsutil import file_lock, ndjson_lines, write_text_atomic
@@ -161,6 +161,47 @@ def restore_state(data_dir: Path) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
+class BoardExport(NamedTuple):
+    """What `restore-board` reads from a normalized export before its first write."""
+
+    cards: list[dict[str, Any]]
+    sprints: list[dict[str, Any]]
+    outbox: list[dict[str, Any]] | None
+    owner_events: list[dict[str, Any]] | None
+    close_facts: dict[str, dict[str, Any]] | None
+
+
+def _read_board_export(data_dir: Path, *, registered_project_ids: set[str] | None = None) -> BoardExport:
+    """Read the export and refuse it for every reason that does not depend on the target store."""
+    board = data_dir / "board"
+    cards = _normalized_cards(data_dir, registered_project_ids=registered_project_ids)
+    sprints = _normalized_sprints(data_dir)
+    # `restore_po` imports this capture after the board commits; refuse a damaged one before writes.
+    _checkpoint_po(board)
+    export = BoardExport(
+        cards,
+        sprints,
+        read_checkpoint_outbox(board),
+        read_checkpoint_owner_events(board),
+        read_checkpoint_close_facts(board),
+    )
+    _check_sql_sprint_current_tasks(cards, sprints)
+    _check_restored_executors(sprints)
+    return export
+
+
+def check_board_export(data_dir: Path) -> None:
+    """Raise `RestoreError` when `restore-board` would refuse this export on any target."""
+    try:
+        _read_board_export(data_dir)
+    except (OriginCheckpointError, OwnerCheckpointError, CloseCheckpointError) as exc:
+        raise RestoreError(str(exc)) from None
+    board = data_dir / "board"
+    _checkpoint_notes(board)
+    _checkpoint_queue(board)
+    _checkpoint_attachments(board)
+
+
 def import_normalized_board(
     data_dir: Path, *, client: SqlCardClient | None = None, instance: Path | None = None
 ) -> int:
@@ -189,21 +230,13 @@ def import_normalized_board(
 
 def _import_normalized_board(data_dir: Path, *, client: SqlCardClient, instance: Path | None = None) -> int:
     """Populate an empty board from the normalized export and prove parity on every retry."""
-    cards = _normalized_cards(
+    cards, sprints, outbox, owner_events, close_facts = _read_board_export(
         data_dir, registered_project_ids=(registered_projects(instance) if instance else None)
     )
-    sprints = _normalized_sprints(data_dir)
-    # `restore_po` imports this capture after the board commits; refuse a damaged one before writes.
-    _checkpoint_po(data_dir / "board")
-    outbox = read_checkpoint_outbox(data_dir / "board")
-    owner_events = read_checkpoint_owner_events(data_dir / "board")
-    close_facts = read_checkpoint_close_facts(data_dir / "board")
     if close_facts is not None:
         validate_close_merge(close_facts, client.sprints.export_close_facts())
     # Validate both sets before the first backend write.
-    _check_sql_sprint_current_tasks(cards, sprints)
     _check_restored_observers(sprints, instance)
-    _check_restored_executors(sprints)
     _check_restored_admission(sprints, instance)
     reader = TaskReader(client)
     writer = TaskWriter(client, data_dir=data_dir)

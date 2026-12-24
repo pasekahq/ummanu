@@ -10,6 +10,7 @@ unit tests/test_host_owners.py
 unit tests/test_gate_owners.py
 unit tests/test_gate_closing_issues.py
 unit tests/test_gate_suite_evidence.py
+unit tests/test_card_pull_request.py
 unit tests/test_sprint_lifecycle_owners.py
 unit tests/test_upgrade_owners.py
 unit tests/test_upgrade_source_cut.py
@@ -45,6 +46,7 @@ unit tests/test_outcome_round_context.py
 integration-board tests/test_analytics_projection.py
 unit tests/test_terminal_taxonomy.py
 unit tests/test_merge_gate_reason.py
+unit tests/test_release_merge_replay.py
 integration-recovery tests/test_backup.py
 integration-recovery tests/test_bulk_card_restore.py
 integration-recovery tests/test_bulk_comment_restore.py
@@ -236,6 +238,7 @@ integration-recovery tests/test_restore_archive.py
 integration-recovery tests/test_restore_e2e.py
 unit tests/test_retro_search_log.py
 unit tests/test_retro_pending.py
+unit tests/test_crash_safe_publish.py
 integration-heads tests/test_role_env.py
 unit tests/test_role_env_credentials.py
 unit tests/test_git_hooks.py

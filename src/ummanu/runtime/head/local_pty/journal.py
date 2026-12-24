@@ -3,12 +3,14 @@
 Every record carries `schema_version` (a running older supervisor may have written it), `seq`
 (strictly increasing per run, recovered from the file on open so a takeover continues it) and
 `run_id`. Records are single-line JSON, one `O_APPEND` `write()` plus `fsync` each, so `SIGKILL`
-leaves at most one partial trailing line, which readers report as a truncated tail.
+leaves at most one partial trailing line, which readers report as a truncated tail. A failed append
+is rolled back; `keep` then holds the record in memory until it can be written.
 See docs/HEAD_RUNTIME.md "Supervisor progress journal".
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import stat
@@ -17,7 +19,7 @@ from collections import deque
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Self
+from typing import Any, NamedTuple, Self
 
 JOURNAL_SCHEMA_VERSION = 1
 
@@ -31,6 +33,10 @@ JOURNAL_RECENT_BYTES = 1024 * 1024
 JOURNAL_RETAIN_BYTES = JOURNAL_ANCHOR_BYTES + JOURNAL_RECENT_BYTES
 JOURNAL_MAX_BYTES = JOURNAL_RETAIN_BYTES + JOURNAL_RECORD_BYTES
 JOURNAL_TRANSIENT_BYTES = JOURNAL_MAX_BYTES + JOURNAL_RETAIN_BYTES
+#: Held records above this give up the oldest progress, then the oldest turn boundary.
+JOURNAL_HELD_BYTES = 256 * 1024
+#: A retry reopens and validates the whole journal, so it is not made on every loop pass.
+JOURNAL_RETRY_SECONDS = 5.0
 
 #: The head's process is up and the supervisor owns it.
 RUN_STARTED = "run.started"
@@ -107,15 +113,33 @@ class JournalReadResult:
         return tuple(event for event in self.events if event.get("kind") == kind)
 
 
+class _Held(NamedTuple):
+    """One record that has its sequence number and is not on disk yet."""
+
+    seq: int
+    kind: str
+    line: bytes
+
+
 @dataclass
 class JournalWriter:
-    """The supervisor's own end of the journal. One process writes; anybody may read."""
+    """The supervisor's own end of the journal. One process writes; anybody may read.
+
+    A failed write is rolled back and closes the writer. `append` raises it; `keep` holds the record
+    and `flush` reopens and writes it later, in sequence order.
+    """
 
     path: Path
     run_id: str
     _fd: int = field(default=-1, init=False, repr=False)
     _seq: int = field(default=0, init=False, repr=False)
     _directory: int = field(default=-1, init=False, repr=False)
+    _written: int | None = field(default=None, init=False, repr=False)
+    _unfinished: tuple[int, int, int] | None = field(default=None, init=False, repr=False)
+    _held: list[_Held] = field(default_factory=list, init=False, repr=False)
+    _retry_at: float = field(default=0.0, init=False, repr=False)
+    #: Why the held records are not on disk; empty while the journal is being written.
+    error: str = field(default="", init=False)
 
     def __post_init__(self) -> None:
         if not self.run_id:
@@ -123,16 +147,25 @@ class JournalWriter:
         self.path = Path(self.path)
 
     def open(self) -> Self:
-        """Open for append, continuing the sequence already in the file."""
+        """Open for append, continuing the sequence already in the file.
+
+        Reopening after a failed write accepts only the journal this writer left.
+        """
         if self._fd >= 0:
             return self
         if self.path.parent.resolve() != self.path.parent.absolute():
             raise JournalError("journal directory is not canonical")
         self._directory = os.open(self.path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
-            self._fd = self._open_file(self.path.name, os.O_RDWR | os.O_CREAT | os.O_APPEND)
+            create = os.O_CREAT if self._written is None else 0
+            self._fd = self._open_file(self.path.name, os.O_RDWR | create | os.O_APPEND)
             os.set_inheritable(self._fd, False)
-            retained, self._seq = _retained(self._fd, self.run_id)
+            self._roll_back()
+            retained, last = _retained(self._fd, self.run_id)
+            if self._written is None:
+                self._seq = self._written = last
+            elif last != self._written:
+                raise JournalError(f"journal ends at record {last}, not {self._written}")
             self._recover_staging()
             if os.fstat(self._fd).st_size > JOURNAL_MAX_BYTES:
                 self._publish(retained)
@@ -216,14 +249,70 @@ class JournalWriter:
 
     @property
     def seq(self) -> int:
-        """The sequence number of the last record this writer appended."""
+        """The sequence number of the last record, on disk or held."""
         return self._seq
 
+    @property
+    def written_seq(self) -> int:
+        """The sequence number of the last record on disk."""
+        return self._written or 0
+
+    def holds(self, kind: str) -> bool:
+        """Whether a record of this kind is waiting to be written."""
+        return any(held.kind == kind for held in self._held)
+
     def append(self, kind: str, **fields: Any) -> dict[str, Any]:
-        """Append one record and return exactly what was written.
+        """Append one record and return exactly what was written, or raise with the journal unchanged.
 
         Unknown kinds raise: the event vocabulary is closed so readers can route on it.
         """
+        record, line = self._encode(kind, fields)
+        self._write(line)
+        self._seq = self._written = record["seq"]
+        return record
+
+    def keep(self, kind: str, **fields: Any) -> dict[str, Any]:
+        """Append one record, holding it for `flush` when it cannot be written now."""
+        record, line = self._encode(kind, fields)
+        self._seq = record["seq"]
+        self._held.append(_Held(self._seq, kind, line))
+        self.flush()
+        self._shed()
+        return record
+
+    def flush(self, *, now: bool = False) -> None:
+        """Write the held records in order; `now` skips the wait since the last failure."""
+        if not self._held or (time.monotonic() < self._retry_at and not now):
+            return
+        try:
+            self.open()
+            while self._held:
+                count, size = 1, len(self._held[0].line)
+                while count < len(self._held) and size + len(self._held[count].line) <= JOURNAL_RECORD_BYTES:
+                    size += len(self._held[count].line)
+                    count += 1
+                self._write(b"".join(held.line for held in self._held[:count]))
+                self._written = self._held[count - 1].seq
+                del self._held[:count]
+        except (OSError, JournalError) as exc:
+            self.error = str(exc)
+            self._retry_at = time.monotonic() + JOURNAL_RETRY_SECONDS
+            return
+        self.error = ""
+        self._retry_at = 0.0
+
+    def _shed(self) -> None:
+        """Bound the held records. A dropped one leaves its sequence number as a gap for readers."""
+        size = sum(len(held.line) for held in self._held)
+        for optional in ((PROVIDER_PROGRESSED,), (TURN_STARTED, TURN_FINISHED)):
+            for held in [held for held in self._held if held.kind in optional]:
+                if size <= JOURNAL_HELD_BYTES:
+                    return
+                self._held.remove(held)
+                size -= len(held.line)
+
+    def _encode(self, kind: str, fields: Mapping[str, Any]) -> tuple[dict[str, Any], bytes]:
+        """The next record and its line, refused before any sequence or disk mutation."""
         if kind not in EVENT_KINDS:
             known = ", ".join(EVENT_KINDS)
             raise JournalError(f"unknown journal event kind {kind!r} (known: {known})")
@@ -232,8 +321,6 @@ class JournalWriter:
             raise JournalError(
                 f"a journal record's own fields cannot be overwritten: {', '.join(sorted(collisions))}"
             )
-        if self._fd < 0:
-            raise JournalError("the journal is not open")
         record: dict[str, Any] = {
             "schema_version": JOURNAL_SCHEMA_VERSION,
             "seq": self._seq + 1,
@@ -246,19 +333,38 @@ class JournalWriter:
         encoded = line.encode("utf-8")
         if len(encoded) > JOURNAL_RECORD_BYTES:
             raise JournalError("journal_record_too_large: encoded record exceeds journal limit")
+        return record, encoded
+
+    def _write(self, encoded: bytes) -> None:
+        """Write whole lines and sync them, or put the file back as it was and close."""
+        if self._fd < 0:
+            raise JournalError("the journal is not open")
         try:
             self._canonical()
             if os.fstat(self._fd).st_size + len(encoded) > JOURNAL_MAX_BYTES:
                 retained, _seq = _retained(self._fd, self.run_id)
                 self._publish(retained)
+            info = os.fstat(self._fd)
+            self._unfinished = (info.st_dev, info.st_ino, info.st_size)
             if os.write(self._fd, encoded) != len(encoded):
                 raise JournalError("journal record short write")
             os.fsync(self._fd)
+            self._unfinished = None
         except BaseException:
+            with contextlib.suppress(OSError):  # `open` tries again
+                self._roll_back()
             self.close()
             raise
-        self._seq = record["seq"]
-        return record
+
+    def _roll_back(self) -> None:
+        """Cut an unfinished write off the file it was made to."""
+        if self._unfinished is None or self._fd < 0:
+            return
+        device, inode, size = self._unfinished
+        info = os.fstat(self._fd)
+        if (info.st_dev, info.st_ino) == (device, inode):
+            os.ftruncate(self._fd, size)
+        self._unfinished = None
 
     def __enter__(self) -> Self:
         return self.open()

@@ -273,13 +273,15 @@ def _validate_non_usage_sources(
                 outcome,
                 f"{name} does not name this card's {expected_kind.value}",
             )
-        if payload.version >= 2:
-            if source.event.data.get("specification_revision") != payload.specification_revision:
-                _fail(
-                    "analytics_incompatible_lineage_specification",
-                    outcome,
-                    f"{name} does not bind this outcome specification revision",
-                )
+        if (
+            payload.version >= 2
+            and source.event.data.get("specification_revision") != payload.specification_revision
+        ):
+            _fail(
+                "analytics_incompatible_lineage_specification",
+                outcome,
+                f"{name} does not bind this outcome specification revision",
+            )
     effect_id = refs.effect
     if effect_id is None:
         return

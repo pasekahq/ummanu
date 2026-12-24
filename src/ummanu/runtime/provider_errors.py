@@ -126,11 +126,8 @@ class ProviderError:
         }
 
     def stamped(self, at: float, source: str) -> ProviderError:
-        """The same error, dated and attributed; a relative reset ("in 3 days") counts from `at`."""
-        reset_at = self.reset_at
-        if at and self.summary:
-            reset_at = reset_time(self.summary, now=at) or reset_at
-        return ProviderError(self.kind, self.status, self.summary, at, source, reset_at)
+        """The same error, dated and attributed; `at` is 0.0 when the moment of the refusal is unknown."""
+        return ProviderError(self.kind, self.status, self.summary, at, source, self.reset_at)
 
 
 def is_quota_text(text: str) -> bool:
@@ -160,6 +157,9 @@ _CLAUDE_RESETS_RE = re.compile(
 _EPOCH_RE = re.compile(r"limit reached\|(\d{10})\b", re.IGNORECASE)
 
 
+_HALF_YEAR = timedelta(days=183)
+
+
 def _hour(hour: int, meridiem: str | None) -> int:
     if not meridiem:
         return hour
@@ -180,7 +180,11 @@ def _zone(name: str | None) -> Any:
 
 def _next_at(now: float, zone: Any, month: int | None, day: int | None, year: int | None,
              hour: int, minute: int) -> float:
-    """The first moment at or after `now` matching the named wall time, in `zone` (local when None)."""
+    """The moment the named wall time stands for, in `zone` (local when None).
+
+    A time of day alone is its first occurrence at or after `now`; a date without a year is the one
+    nearest to `now`, which may have passed.
+    """
     current = datetime.fromtimestamp(now, zone) if zone is not None else datetime.fromtimestamp(now)
     try:
         candidate = current.replace(
@@ -194,14 +198,14 @@ def _next_at(now: float, zone: Any, month: int | None, day: int | None, year: in
         )
     except ValueError:
         return 0.0
-    if candidate.timestamp() < now - 60:
-        if month is None:
+    if month is None:
+        if candidate.timestamp() < now - 60:
             candidate += timedelta(days=1)
-        elif year is None:
-            try:
-                candidate = candidate.replace(year=candidate.year + 1)
-            except ValueError:
-                return 0.0
+    elif year is None and abs(candidate - current) > _HALF_YEAR:
+        try:
+            candidate = candidate.replace(year=candidate.year + (1 if candidate < current else -1))
+        except ValueError:
+            return 0.0
     return candidate.timestamp()
 
 
@@ -261,8 +265,12 @@ def kind_of_status(status: int | None) -> str:
     return ""
 
 
-def classify_provider_error(text: str, *, status: int | None = None) -> ProviderError | None:
+def classify_provider_error(
+    text: str, *, status: int | None = None, now: float | None = None
+) -> ProviderError | None:
     """Classify one provider message, or None when out of scope.
+
+    `now` is when the provider said it, the moment its reset counts from; the current time by default.
 
     `status` is a caller-held status (Claude's `apiErrorStatus`), else read from the text. A status
     wins over reconnect wording (reconnected five times, then 401, is a 401).
@@ -273,7 +281,7 @@ def classify_provider_error(text: str, *, status: int | None = None) -> Provider
         line = next((line for line in str(text).splitlines() if is_quota_text(line)), text)
         return ProviderError(
             KIND_QUOTA, code if kind_of_status(code) else None, summarize_provider_error(line),
-            reset_at=reset_time(text),
+            reset_at=reset_time(text, now=now),
         )
     lowered = (text or "").lower()
     if _PLAN_MARKER in lowered:
@@ -336,17 +344,17 @@ def _codex_error_text(value: Any) -> str:
     return str(value or "")
 
 
-def _codex_turn_error(value: Any) -> ProviderError | None:
-    """The provider error one `task_complete.error` (or `error` event) carries, or None.
+def _codex_turn_error(value: Any, at: float) -> ProviderError | None:
+    """The provider error one `task_complete.error` (or `error` event) of the moment `at` carries, or None.
 
     Codex's typed `codex_error_info` names a spent subscription even where its words change.
     """
     text = _codex_error_text(value)
     info = str(value.get("codex_error_info") or "") if isinstance(value, Mapping) else ""
-    found = classify_provider_error(text) if text else None
+    found = classify_provider_error(text, now=at or None) if text else None
     if info in CODEX_QUOTA_ERROR_INFOS and (found is None or found.kind != KIND_QUOTA):
         return ProviderError(
-            KIND_QUOTA, None, summarize_provider_error(text or info), reset_at=reset_time(text)
+            KIND_QUOTA, None, summarize_provider_error(text or info), reset_at=reset_time(text, now=at or None)
         )
     return found
 
@@ -362,7 +370,7 @@ def _codex_turns(events: Iterable[Any]) -> list[tuple[ProviderError | None, bool
         if kind == "task_started":
             pending = None
         elif kind in ("error", "stream_error"):
-            found = _codex_turn_error(view.get("error") or view.get("message"))
+            found = _codex_turn_error(view.get("error") or view.get("message"), stamp)
             if found is not None and kind == "error":
                 pending = found.stamped(stamp, "codex-rollout")
         elif kind == "task_complete":
@@ -370,7 +378,7 @@ def _codex_turns(events: Iterable[Any]) -> list[tuple[ProviderError | None, bool
             if _codex_error_text(raw_error) or (
                 isinstance(raw_error, Mapping) and raw_error.get("codex_error_info")
             ):
-                found = _codex_turn_error(raw_error)
+                found = _codex_turn_error(raw_error, stamp)
                 turns.append((found.stamped(stamp, "codex-rollout") if found is not None else None, False))
             elif pending is not None and not view.get("last_agent_message"):
                 turns.append((pending.stamped(stamp, pending.source), False))
@@ -446,13 +454,14 @@ def claude_api_error(record: Mapping[str, Any]) -> ProviderError | None:
     text = _claude_text(record)
     raw_status = record.get("apiErrorStatus")
     status = raw_status if isinstance(raw_status, int) and not isinstance(raw_status, bool) else None
-    found = classify_provider_error(text, status=status) if (status or text) else None
+    at = _epoch(record.get("timestamp"))
+    found = classify_provider_error(text, status=status, now=at or None) if (status or text) else None
     if found is None:
         kind = _CLAUDE_ERROR_KINDS.get(str(record.get("error") or ""))
         if kind is None:
             return None
         found = ProviderError(kind, None, summarize_provider_error(text or str(record.get("error"))))
-    return found.stamped(_epoch(record.get("timestamp")), "claude-session")
+    return found.stamped(at, "claude-session")
 
 
 def _claude_clean_turn_end(record: Mapping[str, Any]) -> bool:
@@ -499,11 +508,16 @@ def claude_turn_failure(records: Iterable[Any]) -> ProviderError | None:
 
 #: How many bottom screen lines may hold the error line the turn ended on (error, blank, prompt box).
 SCREEN_ERROR_WINDOW = 12
+#: How many screen rows one refusal may wrap over: Codex's usage limit takes five at 40 columns.
+SCREEN_REFUSAL_ROWS = 6
 
 # What may stand before a refusal on its own line: whitespace and the glyph the CLI draws an error
 # under (Claude's `⎿`, Codex's `■`), nothing else. Agent prose is drawn under `●`/`•`, tool output and
 # a grep hit start with anything at all; none of them is the CLI refusing.
 _SCREEN_ERROR_LEAD_RE = re.compile(r"^[\s⎿■✗✘×⚠│]*")
+_SCREEN_GLYPH_RE = re.compile(r"^\s*[⎿■✗✘×⚠]")
+# How a wrapped message's next row starts; a prompt, a frame or a bullet starts with none of these.
+_SCREEN_CONTINUATION_RE = re.compile(r"^\s*[\w(/|·∙]")
 # The refusals themselves, anchored at the start of that line. A spent quota counts only in the
 # CLIs' refusal wording, with the reset they name: Codex's "You've hit your usage limit ... try again
 # at/in ...", Claude's "You've hit your <window> limit · resets ..." / "<window> limit reached ∙
@@ -529,19 +543,50 @@ def screen_refusal_text(line: str) -> str:
     return text if any(pattern.search(text) for pattern in _SCREEN_REFUSALS) else ""
 
 
-def screen_turn_failure(lines: Iterable[str]) -> ProviderError | None:
+def _wrapped_messages(rows: list[str], start: int, cols: int) -> Iterable[str]:
+    """The readings of the message that starts on `rows[start]`, its continuation rows joined back.
+
+    A row is continued only from the head of a paragraph or under the CLI's error glyph, so wrapped
+    prose that quotes a refusal is not one. A break after a full row may fall inside a word
+    (the terminal wrapped it) or between two (the CLI did), so both readings are given.
+    """
+    first = _ANSI_RE.sub("", rows[start]).rstrip()
+    texts = [first]
+    if start and rows[start - 1].strip() and not _SCREEN_GLYPH_RE.match(first):
+        return texts
+    previous = first
+    for raw in rows[start + 1 : start + SCREEN_REFUSAL_ROWS]:
+        row = _ANSI_RE.sub("", raw).rstrip()
+        if not _SCREEN_CONTINUATION_RE.match(row):
+            break
+        joins = ("", " ") if len(previous) >= cols and not row[0].isspace() else (" ",)
+        texts = [text + join + row.lstrip() for text in texts for join in joins]
+        previous = row
+    return texts
+
+
+def screen_turn_failure(
+    lines: Iterable[str], *, cols: int = 0, at: float | None = None
+) -> ProviderError | None:
     """The provider error the bottom of an idle head's screen shows, or None.
 
-    Last resort when no session record is readable. Only a line in one of the CLIs' own refusal
+    Last resort when no session record is readable. Only a message in one of the CLIs' own refusal
     shapes counts (`screen_refusal_text`), so a warning, the agent's prose or tool output that merely
     mentions a limit is never read as a refusal, and earlier output is not mistaken for the turn's end.
+    `cols` is the screen's width, its longest row by default; `at` is when the turn ended, the current
+    time by default.
     """
-    visible = [line.strip() for line in lines if line.strip()]
-    for line in reversed(visible[-SCREEN_ERROR_WINDOW:]):
-        text = screen_refusal_text(line)
-        if not text:
-            continue
-        found = classify_provider_error(text)
-        if found is not None:
-            return found.stamped(time.time(), "pty-screen")
+    rows = [line.rstrip() for line in lines]
+    width = cols or max(map(len, rows), default=0)
+    moment = time.time() if at is None else at
+    visible = [index for index, row in enumerate(rows) if row]
+    for index in reversed(visible[-SCREEN_ERROR_WINDOW:]):
+        readings = [
+            found
+            for text in map(screen_refusal_text, _wrapped_messages(rows, index, width))
+            if text and (found := classify_provider_error(text, now=moment or None)) is not None
+        ]
+        if readings:
+            # The reading that kept the reset whole is the right join.
+            return next((found for found in readings if found.reset_at), readings[0]).stamped(moment, "pty-screen")
     return None

@@ -417,30 +417,72 @@ class JournalRetentionTests(unittest.TestCase):
                     self.assertEqual(recovered.append(j.RUN_EXITED)["seq"], floor + 1)
                 self.assertFalse((self.root / "journal.jsonl.retaining").exists())
 
-    def test_short_ordinary_write_and_uncertain_fsync_do_not_fabricate_success(self):
+    def failing(self, point):
+        real_write = os.write
+        if point == "short_write":
+            return mock.patch.object(j.os, "write", side_effect=lambda fd, raw: real_write(fd, raw[:20]))
+        return mock.patch.object(j.os, "fsync", side_effect=OSError("fsync"))
+
+    def test_a_failed_append_leaves_the_journal_as_it_was(self):
         for point in ("short_write", "fsync"):
             with self.subTest(point=point):
                 self.path.unlink(missing_ok=True)
                 writer = j.JournalWriter(self.path, "run").open()
                 writer.append(j.RUN_STARTED)
-                real_write = os.write
-                patch = (mock.patch.object(j.os, "write", side_effect=lambda fd, raw, real_write=real_write: real_write(fd, raw[:20]))
-                         if point == "short_write" else mock.patch.object(j.os, "fsync", side_effect=OSError("fsync")))
-                with patch, self.assertRaises((OSError, j.JournalError)):
+                before = self.path.read_bytes()
+                with self.failing(point), self.assertRaises((OSError, j.JournalError)):
                     writer.append(j.RUN_EXITED)
                 self.assertEqual(writer.seq, 1)
                 self.assertEqual(writer.fileno(), -1)
-                result = j.read_events(self.path)
-                if point == "short_write":
-                    self.assertTrue(result.truncated_tail)
-                    before = self.path.read_bytes()
-                    with self.assertRaises(j.JournalError):
-                        j.JournalWriter(self.path, "run").open()
-                    self.assertEqual(self.path.read_bytes(), before)
-                else:
-                    with j.JournalWriter(self.path, "run") as reopened:
-                        self.assertEqual(reopened.seq, 2)
-                        self.assertEqual(reopened.append(j.RUN_STARTED)["seq"], 3)
+                self.assertEqual(self.path.read_bytes(), before)
+                with j.JournalWriter(self.path, "run") as reopened:
+                    self.assertEqual(reopened.append(j.RUN_EXITED)["seq"], 2)
+
+    def test_a_torn_line_that_could_not_be_cut_at_once_is_cut_before_the_retry(self):
+        with j.JournalWriter(self.path, "run") as writer:
+            writer.append(j.RUN_STARTED)
+            with self.failing("short_write"), mock.patch.object(j.os, "ftruncate", side_effect=OSError("io")):
+                kept = writer.keep(j.RUN_EXITED, exit_code=7)
+            self.assertTrue(j.read_events(self.path).truncated_tail)
+            writer.flush(now=True)
+        result = j.read_events(self.path)
+        self.assertEqual(result.events[1:], (kept,))
+        self.assertFalse(result.truncated_tail or result.malformed or result.partial_head)
+
+    def test_a_long_outage_drops_progress_with_a_gap_and_keeps_what_others_rely_on(self):
+        self.enterContext(mock.patch.object(j, "JOURNAL_HELD_BYTES", 8192))
+        with j.JournalWriter(self.path, "run") as writer:
+            writer.append(j.RUN_STARTED)
+            with self.failing("fsync"):
+                writer.keep(j.INPUT_ACCEPTED, bytes=1)
+                writer.keep(j.TURN_STARTED, turn=1)
+                for _ in range(1000):
+                    writer.keep(j.PROVIDER_PROGRESSED, turn=1, padding="p" * 1000)
+                writer.keep(j.RUN_EXITED, exit_code=7)
+            self.assertEqual(j.read_events(self.path).kinds, (j.RUN_STARTED,))
+            writer.flush(now=True)
+            self.assertEqual((writer.error, writer.written_seq), ("", writer.seq))
+        result = j.read_events(self.path)
+        self.assertEqual(result.kinds[:3], (j.RUN_STARTED, j.INPUT_ACCEPTED, j.TURN_STARTED))
+        self.assertEqual((result.kinds[-1], result.events[-1]["seq"]), (j.RUN_EXITED, 1004))
+        self.assertLess(result.kinds.count(j.PROVIDER_PROGRESSED), 1000)
+        self.assertTrue(result.partial_head)
+        self.assertFalse(result.covers_since(1))
+
+    def test_held_records_are_not_written_to_a_journal_that_replaced_this_one(self):
+        with j.JournalWriter(self.path, "run") as writer:
+            writer.append(j.RUN_STARTED)
+            writer.append(j.TURN_STARTED, turn=1)
+            with self.failing("fsync"):
+                writer.keep(j.RUN_EXITED)
+            self.path.unlink()
+            writer.flush(now=True)
+            self.assertFalse(self.path.exists())
+            self.write(encoded(1, j.RUN_STARTED))
+            before = self.path.read_bytes()
+            writer.flush(now=True)
+            self.assertEqual(self.path.read_bytes(), before)
+            self.assertTrue(writer.error)
 
     def test_corruption_is_never_compacted_into_clean_history(self):
         for raw in (

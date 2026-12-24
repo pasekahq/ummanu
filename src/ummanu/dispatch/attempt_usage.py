@@ -185,9 +185,12 @@ def causal_predecessor(
 
     Committed and staged occurrences have equal semantic authority. Their append order is irrelevant:
     the phase identity carried by each event decides which occurrence precedes this one. Selecting
-    the predecessor is causal-identity validation and nothing else — it reads no provider journal and
-    no token count — so it runs before the provider is read at all, and a phase slot already owned by
-    a conflicting attempt id fails closed whatever that read would have said.
+    the predecessor is causal-identity validation and nothing else: it reads no provider journal and
+    no token count, so it runs before the provider is read at all.
+
+    A held candidate reviewed again under a new attempt id repeats the round and generation of the
+    earlier attempt on a provider session of its own, and the two accounts are independent. One
+    session in the same slot of two attempts has no causal order to subtract by, so it fails closed.
     """
     if not session_id:
         return None
@@ -200,14 +203,18 @@ def causal_predecessor(
         payload = occurrence.payload
         if payload.role is not current_role or payload.phase is not current_phase:
             continue
+        if payload.adapter != adapter or payload.session_id != session_id:
+            continue
         order = (
             payload.attempt,
             payload.report_generation,
             phase_order[payload.phase],
         )
         if order == current and payload.attempt_id != attempt_id:
-            raise ValueError("current attempt usage phase belongs to a conflicting attempt id")
-        if order < current and payload.adapter == adapter and payload.session_id == session_id:
+            raise ValueError(
+                "current attempt usage phase on this provider session belongs to a conflicting attempt id"
+            )
+        if order < current:
             predecessors.append((order, occurrence))
     if not predecessors:
         return None

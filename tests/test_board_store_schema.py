@@ -188,6 +188,7 @@ class ProductionLayoutUpgradeTests(unittest.TestCase):
                 with (
                     mock.patch.object(provision.provision, "__kwdefaults__", defaults),
                     mock.patch("ummanu.board.provision._run", return_value="container-id"),
+                    mock.patch("ummanu.board.provision._exists", return_value=True),
                     mock.patch("ummanu.board.provision._inspect_container"),
                     mock.patch("ummanu.board.provision._wait_ready"),
                 ):
@@ -1690,8 +1691,12 @@ class BoardStoreSchemaTests(unittest.TestCase):
                 cleanup_test_project(project, container_expected=completed)
 
             try:
+                # Docker has no such volume yet, which is what a configured store that lost it looks like.
+                with self.assertRaisesRegex(provision.BoardStoreError, "_board-db is missing"):
+                    provision.provision(root, compose_path=compose, project=project, test_owner_pid=os.getpid())
                 first = provision.provision(
                     root,
+                    allow_create=True,
                     compose_path=compose,
                     project=project,
                     test_owner_pid=os.getpid(),

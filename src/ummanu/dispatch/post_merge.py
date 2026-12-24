@@ -25,6 +25,7 @@ from ummanu.dispatch.github_ci import (
     _required_checks,
     _rollup,
     _selected_checks,
+    without_superseded,
 )
 from ummanu.dispatch.helpers import safe_one_line
 from ummanu.dispatch.types import HostError, MergeLanding
@@ -280,11 +281,11 @@ def _read_ci(runtime: Any, watch: dict[str, Any]) -> dict[str, Any] | None:
             watch["repo"] = _name_with_owner(host, str(repo_dir))
         repo = str(watch["repo"])
         required = _required_checks(host, {"project": project})
-        pages, status, dynamic = _fetch_answers(host, repo, sha)
+        run_pages, pages, status = _fetch_answers(host, repo, sha)
     except (HostError, OSError, ValueError, TypeError, AttributeError) as exc:
         watch["last_state"] = safe_one_line(f"CI unreadable: {exc}", limit=300)
         return None
-    reading = read_merge_ci(pages, status, dynamic, sha, required)
+    reading = read_merge_ci(run_pages, pages, status, sha, required)
     runs = _runs(repo, list(reading.checks))
     if runs:
         watch["last_runs"] = runs
@@ -303,7 +304,7 @@ def _read_ci(runtime: Any, watch: dict[str, Any]) -> dict[str, Any] | None:
     return {"result": reading.result, "runs": runs}
 
 
-#: Check-runs are read in pages of this size, at most this many pages; a set larger than that
+#: Workflow runs and check runs are read in pages of this size, at most this many pages; a larger set
 #: never reads complete and times out rather than being judged on a part.
 _PAGE_SIZE = 100
 _MAX_PAGES = 20
@@ -334,30 +335,61 @@ def _count(value: Any) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
 
 
-def _fetch_answers(host: Any, repo: str, sha: str) -> tuple[list[str | None], str | None, str | None]:
-    """Every check-runs page up to the answer's own `total_count`, the combined status, and the
-    commit's `dynamic` workflow runs.
+def _fetch_answers(host: Any, repo: str, sha: str) -> tuple[list[str | None], list[str | None], str | None]:
+    """Every page of the commit's workflow runs, then of its check runs, and the combined status.
+
+    The workflow runs are asked first, so a run they call completed has all its check runs in the
+    later answer.
+    """
+    runs = _fetch_pages(host, f"repos/{repo}/actions/runs?head_sha={sha}&", "workflow_runs")
+    checks = _fetch_pages(host, f"repos/{repo}/commits/{sha}/check-runs?", "check_runs")
+    return runs, checks, _answer(host, f"repos/{repo}/commits/{sha}/status?per_page={_PAGE_SIZE}")
+
+
+def _fetch_pages(host: Any, query: str, key: str) -> list[str | None]:
+    """The raw pages of a list answer up to its own `total_count`; `query` ends where a parameter goes.
 
     Only the paging is decided here: a page that is not a usable object stops the reading, and
-    `read_merge_ci` then finds it short. The workflow runs are asked last, so every check run
-    already read belongs to a run that answer can name.
+    `read_merge_ci` then finds it short.
     """
     pages: list[str | None] = []
     read = 0
     for page in range(1, _MAX_PAGES + 1):
-        text = _answer(host, f"repos/{repo}/commits/{sha}/check-runs?per_page={_PAGE_SIZE}&page={page}")
+        text = _answer(host, f"{query}per_page={_PAGE_SIZE}&page={page}")
         pages.append(text)
         parsed = _json_object(text)
-        items = parsed.get("check_runs") if parsed is not None else None
+        items = parsed.get(key) if parsed is not None else None
         total = _count(parsed.get("total_count")) if parsed is not None else None
         if not isinstance(items, list) or total is None or not items:
             break
         read += len(items)
         if read >= total:
             break
-    status = _answer(host, f"repos/{repo}/commits/{sha}/status?per_page={_PAGE_SIZE}")
-    dynamic = _answer(host, f"repos/{repo}/actions/runs?head_sha={sha}&event=dynamic&per_page={_PAGE_SIZE}")
-    return pages, status, dynamic
+    return pages
+
+
+def _joined_pages(pages: list[str | None], key: str, what: str) -> tuple[list[dict[str, Any]], str]:
+    """Every `key` item across the pages, and why the list is not complete ("" when it is)."""
+    joined: list[dict[str, Any]] = []
+    total: int | None = None
+    for number, text in enumerate(pages, start=1):
+        page = _json_object(text)
+        items = page.get(key) if page is not None else None
+        count = _count(page.get("total_count")) if page is not None else None
+        if page is None or not isinstance(items, list) or count is None:
+            return joined, f"{what}s page {number} is not a readable answer"
+        if total is not None and count != total:
+            return joined, f"{what}s total_count changed between pages"
+        total = count
+        for item in items:
+            if not isinstance(item, dict):
+                return joined, f"a {what} is not an object"
+            joined.append(item)
+    if total is None:
+        return joined, f"no {what}s answer"
+    if len(joined) != total:
+        return joined, f"read {len(joined)} of {total} {what}(s)"
+    return joined, ""
 
 
 @dataclass(frozen=True)
@@ -375,9 +407,9 @@ _STATUS_STATES = {"success", "failure", "error", "pending"}
 
 
 def read_merge_ci(
+    workflow_run_pages: list[str | None],
     check_run_pages: list[str | None],
     status_answer: str | None,
-    dynamic_runs_answer: str | None,
     sha: str,
     required: list[str],
 ) -> CiReading:
@@ -390,12 +422,14 @@ def read_merge_ci(
     - every check run (`head_sha`) and the status object (`sha`) name exactly the full merge commit;
     - the check runs read across all pages add up to the answer's `total_count`, and so do the
       statuses;
-    - the commit's `dynamic` workflow runs answered completely (`total_count` and `workflow_runs`);
-      their check runs are dropped before the checks below.
+    - the commit's workflow runs answered completely (`total_count` and `workflow_runs`); the check
+      runs of `dynamic` ones are dropped, and so are those `without_superseded` finds settled;
+    - every check run that has not passed belongs to a workflow run already listed, when it names one.
 
     If any one of these fails the whole reading is pending, whatever the other answer says. Only
     then is the gate's `_rollup` asked, and only here: `SUCCESS` is green, `FAILURE` red (a terminal
-    failure decides even while a required check is not posted), anything else pending.
+    failure decides even while a required check is not posted), anything else pending. Without `required`,
+    an unfinished workflow run that is not `dynamic` holds a green.
     """
 
     def pending(reason: str, seen: list[dict[str, Any]] | None = None) -> CiReading:
@@ -403,34 +437,15 @@ def read_merge_ci(
 
     if not _SHA_RE.fullmatch(sha):
         return pending("the merge commit is not a full commit id")
-    if not check_run_pages:
-        return pending("no check-runs answer")
-    runs: list[dict[str, Any]] = []
-    total: int | None = None
-    for number, text in enumerate(check_run_pages, start=1):
-        page = _json_object(text)
-        items = page.get("check_runs") if page is not None else None
-        count = _count(page.get("total_count")) if page is not None else None
-        if page is None or not isinstance(items, list) or count is None:
-            return pending(f"check-runs page {number} is not a readable answer", runs)
-        if total is not None and count != total:
-            return pending("check-runs total_count changed between pages", runs)
-        total = count
-        for item in items:
-            if not isinstance(item, dict):
-                return pending("a check run is not an object", runs)
-            runs.append(item)
-    if len(runs) != total:
-        return pending(f"read {len(runs)} of {total} check run(s)", runs)
-    dynamic = _json_object(dynamic_runs_answer)
-    workflow_runs = dynamic.get("workflow_runs") if dynamic is not None else None
-    if dynamic is None or not isinstance(workflow_runs, list) or _count(dynamic.get("total_count")) is None:
-        return pending("the dynamic workflow runs are not a readable answer", runs)
-    if dynamic["total_count"] != len(workflow_runs):
-        return pending(f"read {len(workflow_runs)} of {dynamic['total_count']} dynamic workflow run(s)", runs)
-    if not all(isinstance(run, dict) and _count(run.get("id")) is not None for run in workflow_runs):
-        return pending("a dynamic workflow run has no id", runs)
-    managed = {str(run["id"]) for run in workflow_runs}
+    runs, short = _joined_pages(check_run_pages, "check_runs", "check run")
+    if short:
+        return pending(short, runs)
+    workflow_runs, short = _joined_pages(workflow_run_pages, "workflow_runs", "workflow run")
+    if short:
+        return pending(short, runs)
+    if not all(_count(run.get("id")) is not None for run in workflow_runs):
+        return pending("a workflow run has no id", runs)
+    managed = {str(run["id"]) for run in workflow_runs if run.get("event") == "dynamic"}
     runs = [item for item in runs if _actions_run_id(item) not in managed]
     for item in runs:
         if item.get("head_sha") != sha:
@@ -441,6 +456,10 @@ def read_merge_ci(
         conclusion = item.get("conclusion")
         if status.lower() == "completed" and (not isinstance(conclusion, str) or not conclusion):
             return pending(f"check run {safe_one_line(item['name'])} completed without a conclusion", runs)
+    listed = {str(run["id"]) for run in workflow_runs}
+    if any(_actions_run_id(item) not in listed | {""} and _check_result(item) != "pass" for item in runs):
+        return pending("a check run belongs to a workflow run that is not listed yet", runs)
+    runs = without_superseded(runs, workflow_runs)
     combined = _json_object(status_answer)
     statuses = combined.get("statuses") if combined is not None else None
     count = _count(combined.get("total_count")) if combined is not None else None
@@ -459,7 +478,10 @@ def read_merge_ci(
         ):
             return pending("a commit status has no context or state", runs)
     checks = runs + statuses
-    rollup, _first = _rollup(checks, required)
+    unfinished = any(
+        run.get("status") != "completed" for run in workflow_runs if str(run["id"]) not in managed
+    )
+    rollup, _first = _rollup(checks, required, runs_unfinished=unfinished)
     selected = _selected_checks(checks, required)
     if rollup == "SUCCESS":
         return CiReading("green", "", tuple(selected))

@@ -90,7 +90,7 @@ class CheckpointRunTests(unittest.TestCase):
         self.runtime.host = host
         self.runtime.reader = mock.Mock(**{"list.return_value": []})
         self.runtime.cleanup = mock.Mock(**{"replay.return_value": []})
-        self.runtime.pause = mock.Mock()
+        self.runtime.pause = mock.Mock(**{"load.return_value": {}})
         self.runtime.owner_inbox = None
         seams = {
             "attempt_accounting.publish_pending_attempt_usage": [],
@@ -242,7 +242,7 @@ class CheckpointRunTests(unittest.TestCase):
     def test_pause_modes_do_not_change_checkpoint_cadence(self):
         for mode in ("freeze", "drain"):
             with self.subTest(mode=mode):
-                self.runtime.pause = mock.Mock()
+                self.runtime.pause = mock.Mock(**{"load.return_value": {}})
                 self.runtime.pause.summary.return_value = {"mode": mode}
                 self.pusher._clock = lambda mode=mode: NOW + 300 if mode == "drain" else NOW
                 self.assertEqual(

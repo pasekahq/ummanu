@@ -54,8 +54,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from ummanu.board import migrate
-from ummanu.board import store as board_store
+from ummanu.board import migrate, store as board_store
 from ummanu.board.store import BoardStoreError
 from ummanu.infra.env import positive_int
 

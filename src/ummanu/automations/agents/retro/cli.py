@@ -187,7 +187,8 @@ def cmd_advance() -> int:
                 print("retro: nothing pending to advance", file=sys.stderr)
                 return 0
             record, _ = _load_pending(identity)
-            harvest.advance(STATE, record, identity)
+            if not harvest.pending_settled(STATE.load_watermark(), record):
+                harvest.advance(STATE, record, identity)
             STATE.pending_file.unlink()
     except harvest.PendingError as exc:
         print(f"retro: {exc}", file=sys.stderr)

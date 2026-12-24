@@ -25,6 +25,13 @@ AGGREGATE_TAIL = (
 )
 
 
+OUTAGE = (
+    "{job}\tSet up job\tGetting action download info\n"
+    "{job}\tSet up job\t##[error]Failed to download action 'x'. Response status code does not "
+    "indicate success: 503 (Service Unavailable).\n"
+)
+
+
 class RenderSuiteTests(unittest.TestCase):
     def test_names_the_failing_test_and_the_timing_violation_with_bounded_traceback(self):
         text = ci_evidence.render_suite("unit", FIXTURE)
@@ -218,6 +225,46 @@ class GateSuiteEvidenceTests(unittest.TestCase):
         self.assertEqual(fake.downloads, [])
         self.assertEqual(result.log, "##[error]E501")
 
+
+
+class AggregateOutageTests(unittest.TestCase):
+    """An aggregate red is infrastructure only when every job behind it is."""
+
+    def test_an_outage_in_every_failed_suite_is_an_infrastructure_red_that_can_rerun(self):
+        log = OUTAGE.format(job="test / unit") + OUTAGE.format(job="test / packaging") + AGGREGATE_TAIL
+        fake = EvidenceHost(["unit", "packaging"], {}, log=log)
+        result = fake.gate()
+        self.assertEqual((result.status, result.failure_class, result.failure_reason, result.failed_run_id),
+                         ("red", "infrastructure", "action-download-http-5xx", "7"))
+        self.assertIn("test / unit:\n", result.log)
+        self.assertIn("test / packaging:\n", result.log)
+        self.assertIn("503 (Service Unavailable)", result.log)
+        self.assertEqual(fake.downloads, [])
+
+    def test_any_other_failed_job_keeps_the_red_substantive(self):
+        outage = OUTAGE.format(job="test / unit")
+        cases = {
+            "another suite failed its tests": (
+                ["unit", "packaging"], "test / packaging\tRun tests\t##[error]AssertionError: 1 != 2\n"),
+            "a job outside the matrix failed": (["unit"], "lint\tRuff\t##[error]E501\n"),
+            "a failed suite has no log": (["unit", "packaging"], ""),
+        }
+        for label, (suites, extra) in cases.items():
+            with self.subTest(label):
+                result = EvidenceHost(suites, {}, log=outage + extra + AGGREGATE_TAIL).gate()
+                self.assertEqual((result.status, result.failure_class), ("red", "substantive"))
+
+    def test_an_unreadable_job_list_or_the_aggregates_own_failure_stays_substantive(self):
+        outage = OUTAGE.format(job="test / unit")
+        fake = EvidenceHost(["unit"], {}, log=outage + AGGREGATE_TAIL)
+        scripted = fake.host._answer
+        fake.host._answer = lambda args, label: (
+            CompletedProcess(args, 1, "", "gh: Not Found (HTTP 404)") if label == "gate run jobs"
+            else scripted(args, label)
+        )
+        self.assertEqual(fake.gate().failure_class, "substantive")
+        own = "test\tRun tests\t##[error]AssertionError: 1 != 2"
+        self.assertEqual(EvidenceHost(["unit"], {}, log=outage + own).gate().failure_class, "substantive")
 
 
 class RedEvidencePersistenceTests(unittest.TestCase):

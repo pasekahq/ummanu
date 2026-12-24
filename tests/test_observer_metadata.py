@@ -163,9 +163,11 @@ class SprintDeclarationTests(SprintFixture):
             historical_unknown(),
             historical_recovered("codex-observer", "evt_1"),
         ):
-            with self.subTest(observer=observer):
-                with self.assertRaisesRegex(TaskError, "migration provenance"):
-                    self._create(goal="provenance", observer=observer)
+            with (
+                self.subTest(observer=observer),
+                self.assertRaisesRegex(TaskError, "migration provenance"),
+            ):
+                self._create(goal="provenance", observer=observer)
         for observer in ({"kind": "default"}, {"kind": "head", "profile": ""}, ""):
             with self.subTest(observer=observer), self.assertRaises(TaskError):
                 self._create(goal="not a value", observer=observer)

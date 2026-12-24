@@ -19,7 +19,7 @@ from unittest import mock
 
 from tests.owner_event_fakes import FakeOwnerEvents
 from tests.owner_inbox_fakes import RELAY, FakeInbox, StoreAnswer
-from ummanu.board.owner_events import OwnerEvent, OwnerEventsUnavailable
+from ummanu.board.owner_events import PO_SESSION_MOVED_ACCOUNT, OwnerEvent, OwnerEventsUnavailable
 from ummanu.cli import main as cli_main
 from ummanu.config import validate
 from ummanu.dispatch import owner_inbox, production
@@ -434,6 +434,34 @@ class TickTests(PublisherCase):
         self.assertEqual([(action["step"], action["status"]) for action in result["actions"]],
                          [("owner-inbox", "degraded")])
         self.assertEqual(state.load()[owner_inbox.STATE_KEY]["cursor"], 3)
+
+    def test_a_frozen_tick_sends_new_events_and_its_state_keeps_the_cursor(self) -> None:
+        (self.dir / "dispatcher").mkdir()
+        host = mock.Mock(spec=CommandHostRuntime)
+        host.mode = "real"
+        state = production.ProductionState(self.dir)
+        state.save({"version": 1, owner_inbox.STATE_KEY: {"cursor": 0, "pending": 0}})
+        event = self.add(PO_SESSION_MOVED_ACCOUNT, "k-1", subject="po-session:s-1")
+        runtime = SimpleNamespace(
+            data_dir=self.dir, owner="unit-test", production_state=state, host=host,
+            reader=SimpleNamespace(client=self.store),
+            pause=mock.Mock(**{"summary.return_value": {"paused": True, "mode": "freeze"}, "load.return_value": {}}), owner_inbox=self.config,
+        )
+
+        with mock.patch.object(production, "retry_pending_observer_stops", return_value=[]):
+            first = production.production_tick(runtime)
+            self.assertEqual(self.sent_ids(), ["ummanu:k-1"])
+            self.assertEqual(state.load()[owner_inbox.STATE_KEY]["cursor"], event.id)
+            production.production_tick(runtime)
+            self.assertEqual(self.sent_ids(), ["ummanu:k-1"])
+
+            self.store.failing = OwnerEventsUnavailable("the board store did not answer")
+            failed = production.production_tick(runtime)
+
+        self.assertEqual((first["status"], first["reason"]), ("skipped", "pipeline is frozen by pause"))
+        self.assertEqual([(action["step"], action["action"]) for action in first["actions"]],
+                         [("owner-inbox", "published")])
+        self.assertEqual(failed["status"], "degraded")
 
 
 class TestCommandTests(PublisherCase):

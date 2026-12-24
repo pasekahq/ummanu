@@ -87,6 +87,9 @@ WAIT_OUTCOME_INPUT = "wait_outcome"
 #: Done or Blocked (secretary-1792). Any kind, in a sprint or not; it is a result, not an operation,
 #: so it names no production and gets no rights section.
 DELEGATED_RESULT_INPUT = "delegated_result"
+#: The inputs the dispatcher is done with once the PO service took them; it follows the others to their
+#: end and escalates a turn that failed.
+HANDED_OVER_INPUTS = (DELEGATED_RESULT_INPUT, WAIT_OUTCOME_INPUT)
 
 
 def card_facts(

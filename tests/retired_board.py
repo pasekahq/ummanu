@@ -12,7 +12,7 @@ from __future__ import annotations
 from pathlib import Path
 
 RETIRED_STORE = "legacy"
-STALE_FILE = "-".join(("board", "transport")) + ".env"
+STALE_FILE = "board-transport.env"
 LEGACY_ENV = tuple(f"{RETIRED_STORE.upper()}_{suffix}" for suffix in ("URL", "API_USER", "API_TOKEN"))
 LEGACY_SECRET_IDS = tuple(name.lower() for name in LEGACY_ENV)
 LEGACY_VALUES = ("http://127.0.0.1:8080/legacy-rpc", "legacy-user", "legacy-board-token-value")
@@ -30,4 +30,4 @@ def write_stale_leftovers(instance: Path) -> Path:
     path.chmod(0o600)
     return path
 # The status/doctor section and the finding code the retired transport used to carry.
-STATUS_SECTION = "_".join(("board", "transport"))
+STATUS_SECTION = "board_transport"

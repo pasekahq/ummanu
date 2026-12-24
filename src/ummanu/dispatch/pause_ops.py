@@ -25,12 +25,13 @@ from __future__ import annotations
 
 import os
 import time
+from dataclasses import dataclass, field
 from typing import Any
 
 from ummanu._fsutil import file_lock
 from ummanu.board.head_changes import CAUSE_OPERATOR_STOP
 from ummanu.dispatch.head_changes import record_head_stop, role_run
-from ummanu.dispatch.helpers import WORKER_REPORT_MARKERS, _last_marker
+from ummanu.dispatch.helpers import WORKER_REPORT_MARKERS, _last_marker, scrub_host_output
 from ummanu.dispatch.launch import (
     REVIEW_ROLE,
     WORKER_ROLE,
@@ -167,11 +168,8 @@ def pause(
         else:
             action = "paused"
             since = now_rfc3339()
-            stopped_worker: list[str] = []
-            stopped_reviewer: list[str] = []
+            stops = _FreezeStops()
             stopped_observer: list[str] = []
-            excluded: list[str] = []
-            operator_stops: list[tuple[str, DispatcherRecord, str, dict[str, Any]]] = []
             if resolved == "freeze":
                 payload = runtime.production_state.load()
                 if _state_unreadable(payload):
@@ -181,21 +179,14 @@ def pause(
                     warnings.append("production state is unreadable: the flag is set but no head was stopped")
                 else:
                     records = runtime.production_state.records(payload)
-                    heads_before = _heads_before(records)
-                    # The freeze is a stop path like any other, and its stops have to be durable
-                    # before the panes are touched (secretary-1412): an operator freeze interrupted
-                    # half-way must still leave every head it had begun stopping named on its record,
-                    # with `operator` as the initiator, or the next tick opens a second stop of a head
-                    # nothing can identify.
-                    with _freeze_state_committing(runtime, payload, records):
-                        stopped_worker, stopped_reviewer, excluded = _freeze_heads(
-                            runtime, records, _excluded_paths(exclude_workspaces)
+                    stops = _freeze_records(
+                        runtime, payload, records, records, _excluded_paths(exclude_workspaces)
+                    )
+                    if stops.refused:
+                        warnings.append(
+                            "card heads could not be stopped and are retried by the next tick: "
+                            + ", ".join(f"{ref} ({reason})" for ref, reason in sorted(stops.refused.items()))
                         )
-                    operator_stops = [
-                        (ref, records[ref], kind, run)
-                        for ref, kind, run in heads_before
-                        if ref in (stopped_reviewer if kind == REVIEW_ROLE else stopped_worker)
-                    ]
                     # Observer heads stop with everything else, with the freeze's own reason on the
                     # record. The next tick after the resume brings them back.
                     observer_stops = freeze_observers(
@@ -218,15 +209,61 @@ def pause(
                     actor=actor,
                     reason=reason,
                     since=since,
-                    stopped_worker=stopped_worker,
-                    stopped_reviewer=stopped_reviewer,
+                    stopped_worker=stops.worker,
+                    stopped_reviewer=stops.reviewer,
                     stopped_observer=stopped_observer,
-                    excluded_worker=excluded,
+                    excluded_worker=stops.excluded,
+                    pending_stops=list(stops.refused),
                     legacy_mirror=mirror,
                 )
             )
-            warnings.extend(_record_operator_stops(runtime, operator_stops, f"pipeline freeze by {actor}: {reason}"))
+            warnings.extend(_record_operator_stops(runtime, stops.journal, f"pipeline freeze by {actor}: {reason}"))
     return _with_status(runtime, {"step": "pause", "action": action}, warnings=warnings)
+
+
+def retry_pending_head_stops(runtime: Any, payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """Stop again the card heads this freeze could not, one classified row per card.
+
+    A head stopped now joins the freeze's own lists, so the resume brings it back. The flag is saved
+    before the caller saves the records: a head listed as stopped that a record still names is left
+    alone by the resume, while a stopped head missing from the lists would never be relaunched.
+    """
+    state = runtime.pause.load()
+    pending = state.get("pending_stops") or []
+    if not pending:
+        return []
+    records = runtime.production_state.records(payload)
+    owed = {ref: records[ref] for ref in pending if ref in records}
+    stops = _freeze_records(runtime, payload, records, owed, set())
+    runtime.production_state.put_records(payload, records)
+    state["stopped_worker"] = sorted({*(state.get("stopped_worker") or []), *stops.worker})
+    state["stopped_reviewer"] = sorted({*(state.get("stopped_reviewer") or []), *stops.reviewer})
+    state["pending_stops"] = sorted(stops.refused)
+    runtime.pause.save(state)
+    reason = f"pipeline freeze by {state.get('actor') or ''}: {state.get('reason') or ''}"
+    unwritten = _record_operator_stops(runtime, stops.journal, reason)
+    rows = []
+    for ref in sorted(owed):
+        refusal = stops.refused.get(ref)
+        rows.append(
+            {
+                "status": "ok" if refusal is None else "degraded",
+                "step": "card-stop-retry",
+                "ref": ref,
+                "action": "head-stopped-by-pause" if refusal is None else "head-stop-failed",
+                "reason": reason if refusal is None else refusal,
+            }
+        )
+    if unwritten:
+        rows.append(
+            {
+                "status": "degraded",
+                "step": "card-stop-retry",
+                "action": "head-stop-history-unwritten",
+                "reason": "; ".join(unwritten),
+            }
+        )
+    return rows
 
 
 def _heads_before(records: dict[str, DispatcherRecord]) -> list[tuple[str, str, dict[str, Any]]]:
@@ -439,9 +476,45 @@ def _freeze_state_committing(runtime: Any, payload: dict[str, Any], records: dic
     return runtime.host.committing(flush)
 
 
+@dataclass
+class _FreezeStops:
+    """What one freeze pass did to the card heads, by card reference."""
+
+    worker: list[str] = field(default_factory=list)
+    reviewer: list[str] = field(default_factory=list)
+    excluded: list[str] = field(default_factory=list)
+    #: Each card with a head the host would not confirm stopped, and what it answered per role.
+    refused: dict[str, str] = field(default_factory=dict)
+    #: The confirmed stops the head-change history is owed.
+    journal: list[tuple[str, DispatcherRecord, str, dict[str, Any]]] = field(default_factory=list)
+
+
+def _freeze_records(
+    runtime: Any,
+    payload: dict[str, Any],
+    records: dict[str, DispatcherRecord],
+    selected: dict[str, DispatcherRecord],
+    excluded_paths: set[str],
+) -> _FreezeStops:
+    """Stop the heads of `selected`, a part of `records`, each stop durable before its head is touched.
+
+    A freeze interrupted half-way leaves every head it had begun stopping named on its record with
+    the operator as initiator, so no later tick opens a second stop of a head nothing can identify.
+    """
+    before = _heads_before(selected)
+    with _freeze_state_committing(runtime, payload, records):
+        stops = _freeze_heads(runtime, selected, excluded_paths)
+    stops.journal = [
+        (ref, selected[ref], kind, run)
+        for ref, kind, run in before
+        if ref in (stops.reviewer if kind == REVIEW_ROLE else stops.worker)
+    ]
+    return stops
+
+
 def _freeze_heads(
     runtime: Any, records: dict[str, DispatcherRecord], excluded_paths: set[str]
-) -> tuple[list[str], list[str], list[str]]:
+) -> _FreezeStops:
     """Stop the live heads a freeze must stop, and mark why they are gone.
 
     `stop` only, never `teardown`: the worktree and everything uncommitted in it stays exactly as the
@@ -454,59 +527,62 @@ def _freeze_heads(
     An unresolved launch intent is stopped first and on its own terms: between the host call and the
     record's save the intent is the only thing that names that head.
     """
-    stopped_worker: list[str] = []
-    stopped_reviewer: list[str] = []
-    excluded: list[str] = []
+    stops = _FreezeStops()
     now = time.time()
     for ref, record in sorted(records.items()):
         if record.workspace and os.path.abspath(record.workspace) in excluded_paths:
-            excluded.append(ref)
+            stops.excluded.append(ref)
             continue
+        refusals: list[str] = []
         intent = launch_intent(record)
         unresolved_role = ""
         if intent:
             role = str(intent.get("role") or WORKER_ROLE)
-            if stop_launch_intent(runtime, record, intent, role) is not None:
+            failure = stop_launch_intent(runtime, record, intent, role)
+            if failure is not None:
                 # An unconfirmed launch still owns its head: never mark that role stopped or
                 # stop it a second time by a weaker identity. The other role is independent;
                 # a failed reviewer launch must not leave a known worker running under freeze.
                 unresolved_role = role
+                refusals.append(f"{role}: {scrub_host_output(failure)}")
             else:
                 # A rework's reserved round survives the head that never started.
                 keep_reserved_round(runtime, record, intent)
                 if role == REVIEW_ROLE:
                     record.paused_reviewer_at = now
-                    stopped_reviewer.append(ref)
+                    stops.reviewer.append(ref)
                 else:
                     record.paused_worker_at = now
-                    stopped_worker.append(ref)
+                    stops.worker.append(ref)
         if unresolved_role != REVIEW_ROLE and (
             record.review_handle or record.review_leaf or record.review_pid_file
         ):
             try:
                 end_review_pane(runtime.host, record, STOPPED_BY_OPERATOR)
-            except HostError:
+            except HostError as exc:
                 # Keep the reviewer's identity and pause stamp untouched. Worker stop is
                 # still owed, whether or not the reviewer host answered.
-                pass
+                refusals.append(f"{REVIEW_ROLE}: {scrub_host_output(str(exc))}")
             else:
                 record.paused_reviewer_at = now
-                if ref not in stopped_reviewer:
-                    stopped_reviewer.append(ref)
+                if ref not in stops.reviewer:
+                    stops.reviewer.append(ref)
         if unresolved_role != WORKER_ROLE and (
             record.handle or record.worker_leaf or record.worker_pid_file
         ):
             try:
                 runtime.host.stop_head(record, WORKER_ROLE, STOPPED_BY_OPERATOR)
-            except HostError:
+            except HostError as exc:
                 # Keep the worker's identity so resume cannot launch beside it.
-                pass
+                refusals.append(f"{WORKER_ROLE}: {scrub_host_output(str(exc))}")
             else:
                 forget_role_head(record, WORKER_ROLE)
                 record.paused_worker_at = now
-                if ref not in stopped_worker:
-                    stopped_worker.append(ref)
-    return stopped_worker, stopped_reviewer, excluded
+                if ref not in stops.worker:
+                    stops.worker.append(ref)
+        if refusals:
+            stops.refused[ref] = "; ".join(refusals)
+    return stops
 
 
 def _resume_heads(

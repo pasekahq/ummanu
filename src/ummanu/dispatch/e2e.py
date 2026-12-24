@@ -70,6 +70,9 @@ E2E_RECOVERY_SETTLE_SECONDS = max(
 )
 #: How long after its intent a dispatched run may stay unidentified before the card is Blocked.
 E2E_IDENTIFY_SECONDS = max(60, int(os.environ.get("UMMANU_E2E_IDENTIFY_SECONDS", str(15 * 60))))
+#: How long after its intent an after-merge run's unanswered branch create is repeated: longer than
+#: GitHub's hourly rate limit window.
+E2E_REF_RETRY_SECONDS = 75 * 60
 
 _KEYS = frozenset({"workflow", "inputs", "deadline", "candidate_input", "dispatch_id_input", "placement"})
 #: The prefix of the branch an after-merge run is dispatched on: `pipeline-e2e/<dispatch id>`.
@@ -78,6 +81,8 @@ _WORKFLOW_FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\.ya?ml$")
 _INPUT_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,99}$")
 #: Conclusions of a failed job whose steps and log are the evidence of a red run.
 _FAILED_JOB_CONCLUSIONS = frozenset({"failure", "timed_out"})
+#: How many failed jobs of one run are read to classify it; each read downloads the run's failed log.
+_CLASSIFIED_JOBS = 10
 _RUNS_JQ = "[.workflow_runs[] | {id, event, head_branch, head_sha, display_title, name, html_url, status, created_at}]"
 _JOBS_JQ = (
     "[.jobs[] | {name, conclusion, html_url, "
@@ -426,6 +431,8 @@ class RedEvidence:
     jobs: tuple[tuple[str, tuple[str, ...]], ...]
     fragment: _LogFragment
     note: str = ""
+    #: The gate's class of the red: `infrastructure` only when every failed job read is.
+    failure_class: str = "substantive"
 
 
 def red_evidence(host: Any, repo: str, run_id: int, run_url: str) -> RedEvidence:
@@ -445,7 +452,12 @@ def red_evidence(host: Any, repo: str, run_id: int, run_url: str) -> RedEvidence
             jobs.append((str(job.get("name") or "?"), steps))
     first = jobs[0][0] if jobs else ""
     fragment = _failed_log(host, repo, {"name": first, "html_url": run_url})
-    return RedEvidence(tuple(jobs), fragment, note)
+    # Without the job list, other failed jobs may be hidden: the run stays the candidate's.
+    infrastructure = bool(jobs) and fragment.failure_class == "infrastructure" and all(
+        _failed_log(host, repo, {"name": name, "html_url": run_url}).failure_class == "infrastructure"
+        for name, _steps in jobs[1:_CLASSIFIED_JOBS]
+    )
+    return RedEvidence(tuple(jobs), fragment, note, "infrastructure" if infrastructure else "substantive")
 
 
 __all__ = [
@@ -454,6 +466,7 @@ __all__ = [
     "E2E_CLOCK_MARGIN_SECONDS",
     "E2E_IDENTIFY_SECONDS",
     "E2E_RECOVERY_SETTLE_SECONDS",
+    "E2E_REF_RETRY_SECONDS",
     "REF_ABSENT",
     "REF_DELETED",
     "AdapterE2eDeclarationError",

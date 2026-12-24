@@ -465,7 +465,7 @@ class BarReadingTests(RouteFixture):
         self.assertIn("rate limited until 2026-09-20T12:42:00Z", claude)
         self.assertNotIn("no current reading", claude)
         # Counted from observed_at to the render, not from the frozen age_seconds of 0.
-        self.assertIn('<span class="age" title="2026-09-20T10:00:00Z">2h old</span>', claude)
+        self.assertIn('<span class="age" title="2026-09-20T10:00:00Z">2h 0m old</span>', claude)
         self.assertIn('<span class="next-try" title="2026-09-20T12:42:00Z">next try in 42m</span>', claude)
 
     def test_a_stale_window_whose_reset_has_passed_keeps_the_predates_reset_rule(self) -> None:
@@ -493,7 +493,7 @@ class BarReadingTests(RouteFixture):
         )
         self.assertIn("stale", claude)
         self.assertIn("Latest Codex usage observation is stale", claude)
-        self.assertIn("60m old", claude)
+        self.assertIn("1h 0m old", claude)
         self.assertIn("no current reading", claude)
         self.assertIsNone(PERCENTAGE.search(claude), claude)
 

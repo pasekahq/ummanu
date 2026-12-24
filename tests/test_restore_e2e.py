@@ -130,7 +130,7 @@ def _seed_producer(data_dir: Path, instance_dir: Path) -> tuple[list[dict[str, o
             position=2,
             comments=[{"ts": "2026-07-16T09:00:00Z", "text": "[worker]\nprogress"}],
         ),
-        # Core archives exclude Done cards, so this card only survives a full restore.
+        # A Done card is part of the board in both archive kinds.
         _restore_card(task_id=14, reference="ummanu-3", title="Third", column="Done"),
     ]
     board = data_dir / "board"
@@ -289,7 +289,7 @@ class RestoreEndToEndTests(unittest.TestCase):
                 0,
             )
 
-            expected = [card for card in fixture.cards if card["column"] != "Done"]
+            expected = fixture.cards
             self.assertEqual(
                 import_normalized_board(data_dir, client=_empty_board(self, instance)), len(expected)
             )
@@ -353,15 +353,11 @@ class RestoreEndToEndTests(unittest.TestCase):
                 [path.name for path in (data_dir / "board").iterdir() if path.is_dir()], []
             )
             restored = json.loads((data_dir / "board" / "cards.json").read_text())["cards"]
-            # Core keeps every non-done card and says so in its export policy.
-            expected = [card for card in fixture.cards if card["column"] != "Done"]
+            # Core keeps the whole board, Done cards included.
+            expected = fixture.cards
             self.assertEqual(len(restored), fixture.manifest["components"]["board"]["count"])
             self.assertEqual(
                 [card["reference"] for card in restored], [card["reference"] for card in expected]
-            )
-            self.assertEqual(
-                json.loads((data_dir / "board" / "export.json").read_text())["policy"]["done_cards"],
-                "excluded",
             )
             exported = (data_dir / "memory" / "export.ndjson").read_text()
             self.assertEqual(len(exported.splitlines()), fixture.manifest["components"]["memory"]["count"])
@@ -374,7 +370,8 @@ class RestoreEndToEndTests(unittest.TestCase):
             client = _empty_board(self, instance)
             self.assertEqual(import_normalized_board(data_dir, client=client), len(expected))
             self.assertEqual(
-                sorted(title for (title,) in client._query("SELECT title FROM tasks")), ["First", "Second"]
+                sorted(title for (title,) in client._query("SELECT title FROM tasks")),
+                ["First", "Second", "Third"],
             )
             self.assertEqual(restore_state(data_dir)["board_parity"], "complete")
 
@@ -496,8 +493,8 @@ class RestoreEndToEndOfflineTests(unittest.TestCase):
                 archive,
                 instance,
             )
-            # A core archive carries the two non-done cards.
-            self.assertEqual(import_normalized_board(data_dir, client=_empty_board(self, instance)), 2)
+            # A core archive carries all three cards.
+            self.assertEqual(import_normalized_board(data_dir, client=_empty_board(self, instance)), 3)
             self.assertEqual(main(["memory", "reindex", "--instance", str(instance)]), 0)
 
             source = mock.Mock()

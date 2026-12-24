@@ -41,6 +41,7 @@ from ummanu.dispatch.types import (
     STOPPED_BY_LAUNCH_RECOVERY,
     HeadLaunchAborted,
     HostError,
+    LegacyDispatcherRecord,
 )
 from ummanu.dispatch.watchdog import (
     bind_head_heartbeat,
@@ -792,6 +793,29 @@ def head_stop_unconfirmed(*, step: str, ref: str, attempt_id: str, role: str, re
         "action": f"{role}-stop-unconfirmed",
         "reason": f"the previous head could not be confirmed stopped: {reason}",
     }
+
+
+def stop_card_heads(
+    runtime: Any, record: DispatcherRecord, ref: str, *, step: str, attempt_id: str
+) -> dict[str, Any] | None:
+    """Stop both heads of a card about to go Blocked, or answer with the refusal.
+
+    The record is what names the heads, so a caller drops it only after None. A legacy record's heads
+    are beyond any stop here, and no retry changes that: its card still goes to Blocked.
+    """
+    try:
+        runtime.host.stop_workspace(record)
+    except LegacyDispatcherRecord:
+        return None
+    except HostError as exc:
+        return head_stop_unconfirmed(
+            step=step,
+            ref=ref,
+            attempt_id=record.attempt_id or attempt_id,
+            role="head",
+            reason=scrub_host_output(str(exc)),
+        )
+    return None
 
 
 def launch_intent_unwritable(

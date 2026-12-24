@@ -245,6 +245,53 @@ class ProvisionDefinitionTests(unittest.TestCase):
 
         materialize.assert_not_called()
 
+    def test_a_lost_volume_is_refused_before_anything_is_created(self) -> None:
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            write_store(root)
+            compose = root / "compose.yml"
+            with (
+                mock.patch.object(provision, "_exists", return_value=False) as inspect,
+                mock.patch.object(provision, "_run", return_value="container-id") as run,
+                mock.patch.object(provision, "_inspect_container"),
+                mock.patch.object(provision, "_wait_ready"),
+                self.assertRaisesRegex(BoardStoreError, "ummanu-board-store_board-db is missing.*ummanu recover"),
+            ):
+                provision.provision(root, compose_path=compose)
+
+            inspect.assert_called_once_with("volume", "ummanu-board-store_board-db")
+            run.assert_not_called()
+            self.assertFalse(compose.exists())
+
+    def test_an_interrupted_first_install_is_finished_by_its_rerun_with_the_same_credentials(self) -> None:
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            compose = root / "compose.yml"
+            up_failures = [BoardStoreError("image pull failed")]
+            started = []
+
+            def command(arguments, **_kwargs):
+                if "up" in arguments:
+                    if up_failures:
+                        raise up_failures.pop()
+                    started.append(arguments)
+                    return ""
+                return "container-id" if started else ""
+
+            with (
+                mock.patch.object(provision, "_exists", return_value=False),
+                mock.patch.object(provision, "_run", side_effect=command),
+                mock.patch.object(provision, "_inspect_container"),
+                mock.patch.object(provision, "_wait_ready"),
+            ):
+                with self.assertRaisesRegex(BoardStoreError, "image pull failed"):
+                    provision.provision(root, allow_create=True, compose_path=compose)
+                credentials = store.store_path(root).read_bytes()
+                outcome = provision.provision(root, allow_create=True, compose_path=compose)
+
+            self.assertEqual(outcome.actions, ("create PostgreSQL container and volume",))
+            self.assertEqual(store.store_path(root).read_bytes(), credentials)
+
     def test_compose_drift_is_refused_without_replacing_the_file(self) -> None:
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -253,7 +300,10 @@ class ProvisionDefinitionTests(unittest.TestCase):
             compose.write_text("services: {}\n", encoding="utf-8")
             compose.chmod(0o600)
 
-            with self.assertRaisesRegex(BoardStoreError, "definition drift"):
+            with (
+                mock.patch.object(provision, "_exists", return_value=True),
+                self.assertRaisesRegex(BoardStoreError, "definition drift"),
+            ):
                 provision.provision(root, compose_path=compose)
 
             self.assertEqual(compose.read_text(encoding="utf-8"), "services: {}\n")
@@ -279,6 +329,7 @@ class ProvisionDefinitionTests(unittest.TestCase):
             compose.write_text(provision.LEGACY_COMPOSE_TEXT, encoding="utf-8")
             compose.chmod(0o600)
             with (mock.patch.object(provision, "_run", return_value="container-id"),
+                  mock.patch.object(provision, "_exists", return_value=True),
                   mock.patch.object(provision, "_inspect_container", side_effect=BoardStoreError("drift")),
                   self.assertRaisesRegex(BoardStoreError, "drift")):
                 provision.provision(root, compose_path=compose)
@@ -295,6 +346,7 @@ class ProvisionDefinitionTests(unittest.TestCase):
             def inspect(_container, **kwargs):
                 inspection.append(kwargs)
             with (mock.patch.object(provision, "_run", side_effect=lambda args, **kw: "container-id" if "ps" in args else ""),
+                  mock.patch.object(provision, "_exists", return_value=True),
                   mock.patch.object(provision, "_inspect_container", side_effect=inspect),
                   mock.patch.object(provision, "_wait_ready")):
                 first = provision.provision(root, compose_path=compose)
@@ -320,7 +372,8 @@ class ProvisionDefinitionTests(unittest.TestCase):
             with (mock.patch.object(provision, "_run", side_effect=lambda args, **kw: "container-id" if "ps" in args else ""),
                   mock.patch.object(provision, "_inspect_container") as inspect,
                   mock.patch.object(provision, "_wait_ready")):
-                provision.provision(root, compose_path=path, project="private", test_owner_pid=os.getpid())
+                provision.provision(root, allow_create=True, compose_path=path, project="private",
+                                    test_owner_pid=os.getpid())
             self.assertEqual(path.read_text(encoding="utf-8"), text)
             self.assertEqual(inspect.call_args.kwargs["owner_pid"], os.getpid())
 
@@ -371,6 +424,7 @@ class ProvisionDefinitionTests(unittest.TestCase):
 
             with (
                 mock.patch.object(provision, "_run", side_effect=command),
+                mock.patch.object(provision, "_exists", return_value=True),
                 mock.patch.object(provision, "_inspect_container"),
                 mock.patch.object(provision, "_wait_ready"),
             ):

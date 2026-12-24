@@ -1568,24 +1568,27 @@ class FakeHost:
             raise HostError(self.fail_complete_reason)
         self.completed.append(task["ref"])
 
+    def release_landed(self, task: dict, record) -> bool:
+        self.calls.append("release_landed")
+        return False
+
     def landed_merge_commit(self, record, *, path: str, branch: str) -> str:
         self.calls.append("landed_merge_commit")
         if path not in {"github-pr", "push"}:
             raise HostError(f"unknown release merge path: {path}")
         return self.landed_commit
 
-    def stop(self, record) -> None:
-        self.calls.append("stop")
+    def _stop_heads(self, record) -> None:
         self.stopped.append(record.worker)
         self._kill_head("worker", record)
         self._kill_head("review", record)
 
     def stop_workspace(self, record) -> None:
-        """The confirmed twin of `stop`: a refusal reaches the caller (secretary-820)."""
+        """Stop every head of the card's workspace; a refusal reaches the caller."""
         self.calls.append("stop_workspace")
         if self.fail_stop_workspace_reason:
             raise HostError(self.fail_stop_workspace_reason)
-        self.stop(record)
+        self._stop_heads(record)
 
     @contextlib.contextmanager
     def committing(self, flush):
@@ -1782,7 +1785,7 @@ class FakeHost:
 
     def teardown(self, record) -> None:
         self.calls.append("teardown")
-        self.stop(record)
+        self._stop_heads(record)
         self.torn_down.append(record.worker)
 
 

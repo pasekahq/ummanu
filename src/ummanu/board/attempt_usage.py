@@ -110,14 +110,14 @@ class AttemptUsagePayload:
         if not isinstance(self.adapter, str) or not self.adapter.strip():
             raise ValueError("attempt usage requires a non-empty adapter")
         if not isinstance(self.phase, AttemptUsagePhase):
-            raise ValueError("attempt usage phase is unsupported")
+            raise ValueError("attempt usage phase is unsupported")  # noqa: TRY004 - model validation refuses with ValueError
         if not isinstance(self.role, Role) or self.role not in _ATTEMPT_USAGE_ROLES:
             raise ValueError("attempt usage role must be worker or reviewer")
         if not isinstance(self.model, str) or not isinstance(self.model_source, str) or not self.model_source:
             raise ValueError("attempt usage carries a model string and where it was resolved")
         for name in ("head", "session_id_reason", "launch_id", "detail", "source_kind"):
             if not isinstance(getattr(self, name), str):
-                raise ValueError(f"attempt usage {name} must be a string")
+                raise ValueError(f"attempt usage {name} must be a string")  # noqa: TRY004 - model validation refuses with ValueError
         if self.session_id is not None and (
             not isinstance(self.session_id, str) or not self.session_id.strip()
         ):
@@ -130,7 +130,7 @@ class AttemptUsagePayload:
                 raise ValueError(f"attempt usage {name} must be a non-negative integer")
         for name in ("tokens", "session_totals", "phase_baseline"):
             if not isinstance(getattr(self, name), TokenAccount):
-                raise ValueError(f"attempt usage {name} must be a TokenAccount")
+                raise ValueError(f"attempt usage {name} must be a TokenAccount")  # noqa: TRY004 - model validation refuses with ValueError
         check_attempt_usage_resolved(self.resolved_model, self.resolved_models, self.resolved_effort)
 
         if self.outcome is AttemptUsageOutcome.COLLECTED:

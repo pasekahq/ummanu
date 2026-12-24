@@ -41,6 +41,8 @@ from ummanu.projects.integration_base import (
 )
 from ummanu.tasks import TaskError, TaskReader, TaskWriter
 
+REVIEWED_SHA = "a" * 40
+
 
 def git(cwd: Path, *args: str) -> str:
     result = subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True)
@@ -527,7 +529,7 @@ class MergeBaseTests(unittest.TestCase):
                 "supersedes": "codegen-orchestrator-1235",
             },
         }
-        self.record = SimpleNamespace(workspace=str(self.root / "ws"))
+        self.record = SimpleNamespace(workspace=str(self.root / "ws"), review_commit=REVIEWED_SHA, release_merge_intent={})
 
     def test_a_seeded_card_merges_on_the_default_branch(self) -> None:
         host = _MergeHost(self.root, pr_base="main")
@@ -535,7 +537,7 @@ class MergeBaseTests(unittest.TestCase):
         host.complete_green(self.task, self.record)
 
         merged = [" ".join(run) for run in host.runs if run[:3] == ["gh", "pr", "merge"]]
-        self.assertEqual(merged, ["gh pr merge pipeline/codegen-orchestrator-1236 --merge"])
+        self.assertEqual(merged, [f"gh pr merge pipeline/codegen-orchestrator-1236 --merge --match-head-commit {REVIEWED_SHA}"])
         refreshed = [" ".join(run) for run in host.runs if "--ff-only" in run]
         self.assertEqual(refreshed[-1].split()[-1], "origin/main")
 
@@ -782,7 +784,7 @@ class NonGithubPublishTests(unittest.TestCase):
         self.tmpdir = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmpdir.cleanup)
         self.root = Path(self.tmpdir.name)
-        self.record = SimpleNamespace(workspace=str(self.root / "ws"))
+        self.record = SimpleNamespace(workspace=str(self.root / "ws"), review_commit=REVIEWED_SHA, release_merge_intent={})
 
     def _publish(self, catalog, workspace: dict) -> list[str]:
         host = _PushHost(catalog, self.root)
@@ -795,7 +797,7 @@ class NonGithubPublishTests(unittest.TestCase):
         commands = self._publish(_PushCatalog(), {})
 
         self.assertTrue(
-            any(command.endswith("push origin pipeline/ummanu-770:main") for command in commands), commands
+            any(command.endswith(f"push origin {REVIEWED_SHA}:refs/heads/main") for command in commands), commands
         )
         self.assertTrue(
             any(command.endswith("merge --ff-only origin/main") for command in commands), commands
@@ -805,13 +807,13 @@ class NonGithubPublishTests(unittest.TestCase):
         commands = self._publish(_PushCatalog(integration_bases=["develop"]), {"base_branch": "develop"})
 
         self.assertTrue(
-            any(command.endswith("push origin pipeline/ummanu-770:develop") for command in commands),
+            any(command.endswith(f"push origin {REVIEWED_SHA}:refs/heads/develop") for command in commands),
             commands,
         )
         self.assertTrue(
             any(command.endswith("merge --ff-only origin/develop") for command in commands), commands
         )
-        self.assertFalse(any(command.endswith(":main") for command in commands), commands)
+        self.assertFalse(any(command.endswith(":refs/heads/main") for command in commands), commands)
         self.assertFalse(any("origin/main" in command for command in commands), commands)
 
 

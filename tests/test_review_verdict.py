@@ -141,7 +141,7 @@ class RedVerdictRoutingTests(unittest.TestCase):
         self.assertEqual(self.task["state"], "blocked")
         self.assertEqual(self.delivery.call_count, 1)
         self.assertEqual(self.record.report_generation, 2)
-        self.runtime.host.stop.assert_called_once_with(self.record)
+        self.runtime.host.stop_workspace.assert_called_once_with(self.record)
         self.assertEqual(self.record.workspace, "/candidate")
         self.assertEqual(self.records, {})
         reason = self.task["comments"][-1]["body"]
@@ -184,7 +184,7 @@ class RedVerdictRoutingTests(unittest.TestCase):
         self.assertIn("Repeated open blockers: BLOCKER-a", self.task["comments"][-1]["body"])
         self.assertEqual(self.record.review_commit, "a" * 40)
         self.delivery.assert_not_called()
-        self.runtime.host.stop.assert_not_called()
+        self.runtime.host.stop_workspace.assert_not_called()
 
     def test_distinct_reds_still_stop_at_the_no_observer_ceiling(self):
         for blocker in ("first", "second", "third"):

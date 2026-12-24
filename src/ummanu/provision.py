@@ -158,6 +158,7 @@ def _apply_provision_result_locked(
     if errors:
         return 1, _status("canonical_invalid", run_id=run_id, errors=[str(e) for e in errors])
     try:
+        # The draft admits the adapter to the gate, so it is last; a retry republishes both.
         publish_pair_atomic(
             adapter_path,
             yaml.safe_dump(adapter, sort_keys=False),

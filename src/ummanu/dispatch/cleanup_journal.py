@@ -65,8 +65,14 @@ def _terminal(intent: dict[str, Any]) -> dict[str, Any] | None:
     return None
 
 
+#: A refusal before any effect, so it buys no cooldown. Matched in stored journals: never reword it.
+CLOSE_UNFINISHED = "observer closeout has no completed close handoff"
+
+
 def _next_attempt(intent: dict[str, Any]) -> float | None:
-    """The stored due time, or None when there is none this clock could have written."""
+    """The stored due time, or None when there is none this clock could have written or none applies."""
+    if intent.get("reason") == CLOSE_UNFINISHED:
+        return None
     retry = intent.get("retry")
     due = retry.get("next_attempt_at") if isinstance(retry, dict) else None
     if isinstance(due, bool) or not isinstance(due, (int, float)):
@@ -94,12 +100,26 @@ def _attempt_due(intent: dict[str, Any], now: float) -> bool:
     return due is None or due <= now or due > now + RETRY_COOLDOWN
 
 
+def _never_launched(intent: dict[str, Any]) -> bool:
+    """An observer record stating that no launch was attempted; a missing field is no such proof."""
+    record = intent["record"]
+    return (intent["task"].get("kind") == "observer" and not intent["heads"]
+            and record.get("launches") == 0 and record.get("head_possible") is False
+            and not any(record.get(field) for field in ("handle", "leaf", "pid_file", "head_run", "launch_intent")))
+
+
 def _begin_attempt(intent: dict[str, Any]) -> None:
-    """Current refusal revokes admission's settlement signal before any effect of an attempt."""
+    """Current refusal revokes admission's settlement signal before any effect of an attempt.
+
+    `heads_proven` keeps an earlier proof until the attempt looks at the heads itself: a refusal
+    before that says nothing about them and gives the signal back, after a crash too.
+    """
     intent["status"] = "pending"
     intent["reason"] = ""
     # Retained receipts survive, but current refusal must revoke admission's
     # settlement signal rather than exposing a prior successful observation.
+    if intent["progress"].get("heads_stopped"):
+        intent["progress"]["heads_proven"] = True
     intent["progress"]["heads_stopped"] = False
     intent["progress"]["preservation_verified"] = False
     intent["progress"].pop("awaits_cards", None)
@@ -136,9 +156,11 @@ _FANOUT_EVENTS_KEPT = 8
 _HEAD_RUN_FIELDS = ("head_run", "worker_head_run", "review_head_run")
 # The dispatcher record fields CleanupOwner, admission, stop and settlement read: attempt and
 # workspace ownership, every head field that proves a head may have run, the launch intent's run
-# and the observer generation/launch order. Everything else in a record is its own telemetry.
+# and the observer generation/launch order. `gate_pr_authorship` names the card's pull request to a
+# cancel that comes after the record is gone; `gate_published_ref` proves to a later attempt which
+# commit of the card's remote branch is the gate's own. Everything else in a record is its own telemetry.
 _RECORD_KEPT = ("attempt_id", "worker", "workspace", "sprint", "generation", "launches", "launched_at",
-                "head_possible", "launch_intent", *_HEAD_FIELDS)
+                "head_possible", "launch_intent", "gate_pr_authorship", "gate_published_ref", *_HEAD_FIELDS)
 
 
 def _compact_run(raw: Any) -> Any:
@@ -404,6 +426,7 @@ class CleanupJournal:
                 if not _valid_intent(intent):
                     raise HostError("cleanup evidence has an unsupported shape: " + key + ".json")
                 cached = (state, {"status": intent["status"], "retry": intent.get("retry"),
+                                  "reason": intent.get("reason"),
                                   "progress": {"terminal": intent["progress"].get("terminal")}})
                 self._due[key] = cached
             read.append(key)
@@ -665,10 +688,24 @@ class CleanupJournal:
         record = cleanup_record(record)
         previous = value["intents"].get(key)
         if previous and previous.get("disposition") != "owned":
+            run = record.get("head_run")
+            if (task.get("kind") == "observer" and isinstance(run, dict) and run.get("run_id")
+                    and all(run["run_id"] != head.get("run_id") for head in previous["heads"])):
+                # An aborted bring-up keeps its launch count, so its head can arrive under a settled key.
+                _merge_head(previous["heads"], run)
+                previous.update(record=copy.deepcopy(record), identity=identity, disposition=disposition,
+                                status="pending", reason="", progress={})
+                previous.pop("retry", None)
+                previous.pop("commit_proof", None)
+                return key, True
             if not previous.get("identity") and identity and not previous["progress"].get("removal_started"):
                 previous["identity"] = identity
                 return key, True
             return key, False
+        published = previous["record"].get("gate_published_ref") if previous else None
+        if published and not record.get("gate_published_ref"):
+            # A record rebuilt after its state was lost does not know what the attempt published.
+            record["gate_published_ref"] = copy.deepcopy(published)
         # Each save fsyncs this intent's file: report a change only when this intent differs.
         before = copy.deepcopy(previous)
         intent = previous or {"task": copy.deepcopy(task), "record": copy.deepcopy(record),
@@ -818,6 +855,16 @@ class CleanupJournal:
                 "project": "observers", "kind": "observer", "claim": {}}
         return self.remember(task, raw, disposition="observer-close")
 
+    @journal_mutation
+    def release_handoff(self, key: str) -> None:
+        """The dispatcher stops this launch while its sprint is open, so the stop no longer waits for
+        the close that staged it. A rolled back close leaves its handoff here, outside its transaction.
+        """
+        intent = self.intent(key)
+        if intent["disposition"] == "observer-close" and intent["status"] in {"pending", "preserved"}:
+            intent["disposition"] = "observer-stop"
+            self._write_intent(key, intent)
+
     def summary(self, *, sprint: str = "", project: str = "") -> list[dict[str, Any]]:
         return [{"id": key, "ref": intent["task"]["ref"], "status": intent["status"],
                  "disposition": intent["disposition"], "reason": intent["reason"],
@@ -832,9 +879,10 @@ class CleanupJournal:
                 and (not project or _project_intent(intent, project))]
 
     def admission_refusal(self, reference: str) -> str:
+        """Why no head may start for `reference`: an open obligation whose heads may still be alive."""
         for intent in self.read()["intents"].values():
             if (intent["task"]["ref"] == reference and intent["status"] in {"pending", "preserved"}
-                    and not intent["progress"].get("heads_stopped")):
+                    and not intent["progress"].get("heads_stopped") and not _never_launched(intent)):
                 return "previous cleanup has not verified head settlement for " + reference
         return ""
 

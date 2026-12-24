@@ -134,7 +134,7 @@ class CatalogueBudgetTests(unittest.TestCase):
             [item["id"] for item in products],
             [f"product-{index:02d}" for index in range(PRODUCTS)],
         )
-        self.assertEqual([item["projects"] for item in products][0], ["product-00"])
+        self.assertEqual(products[0]["projects"], ["product-00"])
         self.assertEqual(len(issues), OPEN_ISSUES)
         self.assertEqual(
             [item["ref"] for item in issues],

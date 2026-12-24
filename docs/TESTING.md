@@ -48,8 +48,8 @@ under `coverage`. The `pytest` in the `ci` extra is only a fixture for the pytes
 
 `ummanu check` (the [control-host local profile](#control-host-local-profile)) needs a registered
 project on a configured control host. Outside one, `python3 -m tests.broad` with the same selector
-runs the same modules, without the content-bound receipt. Lint only the files you changed, with
-pinned Ruff, using the command in [Changed Python lint](#changed-python-lint).
+runs the same modules, without the content-bound receipt. Lint with the
+pinned Ruff as in [Python lint](#python-lint).
 
 ### Which suites run where
 
@@ -368,7 +368,7 @@ aggregate as `ci-coverage-baseline-<sha>` for 90 days. There is no coverage thre
 coverage collection.
 
 The `test` job is the required aggregate result and succeeds only when every applicable suite
-succeeds, coverage evidence combines, and both `typecheck` and changed-file `lint` succeed.
+succeeds, coverage evidence combines, and both `typecheck` and `lint` succeed.
 A failed, skipped or cancelled applicable typecheck/lint cannot produce a green aggregate or publish a main
 coverage baseline. Docs-only explicitly requires skipped test_suites/typecheck/lint and a successful
 selection job. A failed/cancelled selection or unexpected job result refuses green. Missing, corrupt,
@@ -398,8 +398,8 @@ evidence and a full coverage baseline. No adapter, branch protection or dispatch
 
 Before reporting completion, inspect the check runs on the exact candidate SHA, including other
 workflow runs on that SHA. The dispatcher reads all instances of its selected check names; a green
-PR run does not supersede a failed or cancelled manual run with the same names. Cancelling a
-redundant current-candidate run can leave a failed `test` aggregate even after the PR run succeeds.
+PR run does not supersede a failed run with the same names, and supersedes a cancelled one only under
+[Cancelled runs of the same SHA](PROTOCOLS.md#cancelled-runs-of-the-same-sha).
 Use the existing PR run when it supplies the required evidence. Let already-started runs finish;
 if a selected run was interrupted, rerun its failed/cancelled jobs and wait for their terminal
 results. Do not report completion while a selected check remains failed, cancelled or pending.
@@ -802,14 +802,16 @@ inject short bounds instead of waiting for shipped deadlines.
 the production local-PTY substrate and runtime without overrides and checks the shipped delivery
 deadline, grace and stop-confirmation wiring. It belongs only to `runtime-component`.
 
-## Changed Python lint
+## Python lint
 
-CI runs pinned Ruff 0.17.6 through `scripts/ci_lint.py`, using exact PR base/head SHAs or the push's
-before/head pair. Manual runs compare the candidate with its parent. Missing revisions or a checkout
-that differs from the candidate fail; non-deleted changed Python paths are passed explicitly, and an
-empty set succeeds without invoking Ruff. Renames and names containing spaces are supported. CI
-checks lint only; local format verification remains scoped to edited code below.
+CI runs the pinned Ruff over the whole repository through `scripts/ci_lint.py`, so a finding fails the
+`lint` job wherever it is. The script refuses a checkout that differs from the candidate SHA. A finding
+that is deliberate carries `# noqa: <rule> - <reason>` on its line. Run the same check from the
+repository root:
 
+```bash
+ruff check .
+```
 
 The dispatcher-owned `.ummanu-task-env/venv` installs the candidate's `.[dev,typecheck]` extras when its adapter
 declares `broad_check` without `broad_check.interpreter`, and puts its tools on worker and reviewer
@@ -818,16 +820,11 @@ use the absolute production interpreter; only the inner broad suite uses the can
 adapter-owned `.venv` is used only when the adapter or its broad-check contract names it. The production
 virtualenv is not a lint or test tool.
 
-Never lint the whole repository. Against the task base, collect non-deleted changed and untracked
-Python files and pass only that set to both checks:
+CI does not check formatting, and much of the tree is not formatted yet, so never format the whole
+repository. Against the task base, collect non-deleted changed and untracked Python files and pass only
+that set:
 
 ```bash
-base=$(git merge-base main HEAD)
-{
-  git diff --name-only -z --diff-filter=d "$base" -- '*.py'
-  git ls-files --others --exclude-standard -z -- '*.py'
-} | sort -zu | xargs -0r ruff check
-
 base=$(git merge-base main HEAD)
 {
   git diff --name-only -z --diff-filter=d "$base" -- '*.py'

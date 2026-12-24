@@ -29,6 +29,7 @@ from ummanu.runtime.head.spec import HeadSpec, HeadSpecError
 from ummanu.runtime.head_runtime_backends import build_head_runtime
 from ummanu.runtime.head_runtimes import LOCAL_PTY_RUNTIME
 from ummanu.runtime.heads import HeadRegistryError, load_registry
+from ummanu.runtime.local_pty_head import JOURNAL_NAME
 from ummanu.runtime.prompt_document import worker_style
 from ummanu.tasks import task_audit_for
 from ummanu.webproto import run_events, run_state as run_state_reads, sources
@@ -522,7 +523,7 @@ class OperationLayer(ProtocolBoundary):
                 workspace=workspace or str(workspace_path(data_dir, run_id)),
                 run_dir=str(run_dir),
                 pid_file=str(run_dir / "head.pid"),
-                journal_path=str(run_dir / run_state_reads.JOURNAL_NAME),
+                journal_path=str(run_dir / JOURNAL_NAME),
                 log_path=str(run_dir / "supervisor.log"),
                 result_path=str(run_dir / RESULT_NAME),
                 started_at=now,

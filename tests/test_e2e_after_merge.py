@@ -18,7 +18,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest import mock
 
-from tests.e2e_stage_fixtures import REPO, E2eGitHubHost, E2eStageFixture, SimulatedCrash
+from tests.e2e_stage_fixtures import REPO, RUNNER_LOST_LOG, E2eGitHubHost, E2eStageFixture, SimulatedCrash
 from tests.integration_setup import require_disposable_board_fixture
 from tests.sql_backend_fixtures import PostgresBoard
 from ummanu._fsutil import file_lock
@@ -76,6 +76,8 @@ class AfterMergeGitHub(E2eGitHubHost):
         self.refs: dict[str, str] = {}
         self.ref_log: list[tuple[str, str, str]] = []
         self.crash_after_ref = False
+        # What the coming branch creates answer instead of success; `after:` creates the branch first.
+        self.ref_errors: list[str] = []
         self.ran_on = ""
         self.compares = 0
         # The coming DELETEs GitHub refuses with 422 while the branch stays: `refused`, or `unreadable`
@@ -91,6 +93,11 @@ class AfterMergeGitHub(E2eGitHubHost):
         if args[:4] == ["gh", "api", "--method", "POST"] and args[4].endswith("/git/refs"):
             fields = dict(args[i + 1].split("=", 1) for i, arg in enumerate(args) if arg == "-f")
             name = fields["ref"].removeprefix("refs/heads/")
+            error = self.ref_errors.pop(0) if self.ref_errors else ""
+            if error.startswith("after:"):
+                self.refs[name] = fields["sha"]
+            if error:
+                return subprocess.CompletedProcess(args, 1, "", error.removeprefix("after:"))
             if name in self.refs and self.refs[name] != fields["sha"]:
                 return subprocess.CompletedProcess(args, 1, "", "gh: Reference already exists (HTTP 422)")
             self.refs[name] = fields["sha"]
@@ -747,6 +754,61 @@ class ExactShaTests(AfterMergeFixture, unittest.TestCase):
         self.am_tick(restarted)
         self.assertEqual(len([c for c in self.reader.list() if c.get("type") == "operation"]), 1)
 
+    def test_an_unanswered_branch_create_is_repeated_and_the_charged_run_is_dispatched_once(self) -> None:
+        for error in (
+            "gh: Bad Gateway (HTTP 502)",
+            "gh: You have exceeded a secondary rate limit (HTTP 403)",
+            "after:gh: Bad Gateway (HTTP 502)",
+        ):
+            with self.subTest(error=error):
+                self.tearDown()
+                self.setUp()
+                cards = self.three_merged_in_one_run()
+                self.host.ref_errors = [error, "gh: Bad Gateway (HTTP 502)"]
+
+                for _ in range(2):
+                    [held] = self.am_tick(self._runtime())
+                    self.assertEqual((held["action"], held["status"]), ("e2e-after-merge-ref-retry", "degraded"))
+                    self.assertEqual(self.host.dispatches, [])
+                [waiting] = self.am_tick(self._runtime())
+                self.am_tick()
+
+                self.assertEqual(waiting["action"], "e2e-after-merge-waiting")
+                [run] = e2e_state(self.reader.show(cards[-1])).after_merge_runs
+                self.assertEqual((run.git_ref_state, run.head_sha), ("created", _sha("c")))
+                self.assertEqual([d["ref"] for d in self.host.dispatches], [run.git_ref])
+                self.assertEqual(self.reader.sprint_e2e_budget(SPRINT)["used"], 1)
+
+    def test_a_branch_create_that_stays_unanswered_ends_with_the_po_and_no_dispatch(self) -> None:
+        cards = self.three_merged_in_one_run()
+        self.host.ref_errors = ["gh: Bad Gateway (HTTP 502)"] * 3
+        self.am_tick()
+        with self.later(70):
+            self.assertEqual(self.am_tick()[0]["action"], "e2e-after-merge-ref-retry")
+
+        with self.later(80):
+            self.assertIn("e2e-after-merge-blocked", [o["action"] for o in self.am_tick()])
+
+        run = self.run_of(cards[-1])
+        self.assertIn("Bad Gateway", run.closing_reason)
+        self.assertEqual(self.reader.show(run.disposition)["type"], "operation")
+        self.assertEqual(self.host.dispatches, [])
+
+    def test_a_late_branch_leaves_the_whole_window_to_identify_its_run(self) -> None:
+        self.three_merged_in_one_run()
+        self.host.ref_errors = ["gh: Bad Gateway (HTTP 502)"]
+        self.am_tick()
+        self.host.dispatch_answer = ("http", "gh: Bad Gateway (HTTP 502)")
+
+        with self.later(60):
+            self.assertEqual(self.am_tick()[0]["action"], "e2e-after-merge-identifying")
+        with self.later(70):
+            self.assertEqual(self.am_tick()[0]["action"], "e2e-after-merge-identifying")
+        with self.later(76):
+            self.assertIn("e2e-after-merge-blocked", [o["action"] for o in self.am_tick()])
+
+        self.assertEqual(len(self.host.dispatches), 1)
+
     def test_a_crash_after_the_dispatch_is_recovered_without_a_second_dispatch(self) -> None:
         cards = self.three_merged_in_one_run()
         self.host.dispatch_answer = "crash"
@@ -791,6 +853,17 @@ class BudgetTests(AfterMergeFixture, unittest.TestCase):
         self.assertEqual(self.host.dispatches, [])
         self.assertEqual(self.sprint_budget()["used"], 0)
         self.assertEqual([card for card in self.reader.list() if card.get("type") == "decision"], [])
+
+    def test_standing_refusal_stops_a_run_whose_branch_was_never_created(self) -> None:
+        cards = self.three_merged_in_one_run()
+        self.host.ref_errors = ["gh: Bad Gateway (HTTP 502)"]
+        self.am_tick()
+        self.standing_refusal()
+
+        self.am_tick()
+
+        self.assertIn("No more e2e in this sprint.", self.run_of(cards[-1]).closing_reason)
+        self.assertEqual((self.host.dispatches, self.host.refs), ([], {}))
 
     def test_standing_refusal_at_spent_budget_creates_no_decision(self) -> None:
         self.spend_sprint(3)
@@ -1100,6 +1173,21 @@ class OutcomeTests(AfterMergeFixture, unittest.TestCase):
         self.assertTrue(is_significant_card_event(created, linked_refs={hotfix["ref"]}))
         self.assertEqual(self.bells(), [])
         self.assertEqual(self.pending(), [], "a red run does not requeue its cards")
+
+    def test_an_infrastructure_failure_cuts_no_hotfix_and_waits_on_the_po(self) -> None:
+        self.host.failed_log = RUNNER_LOST_LOG
+
+        cards, run = self.run_to("failure")
+        self.am_tick()
+
+        self.assertEqual(self.hotfixes(), [])
+        operation = self.reader.show(run.disposition)
+        self.assertEqual(operation["type"], "operation")
+        self.assertIn("runner-unavailable", operation["description"])
+        for card in cards:
+            self.assertEqual(self.mark(card)["waiting_on"], operation["ref"])
+        self.assertEqual(self.pending(), [])
+        self.assertEqual(len(self.host.dispatches), 1, "no paid run follows without the PO")
 
     def test_a_failure_outside_a_sprint_goes_to_the_newest_card_s_po_origin(self) -> None:
         def cards() -> list[str]:

@@ -141,6 +141,8 @@ details.drain[open] > summary { display: none; }
 .budget-line.hard .fill { background: var(--bad); }
 .budget-line .mark { position: absolute; top: -3px; width: 2px; height: 10px; border-radius: 1px; background: var(--warn); }
 .budget-line .mono { font-size: 12px; white-space: nowrap; }
+.budget-line:not(.compact) { flex-wrap: wrap; }
+.budget-line:not(.compact) .mono { white-space: normal; }
 /* the DoD bar: met, then in main, then open, so the filled part is one run from the left edge; a
    faint tick parts two items of one group, nothing parts two groups */
 .dod-scale { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .75rem; font-size: 13px; color: var(--muted); }
@@ -229,13 +231,15 @@ td .budget-line.compact { margin-top: .3rem; }
 .po-controls .aside .po-close button:hover { border-color:var(--warn); color:var(--warn); filter:none; }
 @media (max-width: 900px) { .grid { grid-template-columns: minmax(0, 1fr); } }
 
-/* panels: one surface per subject */
+/* panels: one surface per subject; an unbroken path, id or hash wraps inside its frame, except in a
+   table that scrolls sideways, where wrapping anywhere would squeeze a column to one letter */
 .panel { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-lg); min-width: 0; }
 .panel > header { display: flex; align-items: center; gap: .5rem; padding: .65rem 1rem; border-bottom: 1px solid var(--line); }
 .panel > header h2 { font-size: 14px; font-weight: 600; color: var(--ink); }
 .panel > header .count { font: 12px var(--mono); color: var(--muted); padding: 0 6px; border-radius: 999px; background: var(--raised); }
 .panel > header .more { margin-left: auto; font-size: 13px; }
 .panel > .body { padding: .75rem 1rem; min-width:0; max-width:100%; }
+.panel > .body, .tab-panel { overflow-wrap: anywhere; }
 .panel > .body > * + * { margin-top: .6rem; }
 .panel table { margin: -.25rem 0; }
 .stack > * + * { margin-top: .6rem; }
@@ -290,7 +294,7 @@ th { font-weight: 600; color: var(--muted); font-size: 12px; text-transform: upp
 tr + tr td { border-top: 1px solid var(--line); }
 tbody tr:hover td { background: color-mix(in srgb, var(--raised) 55%, transparent); }
 td:last-child, th:last-child { padding-right: 0; }
-.scroll { overflow-x: auto; }
+.scroll { overflow-x: auto; overflow-wrap: normal; }
 table.kv th { text-transform: none; letter-spacing: 0; font-size: 13px; border-bottom: 0; width: 9rem; color: var(--muted); font-weight: 500; white-space: normal; }
 table.kv tr + tr th { border-top: 1px solid var(--line); }
 table.kv td { overflow-wrap: anywhere; }
@@ -356,7 +360,7 @@ ul.refs { margin: 0; padding: 0; list-style: none; display: grid; grid-template-
 .doc hr { border: 0; border-top: 1px solid var(--line); margin: .75rem 0; }
 .task-text { max-width: 80ch; font-size: 15px; }
 
-/* the card page's side: label and value side by side, a long value cut in its middle */
+/* the card page's side: label and value side by side, a long value wrapped whole */
 .side .panel > .body { padding: .75rem 1rem; }
 .props { display: grid; gap: .45rem; margin: 0; }
 .props > div { display: grid; grid-template-columns: 6.5rem minmax(0, 1fr); gap: .75rem; align-items: baseline; }
@@ -366,9 +370,6 @@ ul.refs { margin: 0; padding: 0; list-style: none; display: grid; grid-template-
 .props dd .ref { font-size: 12px; }
 .props-title { margin: .9rem 0 .5rem; padding-top: .75rem; border-top: 1px solid var(--line); font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--faint); }
 .panel > .body > .props-title { margin-top: .9rem; }
-.mid { display: inline-flex; max-width: 100%; vertical-align: bottom; font: 12px var(--mono); }
-.mid-a { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 1ch; }
-.mid-b { flex: none; white-space: nowrap; }
 .heads.stacked { grid-template-columns: minmax(0, 1fr); gap: .5rem; }
 .head-facts { padding: .3rem .1rem .2rem 1.2rem; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
 .head-runs { margin: 0 0 .5rem; padding: 0 0 0 1.2rem; list-style: none; font-size: 12px; color: var(--muted); }
@@ -484,15 +485,17 @@ li.ev:target > .ev-head { background: var(--accent-soft); border-radius: var(--r
 .ev-text > .more:checked ~ .more-toggle .l { display: inline; }
 .ev-text > .more:focus-visible ~ .more-toggle { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--r-sm); }
 
-/* the transition timeline: the same rail, each step a disclosure */
+/* the transition timeline: the same rail, each step a disclosure with its marker, its texts indented under it */
 ol.timeline details > summary { list-style: none; cursor: pointer; display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .6rem; padding: .1rem .35rem; margin: 0 -.35rem; border-radius: var(--r-sm); font-size: 13px; }
 ol.timeline details > summary::-webkit-details-marker { display: none; }
+ol.timeline details > summary::before { content: "▸"; width: .7rem; margin-right: -.2rem; font-size: 18px; line-height: 1; color: var(--muted); }
+ol.timeline details[open] > summary::before { content: "▾"; }
 ol.timeline details > summary:hover { background: var(--raised); }
 ol.timeline .move { display: inline-flex; align-items: center; gap: .2rem; }
 ol.timeline .arrow { color: var(--faint); margin: 0 .2rem; }
 ol.timeline .why { color: var(--muted); font-size: 13px; min-width: 0; overflow-wrap: anywhere; }
 ol.timeline summary .why { flex: 1 1 12rem; }
-ol.timeline .detail { padding: .4rem 0 .3rem; display: grid; gap: .5rem; min-width: 0; }
+ol.timeline .detail { padding: .4rem 0 .3rem 1.1rem; display: grid; gap: .5rem; min-width: 0; }
 ol.timeline .detail > .why { margin: 0; font-size: 12px; }
 ol.timeline .record { min-width: 0; }
 ol.timeline .record .who { font-size: 12px; color: var(--muted); }

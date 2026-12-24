@@ -25,6 +25,7 @@ from typing import Any, Self
 
 from ummanu import _proc
 from ummanu.board.completion_evidence import RESEARCH_REPORT_DIR
+from ummanu.board.sprint_protocol.shared import SPRINT_CLOSED
 from ummanu.dispatch.cleanup_journal import (
     _FANOUT_EVENTS_KEPT as _FANOUT_EVENTS_KEPT,
     _FANOUT_KEPT as _FANOUT_KEPT,
@@ -34,6 +35,7 @@ from ummanu.dispatch.cleanup_journal import (
     _LAYOUT_VERSION as _LAYOUT_VERSION,
     _MAX_GENERATED_DEPTH as _MAX_GENERATED_DEPTH,
     _RECORD_KEPT as _RECORD_KEPT,
+    CLOSE_UNFINISHED,
     INTENT_FILE_LIMIT as INTENT_FILE_LIMIT,
     RETRY_COOLDOWN as RETRY_COOLDOWN,
     TERMINAL_KINDS as TERMINAL_KINDS,
@@ -525,18 +527,35 @@ class CleanupOwner:
                     pass  # Stop the exact head, but preserve unproven Git placement.
         disposition = "observer-close" if sprint["status"] == "closed" else "observer-stop"
         key = self.journal.remember(task, raw, identity=identity, disposition=disposition)
+        if disposition == "observer-stop":
+            self.journal.release_handoff(key)
         return self.replay_one(key)
 
-    def _validate_owner(self, intent: dict[str, Any],
-                        current: dict[str, Any] | None = None) -> dict[str, Any]:
+    def _close_committed(self, intent: dict[str, Any], current: dict[str, Any]) -> bool:
+        """Whether the close that staged this observer closeout committed; True for any other intent.
+
+        An open sprint is still closing, maybe by this very observer, or reopened: only a committed
+        close left an event naming the handoff.
+        """
+        if (intent["task"].get("kind") != "observer" or intent["disposition"] != "observer-close"
+                or current["status"] == "closed"):
+            return True
+        key = _intent_key(intent["task"]["ref"], str(intent["record"].get("attempt_id") or ""))
+        return any((event.get("payload") or {}).get("observer_cleanup") == key
+                   for event in self.runtime.audit.events(intent["task"]["ref"], kind=SPRINT_CLOSED))
+
+    def _validate_owner(self, intent: dict[str, Any], current: dict[str, Any] | None = None, *,
+                        close_committed: bool = False) -> dict[str, Any]:
+        """The live owner; a caller passing `current` passes its `_close_committed` answer too."""
         task = intent["task"]
         if task.get("kind") == "observer":
             if current is None:
                 current = self.runtime.sprints.show(task["ref"], include_cards=False)
+                close_committed = self._close_committed(intent, current)
             if current["id"] != task["id"]:
                 raise HostError("cleanup observer sprint identity changed")
-            if intent["disposition"] == "observer-close" and current["status"] != "closed":
-                raise HostError("observer closeout has no completed close handoff")
+            if not close_committed:
+                raise HostError(CLOSE_UNFINISHED)
             # A replaced generation may settle only its own recorded runs; the
             # workspace belongs to its successor from now on.
             return {**current, "claim": {}, "successor": self._observer_successor(intent)}
@@ -574,12 +593,12 @@ class CleanupOwner:
                     if head and not any(head.get("run_id") == raw.get("run_id") and
                                         head.get("scope_generation") == raw.get("scope_generation")
                                         for raw in intent["heads"]):
-                        raise HostError("cleanup target has a newer head")
+                        raise NewerHead("cleanup target has a newer head")
                 launch_head = (other.get("launch_intent") or {}).get("head_run")
                 if launch_head and not any(launch_head.get("run_id") == raw.get("run_id") and
                                            launch_head.get("scope_generation") == raw.get("scope_generation")
                                            for raw in intent["heads"]):
-                    raise HostError("cleanup target has a newer launch intent")
+                    raise NewerHead("cleanup target has a newer launch intent")
         return current
 
     def _card_successor(self, intent: dict[str, Any], card: dict[str, Any],
@@ -619,14 +638,17 @@ class CleanupOwner:
         identity, replacement = intent.get("identity"), other.get("identity")
         fields = ("repo", "common", "workspace", "branch", "device", "inode", "admin", "gitfile",
                   "admin_device", "admin_inode", "admin_gitdir", "admin_commondir", "admin_head")
+        # A recorded removal proves that the directory at this path was cut again for the successor.
+        shared = (("repo", "common", "workspace", "branch")
+                  if intent["progress"].get("workspace_removed") else fields)
         expected = self.data_dir / "workspaces" / task["project"] / record["worker"]
         binding = self.runtime.catalog.binding(task["project"])
         if (not isinstance(identity, dict) or not isinstance(replacement, dict)
-                or any(field not in identity or field not in replacement
-                       or identity[field] != replacement[field] for field in fields)
-                or any(not isinstance(identity[field], str) or not identity[field]
+                or any(field not in owned for owned in (identity, replacement) for field in fields)
+                or any(identity[field] != replacement[field] for field in shared)
+                or any(not isinstance(owned[field], str) or not owned[field] for owned in (identity, replacement)
                        for field in fields if field not in {"device", "inode", "admin_device", "admin_inode"})
-                or any(type(identity[field]) is not int or identity[field] < 0
+                or any(type(owned[field]) is not int or owned[field] < 0 for owned in (identity, replacement)
                        for field in ("device", "inode", "admin_device", "admin_inode"))
                 or identity.get("workspace") != str(expected.absolute())
                 or identity.get("workspace") != record["workspace"]
@@ -692,6 +714,7 @@ class CleanupOwner:
         # check. Network reads and row contention precede the flock.
         current = (reader.show(task["ref"], include_cards=False)
                    if task.get("kind") == "observer" else reader.show(task["ref"]))
+        close_committed = intent is None or self._close_committed(intent, current)
         with ownership_lock(self.data_dir):
             if launch:
                 if (current["id"] != task["id"] or current.get("closed")
@@ -712,7 +735,7 @@ class CleanupOwner:
                     if fresh is None or any(fresh.get(field) != intent.get(field)
                                             for field in ("identity", "record", "disposition")):
                         raise HostError("cleanup intent changed since admission; workspace retained")
-                current = self._validate_owner(intent, current=current)
+                current = self._validate_owner(intent, current=current, close_committed=close_committed)
                 observed = {field: copy.deepcopy(current.get(field))
                             for field in ("id", "state", "status", "closed", "claim", "successor")}
                 if self._admitted is not None and self._admitted != observed:
@@ -768,6 +791,7 @@ class CleanupOwner:
             intent["progress"][flag] = all(bool(other["progress"].get(flag)) for other in states)
         unsettled = [key for key, other in zip(owners, states) if other["status"] not in {"completed", "preserved"}]
         intent["progress"].pop("terminal", None)
+        intent["progress"].pop("heads_proven", None)
         if unsettled:
             intent["status"] = "pending"
             intent["reason"] = ("follows attempt owner " + ", ".join(unsettled) + ": "
@@ -1533,6 +1557,8 @@ class CleanupOwner:
         try:
             with self.admission(intent["task"], intent=intent) as current:
                 successor = current.get("successor", "")
+            # From here on only what this attempt finds counts.
+            intent["progress"].pop("heads_proven", None)
             self._scope_fence(intent, replaced=bool(successor))
             with self.admission(intent["task"], intent=intent) if successor else contextlib.nullcontext():
                 self._stop(intent, workspace_owned=not successor)
@@ -1549,8 +1575,9 @@ class CleanupOwner:
             # Each stop receipt is already durable (`_stop`). The flag is published with the first
             # checkpoint that follows: before any workspace or ref effect, or with the outcome.
             intent["progress"]["heads_stopped"] = True
-            if intent["disposition"] == "observer-close":
+            if intent["disposition"] == "observer-close" and current["status"] == "closed":
                 # The head is down; only workspace removal and completion wait for the cards.
+                # A reopened sprint's cards are live work and hold nothing.
                 waiting = self._unsettled_cards(intent["task"]["ref"])
                 if waiting:
                     intent["progress"]["awaits_cards"] = waiting
@@ -1601,6 +1628,8 @@ class CleanupOwner:
         except Exception as exc:  # noqa: BLE001 - a failed obligation is retained as pending evidence
             intent["status"] = "pending"
             intent["reason"] = str(exc)[:1000]
+            if intent["progress"].pop("heads_proven", False) and not isinstance(exc, NewerHead):
+                intent["progress"]["heads_stopped"] = True
             if successor:
                 intent["progress"]["heads_stopped"] = False
                 intent["progress"]["preservation_verified"] = False
@@ -2047,6 +2076,10 @@ def _manifest_entry(target: str, project: str, outcome: str, reason: str,
              "effects": effects, "inputs": inputs}
     entry["digest"] = hashlib.sha256(json.dumps(entry, sort_keys=True, default=str).encode()).hexdigest()
     return entry
+
+
+class NewerHead(HostError):
+    """The live record names a head this obligation never recorded, so no earlier stop proof covers it."""
 
 
 class Preserved(HostError):

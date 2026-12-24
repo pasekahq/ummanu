@@ -26,7 +26,7 @@ def main(argv: list[str] | None = None) -> int:
         run = HeadRun.from_json(json.loads(args.head_run))
         subject = json.loads(args.subject)
         if not isinstance(subject, dict):
-            raise ValueError("subject is not an object")
+            raise TypeError("subject is not an object")
         # The shell heartbeat writer owns the file, while this launch helper owns the
         # private directory that makes its atomic publication possible.
         Path(run.pid_file).parent.mkdir(mode=0o700, parents=True, exist_ok=True)

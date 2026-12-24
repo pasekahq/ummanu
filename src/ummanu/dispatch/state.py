@@ -784,6 +784,9 @@ class DispatcherRecord:
     # Both reset the moment any answer — green, red or pending — comes back.
     gate_transport_failures: int = 0
     gate_transport_error: str = ""
+    # When GitHub began declining the gate's questions with a rate limit; the wait is bounded by time
+    # and leaves the count above alone. Reset with it.
+    gate_rate_limited_since: float = 0.0
     # The rerun is a second backend operation after an answered red result.  It has the same
     # transport ceiling, but keeps its own consecutive count so that rereading the red result does
     # not erase an unanswered rerun POST on the following tick.
@@ -803,6 +806,9 @@ class DispatcherRecord:
     # observation is the lease that rewrite is fenced against, and a remote sitting anywhere else
     # is a foreign push the gate refuses instead of clobbering.
     gate_published_ref: PersistedGatePublishedRef = field(default_factory=PersistedGatePublishedRef)
+    # The pull request merge this release asked GitHub for: its exact `sha` and the count of `attempts`.
+    # Written before the request, so a later tick can ask whether that merge landed.
+    release_merge_intent: dict[str, Any] = field(default_factory=dict)
     # Last checkout rejected by a mechanical gate or red review in this attempt.  The class and
     # reason come from the gate's structured result, before any card comment is made.  A same-SHA
     # report after an infrastructure red may retry that gate; every other same-SHA report is still
@@ -1027,6 +1033,7 @@ class DispatcherRecord:
             "gate_attestation_failure": dict(self.gate_attestation_failure),
             "gate_transport_failures": self.gate_transport_failures,
             "gate_transport_error": self.gate_transport_error,
+            "gate_rate_limited_since": self.gate_rate_limited_since,
             "gate_rerun_transport_failures": self.gate_rerun_transport_failures,
             "gate_rerun_transport_error": self.gate_rerun_transport_error,
             "gate_infrastructure_reruns_sha": self.gate_infrastructure_reruns_sha,
@@ -1035,6 +1042,8 @@ class DispatcherRecord:
             "gate_infrastructure_rerun_reason": self.gate_infrastructure_rerun_reason,
             "gate_pr_authorship": self.gate_pr_authorship.to_json(),
             "gate_published_ref": self.gate_published_ref.to_json(),
+            # Only once a release asked for its merge, so other records keep their released shape.
+            **({"release_merge_intent": dict(self.release_merge_intent)} if self.release_merge_intent else {}),
             "handle": self.handle,
             "head": self.head,
             "preferred_head": self.preferred_head,
@@ -1196,6 +1205,7 @@ class DispatcherRecord:
             gate_attestation_failure=dict(payload.get("gate_attestation_failure") or {}),
             gate_transport_failures=int(payload.get("gate_transport_failures") or 0),
             gate_transport_error=str(payload.get("gate_transport_error") or ""),
+            gate_rate_limited_since=float(payload.get("gate_rate_limited_since") or 0.0),
             gate_rerun_transport_failures=int(payload.get("gate_rerun_transport_failures") or 0),
             gate_rerun_transport_error=str(payload.get("gate_rerun_transport_error") or ""),
             gate_infrastructure_reruns_sha=str(payload.get("gate_infrastructure_reruns_sha") or ""),
@@ -1204,6 +1214,7 @@ class DispatcherRecord:
             gate_infrastructure_rerun_reason=str(payload.get("gate_infrastructure_rerun_reason") or ""),
             gate_pr_authorship=PersistedGatePrAuthorship.from_value(payload.get("gate_pr_authorship")),
             gate_published_ref=PersistedGatePublishedRef.from_value(payload.get("gate_published_ref")),
+            release_merge_intent=dict(payload.get("release_merge_intent") or {}),
             rejected_sha=str(payload.get("rejected_sha") or ""),
             rejected_failure_class=str(payload.get("rejected_failure_class") or "substantive"),
             rejected_failure_reason=str(payload.get("rejected_failure_reason") or ""),

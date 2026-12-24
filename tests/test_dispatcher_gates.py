@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+from itertools import pairwise
 from pathlib import Path
 from typing import ClassVar
 from unittest import mock
@@ -15,6 +16,7 @@ from tests.fakes.dispatcher import _commit_file, _configure_git_user, dispatcher
 from tests.integration_setup import require_disposable_board_fixture
 from tests.observer_identity import bind_observer
 from tests.sql_backend_fixtures import PostgresBoard, card_store
+from ummanu.dispatch.cleanup_journal import CleanupJournal
 from ummanu.dispatch.gate import GateResult
 from ummanu.dispatch.gate_pr import PR_BODY_SECTION_CHARS, _pr_digest
 from ummanu.dispatch.github_ci import _backend_call
@@ -62,9 +64,18 @@ class GateHost(CommandHostRuntime):
         )
 
 
+PR_PATCH_PATH = "repos/{owner}/{repo}/pulls/42"
+
+
 class GithubGateHost(CommandHostRuntime):
     """Runs the real gate over a real git workspace but fakes every `gh` shell-out: repo view,
     the PR list/create idempotency probes, and the check-runs/status CI poll."""
+
+    # What gh 2.45.0 answers to any `gh pr edit`: its query always asks for the removed projectCards.
+    GH_PROJECT_CARDS = (
+        "GraphQL: Projects (classic) is being deprecated in favor of the new Projects experience. "
+        "(repository.pullRequest.projectCards)"
+    )
 
     def __init__(
         self,
@@ -141,10 +152,7 @@ class GithubGateHost(CommandHostRuntime):
             if "--base" in args:
                 self.pr_base = args[args.index("--base") + 1]
                 return done("https://github.com/example-org/sample/pull/42\n")
-            if "--title" in args:
-                self.pr_title = args[args.index("--title") + 1]
-            self.pr_body = args[args.index("--body") + 1]
-            return done("https://github.com/example-org/sample/pull/42\n")
+            return subprocess.CompletedProcess(args, 1, "", self.GH_PROJECT_CARDS)
         if args[1:3] in (["pr", "close"], ["pr", "reopen"]):
             self.pr_closed_reopened += 1
             return done()
@@ -161,6 +169,11 @@ class GithubGateHost(CommandHostRuntime):
             if self._api_error:
                 return subprocess.CompletedProcess(args, 1, "", self._api_error)
             path = args[2]
+            if path == PR_PATCH_PATH:
+                sent = dict(field.split("=", 1) for flag, field in pairwise(args) if flag == "-f")
+                self.pr_title = sent.get("title", self.pr_title)
+                self.pr_body = sent.get("body", self.pr_body)
+                return done("{}")
             if path.endswith("/check-runs"):
                 return done(json.dumps({"total_count": len(self._check_runs), "check_runs": self._check_runs}))
             if path.endswith("/status"):
@@ -815,6 +828,8 @@ class DispatcherGateTests(unittest.TestCase):
         return {"validation": {"ci": "github"}}
 
     def _pr_calls(self, host: GithubGateHost, verb: str) -> list:
+        if verb == "edit":
+            return [c for c in host.gh if c[1:3] == ["api", PR_PATCH_PATH]]
         return [c for c in host.gh if c[1:3] == ["pr", verb]]
 
     def test_github_gate_opens_pr_when_absent_then_green(self) -> None:
@@ -964,6 +979,90 @@ class DispatcherGateTests(unittest.TestCase):
             self.assertEqual(self._remote_sha(ws, branch), foreign, "the foreign commit stands")
             self.assertEqual(host.gh, [], "no CI was polled: nothing was published")
             self.assertEqual(record.gate_published_ref["sha"], published, "the lease is unchanged")
+
+    def _green_host(self, root: Path) -> GithubGateHost:
+        return GithubGateHost(
+            root,
+            self._github_adapter(),
+            pr_open=True,
+            check_runs=[{"status": "COMPLETED", "conclusion": "SUCCESS"}],
+        )
+
+    def _published_attempt(self, root: Path, ws: Path, attempt_id: str) -> str:
+        """One attempt whose publication went through the dispatcher's own record flush."""
+        record = DispatcherRecord(
+            worker="w", workspace=str(ws), handle="", head="h", review_head="", attempt_id=attempt_id,
+            comment_baseline=0, review_baseline=0, state="ci", claimed_at=1.0,
+        )
+        host = self._green_host(root)
+        journal = CleanupJournal(root)
+        with host.committing(lambda: journal.remember({"id": 1, **self._task()}, record.to_json())):
+            self.assertEqual(host.gate_check(self._task(), record).status, "green")
+        return git(ws, "rev-parse", "HEAD")
+
+    def test_a_new_attempt_does_not_overwrite_a_foreign_commit(self) -> None:
+        branch = "pipeline/ummanu-633"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ws = _build_gated_workspace(root, "main", branch)
+            self._published_attempt(root, ws, "first")
+            foreign = self._foreign_push(root, branch, "theirs")
+            git(ws, "commit", "--allow-empty", "-m", "more work")
+            host, record = self._green_host(root), self._record(ws)
+
+            result = host.gate_check(self._task(), record)
+
+            self.assertEqual((result.status, result.failure_class), ("red", "publication"))
+            self.assertIn(foreign, result.log)
+            self.assertEqual(self._remote_sha(ws, branch), foreign, "the foreign commit stands")
+            self.assertEqual(host.gh, [], "nothing was published")
+
+            git(ws, "fetch", "--quiet", "origin", branch)
+            git(ws, "merge", "--quiet", "--no-edit", "FETCH_HEAD")
+            merged = host.gate_check(self._task(), record)
+            self.assertEqual(merged.status, "green", merged.summary)
+            self.assertEqual(self._remote_sha(ws, branch), git(ws, "rev-parse", "HEAD"))
+
+    def test_a_new_attempt_rewrites_what_an_earlier_attempt_published(self) -> None:
+        branch = "pipeline/ummanu-633"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ws = _build_gated_workspace(root, "main", branch)
+            published = self._published_attempt(root, ws, "first")
+            # The state file was lost: the attempt is adopted with a record that knows no publication.
+            CleanupJournal(root).remember(
+                {"id": 1, **self._task()}, {"attempt_id": "first", "worker": "w", "workspace": str(ws)}
+            )
+            git(ws, "commit", "--amend", "-m", "work, rewritten")
+            rewritten = git(ws, "rev-parse", "HEAD")
+            self.assertEqual(self._remote_sha(ws, branch), published)
+
+            result = self._green_host(root).gate_check(self._task(), self._record(ws))
+
+            self.assertEqual(result.status, "green", result.summary)
+            self.assertEqual(self._remote_sha(ws, branch), rewritten)
+
+    def test_a_fork_s_pull_request_of_the_same_branch_name_is_not_the_card_s(self) -> None:
+        fork = {"number": 9, "baseRefName": "main", "isCrossRepository": True}
+        own = {"number": 42, "baseRefName": "main", "isCrossRepository": False}
+        for listed, created in (([fork], 1), ([fork, own], 0)):
+            with self.subTest(listed=len(listed)), tempfile.TemporaryDirectory() as tmp:
+                ws = _build_gated_workspace(Path(tmp), "main", "pipeline/ummanu-633")
+                host = self._green_host(Path(tmp))
+                real = host._fake_gh
+
+                def answer(args, real=real, host=host, listed=listed):
+                    if args[1:3] != ["pr", "list"]:
+                        return real(args)
+                    rows = [*listed, own] if self._pr_calls(host, "create") else listed
+                    return subprocess.CompletedProcess(args, 0, json.dumps(rows), "")
+
+                with mock.patch.object(host, "_fake_gh", answer):
+                    result = host.gate_check(self._task(), self._record(ws))
+
+                self.assertEqual(result.status, "green", result.summary)
+                self.assertEqual(len(self._pr_calls(host, "create")), created)
+                self.assertFalse([call for call in host.gh if "9" in call], "the fork's PR is never addressed")
 
     def test_the_remote_moving_between_the_lease_read_and_the_push_is_refused(self) -> None:
         """The race the fence exists for. With no recorded publication the lease is seeded from a
@@ -1237,7 +1336,7 @@ class DispatcherGateTests(unittest.TestCase):
         self.assertEqual(result.status, "green")
         edits = self._pr_calls(host, "edit")
         self.assertEqual(len(edits), 1)
-        self.assertEqual(self._pr_argument(edits[0], "--title"), host.pr_title)
+        self.assertIn(f"title={host.pr_title}", edits[0])
         self.assertIn("Переписал `_ensure_pr`", host.pr_body)
         self.assertEqual(len(self._pr_calls(host, "create")), 1, "an open PR is edited, not reopened")
         self.assertEqual(
@@ -1245,13 +1344,35 @@ class DispatcherGateTests(unittest.TestCase):
             {
                 "number": 42,
                 "digest": _pr_digest(host.pr_title, host.pr_body),
-                "sent": _pr_digest(
-                    self._pr_argument(edits[0], "--title"), self._pr_argument(edits[0], "--body")
-                ),
+                "sent": _pr_digest(host.pr_title, host.pr_body),
             },
             "the record follows the write it describes",
         )
         self.assertNotEqual(record.gate_pr_authorship, first)
+
+    def test_a_second_done_report_on_a_new_sha_rewrites_what_and_how_verified(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = _build_gated_workspace(Path(tmp), "main", "pipeline/ummanu-633")
+            host = GithubGateHost(
+                Path(tmp),
+                self._github_adapter(),
+                pr_open=False,
+                check_runs=[{"status": "COMPLETED", "conclusion": "SUCCESS"}],
+            )
+            record = self._record(ws)
+            task = self._described_task()
+            task["comments"] = [{"marker": "report:done", "body": "[report:done]\nFirst report."}]
+            host.gate_check(task, record)
+            first = git(ws, "rev-parse", "HEAD")
+            self._commit_with(ws, "rework.txt", "Rework\n")
+            task["comments"].append({"marker": "report:done", "body": "[report:done]\nAccepted report."})
+            result = host.gate_check(task, record)
+            merged = git(ws, "rev-parse", "HEAD")
+        self.assertEqual((result.status, result.pr_text_failure), ("green", ""))
+        self.assertIn("## What\n\nAccepted report.\n", host.pr_body)
+        self.assertNotIn("First report.", host.pr_body)
+        self.assertIn(f"on `{merged[:12]}`", host.pr_body)
+        self.assertNotIn(first[:12], host.pr_body)
 
     def test_a_repeat_tick_on_the_same_data_makes_no_edit_call(self) -> None:
         """Idempotence: the body is a pure function of the card, so an unchanged card reaches the
@@ -1543,7 +1664,7 @@ class DispatcherGateTests(unittest.TestCase):
                         self._github_adapter(),
                         pr_open=True,
                         check_runs=[{"status": "COMPLETED", "conclusion": "SUCCESS"}],
-                        gh_errors={"pr edit": failure},
+                        gh_errors={f"api {PR_PATCH_PATH}": failure},
                     )
                     record = self._record(ws, wrote=host)
                     before = dict(record.gate_pr_authorship)
@@ -1551,6 +1672,8 @@ class DispatcherGateTests(unittest.TestCase):
                     self.assertEqual(len(self._pr_calls(host, "edit")), 1, "it was attempted once")
                     host.gate_check(self._described_task(), record)
                 self.assertEqual(result.status, "green")
+                self.assertIn("PR #42", result.pr_text_failure)
+                self.assertIn(failure.splitlines()[0], result.pr_text_failure)
                 self.assertEqual(len(self._pr_calls(host, "edit")), 2, "and again on the next tick")
                 self.assertEqual(record.gate_pr_authorship, before, "a refused write is not a write")
 
@@ -2088,6 +2211,10 @@ class DispatcherGateTests(unittest.TestCase):
             self.GO_EOF,
             "gh: Server Error (HTTP 502)",
             "gh: Service Unavailable (HTTP 503)",
+            "gh: API rate limit exceeded for user ID 1. (HTTP 403)",
+            "HTTP 403: You have exceeded a secondary rate limit. (https://api.github.com/graphql)",
+            "gh: Too Many Requests (HTTP 429)",
+            "GraphQL: API rate limit already exceeded for user ID 1.",
             "fatal: unable to access 'https://x/y/': Could not resolve host: nonexistent.invalid",
             (
                 "fatal: unable to access 'http://127.0.0.1:1/x/y/': Failed to connect to 127.0.0.1 "
@@ -2111,6 +2238,7 @@ class DispatcherGateTests(unittest.TestCase):
                 "(https://api.github.com/repos/x/y/actions/runs/1?exclude_pull_requests=true)"
             ),
             "GraphQL: Could not resolve to a Repository with the name 'x/y'. (repository)",
+            "remote: policy: rate limit your pushes\n ! [remote rejected] main -> main (pre-receive hook declined)",
             "pull request create failed: GraphQL: A pull request already exists for x:y.",
             (
                 "To ../bare.git\n ! [rejected]        main -> main (fetch first)\n"

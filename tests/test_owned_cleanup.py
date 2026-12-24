@@ -126,7 +126,7 @@ class OwnedCleanupTests(unittest.TestCase):
     def stop(self, run, initiator):
         self.stops.append((run.run_id, run.scope_generation))
         return SimpleNamespace(ok=not self.stop_failure, reason="simulated stop failure",
-                               run=run.finishing(initiator).exited())
+                               run=run if run.settled else run.finishing(initiator).exited())
 
     def settle_claim(self, task, worker):
         self.assertEqual(task["claim"]["worker"], worker)
@@ -328,6 +328,88 @@ class OwnedCleanupTests(unittest.TestCase):
                 self.assertFalse(result["progress"]["heads_stopped"])
                 self.assertTrue(self.owner.journal.admission_refusal(self.task["ref"]))
         self.assertEqual((fenced, guarded, stopped), ([], [], []))
+
+    def blocked_card(self, *, dirty=False):
+        """An active card moved to Blocked, its heads stopped and its dispatcher record dropped."""
+        self.head()
+        if dirty:
+            (self.workspace / "file").write_text("work in progress\n")
+        self.task.update(state="blocked", claim={"worker": self.record.worker, "claimed_at": "old"})
+        result = self.owner.cleanup(self.task, self.record, "inactive")
+        self.assertTrue(result["progress"]["heads_stopped"], result["reason"])
+        self.state({})
+        [key] = self.owner.journal.read()["intents"]
+        return key
+
+    def test_a_ready_card_keeps_its_proven_admission_through_refused_retries(self):
+        key = self.blocked_card(dirty=True)
+        self.task.update(state="ready", claim={"worker": None, "claimed_at": None})
+        for _ in range(2):
+            [result] = self.owner.replay()
+            self.assertEqual((result["status"], result["reason"]),
+                             ("pending", "cleanup card is still admitted for work"))
+            self.assertEqual(self.owner.journal.admission_refusal(self.task["ref"]), "")
+        self.assertEqual(self.stops, [("run-worker", "generation-1")])
+        self.assertEqual((self.workspace / "file").read_text(), "work in progress\n")
+        # Back in Blocked the retry reads the heads again, and what it finds then decides.
+        self.task["state"] = "blocked"
+        self.stop_failure = True
+        self.assertFalse(self.owner.replay_one(key)["progress"]["heads_stopped"])
+        self.assertTrue(self.owner.journal.admission_refusal(self.task["ref"]))
+
+    def test_a_head_newer_than_the_proof_revokes_the_admission(self):
+        key = self.blocked_card(dirty=True)
+        run = replace(HeadRun.from_json(self.record.worker_head_run), run_id="run-newer")
+        for change in ({"worker_head_run": run.to_json()}, {"launch_intent": {"head_run": run.to_json()}}):
+            with self.subTest(field=next(iter(change))):
+                self.state({self.task["ref"]: {**self.record.to_json(), **change}})
+                result = self.owner.replay_one(key)
+                self.assertIn("newer", result["reason"])
+                self.assertTrue(self.owner.journal.admission_refusal(self.task["ref"]))
+                self.state({})
+                self.assertTrue(self.owner.replay_one(key)["progress"]["heads_stopped"])
+
+    def recut_workspace(self):
+        """Attempt 2 of the blocked card, live in a workspace cut again at the same path."""
+        git(self.repo, "worktree", "add", "-b", "pipeline/sample-1", str(self.workspace), "main")
+        (self.workspace / "file").write_text("successor work\n")
+        self.task.update(state="in_progress", claim={"worker": self.record.worker, "claimed_at": "current"})
+        successor = DispatcherRecord.from_json(self.record.to_json())
+        successor.attempt_id, successor.state = "attempt-2", "claimed"
+        successor.worker_head_run = replace(self.head(), run_id="run-2", scope_generation="generation-2").to_json()
+        self.owner.remember(self.task, successor)
+        self.state({self.task["ref"]: successor.to_json()})
+
+    def test_a_predecessor_whose_workspace_cleanup_removed_hands_off_to_the_live_attempt(self):
+        key = self.blocked_card()
+        self.assertFalse(self.workspace.exists())
+        self.recut_workspace()
+        # What a refused retry stored before the card was taken again.
+        stored = self.owner.journal.load_intent(key)
+        stored["progress"]["heads_stopped"] = False
+        self.owner.journal.save({"intents": {key: stored}})
+        with self.assertRaisesRegex(HostError, "has not verified head settlement"), \
+                self.owner.admission(self.task, launch=True):
+            pass
+        result = self.owner.replay_one(key)
+        self.assertEqual(result["status"], "preserved", result["reason"])
+        self.assertEqual(result["progress"]["terminal"]["kind"], "attempt-replaced")
+        with self.owner.admission(self.task, launch=True):
+            pass
+        self.assertEqual({run for run, _ in self.stops}, {"run-worker"})
+        self.assertEqual((self.workspace / "file").read_text(), "successor work\n")
+        self.assertEqual(git(self.repo, "rev-parse", "refs/heads/pipeline/sample-1"), self.base)
+
+    def test_a_replaced_directory_without_recorded_removal_is_no_handoff(self):
+        key = self.blocked_card()
+        self.recut_workspace()
+        stored = self.owner.journal.load_intent(key)
+        del stored["progress"]["workspace_removed"]
+        self.owner.journal.save({"intents": {key: stored}})
+        result = self.owner.replay_one(key)
+        self.assertEqual((result["status"], result["reason"]),
+                         ("pending", "cleanup replacement workspace identity is unproven"))
+        self.assertNotIn("terminal", result["progress"])
 
     def test_replaced_card_does_not_hide_another_unsettled_obligation(self):
         key, _, _, _, _, _ = self.replaced_card()
@@ -1594,7 +1676,7 @@ class OwnedCleanupTests(unittest.TestCase):
         with mock.patch.object(self.owner, "cleanup") as cleanup:
             outcome = _reconcile_production(self.runtime, records, {}, set())
         cleanup.assert_not_called()
-        self.assertEqual(host.calls, ["stop_workspace", "stop"])
+        self.assertEqual(host.calls, ["stop_workspace"])
         self.assertEqual(outcome[0]["action"], "record-removed")
         self.assertEqual(records, {})
         self.assertTrue(self.workspace.is_dir())
@@ -1933,6 +2015,152 @@ class OwnedCleanupTests(unittest.TestCase):
         self.assertIn("replaced by observer-gen:2", result["reason"])
         self.assertTrue(path.is_dir())
         self.assertEqual(self.owner.journal.read()["intents"][handoff]["status"], "pending")
+
+    # A sprint closed and reopened before its closeout is replayed.
+
+    def staged_closeout(self, record):
+        """A close staged `record`'s handoff; `self.sprint` and `self.closed_events` are the board."""
+        self.sprint = {"id": "sprint-1", "ref": "sprint:1", "status": "open"}
+        self.closed_events = []
+        self.runtime.sprints = SimpleNamespace(show=lambda *a, **k: dict(self.sprint))
+        self.runtime.audit = SimpleNamespace(events=lambda ref, *, kind: list(self.closed_events))
+        self.runtime.cleanup_clock = ManualClock()
+        self.owner = CleanupOwner(self.runtime)
+        self.observers_state(record)
+        return self.owner.journal.observer_handoff(self.sprint)
+
+    def observers_state(self, *records):
+        path = self.data / "dispatcher" / "production-state.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"records": {}, "observers": {r.sprint: r.to_json() for r in records}}))
+
+    def commit_close(self, key):
+        self.closed_events.append({"kind": "closed", "ref": "sprint:1", "payload": {"observer_cleanup": key}})
+
+    def launch_refusal(self):
+        try:
+            with self.owner.admission({**self.sprint, "kind": "observer"}, launch=True):
+                return ""
+        except HostError as exc:
+            return str(exc)
+
+    def test_a_never_launched_closeout_does_not_block_the_observer_of_a_reopened_sprint(self):
+        key = self.staged_closeout(ObserverRecord(sprint="sprint:1", generation="old", head="codex"))
+        self.commit_close(key)
+        self.observers_state(ObserverRecord(sprint="sprint:1", generation="new", head="claude"))
+        self.assertEqual(self.launch_refusal(), "")
+        [result] = self.owner.replay()
+        self.assertEqual(result["status"], "preserved", result["reason"])
+        self.assertTrue(result["progress"]["heads_stopped"])
+        self.assertEqual(self.stops, [])
+
+    def test_an_unknown_launch_history_still_blocks_the_new_observer(self):
+        key = self.staged_closeout(ObserverRecord(sprint="sprint:1", generation="old"))
+        path = self.owner.journal._intent_path(key)
+        stored = json.loads(path.read_text())
+        for change in ({"launches": 1}, {"launches": None}, {"head_possible": True}, {"head_possible": None},
+                       {"handle": "run:1"}, {"pid_file": "/run/observer.pid"}):
+            with self.subTest(change=change):
+                path.write_text(json.dumps({**stored, "record": {**stored["record"], **change}}))
+                self.assertIn("has not verified head settlement", self.launch_refusal())
+
+    def test_a_reopened_sprint_stops_its_recorded_head_before_a_new_one_may_start(self):
+        _, path, record = self.observer()
+        record.launches = 1
+        # The cards of the reopened sprint are unsettled and must not hold the old head's settlement.
+        self.owner.remember(self.task, self.record)
+        key = self.staged_closeout(record)
+        self.commit_close(key)
+        self.stop_failure = True
+        [refused] = self.owner.replay()
+        self.assertEqual(refused["status"], "pending")
+        self.assertIn("has not verified head settlement", self.launch_refusal())
+        self.stop_failure = False
+        self.owner.clock.now += RETRY_COOLDOWN
+        # A new owner is the dispatcher restarted between the reopen and the settlement.
+        self.owner = CleanupOwner(self.runtime)
+        self.owner.replay()
+        self.assertEqual(self.stops, [("observer-run", "")] * 2)
+        self.assertEqual(self.launch_refusal(), "")
+        self.assertTrue(path.is_dir())
+
+    def test_a_closeout_already_refused_by_an_open_sprint_heals_on_the_next_replay(self):
+        _, _, record = self.observer()
+        record.launches = 1
+        key = self.staged_closeout(record)
+        # Still closing: the head may be the one running `sprint close`.
+        [refused] = self.owner.replay()
+        self.assertEqual((refused["status"], refused["reason"]),
+                         ("pending", "observer closeout has no completed close handoff"))
+        self.assertGreater(refused["retry"]["next_attempt_at"], self.owner.clock())
+        self.assertEqual(self.stops, [])
+        self.assertTrue(self.launch_refusal())
+        self.commit_close(key)
+        self.owner = CleanupOwner(self.runtime)
+        self.owner.replay()
+        self.assertEqual(self.stops, [("observer-run", "")])
+        self.assertEqual(self.launch_refusal(), "")
+
+    def test_an_observer_whose_close_rolled_back_can_still_be_replaced(self):
+        _, path, record = self.observer()
+        record.launches = 1
+        key = self.staged_closeout(record)
+        self.runtime.host.observer_workspace = lambda ref: str(path)
+        self.owner.replay()
+        self.assertEqual(self.stops, [], "the head may be the one running the close")
+        self.stop_failure = True
+        self.assertEqual(self.owner.cleanup_observer(record)["status"], "pending")
+        self.assertIn("has not verified head settlement", self.launch_refusal())
+        self.stop_failure = False
+        self.owner.clock.now += RETRY_COOLDOWN
+        result = self.owner.cleanup_observer(record)
+        self.assertEqual(result["status"], "completed", result["reason"])
+        self.assertEqual(self.stops, [("observer-run", "")] * 2)
+        self.assertEqual(self.launch_refusal(), "")
+        # The repeated close names the settled obligation and reopens nothing.
+        self.assertEqual(self.owner.journal.observer_handoff(self.sprint), key)
+        self.assertEqual(self.owner.journal.load_intent(key)["status"], "completed")
+
+    def test_a_second_close_after_a_reopen_settles_the_new_launch(self):
+        _, path, first = self.observer()
+        first.launches, first.launched_at = 1, 100.0
+        key = self.staged_closeout(first)
+        self.commit_close(key)
+        run = replace(HeadRun.from_json(first.head_run), run_id="observer-run-2")
+        second = ObserverRecord(sprint="sprint:1", generation="new", launches=1, launched_at=200.0,
+                                workspace=str(path), head_possible=True, head_run=run.to_json())
+        self.observers_state(second)
+        again = self.owner.journal.observer_handoff(self.sprint)
+        self.assertNotEqual(again, key)
+        self.owner.replay()
+        self.assertEqual(self.stops, [("observer-run", "")], "the second close has not committed")
+        self.commit_close(again)
+        self.sprint["status"] = "closed"
+        self.assertEqual(self.owner.cleanup_observer(second)["status"], "completed")
+        self.assertEqual(self.stops, [("observer-run", ""), ("observer-run-2", "")])
+        self.sprint["status"] = "open"
+        self.observers_state()
+        self.assertEqual(self.launch_refusal(), "")
+
+    def test_a_head_aborted_under_a_settled_launch_count_is_still_stopped(self):
+        _, path, aborted = self.observer()
+        idle = ObserverRecord(sprint="sprint:1", generation="observer-gen")
+        key = self.staged_closeout(idle)
+        self.commit_close(key)
+        self.owner.replay()
+        self.assertEqual(self.launch_refusal(), "")
+        # The bring-up that followed aborted with its head up, which leaves `launches` at zero.
+        self.observers_state(aborted)
+        self.stop_failure = True
+        self.assertEqual(self.owner.cleanup_observer(aborted)["status"], "pending")
+        self.assertIn("has not verified head settlement", self.launch_refusal())
+        self.stop_failure = False
+        self.owner.clock.now += RETRY_COOLDOWN
+        result = self.owner.cleanup_observer(aborted)
+        self.assertEqual(result["status"], "completed", result["reason"])
+        self.assertEqual(self.stops, [("observer-run", "")] * 2)
+        self.assertFalse(path.exists())
+        self.assertEqual(self.launch_refusal(), "")
 
     def test_heads_list_is_bounded_over_replays_and_remembers(self):
         from dataclasses import replace

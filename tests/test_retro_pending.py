@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from tests.support.crash import kill_after
 from ummanu.automations.agents.curator import harvest
 from ummanu.automations.agents.retro import cli
 from ummanu.runtime.state import PRECHECK_SKIP, AgentState
@@ -107,6 +108,19 @@ class RetroPendingTests(unittest.TestCase):
         self.assertEqual(self._run(cli.cmd_advance)[0], 0)
         self.assertEqual(self._run(cli.cmd_precheck, Retention())[0], PRECHECK_SKIP)
         self.assertEqual((self._runs()[-1]["event"], self._runs()[-1]["result"]), ("precheck", "no-change"))
+
+    def test_an_advance_killed_before_the_pending_record_is_removed_is_completed_by_a_retry(self) -> None:
+        self._session(claude("one"))
+        self.assertEqual(self._run(cli.cmd_harvest, True, Retention())[0], 0)
+        kill_after(self.state.watermark_file, cli.cmd_advance)
+        settled = self.state.load_watermark()
+        self.assertTrue(self.state.pending_file.exists())
+
+        code, _, err = self._run(cli.cmd_advance)
+
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(self.state.load_watermark(), settled)
+        self.assertFalse(self.state.pending_file.exists())
 
     def test_a_scan_with_nothing_to_judge_settles_cursors_and_advance_is_a_clean_no_op(self) -> None:
         self._session(claude_tool())

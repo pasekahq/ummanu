@@ -14,7 +14,7 @@ target-version = "py312"
 # on the author's machine and another in a gate is not a gate. `required-version` makes any
 # other ruff refuse to run instead of silently reporting a different set of findings; install
 # the matching one with `pip install -e '.[dev]'`.
-required-version = "==0.17.6"
+required-version = "==0.17.7"
 # The formatter's width, chosen from what the tree already is rather than from the default:
 # p95 of the existing lines is 97 columns and p99 is 105, so 88 would rewrap working code for
 # no reason. Long prose and command examples in comments and strings are not reflowed at all,

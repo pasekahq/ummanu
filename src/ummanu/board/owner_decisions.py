@@ -22,7 +22,7 @@ INPUT_FIELDS = frozenset({"id", "scope", "kind", "value", "quotation"})
 def parse_decisions(value: Any) -> list[dict[str, Any]]:
     """Validate the complete input before any write; preserve the quotation verbatim."""
     if not isinstance(value, list):
-        raise ValueError("owner_decisions must be a JSON list")
+        raise ValueError("owner_decisions must be a JSON list")  # noqa: TRY004 - uniform JSON value validation
     result = []
     seen = set()
     for entry in value:
@@ -62,7 +62,7 @@ def parse_decisions(value: Any) -> list[dict[str, Any]]:
 def stored_decisions(raw: Any) -> list[dict[str, Any]]:
     entries = json.loads(raw or "[]") if isinstance(raw, str) or raw is None else raw
     if not isinstance(entries, list):
-        raise ValueError("stored owner decisions must be an array")
+        raise ValueError("stored owner decisions must be an array")  # noqa: TRY004 - recorded-document refusals share ValueError
     parse_decisions([{key: entry[key] for key in INPUT_FIELDS} for entry in entries])
     for entry in entries:
         attribution = entry.get("recorded_by")

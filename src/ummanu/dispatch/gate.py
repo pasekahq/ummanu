@@ -284,8 +284,19 @@ def _github_gate(
         return refused
     closes = _closing_issue_links(host, task)
     repo = github_ci._name_with_owner(host, workspace) if closes else ""
-    gate_pr._ensure_pr(host, workspace, task, record, branch, base, sha, required or [], closes, repo)
+    text_failure = gate_pr._ensure_pr(
+        host, workspace, task, record, branch, base, sha, required or [], closes, repo
+    )
     repo = repo or github_ci._name_with_owner(host, workspace)
+    result = _github_verdict(host, record, workspace, repo, branch, base, sha, required)
+    result.pr_text_failure = text_failure
+    return result
+
+
+def _github_verdict(
+    host, record, workspace: str, repo: str, branch: str, base: str, sha: str, required: list[str] | None
+) -> GateResult:
+    """The CI verdict on a published candidate whose pull request is open."""
     rerun_run_id = str(getattr(record, "gate_infrastructure_rerun_run_id", "") or "")
     rerun_sha = str(getattr(record, "gate_infrastructure_reruns_sha", "") or "")
     if rerun_run_id and rerun_sha == sha:

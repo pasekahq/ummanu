@@ -10,6 +10,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from ummanu.dispatch.cleanup_journal import CleanupJournal
 from ummanu.dispatch.host_runtime.contracts import _durable_head_run
 from ummanu.dispatch.state import DispatcherRecord, GatePrAuthorship, GatePublishedRef
 from ummanu.dispatch.types import STOPPED_BY_DISPATCHER, STOPPED_BY_REVIEW_FREEZE, HostError
@@ -41,14 +42,6 @@ def _conversation_addressable(handle: str, run: Any) -> bool:
 
 
 class HeadLifecycleMixin:
-
-    def stop(self, record: DispatcherRecord) -> None:
-        if self.mode == "noop" or not record.workspace:
-            return
-        try:
-            self.stop_workspace(record)
-        except HostError:
-            pass
 
     def stop_workspace(self, record: DispatcherRecord) -> None:
         """Stop every head of this workspace and let a refusal reach the caller.
@@ -225,6 +218,20 @@ class HeadLifecycleMixin:
         record.gate_published_ref = entry.to_json() if isinstance(entry, GatePublishedRef) else dict(entry)
         if self.commit_state is not None:
             self.commit_state()
+
+    def commit_release_merge_intent(self, record: DispatcherRecord, sha: str) -> None:
+        """Persist that the pull request merge of `sha` is about to be asked for, once more."""
+        asked = record.release_merge_intent
+        attempts = int(asked["attempts"]) if asked.get("sha") == sha else 0
+        record.release_merge_intent = {"sha": sha, "attempts": attempts + 1}
+        if self.commit_state is not None:
+            self.commit_state()
+
+    def published_shas(self, branch: str) -> set[str]:
+        """The last object id each attempt published to `branch`, from the records the cleanup journal keeps."""
+        intents = CleanupJournal(self.data_dir).read()["intents"].values()
+        kept = (GatePublishedRef.from_json(intent["record"].get("gate_published_ref")) for intent in intents)
+        return {entry.sha for entry in kept if entry is not None and entry.branch == branch}
 
     def worker_lifecycle_run(self, record: DispatcherRecord) -> head_ops.HeadRun:
         """This card's worker as the head operations see it."""

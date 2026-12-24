@@ -203,7 +203,7 @@ class AdmissionTests(unittest.TestCase):
             self.assertEqual(e2e_stage.run_stage(runtime, self.task, SimpleNamespace(), {}, {}, "a", step="review", gate=gate)["action"], "e2e-waiting")
         decline.assert_not_called()
         runtime.reader.sprint_e2e_budget.assert_not_called()
-        runtime.host.stop.assert_not_called()
+        runtime.host.stop_workspace.assert_not_called()
 
     def test_aftermerge_refuses_pending_and_later_cards_before_budget_card(self):
         runtime = self.runtime()

@@ -617,14 +617,14 @@ def _work(card: Card, events: list[dict[str, Any]]) -> dict[str, Any]:
 def _attempt(card: Card) -> dict[str, Any] | None:
     if card.state in {"issues", "ready", "done"} or not card.head:
         return None
-    attempt_id = f"att-{_sha(card.ref, 4)[:10]}"
+    attempt_id = f"attempt-20261120T043400Z-{_sha(card.ref, 4)[:12]}"
     return {
         "state": {"ci": "gate_pending", "blocked": "parked"}.get(card.state, "running"),
         "attempt_id": attempt_id,
         "attempt_round": 2 if card.ref == SHOWCASE else 1,
         "report_generation": 2 if card.ref == SHOWCASE else 1,
         "gate_state": "pending" if card.state == "ci" else ("green" if card.state == "review" else None),
-        "workspace": f"/srv/ummanu-preview/workspaces/{card.project}/cards/{card.ref}/{attempt_id}/checkout",
+        "workspace": f"/srv/ummanu-preview/workspaces/{card.project}/{card.ref}-a-long-unbroken-workspace-slug",
         "head": card.head,
         "review_head": card.review_head,
         "paused": {"worker": False, "reviewer": card.ref == SHOWCASE},

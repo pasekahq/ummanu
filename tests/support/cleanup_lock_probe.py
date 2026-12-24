@@ -153,7 +153,10 @@ def run_host_operations(data_dir: Path) -> dict[str, tuple[Any, LockProbes]]:
                 owner, _, attribute = collaborator.rpartition(".")
                 target = host.catalog if owner == "catalog" else CommandHostRuntime
                 stack.enter_context(probes.patch(target, attribute, result, name=collaborator))
-            workspaces = SimpleNamespace(create=probes.recorder("_git_workspaces.create", str(workspace)))
+            workspaces = SimpleNamespace(
+                attach_kept_branch=probes.recorder("_git_workspaces.attach_kept_branch", False),
+                create=probes.recorder("_git_workspaces.create", str(workspace)),
+            )
             stack.enter_context(mock.patch.object(CommandHostRuntime, "_git_workspaces", workspaces))
             results[name] = (run(host), probes)
     return results

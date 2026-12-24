@@ -333,9 +333,11 @@ class ProvisionTests(unittest.TestCase):
                 raise KeyboardInterrupt("host crash")
             return outcome
 
-        with mock.patch("ummanu._fsutil.os.replace", side_effect=crash_after_first):
-            with self.assertRaises(KeyboardInterrupt):
-                project_add(str(self.repo), str(self.instance), dry_run=False, re_onboard=True)
+        with (
+            mock.patch("ummanu._fsutil.os.replace", side_effect=crash_after_first),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            project_add(str(self.repo), str(self.instance), dry_run=False, re_onboard=True)
 
         code, artifact = project_add(str(self.repo), str(self.instance), dry_run=False, re_onboard=True)
 

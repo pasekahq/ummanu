@@ -161,7 +161,7 @@ def _prepare_producer_data(data_dir: Path, instance_dir: Path) -> None:
     _seed_instance_facts(instance_dir, {"fact.md": "# fact\n"})
     export_memory(data_dir, instance_dir)
     board = data_dir / "board"
-    cards = [{"reference": "ummanu-1", "column": "Ready"}]
+    cards = [_restore_card()]
     (board / "cards.json").write_text(json.dumps({"cards": cards}), encoding="utf-8")
     (board / "cards.ndjson").write_text("".join(json.dumps(card) + "\n" for card in cards), encoding="utf-8")
     (board / "export.json").write_text("{}", encoding="utf-8")
@@ -215,7 +215,7 @@ def _core_archive(root: Path, name: str) -> Path:
     (payload / "instance").mkdir()
     (payload / "instance" / "instance.yaml").write_text("version: 1\n", encoding="utf-8")
     (payload / "ummanu-data" / "data-manifest.json").write_text("{}", encoding="utf-8")
-    cards = [{"reference": "ummanu-1", "column": "Ready"}]
+    cards = [_restore_card()]
     (board / "cards.json").write_text(json.dumps({"cards": cards}), encoding="utf-8")
     (board / "cards.ndjson").write_text("".join(json.dumps(card) + "\n" for card in cards), encoding="utf-8")
     (board / "export.json").write_text("{}", encoding="utf-8")

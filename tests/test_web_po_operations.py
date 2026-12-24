@@ -350,7 +350,7 @@ class PoWebOperationTests(unittest.TestCase):
         self.assertNotIn('class="grid"', main)
         self.assertIn('<span class="id">aaaaaaaa</span>', page)
         self.assertIn(">2m ago</time>", page)
-        self.assertIn('title="2026-09-26T09:00:00">3h ago</time>', page)
+        self.assertIn('title="2026-09-26T09:00:00">3h 0m ago</time>', page)
         self.assertIn(">2026-09-20</time>", page)
         self.assertIn("<span>not a moment</span>", page)
         self.assertIn("<span>—</span>", page)

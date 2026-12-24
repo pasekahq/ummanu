@@ -3,7 +3,7 @@
     <python with playwright> scripts/web_preview_shots.py --base http://127.0.0.1:8797 --out shots/
 
 Playwright is not a dependency of this repository; run this with an interpreter that has it and a
-Chromium installed. Each page is shot at 1440 px wide, the board and the card also at 390 px. A card
+Chromium installed. Each page is shot at 1440 px wide, the board, the sprint and the card also at 390 px. A card
 tab is selected by clicking its label, as a person would; the tabs need no script. The fixed
 status bar is drawn at the end of the page rather than over its middle.
 """
@@ -24,8 +24,8 @@ SHOTS: tuple[tuple[str, str, str | None, bool], ...] = (
     ("dashboard", "/", None, False),
     ("board", "/board", None, True),
     ("sprints", "/sprints", None, False),
-    ("sprint-41", "/sprints/sprint:41", None, False),
-    *((f"card-{tab.lower().replace(' ', '-')}", CARD, tab, tab in {"Task", "Raw events"}) for tab in CARD_TABS),
+    ("sprint-41", "/sprints/sprint:41", None, True),
+    *((f"card-{tab.lower().replace(' ', '-')}", CARD, tab, tab in {"Task", "Timeline", "Raw events"}) for tab in CARD_TABS),
 )
 
 #: The status bar is fixed to the viewport; in a full-page shot it goes to the end of the page instead.

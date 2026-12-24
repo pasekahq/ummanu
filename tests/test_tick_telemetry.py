@@ -90,7 +90,7 @@ class TickMeasurementTests(unittest.TestCase):
             host=self.host,
             reader=mock.Mock(),
             cleanup=mock.Mock(),
-            pause=mock.Mock(),
+            pause=mock.Mock(**{"load.return_value": {}}),
             owner_inbox=None,
         )
         self.runtime.reader.list.side_effect = self.clock.work(50, [])
@@ -828,7 +828,7 @@ RELEASE_SHA = "a" * 40
 #: 15.354 s the production release of 81442 left unclassified, plus 3 ms no stage names.
 RELEASE_LEAVES = {
     "merge pr base": 600, "merge pr": 5601, "merge push": 5601, "post-merge fetch": 800,
-    "post-merge fast-forward": 1200, "post-merge commit": 500, "post-merge landed commit": 100,
+    "post-merge fast-forward": 1200, "post-merge commit": 500,
     "runtime:release-before": 150, "runtime:release-after": 150, "gate": 3000, "teardown": 1500, "stop": 300,
 }
 
@@ -866,17 +866,19 @@ class _ReleaseHost(CommandHostRuntime):
         return self.leaf(label)
 
     def _run(self, args, label, *, cwd=None):
-        stdout = {"merge pr base": json.dumps({"baseRefName": "main", "isDraft": False}), "post-merge commit": RELEASE_SHA + "\n",
-                  "post-merge landed commit": RELEASE_SHA + "\n"}.get(label, "")
+        stdout = {"merge pr base": json.dumps({"baseRefName": "main", "isDraft": False}), "post-merge commit": RELEASE_SHA + "\n"}.get(label, "")
         return self.leaf(label, SimpleNamespace(stdout=stdout, stderr="", returncode=0))
 
     def gate_check(self, task, record):
         return self.leaf("gate", GateResult("green", "all checks passed"))
 
+    def head_commit(self, record):
+        return RELEASE_SHA
+
     def teardown(self, record):
         return self.leaf("teardown", {"workspace": "removed"})
 
-    def stop(self, record):
+    def stop_workspace(self, record):
         self.leaf("stop")
 
 
@@ -970,7 +972,7 @@ class ReleaseStageTests(unittest.TestCase):
         self.assertEqual(outcome["to"], "post_merge_ci")
         self.assertEqual(self.host.calls, [
             "gate", "runtime:release-before", "merge pr base", "merge pr", "post-merge fetch",
-            "post-merge fast-forward", "runtime:release-after", "post-merge commit", "teardown",
+            "post-merge fast-forward", "post-merge commit", "runtime:release-after", "teardown",
         ])
         self.assertEqual(card["ms"], 15354.0)
         # Before these stages the same release read flush 0, flush_lock 0, flush_write 100 and
@@ -1002,8 +1004,8 @@ class ReleaseStageTests(unittest.TestCase):
         self.assertEqual(self.host.calls[2:6], ["merge push", "post-merge fetch", "post-merge fast-forward",
                                                 "runtime:release-after"])
         self.assertEqual({name: card["stages"][name] for name in (
-            "release_runtime", "release_merge", "release_refresh", "release_landed")},
-            {"release_runtime": 300.0, "release_merge": 5601.0, "release_refresh": 2000.0, "release_landed": 100.0})
+            "release_runtime", "release_merge", "release_refresh")},
+            {"release_runtime": 300.0, "release_merge": 5601.0, "release_refresh": 2000.0})
 
     def test_an_interrupted_base_read_keeps_its_time_and_blocks_the_card(self):
         self.host.fail["merge pr base"] = HostError("gh: connection reset")
@@ -1041,7 +1043,7 @@ class ReleaseStageTests(unittest.TestCase):
         self.assertEqual(self.runtime.writer.create.call_count, 1)
         self.assertEqual(card["stages"], {
             "flush": 0.0, "flush_lock": 0.0, "flush_write": 100.0,
-            "assessment": 450.0, "release_e2e": 0.0, "release_gate": 3400.0,
+            "assessment": 450.0,
             "release_teardown": 300.0, "release_terminal": 1000.0, "unclassified": 3.0,
         })
 

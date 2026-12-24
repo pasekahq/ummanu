@@ -23,10 +23,12 @@ from ummanu.dispatch.gate import (
     validation_ci as _validation_ci,
 )
 from ummanu.dispatch.gate_receipt import AcceptedGreenGate, InvalidAttestation, ReviewOutcome
-from ummanu.dispatch.gate_types import _fingerprint as _gate_fingerprint
+from ummanu.dispatch.gate_types import GATE_RATE_LIMIT_CEILING_SECONDS, _fingerprint as _gate_fingerprint
+from ummanu.dispatch.github_ci import rate_limited
 from ummanu.dispatch.head_vitality import status_has_vitality_observation
 from ummanu.dispatch.head_vitality_episode import VitalityVerdict
 from ummanu.dispatch.helpers import _gate_red_repeat_count, scrub_host_output
+from ummanu.dispatch.launch import stop_card_heads
 from ummanu.dispatch.state import (
     DispatcherRecord,
     PersistedGateReceipt,
@@ -99,7 +101,9 @@ def run_gate(
             action="gate-transport-blocked",
         )
     except HostError as exc:
-        runtime.host.stop(record)
+        unconfirmed = stop_card_heads(runtime, record, ref, step="gate", attempt_id=attempt_id)
+        if unconfirmed is not None:
+            return unconfirmed
         attempt_accounting.terminal_effect(runtime, 
             task,
             record,
@@ -123,6 +127,7 @@ def run_gate(
             outcome["git_access_refusal"] = {"project": exc.project, "code": exc.code}
         return outcome
     gate_answered(runtime, ref, record, records, payload)
+    release_lifecycle.comment_pr_text_failure(runtime, task, record, result, attempt_id)
     if result.status == "green":
         return accept_green_gate(runtime, 
             task, record, records, payload, attempt_id, result, stage="initial", review_outcome=None
@@ -267,7 +272,9 @@ def _block_missing_gate_receipt(
     fail closed if the SHA/base/check receipt cannot be materialized.
     """
     ref = task["ref"]
-    runtime.host.stop(record)
+    unconfirmed = stop_card_heads(runtime, record, ref, step="gate", attempt_id=attempt_id)
+    if unconfirmed is not None:
+        return unconfirmed
     attempt_accounting.terminal_effect(runtime, 
         task,
         record,
@@ -324,7 +331,7 @@ def gate_red_to_worker(
             outcome="gate ci topology",
         )
     if result.failure_class == "infrastructure":
-        return _retry_infrastructure_gate(runtime, 
+        return retry_infrastructure_gate(runtime, 
             task,
             record,
             records,
@@ -396,7 +403,7 @@ def gate_red_to_worker(
     )
 
 
-def _retry_infrastructure_gate(
+def retry_infrastructure_gate(
     runtime: Any,
     task: dict[str, Any],
     record: DispatcherRecord,
@@ -498,7 +505,7 @@ def _retry_infrastructure_gate(
     body = (
         "The mechanical validation gate is red from an infrastructure failure "
         f"({result.failure_reason or 'enumerated CI-service signature'}): {detail}. "
-        f"{rerun}{GATE_INFRASTRUCTURE_RERUN_MAX_ATTEMPTS}) and the exact SHA stays in Validate until its "
+        f"{rerun}{GATE_INFRASTRUCTURE_RERUN_MAX_ATTEMPTS}) and the exact SHA keeps its column until its "
         "new terminal result; no worker rework round or red_ci budget event was opened."
     )
     if log:
@@ -546,7 +553,9 @@ def _block_infrastructure_reruns_exhausted(
     local: bool,
 ) -> dict[str, Any]:
     ref = task["ref"]
-    runtime.host.stop(record)
+    unconfirmed = stop_card_heads(runtime, record, ref, step=phase, attempt_id=attempt_id)
+    if unconfirmed is not None:
+        return unconfirmed
     reruns = "local gate rerun(s)" if local else "Actions rerun(s)"
     reason = (
         "Mechanical gate remains red from infrastructure failure "
@@ -597,7 +606,9 @@ def _block_infrastructure_rerun_unavailable(
     phase: str,
 ) -> dict[str, Any]:
     ref = task["ref"]
-    runtime.host.stop(record)
+    unconfirmed = stop_card_heads(runtime, record, ref, step=phase, attempt_id=attempt_id)
+    if unconfirmed is not None:
+        return unconfirmed
     reason = (
         "Mechanical gate is red from infrastructure failure "
         f"({result.failure_reason or 'enumerated CI-service signature'}), but its failed Actions "
@@ -642,6 +653,7 @@ def gate_answered(
         return
     record.gate_transport_failures = 0
     record.gate_transport_error = ""
+    record.gate_rate_limited_since = 0.0
     records[ref] = record
     runtime.save_records(payload, records)
 
@@ -661,9 +673,11 @@ def gate_transport_retry(
 
     Returns the tick outcome of a deferred retry, or None once the attempts are spent and the
     caller must block the card. Nothing about the card moves here: no board move, no head stopped,
-    no verdict or decision spent.
+    no verdict or decision spent. A rate limit is bounded by its duration instead of the count.
     """
     ref = task["ref"]
+    if rate_limited(str(exc)):
+        return _gate_rate_limit_wait(runtime, ref, record, records, payload, attempt_id, exc, step=step)
     record.gate_transport_failures += 1
     record.gate_transport_error = scrub_host_output(str(exc))
     attempts = record.gate_transport_failures
@@ -684,6 +698,42 @@ def gate_transport_retry(
             f"(attempt {attempts}/{GATE_TRANSPORT_MAX_ATTEMPTS}): "
             f"{record.gate_transport_error}; the card is unchanged and the gate is asked "
             f"again on the next tick"
+        ),
+    }
+
+
+def _gate_rate_limit_wait(
+    runtime: Any,
+    ref: str,
+    record: DispatcherRecord,
+    records: dict[str, DispatcherRecord],
+    payload: dict[str, Any],
+    attempt_id: str,
+    exc: GateTransportError,
+    *,
+    step: str,
+) -> dict[str, Any] | None:
+    """Keep the card as it is while GitHub rate limits the gate; None once the ceiling has passed."""
+    now = time.time()
+    record.gate_rate_limited_since = record.gate_rate_limited_since or now
+    record.gate_transport_error = scrub_host_output(str(exc))
+    waited = max(0, int(now - record.gate_rate_limited_since))
+    records[ref] = record
+    runtime.save_records(payload, records)
+    if waited >= GATE_RATE_LIMIT_CEILING_SECONDS:
+        return None
+    return {
+        "status": "degraded",
+        "step": step,
+        "pilot_ref": ref,
+        "attempt_id": attempt_id,
+        "action": "gate-rate-limited",
+        "waited_seconds": waited,
+        "ceiling_seconds": GATE_RATE_LIMIT_CEILING_SECONDS,
+        "reason": (
+            f"GitHub is rate limiting the mechanical gate ({waited}s of at most "
+            f"{GATE_RATE_LIMIT_CEILING_SECONDS}s): {record.gate_transport_error}; the card is unchanged "
+            "and the gate is asked again on the next tick"
         ),
     }
 
@@ -745,8 +795,11 @@ def block_gate_transport(
     """The gate backend stayed unreachable for the whole retry budget: Blocked, saying so."""
     attempts = record.gate_transport_failures or GATE_TRANSPORT_MAX_ATTEMPTS
     last = record.gate_transport_error or "(no error text)"
+    spent = f"could not reach its backend on {attempts} consecutive attempts"
+    if record.gate_rate_limited_since and record.gate_transport_failures < GATE_TRANSPORT_MAX_ATTEMPTS:
+        spent = f"was rate limited by GitHub for {int(time.time() - record.gate_rate_limited_since)}s"
     reason = (
-        f"the mechanical gate could not reach its backend on {attempts} consecutive attempts, "
+        f"the mechanical gate {spent}, "
         f"so it never returned a verdict; this is a transport failure, not a red gate. "
         f"Last transport error: {last}"
     )
@@ -850,7 +903,9 @@ def gate_pending(
                 return outcome
     if now - record.gate_pending_since <= GATE_PENDING_STALL_SECONDS:
         return waiting
-    runtime.host.stop(record)
+    unconfirmed = stop_card_heads(runtime, record, ref, step=step, attempt_id=attempt_id)
+    if unconfirmed is not None:
+        return unconfirmed
     attempt_accounting.terminal_effect(runtime, 
         task,
         record,

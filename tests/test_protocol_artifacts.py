@@ -3,9 +3,9 @@ from __future__ import annotations
 import unittest
 
 from ummanu.board.protocol_artifacts import (
+    PROTOCOL_ARTIFACTS,
     ArtifactOwner,
     ArtifactOwnershipViolation,
-    PROTOCOL_ARTIFACTS,
     resolve_protocol_prerequisites,
     validate_rework_prerequisites,
 )

@@ -431,7 +431,7 @@ recovery, `bootstrap` (checkpoint swimlanes) and `board.analytics.project_analyt
 first verifies the sealed manifest. All of them read the board through the one checkpoint reader
 (see [Board checkpoint layout](#board-checkpoint-layout)); `restore.py` reads the materialised local
 export, not the checkpoint. `status`
-and `doctor` read Git and the dispatcher's production-state telemetry for freshness only.
+and `doctor` read Git and the checkpoint service's `dispatcher/checkpoint-state.json` for freshness only.
 
 Live card, sprint, audit and command reads use the selected backend through `TaskReader`, `TaskAudit`
 and the web read layer. Dispatcher lifecycle state comes from `dispatcher/production-state.json` and
@@ -516,6 +516,10 @@ records the blocking reason in status and retries on its next timer activation:
 - `cards.ndjson` and `sprints.ndjson` are regenerated from the live backend, both counters in
   `export.json` match the line counts, the generated `cards.json`/`cards.ndjson` pair is identical and
   card references are unique, all before local export or canonical files are replaced;
+- the published cards, sprints and memory facts are not replaced with none: when the last commit holds
+  some of a kind and the live side holds none, the store was lost, not changed, and the checkpoint is
+  blocked naming the kind until it is [restored](#fresh-install-and-recovery). The product pack's
+  facts do not count, because `upgrade` writes them again;
 - memory staging is empty;
 - the secret scan is clean over every file of the cut, the manifest included (on a live root not yet
   cut over: over `state/` and every file the legacy writer commits beside board and runs). The memory
@@ -660,7 +664,7 @@ archive for raw material, with no timer, offsite transfer or `doctor` gate. Comm
 Every archive carries the normalized Product, Issue, Task and Sprint views, comments, request/audit
 history, inert run/claim state and the PO service's input queue `po-queue/` (pending inputs and the
 set-aside ones under `refused/`, which a restore puts back). A `core` archive holds only that
-engine-independent set. A `full` archive is version 2 and adds
+engine-independent set, with the whole board, Done cards included. A `full` archive is version 2 and adds
 `engine/postgres.dump`, a custom-format data-only dump made and listed by the pinned `postgres:16`
 client; its manifest records source Alembic head, server/client version, table counts and purpose. The
 dump covers every board table, the owner events (`owner_events`) and the PO sessions, turns and feed
@@ -668,9 +672,13 @@ included, so `restore-postgres` brings them back. The
 dump is taken after the pipeline pause, and its table counts are taken inside the same exported
 snapshot the dump reads, so rows the pause itself writes are in both or neither. `backup verify`
 checks the manifest's counts are well formed but does not decode the dump; `restore-postgres` is the
-check that the restored rows match them. No
+check that the restored rows match them. It also reads the board export as `restore-board` does and
+reports one that `restore-board` would refuse on any target; `restore` still unpacks such an archive. No
 archive carries a database password, role secret, `board-store.env` or the memory model cache
-`memory/fastembed-cache` (the index rebuild downloads the model again).
+`memory/fastembed-cache` (the index rebuild downloads the model again). Of `secrets/` an archive
+carries only the encrypted store the snapshot also exports, never `installation.key`: opening the
+values needs the recovery phrase, as in a recovery from the snapshot. `backup verify` warns about an
+archive that does contain the raw key; `restore` still reads it.
 
 `ummanu restore-postgres ARCHIVE --instance TARGET` restores only
 into a distinct disposable target whose `board-store.env`, container, database and owner/app/read roles

@@ -6,11 +6,12 @@ import json
 import unittest
 from unittest import mock
 
-from ummanu.dispatch.launch import WORKER_ROLE, REVIEW_ROLE
+from tests.dispatcher_fixtures import CARD_REF, DispatcherRuntimeFixture
+from tests.fanout_fixtures import accepted_transport_run
+from ummanu.dispatch.launch import REVIEW_ROLE, WORKER_ROLE
 from ummanu.dispatch.state import DispatcherRecord
 from ummanu.runtime.head import TaskRef
-from tests.dispatcher_fixtures import DispatcherRuntimeFixture, CARD_REF
-from tests.fanout_fixtures import accepted_transport_run
+
 
 class ProviderBlockThroughDispatcherRuntimeTests(DispatcherRuntimeFixture, unittest.TestCase):
     """The owner's ``block`` callback, driven through the real runtime wiring, blocks the card."""

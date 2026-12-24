@@ -93,8 +93,9 @@ whitespace and ignores empty lines.
 At most 4096 hashes are retained in FIFO order, cleared at `turn.started`. Eviction does not make
 a still-visible line progress again. Windows with no new line emit nothing; their bytes and
 `folded_windows` accumulate in the next progress record. `turn.finished.output_bytes` counts
-all turn output; `turn.finished.folded_windows` includes remaining folds. Quiet-turn timing is
-unchanged. See `runtime/head/local_pty/journal.py` for the journal contract.
+all turn output; `turn.finished.folded_windows` includes remaining folds. A turn closes after the
+quiet window only when the terminal holds no unread output, so a stall of the supervisor itself is
+not taken for the head's silence. See `runtime/head/local_pty/journal.py` for the journal contract.
 
 `JournalWriter`, under the existing exclusive supervisor lifecycle lock, owns bounded JSONL
 retention. Schema 1, event kinds, run IDs and original increasing sequence numbers are unchanged.
@@ -127,12 +128,32 @@ staging file total at most 15 MiB (8 + 7), including an interrupted staging writ
 fsyncs staging, atomically replaces the canonical name, switches its append descriptor and
 fsyncs the directory. It refuses substituted paths, symlinks, hard links and files outside
 owner-only regular-file permissions. Any append, short-write, fsync, publication or reopen
-failure closes the writer and returns no success. An uncertain fsync may leave a complete
-record; reopen continues beyond its sequence rather than reusing it. A torn or malformed
-canonical journal is refused, not trimmed or silently converted into clean history. Under the
+failure closes the writer and returns no success. A failed write or fsync is cut back to the last
+whole record, at once or before the next attempt, so its line stays torn only while the file
+cannot be truncated. A torn or malformed canonical journal is refused, not trimmed or silently converted into clean history. Under the
 same exclusive supervisor lock, reopen discards only the bounded owner-only fixed staging
 file left by an interrupted publication, after validating the canonical journal. No backup
 or separate scope-proof sidecar supplies authority.
+
+A failed journal write does not end a running head. What it means depends on the record:
+
+- `scope.bound` and `run.started` refuse the launch: the head is stopped and the reason goes to
+  `startup.error`.
+- Every later record keeps its sequence number and original time, is held in memory and is retried
+  every 5 seconds in sequence order. The retry reopens and validates the journal and writes only
+  to the file this supervisor left.
+- Above 256 KiB of held records the oldest `provider.progressed` are dropped, then the oldest turn
+  boundaries. Their sequence numbers stay unused, so readers see a gap. `input.accepted`,
+  `drain.requested`, `run.stopping` and `run.exited` are never dropped.
+- A delivery stays `in_flight` in `status`, and further input is refused as `input_in_flight`, until
+  its `input.accepted` is on disk: an ended delivery is always in the journal.
+- After the head ends, the supervisor keeps answering for up to 30 seconds while `run.exited` cannot
+  be written. Then, or on a signal, it exits with an error and puts the exit facts in
+  `supervisor.error` and its log.
+
+`status` reports the last sequence as `journal_seq` and the last one on disk as
+`journal_written_seq`; the supervisor's log says when writing stops and resumes. Held records are
+lost if the supervisor itself is killed.
 
 An atomic replacement never removes the canonical name between generations. A reader holding
 the old descriptor, including scope inventory's securely opened `/proc/self/fd` reader, sees

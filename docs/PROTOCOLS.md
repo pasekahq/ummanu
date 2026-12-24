@@ -801,7 +801,10 @@ The delivery is complete when, in this order: (1) the PO submit, idempotent by i
 accepted; (2) the row is marked delivered. The row is the only delivery record, and the delivery writes
 no owner event. A crash between the two repeats the submit next tick under the same request id: the
 service takes it as the earlier input (a `request_conflict` on an id the service holds for the session
-is taken as it), so there is no second input. A marked row is never selected again.
+is taken as it), so there is no second input. A marked row is never selected again, even when the turn
+that took the input fails: the failed turn may already have acted on the result, so nothing repeats it.
+When it failed because every PO account is held red, the owner is told which card's result it carried
+([Owner events](#owner-events-and-the-bell)).
 
 The PO delivery is the one the wait cards use (`dispatch/po_delivery.py`). A service that does not
 answer, or refuses, postpones it to the next tick (`origin-return-postponed`, degraded). A closed or
@@ -858,6 +861,7 @@ rule as CHECKs.
 | `po_session_moved_account` | `needs_owner` | the PO service, when its runner moved a turn to the other CLI family after an auth, plan or quota refusal (`PoRunner._fall_over`) | `po-session:<id>` | `po_session_moved_account:<session>:<seq>` |
 | `po_session_moved_account` | `needs_owner` | the same, when a turn ran on another account of its CLI because its own was refused or held red | `po-session:<id>` | `po_session_moved_account:<session>:<left resource>:<joined resource>:<left until>` |
 | `po_session_moved_account` | `needs_owner` | the same, when a refused turn failed with every account it could use held red | `po-session:<id>` | `po_session_moved_account:no-account:<resource>@<until>,...` |
+| `po_session_moved_account` | `needs_owner` | the same, when that turn's input was a delegated card's result or a wait card's outcome; the text names the card | `po-session:<id>` | `po_session_moved_account:lost-result:<session>:<seq>` |
 | `po_session_moved` | `notice` | the same, for any other provider refusal (429, 5xx, reconnect exhaustion) | `po-session:<id>` | `po_session_moved:<session>:<seq>` |
 | `sprint_closed` | `notice` | `SprintWriter.close`, after the close commits | the sprint | `sprint_closed:<sprint>:<close event id>` |
 | `sprint_stopped` | `notice` | `SprintWriter` in the budget charge that reached the hard limit (the dispatcher's budget pass), in its transaction | the sprint | `sprint_stopped:<sprint>:<charge request id>` |
@@ -1163,6 +1167,11 @@ tracked change not committed, aborts the update with HEAD and branch as they wer
 launches: the bring-up fails with cause `workspace_contract`, its reason names the lag and the paths,
 and the outcome carries `base_sync` with `action: refused`, `reason: conflict|dirty` and `paths`.
 
+Cleanup removes a clean, published checkout but keeps its unmerged `pipeline/<ref>` branch. The next
+claim checks that branch out at the card's workspace path and treats it as a reused checkout, base
+update included; its commits take precedence over the card's seed. A branch another worktree
+registration still names is not attached, and the bring-up fails.
+
 A successor inherits its predecessor's content, never its branch as a target:
 
     ummanu task create --project <p> --type code --title '<t>' \
@@ -1195,15 +1204,22 @@ of the card statement), `## How verified` (the required checks CI runs on the ca
 and a final `Card: <ref>` line. Each paragraph is bounded by `UMMANU_PR_BODY_SECTION_CHARS` (800),
 redacted like other board excerpts, and stripped of board references (`issue:`, `sprint:`, `task:`,
 `research:`) and host paths. The paragraphs keep the language they were written in. Every later gate
-run, and the one before merge, brings an already-open PR up to the best description it can build.
+run, and the one before merge, brings an already-open PR up to the latest `report:done` and the SHA it
+checks. A text GitHub does not serve or accept leaves the verdict alone and is named in a card comment,
+once per distinct failure.
 
 Between `## How verified` and `Card:` the body carries one `Fixes` line per distinct GitHub issue
 linked by an Issue the card closes (`task create --closes-issue`), ordered by repository and number:
 `Fixes #N` when the link's `owner/repo` is the pull request's repository (compared
 case-insensitively), `Fixes owner/repo#N` otherwise, so GitHub closes the issue when the pull request
-merges. A card with no closing Issue, or whose closing Issues carry no link, gets neither these lines
-nor any other closing keyword. The gate reads those Issues on every run that writes the body, and a
+merges. The gate reads those Issues on every run that writes the body, and a
 failed read fails the tick.
+
+The section limit does not drop a closing reference of the worker's own: a `Closes #N` (or another
+GitHub closing keyword) that the limit cuts from the `## What` paragraph gets a `Fixes #N` line there
+too, unless the line is already present. Only a sentence made of nothing but such references counts.
+Quoted or code text, a keyword inside other prose, `owner/repo#N`, the card statement and later
+paragraphs of the report add no line.
 
 On every tick an open PR is checked against the card's integration base and retargeted when it
 points elsewhere. The candidate, card state and worker are untouched. Because `pull_request`
@@ -1236,15 +1252,17 @@ The gate publishes the worker's branch itself. A worker held between rounds reba
 routinely not a fast-forward of the remote.
 
 The push carries a lease on the object id this dispatcher last published to that branch, recorded on
-the card's dispatcher record when a publication succeeds (not a read taken just before the push). A
-branch never published seeds the lease from a read of the remote, and the push still fences that
-read: a remote that moves in between is refused. This push alone sets the host pre-push hook's opt-out
-(`UMMANU_ALLOW_REMOTE_REWRITE`, see [Operations](OPERATIONS.md#host-pre-push-hook)); the lease is its
-fence.
+the card's dispatcher record when a publication succeeds (not a read taken just before the push). The
+record of a new attempt starts without one and seeds the lease from a read of the remote, but only
+when the branch is absent, the candidate contains its commit, or an earlier attempt published that
+commit (the cleanup journal keeps each attempt's last publication). Any other commit is refused, and
+the push still fences the read: a remote that moves in between is refused too. This push alone sets
+the host pre-push hook's opt-out (`UMMANU_ALLOW_REMOTE_REWRITE`, see
+[Operations](OPERATIONS.md#host-pre-push-hook)); the lease is its fence.
 
 A lease refusal is its own red gate class, `publication`, on the gate result and the record. Nothing
-was published, no check ran, and the card carries both object ids (expected and observed). It is not
-`infrastructure` and is not rerun by the dispatcher. A lease refusal is git's push report from the
+was published, no check ran, and the card carries the observed object id and the expected one, if any.
+It is not `infrastructure` and is not rerun by the dispatcher. A lease refusal is git's push report from the
 server, so it is never mistaken for a silent backend, and a transport failure is never mistaken for a
 refusal.
 
@@ -1254,7 +1272,10 @@ and happens at most once per gate run.
 
 Repeated refusals are ended by the ordinary stale-done bound: the refusal returns the card to its
 worker, an unchanged done report on the same rejected SHA is bounced once, and the next one moves the
-card to Blocked. The gate never force-pushes past a refusal.
+card to Blocked. The gate never force-pushes past a refusal, in this attempt or a later one.
+
+The card's pull request is the open one whose head is `pipeline/<ref>` of the project's own repository.
+GitHub lists a fork's pull request under the same branch name; the gate passes over it.
 
 ## A rollup nothing can fill
 
@@ -1286,6 +1307,16 @@ ambiguous local part alone is not evidence. A trailer with no address is compare
 agents' exact full names. Anything unreadable — missing workspace, unresolvable base, unreadable
 message — fails closed and stops the card.
 
+### Cancelled runs of the same SHA
+
+A cancelled check is red, except where a cancelled run left it behind and a later run of the same
+workflow, event and branch covers it (`github_ci.without_superseded`; the gate and the post-merge watch
+share it). While a later run is unfinished the check is pending; once they have completed it is dropped
+if one of them posted a success under the same name, and stays red otherwise. A check that failed by
+itself before the cancel is never dropped. The aggregate `test`, which runs and fails even in a cancelled
+run, counts as cancelled only over cancelled suites and with no other failure in its run. A cancelled
+`workflow_dispatch` run is auxiliary and needs no later run.
+
 ### Gate transport failures
 
 A gate that could not reach its backend gave no verdict. A timeout, TLS or DNS failure, dropped
@@ -1294,17 +1325,20 @@ verdict or decision spent — and the question is asked again next tick. Each re
 `gate-transport-retry` action carrying the attempt number and error. Retries are bounded by
 `UMMANU_GATE_TRANSPORT_MAX_ATTEMPTS` (default 5) and count consecutive silence only; any answer
 (green, red, pending) resets the budget. When spent, the card moves to Blocked with a reason naming
-the transport and last error. This applies to the pre-review gate, the pre-merge re-check and the
-release re-check of a parked decision. An answer that did arrive decides as usual.
+the transport and last error. A GitHub rate limit (429, a 403 or a GraphQL error naming it) is also no
+answer, but is bounded by time: each tick reports `gate-rate-limited` with the time waited, the attempt
+count is not spent, and after `UMMANU_GATE_RATE_LIMIT_CEILING_SECONDS` (default 7200) without any answer
+the card moves to Blocked naming the rate limit. This applies to the pre-review gate, the pre-merge
+re-check and the release re-check of a parked decision. An answer that did arrive decides as usual.
 
 "No answer" is decided where the question is asked. Every remote gate call — base fetch, remote
 branch read, branch publish, open-PR probe, PR create and retarget, repository name, check rollup,
 failed-job log — goes through one helper, and only that helper raises the transport failure. A local
 validation command that hangs past its ceiling is a determinate answer and blocks the card
 immediately. A probe never turns silence into a fact (an unanswered open-PR probe is not "no PR").
-Inside the helper, an answer is recognised positively: an HTTP status the tool quotes (except a 5xx),
-a GraphQL error or parsed response body, or git's push report from the remote. Anything else is
-silence and the card waits.
+Inside the helper, an answer is recognised positively: an HTTP status the tool quotes (except a 5xx
+or a rate limit), a GraphQL error or parsed response body, or git's push report from the remote. Anything
+else is silence and the card waits.
 
 ### Review infrastructure retries
 
@@ -1341,7 +1375,8 @@ client gave up on after its own retries ("Reconnecting... 5/5", "exceeded retry 
 disconnected before completion"). A turn that ends on anything else (a context window, a tool failure,
 a refusal) keeps its old path. Classification is `ummanu.runtime.provider_errors`; a spent quota is kind
 `quota` and carries the reset time the provider named (`reset_time`), in the zone it named or this
-host's.
+host's, counted from the moment of the refusal: the record's timestamp, or for a screen the end of the
+turn in the supervisor journal, never the moment it is read. A date without a year is the nearest one.
 
 Sources, read from the role's exact HeadRun, never from the workspace at large:
 
@@ -1359,7 +1394,8 @@ Sources, read from the role's exact HeadRun, never from the workspace at large:
   your 5-hour usage limit", "Heads up, you have less than 10% of your weekly limit left"), agent prose or
   tool output that mentions a limit is never a refusal. A head held on its login screen since launch
   has no turn in its journal: its screen counts on an auth marker alone, once the supervisor's status
-  reports no open turn and no output for its own quiet window (`quiet_seconds`).
+  reports no open turn and no output for its own quiet window (`quiet_seconds`). A message wrapped over
+  several rows is read as one.
 - PO turns: the CLI's own output (`po.runner.po_provider_error`): Claude's `is_error` result object,
   Codex's `error`/`turn.failed` events, then the stderr tail.
 
@@ -1379,7 +1415,10 @@ with no batch; a standing automation at the start of its next tick.
    (`HeadHealth.record`): `exhausted` for a spent quota, `unauthenticated` for a 401/403, `unavailable`
    otherwise, with `until` = the
    reset the provider named, else a bounded backoff (`QUOTA_BACKOFF_SECONDS`, 1 h;
-   `PROVIDER_FAILURE_BACKOFF_SECONDS`, 15 min). Until then no probe runs over it: a cheap `ping` is no
+   `PROVIDER_FAILURE_BACKOFF_SECONDS`, 15 min). A refusal read after its reset came holds only those
+   15 min, and a standing automation then records nothing and lets the probe decide; one whose moment is
+   unknown holds at most 1 h. Writers lock the cache for the write alone, and a probe does not replace a
+   verdict recorded while it ran. Until then no probe runs over it: a cheap `ping` is no
    proof there is quota for real work. Past it, a fresh probe decides. The `openai-sub` and `claude-sub`
    probes read a spent quota as `status=exhausted` with its reset, too. An `unauthenticated` record
    raises the owner's `provider_red` notice ([Owner events](#owner-events-and-the-bell)).
@@ -1413,7 +1452,8 @@ switched back.
 its status and its reset time in the reason; the candidate, gate receipt and workspace are kept. A PO
 turn with no ready account left settles `failed`; when every account it could use is held red, the owner
 gets one `po_session_moved_account` naming each resource and its reset time, and again only when that set
-or a reset time changes.
+or a reset time changes. A turn that carried a card's result or a wait's outcome gets its own, naming the
+card, because the dispatcher does not send that input again.
 
 **Configuration.** `ummanu config check` and `ummanu doctor` fail, naming the profile, when a `claude` or
 `codex` profile's chain reaches no profile of the other family on another resource at the same effort
@@ -1443,8 +1483,8 @@ stays `unauthenticated`. Reasons carry no secret.
 
 Timeouts are per resource. The inner probe (`ummanu.runtime.resource_probe.probe_timeout_s`) waits 75 s
 for `openai-sub`, whose client reconnects about ten times before it prints a refusal, and 20 s for the
-others. `TA_PROBE_TIMEOUT_S` moves the default and `TA_PROBE_TIMEOUT_S_<RESOURCE>` (id upper-cased, `-`
-as `_`, e.g. `TA_PROBE_TIMEOUT_S_OPENAI_SUB`) sets one resource. The outer timeout around the probe
+others. `UMMANU_PROBE_TIMEOUT_S` moves the default and `UMMANU_PROBE_TIMEOUT_S_<RESOURCE>` (id upper-cased, `-`
+as `_`, e.g. `UMMANU_PROBE_TIMEOUT_S_OPENAI_SUB`) sets one resource. The outer timeout around the probe
 command (`head_health.probe_timeout_seconds`) is the inner one plus 10 s, so the inner classifier always
 answers first. `ummanu doctor` shows `timed_out` like the other non-ready statuses: a
 `resource_readiness` finding.
@@ -1592,7 +1632,7 @@ contracts keep the production wrapper reachable but infer no inner runtime from 
 
 Observer, steward, retro and curator shells run the product's own CLI, so they run with the product's
 managed `<product root>/.venv/bin` first, where the product root is the checkout the role imports
-from (`TA_RUNTIME_PYTHONPATH`, else `UMMANU_REPO`). `role_env exec` refuses to start one of
+from (`UMMANU_RUNTIME_PYTHONPATH`, else `UMMANU_REPO`). `role_env exec` refuses to start one of
 those heads when that `python3` is missing or not executable, naming the path and
 `ummanu upgrade --no-pull --product-root <root>` as the repair, as the agent gate does.
 
@@ -1678,8 +1718,22 @@ after a base-only move.
 The observer takes no exit out of Assessment at all, even with a matching decision; its authority is
 `task decide`.
 
+A release lands one exact commit: the reviewed SHA, or the SHA the gate attested when no reviewer
+ran. A pull request is merged with `--match-head-commit`, so a commit pushed to its branch after the
+last gate read makes GitHub refuse the merge. A project without GitHub CI has that SHA itself pushed
+to the integration base, whatever branch the worker left checked out.
+
+A pull request merge survives a crash or a lost answer. The dispatcher records the SHA it is about to
+merge (`release_merge_intent`) before it asks GitHub. A merge command that failed, and every later
+release tick of that SHA, first asks whether a pull request of the card branch merged exactly that SHA
+into the integration base: if so the release goes on to its post-merge watch without a new gate run or
+a second merge. While GitHub does not say, the card stays in Assessment and the question is repeated;
+`UMMANU_GATE_TRANSPORT_MAX_ATTEMPTS` unanswered attempts move it to Blocked. A production runtime
+refused right after the merge keeps the watch, and the release goes on with the next tick.
+
 A release the dispatcher cannot carry out (merge rejected, or pre-merge re-check red while parked)
-takes the card to Blocked with the failure. Deciding again on a partly failed release is a separate
+takes the card to Blocked with the failure; an infrastructure red of that re-check is
+[rerun](#rejected-shas-and-gate-infrastructure-reruns) first. Deciding again on a partly failed release is a separate
 card.
 
 `ummanu task move` is the one transition writer. Steward report cards, steward signals and retro
@@ -1749,17 +1803,27 @@ every lock wait, board statement and journal write:
    one `cancelled` audit event carrying the actor, the role, the reason, the column the card left, the
    claim and the runs stopped;
 4. it requests workspace disposal through the cleanup journal's `archive` intent, as `archive` does;
-5. it removes the card's dispatcher record.
+5. it removes the card's dispatcher record;
+6. with both locks released and outside the allowance, it closes the card's own pull request.
+
+Step 6 closes, unmerged and with a comment naming the cancel or the successor and the reason, each pull
+request the gate recorded as its own for this card (`dispatch/card_pull_request.py`), after checking that
+its head is still `pipeline/<ref>` of the same repository. The branch is kept. The result lists each one
+under `pull_requests` with its `number`, `branch` and `state`: `closed`, `merged`, or `not_closed` with a
+`reason`. Step 6 never fails the cancel: GitHub that does not answer within 20 s a command or refuses
+gives `not_closed`, and so does an open pull request of the branch the gate has no record of opening; a
+null `number` means the branch could not be checked. A repeat of the request id tries again and leaves a
+closed pull request as it is.
 
 An archived card is never claimed or adopted again. A refusal before step 3 archives nothing. An
 allowance spent on a held lock, in any step, is `card_busy` and names the lock file and the processes
 `/proc/locks` lists as holding it; before step 3 it also says whether heads were asked to stop. A head
 stop the runtime does not confirm is `head_stop_unconfirmed` and names the run and the runtime's
 reason; the record and the cleanup intent keep the heads. After step 3 has committed, a held lock or a
-failure answers that the card is archived and that steps 4 and 5 are still pending (`card_busy` with
+failure answers that the card is archived and that steps 4 to 6 are still pending (`card_busy` with
 the holder, `cancel_pending` with the failure). An allowance spent while step 3's transaction is being
 written is `card_busy` saying that the outcome is unknown, since its commit may have landed. A repeat of
-the request id replays the committed cancel and finishes steps 4 and 5, or settles an unknown outcome.
+the request id replays the committed cancel and finishes steps 4 to 6, or settles an unknown outcome.
 A wait card that still waits keeps its
 `cancelled` delivery instead ([Wait cards](#wait-cards)).
 
@@ -1916,6 +1980,10 @@ copying it into the entry.
   run URL, the conclusion, each failed job with its failed steps, and the gate's bounded
   `gh run view --log-failed` fragment of the first failed job. In the release audit, where no rework
   round is open, the same evidence Blocks the card instead (`blocked_reason: gate`);
+- a conclusion `failure` whose every failed job the gate's log classification reads as `infrastructure`
+  (at most 10 jobs are read; an unreadable log or job list counts as the candidate's): Blocked with the
+  same evidence, `blocked_reason: infrastructure`, in the release audit too. No worker round is opened or
+  charged;
 - any other conclusion (`cancelled`, `timed_out`, `action_required`, ...) and every other wait outcome
   (`deadline_passed`, `source_unreachable`, `cancelled`): Blocked with the outcome, the run link and
   the wait card, `blocked_reason: infrastructure`. No worker round is opened or charged.
@@ -2127,10 +2195,16 @@ acted on the dispatcher deletes it (`DELETE .../git/refs/heads/<branch>`). The b
 only when GitHub answers the delete with success, or answers it 422 or 404 and a follow-up `GET
 git/ref/heads/<branch>` answers 404: GitHub also answers 422 for a delete it refused (validation, a
 protected branch, spam limiting). Any other answer, a 422 whose read still finds the branch or whose read
-fails included, keeps it in the queue's `cleanup` list, asked again each pass until it is gone. The
-dispatch is sent only in the tick that wrote the intent: a dispatcher that died after the intent, the
-branch or the POST looks the run up and never dispatches it again; none found within the identification
-window is an outcome like any other non-verdict (below).
+fails included, keeps it in the queue's `cleanup` list, asked again each pass until it is gone.
+
+The dispatch is sent only in the tick that wrote the intent, with one exception. A branch create that
+got no answer or was rate limited is recorded as `ref_state: unanswered`: nothing was dispatched, so each
+pass repeats the create (`e2e-after-merge-ref-retry`) and dispatches once it succeeds, on the same intent
+and charge. The retries end 75 minutes after the intent, on a refusal by GitHub, on the sprint's standing
+e2e refusal, or when the adapter no longer declares that workflow; the run is then `blocked` (below).
+Otherwise a dispatcher that died after the intent, the branch or the POST looks the run up and never
+dispatches it again; none found within the identification window is an outcome like any other non-verdict
+(below).
 
 **Budget.** The run is charged at the intent, atomically, exactly as a run of the stage above:
 
@@ -2184,6 +2258,9 @@ charged sprint while it is open (else in none), returning to `card:<carrier>`, c
   Every covered card gets one `## E2E after merge — red` comment naming the hotfix, and its mark says
   `red -> <hotfix card>`. The cards do not go back to the pending set: the hotfix, once merged, is covered
   by the next run.
+- Conclusion `failure` classified as `infrastructure`, as in the stage above: the run is `requeued` with no
+  hotfix, and one PO operation holding the evidence decides on any further paid run; the covered cards are
+  marked `blocked` on it.
 - Anything else: another conclusion (`cancelled`, `timed_out`, ...), a wait outcome other than
   `target_reached` (`deadline_passed`, `source_unreachable`, `cancelled`), a refused dispatch or branch,
   a run never identified, several candidates, or a run on another SHA (the run's state is `blocked`: it
@@ -2200,7 +2277,7 @@ the run is marked acted on only after all of them.
 `declined`), `merge_sha`, `run` (the link), `covered_by` (the dispatch id), `carrier`, `hotfix`,
 `decision` and `note` (the last outcome that sent it back, or why it was declined), and `mark` with
 `waiting_on` while it waits on a budget decision. The carrier also lists `after_merge_runs`: per run the
-dispatch id, SHA, workflow, `ref` (the branch) and `ref_state` (`created`, `deleted`), `covered`,
+dispatch id, SHA, workflow, `ref` (the branch) and `ref_state` (`unanswered`, `created`, `deleted`), `covered`,
 `charged_to` (the sprint, or `cards`), `state` (the resolution once acted on), `run`, `wait_card`,
 `hotfix`, `reason` and `result`.
 
@@ -2826,14 +2903,15 @@ merge, teardown or use of the old marker. The same round retries an unreadable l
 merging twice. A watch without this identity can still settle its committed Done release, but
 cannot authorize a new candidate.
 
-Each tick reads the base's CI for that exact commit (every check-runs page and the combined status) and
-judges it in one place, `post_merge.read_merge_ci`, with the gate's rollup narrowed to
+Each tick reads the base's CI for that exact commit (its workflow runs, every check-runs page and the
+combined status) and judges it in one place, `post_merge.read_merge_ci`, with the gate's rollup narrowed to
 `validation.required_checks` when declared. The result is terminal only for a reading that is complete
 and exact: every answer a well-formed JSON object of the expected shape, every check run and the status
-naming the full merge commit, the check runs read across all pages adding up to `total_count`, and
-every required check present. The watch resolves to exactly one of:
+naming the full merge commit, the check runs read across all pages adding up to `total_count`, every
+check run that has not passed belonging to a listed workflow run, and every required check present. The watch resolves to exactly one of:
 
-- `green` — every selected check finished successfully;
+- `green` — every selected check finished successfully and, without `validation.required_checks`, every
+  workflow run on the commit except `dynamic` ones has completed;
 - `red` — at least one failed; the result carries the run ids, the failed check names and the gate's
   classification (`infrastructure` only when every failed run read is infrastructure, else `product`);
 - `absent` — the project validates without GitHub CI, or no workflow triggers on a push to the base
@@ -3365,9 +3443,11 @@ failure — action-download HTTP 5xx, unavailable image registry or Buildx regis
 unavailable runner during `Set up job`. Classification reads only the `gh run view --log-failed`
 fragment: action download needs its runner notice adjacent to a failed-download 5xx entry; registry
 failures need a container/Buildx step and either a named registry outage or a Docker daemon HTTP 5xx;
-runner failures need a runner-service diagnostic. A setup-step name, card comment or manual flag never
+runner failures need a runner-service diagnostic. The closing step of the aggregate `test` job only
+repeats other jobs' results: its red is infrastructure only when every other failed job of the run has a
+log that classifies so, and a failed or cancelled job without one keeps it substantive. A setup-step name, card comment or manual flag never
 classifies; a pytest assertion mentioning a registry or 503, or a broken workflow setup, stays
-substantive. The SHA stays in its CI or Review stage for an automatic retry with no worker round, no `gate-red`
+substantive. The SHA stays in its CI, Review or Assessment stage for an automatic retry with no worker round, no `gate-red`
 transition and no `red_ci` budget event: the gate asks GitHub to rerun the failed run and treats the
 rollup as pending until that run reaches a new terminal state. Reruns are SHA-scoped and bounded by
 `UMMANU_GATE_INFRASTRUCTURE_RERUN_MAX_ATTEMPTS` (default 2); the rerun request uses the
@@ -3383,7 +3463,8 @@ infrastructure class `local-gate-timeout`: the SHA stays in its stage with no wo
 budget event, and the gate runs again on a later tick, bounded per SHA by the same
 `UMMANU_GATE_INFRASTRUCTURE_RERUN_MAX_ATTEMPTS`. The exhausted ceiling moves the card to Blocked with
 `blocked_reason: infrastructure`, which the sprint budget does not charge. A timeout without that
-evidence Blocks at once as a charged gate failure. This applies to the pre-review and pre-merge gates.
+evidence Blocks at once as a charged gate failure. This applies to the pre-review and pre-merge gates
+and the release re-check.
 
 At most one heavy local check runs per installation: a local gate run, or a full `ummanu check broad`
 of a registered project, holds an exclusive `flock` on `<data_dir>/dispatcher/heavy-check.lock` while
@@ -3750,13 +3831,16 @@ provider `session_id`, through its own boundary. The predecessor is selected by 
 with no matching prior occurrence starts at zero. A matching predecessor whose degraded occurrence
 carries no `session_totals` at all is an audit failure (no zero baseline is invented); a predecessor that
 recorded some dimensions is handled per dimension by the lattice. An unreadable or conflicting
-projection is an audit failure.
+projection is an audit failure. A held candidate reviewed again after a re-claim repeats the attempt
+number and report generation under a new attempt id: each attempt id owns its own phase slot and accounts
+its own session. One session in the same slot of two attempt ids has no causal order and is an audit
+failure.
 
-**Order and failure precedence.** First projection integrity and causal identity (a phase slot owned by
-a conflicting attempt id fails closed regardless of the read); second the provider read (a whole-session
-total only); third attribution and cross-account validation, in one place; fourth immutable staging; last
-publication recovery. A degraded provider read needs no interval arithmetic, does not consult the
-predecessor, writes its named outcome and proceeds.
+**Order and failure precedence.** First projection integrity and causal identity (a session
+already accounted in this slot by another attempt id fails closed regardless of the read); second the
+provider read (a whole-session total only); third attribution and cross-account validation, in one place;
+fourth immutable staging; last publication recovery. A degraded provider read needs no interval
+arithmetic, does not consult the predecessor, writes its named outcome and proceeds.
 
 **Codex aggregation.** Codex writes cumulative `token_count` snapshots, and a new user turn can reset
 `total_token_usage` within the same session and rollout file. A decrease in any raw counter starts a new
@@ -3904,7 +3988,8 @@ the gate runs under its receipt rules, and the reviewer is launched on the same 
 Every other return opens a worker round:
 
 - The claim opens a new attempt whose worker round runs in the same workspace and branch. It requires
-  the existing checkout; a missing one is the `workspace_contract` bring-up failure. A card refused
+  the existing checkout, or the card branch cleanup kept after removing it; with neither, the bring-up
+  fails with cause `workspace_contract`. A card refused
   before it had a checkout (sprint reservation, live-root project, broad-check contract or Git access
   preflight, Codex fan-out policy) gets a fresh one.
 - The round continues the card's generation: it takes the one after the highest generation any worker
@@ -4237,10 +4322,11 @@ a mirror flag written and cleared by the same command. During a freeze `--exclud
 the operator's own workspace (used by the manual archive command to freeze from inside a worker).
 
 A freeze set by an automation on the configured allowlist expires after a TTL
-(`TA_HARD_PAUSE_AUTO_RESUME_TTL_S`, default 45 minutes): the tick checks this before skipping on freeze
+(`UMMANU_HARD_PAUSE_AUTO_RESUME_TTL_S`, default 45 minutes): the tick checks this before skipping on freeze
 and lifts the pause through the ordinary `resume` under the same tick lock. A freeze set by a person
-holds until an explicit `resume`. A frozen tick moves no cards but keeps the checkpoint cadence and
-due-push coordination. Runbooks: [Operations](OPERATIONS.md#pause-or-breakage).
+holds until an explicit `resume`. A frozen tick moves no cards but sends new owner events to the owner
+inbox; the independent checkpoint service keeps its cadence and pushes. Runbooks:
+[Operations](OPERATIONS.md#pause-or-breakage).
 
 ### The pause as protocol operations
 
@@ -4465,8 +4551,10 @@ only complete non-emitting records advances those cursors atomically without wri
 Advance accepts only the fact-bearing pending form, verifies its identity and each source's starting
 cursor, then moves only the listed cursors. Line-based watermarks stay readable until a source advances
 to a byte cursor; unversioned, stale, foreign, corrupt or cursor-only pending data is never guessed,
-rewritten or advanced. A row-limited scan records the complete non-emitting or oversized records it
-classified, so noise prefixes cannot stall a source. An incomplete trailing JSONL record is
+rewritten or advanced. The watermark moves before the pending record is removed, so a record whose
+every cursor the watermark already holds is a settlement killed in between: the next harvest, precheck,
+advance or baseline with the same `batch_id` only removes it. A row-limited scan records the complete
+non-emitting or oversized records it classified, so noise prefixes cannot stall a source. An incomplete trailing JSONL record is
 source-local: that cursor stays at its last complete record while other safe records settle, and the
 partial source is reported and retried after its writer completes the row. Precheck takes the
 transaction nonblocking; contention returns the dedicated `102` defer result, which the gate answers
@@ -4808,7 +4896,7 @@ of `product_run`, `product_review` or `product_runs` (the listing), and `observe
 
 `--profile` is required, with no default. The profile comes from the head registry and must declare the
 `local-pty` runtime; a profile naming any other runtime is refused. `--heads-registry` (or
-`TA_HEADS_REGISTRY`) points one run at another registry.
+`UMMANU_HEADS_REGISTRY`) points one run at another registry.
 
 **`run_start(ref, request_id, profile)`** cuts a workspace, raises a worker head into it and points it at
 a task document. **`run_review(request_id, profile, worker_run)`** settles the worker run first and
@@ -5765,7 +5853,7 @@ python3 -P -m ummanu knowledge list --instance INSTANCE
 
 Path segments are ASCII letters, digits, `.`, `_` and `-`; an imported non-ASCII filename is renamed.
 `write` replaces a document wholesale under the shared writer lock and starts no Git child; the next
-checkpoint (the legacy tick's commit or the exporter's cut) carries it out (no manual `git commit`).
+checkpoint (the legacy live-root commit or the exporter's cut) carries it out (no manual `git commit`).
 A document containing a secret is rejected with code 2 and nothing reaches disk. Rewriting identical
 content reports `changed: false` and writes nothing. The answer's `commit` is the content revision
 of what was written (`sha256:...`), not a Git commit ([Recovery](RECOVERY.md#writers)).

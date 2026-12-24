@@ -6,6 +6,7 @@ import json
 import os
 import tempfile
 import unittest
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest import mock
 
@@ -23,6 +24,7 @@ from ummanu.dispatch.tui import (
 from ummanu.dispatch.worker_lifecycle import head_run_binding
 from ummanu.runtime.claude_sessions import claude_project_dir_name
 from ummanu.runtime.head import HeadRun, HeadSpec, TaskRef
+from ummanu.runtime.head.local_pty import protocol
 from ummanu.runtime.provider_errors import (
     KIND_AUTH,
     KIND_PLAN,
@@ -308,6 +310,62 @@ class LoginScreenTests(unittest.TestCase):
     def test_before_a_first_turn_only_a_login_refusal_counts(self) -> None:
         reading = self._read(lines=["  ⎿  API Error: 500 Internal server error", "> "])
         self.assertEqual(reading["state"], "unavailable")
+
+
+class IdleScreenRefusalTests(unittest.TestCase):
+    """A standing head left idle on its refusal, read by a later tick."""
+
+    REFUSED = datetime(2026, 12, 24, 6, 0, tzinfo=UTC).timestamp()
+
+    def _read(self, line: str, *, now: float) -> dict:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        journal = protocol.run_dir_for(root, "standing") / protocol.JOURNAL_NAME
+        journal.parent.mkdir(parents=True)
+        kinds = (("run.started", -20.0), ("turn.started", -15.0), ("turn.finished", 0.0))
+        journal.write_text(
+            "".join(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "seq": seq,
+                        "run_id": "standing",
+                        "kind": kind,
+                        "at": self.REFUSED + offset,
+                        "turn": 1,
+                    }
+                )
+                + "\n"
+                for seq, (kind, offset) in enumerate(kinds, start=1)
+            ),
+            encoding="utf-8",
+        )
+        run = HeadRun(
+            run_id="standing",
+            spec=HeadSpec(profile_id="claude-opus", adapter="claude", resource="claude-sub"),
+            workspace="/nonexistent",
+            task_ref=TaskRef.standing("retro"),
+            role="retro",
+        )
+        screen = {"state": "observed", "lines": [line, "", "> "], "settled": True}
+        with (
+            mock.patch("ummanu.runtime.local_pty_head.head_run_screen_lines", return_value=screen),
+            mock.patch("time.time", return_value=now),
+        ):
+            return provider_failure_for_run(run, local_pty_root=root)
+
+    def test_the_refusal_is_dated_by_the_end_of_its_turn_not_by_the_read(self) -> None:
+        reset = self.REFUSED + 3600
+        for line in (
+            "⎿  5-hour limit reached ∙ resets 7am (UTC)",
+            "⎿  You've hit your weekly limit · resets Dec 24, 7am (UTC)",
+        ):
+            for later in (60.0, 3 * 3600.0, 30 * 3600.0):
+                with self.subTest(line=line, later=later):
+                    reading = self._read(line, now=self.REFUSED + later)
+                    self.assertEqual(reading["state"], "failed", reading)
+                    self.assertEqual(
+                        (reading["error"]["at"], reading["error"]["reset_at"]), (self.REFUSED, reset)
+                    )
 
 
 class RunBoundReaderTests(unittest.TestCase):

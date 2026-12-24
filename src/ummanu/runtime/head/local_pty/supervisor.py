@@ -67,6 +67,7 @@ from .journal import (
     SCOPE_BOUND,
     TURN_FINISHED,
     TURN_STARTED,
+    JournalError,
     JournalWriter,
 )
 from .scoped_lifecycle import ScopedHeadLifecycle
@@ -86,6 +87,8 @@ PROGRESS_SEEN_LINES_MAX = 4096
 STOP_GRACE_SECONDS = 5.0
 #: Loop resolution: bounds how late a quiet turn or a stop deadline is noticed.
 LOOP_TICK_SECONDS = 0.1
+#: How long a supervisor whose head has ended waits for `run.exited` to become writable.
+EXIT_RECORD_SECONDS = 30.0
 #: How long to keep flushing last frames to attached clients before closing the socket.
 FAREWELL_SECONDS = 0.5
 _READ_CHUNK = 65536
@@ -219,6 +222,8 @@ class Supervisor:
         self._selector = selectors.DefaultSelector()
         self._clients: dict[socket.socket, _Client] = {}
         self._journal: JournalWriter | None = None
+        self._journal_failing = False
+        self._exit_record: dict[str, Any] = {}
 
         self._master = -1
         self._head_pid = 0
@@ -461,12 +466,19 @@ class Supervisor:
                 for key, mask in self._selector.select(LOOP_TICK_SECONDS):
                     self._dispatch(key, mask)
                 self._tick()
-            return self._finish()
+                self._flush_journal()
+            code = self._finish()
+            self._await_exit_record()
+            return code
         finally:
             self._shutdown()
 
     def _begin(self) -> None:
-        """Bring the head up and record it, in the order a run-directory reader needs."""
+        """Bring the head up and record it, in the order a run-directory reader needs.
+
+        These records are what admits the head to its readers, so one that cannot be written refuses
+        the launch; every later record is held and retried instead (`_append`).
+        """
         self._journal = JournalWriter(self.journal_path, self.run_id).open()
         self._install_signals()
         self._prepare_memory_scope()
@@ -474,7 +486,7 @@ class Supervisor:
             try:
                 with self._memory_lifecycle.attest_launch(directory=self.run_dir, role=self.role,
                                                          task=self.task, workspace=os.getcwd()) as binding:
-                    self._append(SCOPE_BOUND, binding=binding)
+                    self._journal.append(SCOPE_BOUND, binding=binding)
                     fsync_directory(self.run_dir)
                     self.start_head()
             except MemoryScopeError as exc:
@@ -482,7 +494,7 @@ class Supervisor:
         else:
             self.start_head()
         (self.run_dir / protocol.SUPERVISOR_PID_NAME).write_text(f"{os.getpid()}\n", "utf-8")
-        self._append(
+        self._journal.append(
             RUN_STARTED,
             head_pid=self._head_pid,
             supervisor_pid=os.getpid(),
@@ -564,11 +576,21 @@ class Supervisor:
             if mask & selectors.EVENT_READ:
                 self._read_client(client)
 
+    def _turn_is_quiet(self, now: float) -> bool:
+        """Whether the open turn has had no output read for the quiet window."""
+        return (
+            self._turn_open and self._last_output_at > 0 and now - self._last_output_at >= self.quiet_seconds
+        )
+
     def _tick(self) -> None:
         now = time.monotonic()
         if self._signalled and not self._stopping:
             self._begin_stop(f"signal:{self._signalled}", signal.SIGTERM)
-        if self._turn_open and self._last_output_at and now - self._last_output_at >= self.quiet_seconds:
+        if self._turn_is_quiet(now) and self._master >= 0:
+            # A slow write of this process can outlast the window with the head's output unread.
+            self._read_head()
+            now = time.monotonic()
+        if self._turn_is_quiet(now):
             self._flush_progress()
             self._append(
                 TURN_FINISHED,
@@ -830,7 +852,21 @@ class Supervisor:
             self._open_turn(delivery.subject)
 
     def _delivery_view(self) -> dict[str, Any] | None:
-        return self._delivery.view() if self._delivery is not None else None
+        """The last delivery, in flight until its `input.accepted` is on disk.
+
+        Readers take a delivery that has ended and is not in the journal for one never made.
+        """
+        delivery = self._delivery
+        if delivery is None:
+            return None
+        view = delivery.view()
+        if self._journal is not None and self._journal.holds(INPUT_ACCEPTED):
+            view.update(
+                state=protocol.DELIVERY_IN_FLIGHT,
+                complete=False,
+                detail=f"{view['detail']}; its journal record is not written yet",
+            )
+        return view
 
     def _signal_head(self, number: int) -> None:
         if self._head_pid <= 0:
@@ -980,6 +1016,7 @@ class Supervisor:
             "rows": self.rows,
             "cols": self.cols,
             "journal_seq": self._journal.seq if self._journal else 0,
+            "journal_written_seq": self._journal.written_seq if self._journal else 0,
             "output_bytes": self._output_total,
             # How long the head has printed nothing, since its last output or, if it has printed
             # nothing yet, since this supervisor began: one status answers "is it settled".
@@ -1014,8 +1051,9 @@ class Supervisor:
                 "error": protocol.ERROR_DRAINING,
                 "detail": "this head's admission is closed; it takes no further input",
             }
-        if self._delivery is not None and self._delivery.in_flight:
-            return protocol.in_flight_refusal(self._delivery.view())
+        last = self._delivery_view()
+        if last is not None and last["state"] == protocol.DELIVERY_IN_FLIGHT:
+            return protocol.in_flight_refusal(last)
         delivery = self._admit(payload, str(request.get("subject") or ""))
         return {
             "ok": True,
@@ -1085,7 +1123,8 @@ class Supervisor:
         initiator = str(request.get("initiator") or "client")
         if not self._draining:
             self._draining = True
-            self._append(DRAIN_REQUESTED, initiator=initiator, turn_open=self._turn_open)
+            if self._head_status is None:
+                self._append(DRAIN_REQUESTED, initiator=initiator, turn_open=self._turn_open)
         return {"ok": True, "draining": True, "turn_open": self._turn_open}
 
     def _op_stop(self, client: _Client, request: dict[str, Any]) -> dict[str, Any]:
@@ -1204,7 +1243,7 @@ class Supervisor:
         else:
             exited["signal"] = os.WTERMSIG(status) if os.WIFSIGNALED(status) else None
             exited["exit_code"] = os.WEXITSTATUS(status) if os.WIFEXITED(status) else None
-        record = self._append(RUN_EXITED, **exited)
+        self._exit_record = record = self._append(RUN_EXITED, **exited)
         for client in list(self._clients.values()):
             if client.attached:
                 self._announce_dropped(client)
@@ -1217,6 +1256,19 @@ class Supervisor:
             for client in list(self._clients.values()):
                 self._flush(client)
         return EXIT_OK
+
+    def _await_exit_record(self) -> None:
+        """Keep answering until `run.exited` is on disk; past the bound or a signal, fail naming it."""
+        assert self._journal is not None
+        self._flush_journal(now=True)
+        deadline = time.monotonic() + EXIT_RECORD_SECONDS
+        while self._journal.error and not self._signalled and time.monotonic() < deadline:
+            for key, mask in self._selector.select(LOOP_TICK_SECONDS):
+                self._dispatch(key, mask)
+            self._flush_journal()
+        if self._journal.error:
+            facts = " ".join(f"{name}={value}" for name, value in self._exit_record.items())
+            raise JournalError(f"run.exited could not be written ({self._journal.error}): {facts}")
 
     def _shutdown(self) -> None:
         """Release everything, leaving nothing addressable behind."""
@@ -1249,8 +1301,29 @@ class Supervisor:
             self._lock_fd = -1
 
     def _append(self, kind: str, **fields: Any) -> dict[str, Any]:
+        """Journal one event of a running head. A failed write is retried and never ends the head."""
         assert self._journal is not None
-        return self._journal.append(kind, **fields)
+        record = self._journal.keep(kind, **fields)
+        self._report_journal()
+        return record
+
+    def _flush_journal(self, *, now: bool = False) -> None:
+        assert self._journal is not None
+        self._journal.flush(now=now)
+        self._report_journal()
+
+    def _report_journal(self) -> None:
+        """Say in the supervisor's log when the journal stops being written and when it resumes."""
+        assert self._journal is not None
+        error = self._journal.error
+        if bool(error) == self._journal_failing:
+            return
+        self._journal_failing = bool(error)
+        try:
+            print(f"journal write failed, records are held: {error}" if error else "journal written again",
+                  file=sys.stderr, flush=True)
+        except OSError:
+            pass  # the log is usually on the same full disk
 
     def _install_signals(self) -> None:
         read_fd, write_fd = os.pipe()

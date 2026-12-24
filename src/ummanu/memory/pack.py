@@ -202,7 +202,7 @@ def materialize_product_pack(
                     transaction.write(ledger_path, _ledger_text(pending_ledger))
                 _handoff_runtime_path(memory_root, runtime_handoff)
                 pending_revision = canon_revision(facts_dir)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - every failed canon write is reported as a pack error
             _raise_reconciled_failure(exc)
         try:
             facts = _read_memory_facts(facts_dir)
@@ -216,7 +216,7 @@ def materialize_product_pack(
             )
             _handoff_runtime_path(memory_dir, runtime_handoff)
             _check_runtime_export(memory_dir, runtime_export_check)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - canon is already written, so any failure is a degraded pack
             raise MemoryPackDegradedError(
                 f"memory pack export publish failed after pending canon write {pending_revision}: {exc}",
                 commit=pending_revision,
@@ -226,7 +226,7 @@ def materialize_product_pack(
                 transaction.write(ledger_path, _ledger_text(ready_ledger))
                 _handoff_runtime_path(memory_root, runtime_handoff)
             revision = canon_revision(facts_dir)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - every failed canon write is reported as a pack error
             _raise_reconciled_failure(exc)
         # Targets now exist, so derive this from the old ownership rather than the filesystem.
         added = sum(fact_id not in prior["facts"] for fact_id in write_ids)
@@ -314,7 +314,7 @@ def _handoff_runtime_path(path: Path, runtime_handoff: Callable[[Path], None] | 
         return
     try:
         runtime_handoff(path)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - the injected callback has no narrower error contract
         raise MemoryPackError(f"memory pack runtime ownership handoff failed: {exc}") from None
 
 
@@ -323,7 +323,7 @@ def _check_runtime_export(memory_dir: Path, runtime_export_check: Callable[[Path
         return
     try:
         runtime_export_check(memory_dir)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - the injected callback has no narrower error contract
         raise MemoryPackError(f"memory pack export is not usable by the runtime user: {exc}") from None
 
 

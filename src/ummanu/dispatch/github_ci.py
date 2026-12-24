@@ -64,8 +64,8 @@ _RUNNER_UNAVAILABLE_RE = re.compile(
 # Blocked on a moment of bad network. The shapes were taken from the binaries this gate runs
 # (gh 2.45.0, git 2.43.0); the captures are in the tests next to them.
 #
-# 1. An HTTP status the tool quotes — only the backend can produce one. A 5xx is the exception:
-#    the backend failed to serve an answer, and that counts as transport.
+# 1. An HTTP status the tool quotes: only the backend can produce one. A 5xx and a rate limit are
+#    the exceptions: the backend did not serve an answer, and that counts as transport.
 #      gh api        -> gh: Not Found (HTTP 404)
 #      git over HTTPS-> fatal: unable to access '...': The requested URL returned error: 503
 _HTTP_STATUS_RE = re.compile(r"(?i)\bhttp(?:/\d(?:\.\d)?)?[ /](\d{3})\b|returned error:\s*(\d{3})\b")
@@ -86,18 +86,39 @@ _ANSWERED_RE = re.compile(
 _GIT_FETCH_MISSING_REF_RE = re.compile(r"(?im)^fatal: couldn't find remote ref [^\r\n]+$")
 
 
+# GitHub reports a rate limit as 429, as a 403 that names it, or as a GraphQL error with no status.
+_RATE_LIMIT_BODY_RE = re.compile(r'(?i)(?:\bgraphql:|"message"\s*:)[^\n]*\brate limit')
+
+
+def _http_status(text: str) -> str:
+    status = _HTTP_STATUS_RE.search(text)
+    return (status.group(1) or status.group(2)) if status else ""
+
+
+def rate_limited(text: str) -> bool:
+    """Whether a failed GitHub command's text says GitHub declined to answer for now.
+
+    Any other 403 is a refusal of access, and stays an answer.
+    """
+    code = _http_status(text)
+    if code == "403":
+        return "rate limit" in text.lower()
+    return code == "429" or (not code and bool(_RATE_LIMIT_BODY_RE.search(text)))
+
+
 def _backend_answered(text: str, args: list[str]) -> bool:
     """Whether the remote backend answered a failed command.
 
-A 5xx HTTP answer may still signal transport failure; a determinate backend
+A rate limit or a 5xx HTTP answer may still signal transport failure; a determinate backend
 rejection must remain distinct from an unanswered request.
     """
     text = (text or "").strip()
     if not text:
         return False
-    status = _HTTP_STATUS_RE.search(text)
-    if status:
-        code = status.group(1) or status.group(2)
+    if rate_limited(text):
+        return False
+    code = _http_status(text)
+    if code:
         return not code.startswith("5")
     if args[:1] == ["git"] and "fetch" in args and _GIT_FETCH_MISSING_REF_RE.search(text):
         return True
@@ -117,13 +138,14 @@ def _backend_call(
     cwd: Path | None = None,
     project: str = "",
     extra_env: dict[str, str] | None = None,
+    timeout: float | None = None,
 ):
     """Invoke the gate backend and classify unanswered remote calls.
 
 Keep a determinate non-zero response as a response. Raise GateTransportError
 only for failures to reach the backend. Project Git access refusals propagate
 as ProjectGitAccessError rather than retryable silence. `extra_env` reaches only
-a project remote Git child.
+a project remote Git child; `timeout` bounds only a command that is not one.
     """
     try:
         if project:
@@ -133,7 +155,8 @@ a project remote Git child.
         elif extra_env:
             raise HostError(f"{label}: an environment overlay needs a project remote Git operation")
         else:
-            completed = host.run_capture(args, label, cwd=cwd)
+            bound = {} if timeout is None else {"timeout": timeout}
+            completed = host.run_capture(args, label, cwd=cwd, **bound)
     except ProjectGitAccessError:
         raise
     except HostError as exc:
@@ -203,6 +226,12 @@ for each missing artifact. Other reds and infrastructure reds keep their fragmen
 
 def _failed_suites(host, repo: str, run_id: str) -> list[str]:
     """Suite names of the run's failed `test / <suite>` matrix jobs."""
+    matches = (_SUITE_JOB_RE.match(name) for name in _failed_jobs(host, repo, run_id))
+    return [match.group(1) for match in matches if match]
+
+
+def _failed_jobs(host, repo: str, run_id: str) -> list[str]:
+    """Names of the run's jobs that failed or were cancelled."""
     completed = _backend_call(
         host, ["gh", "run", "view", run_id, "-R", repo, "--json", "jobs"], "gate run jobs"
     )
@@ -212,12 +241,11 @@ def _failed_suites(host, repo: str, run_id: str) -> list[str]:
         jobs = json.loads((completed.stdout or "").strip())["jobs"]
     except (ValueError, KeyError, TypeError):
         raise HostError("`gh run view --json jobs` answered without a jobs list") from None
-    suites = []
-    for job in jobs:
-        match = _SUITE_JOB_RE.match(str(job.get("name") or ""))
-        if match and str(job.get("conclusion") or "").upper() in _FAIL_CONCLUSIONS:
-            suites.append(match.group(1))
-    return suites
+    return [
+        str(job.get("name") or "")
+        for job in jobs
+        if str(job.get("conclusion") or "").upper() in _FAIL_CONCLUSIONS
+    ]
 
 
 def _download_artifact(host, repo: str, run_id: str, artifact: str, directory: str) -> None:
@@ -327,10 +355,73 @@ def _poll_ci(
         for item in _gh_api_pages(host, f"repos/{repo}/commits/{sha}/check-runs", "check_runs")
         if _actions_run_id(item) not in auxiliary
     ]
+    items = without_superseded(items, runs)
     items.extend(_gh_api_pages(host, f"repos/{repo}/commits/{sha}/status", "statuses"))
-    settled = bool(runs) and all(run.get("status") == "completed" for run in runs)
-    rollup, failed = _rollup(items, required, runs_settled=settled)
+    unfinished = any(run.get("status") != "completed" for run in runs)
+    rollup, failed = _rollup(
+        items, required, runs_settled=bool(runs) and not unfinished, runs_unfinished=unfinished
+    )
     return rollup, failed, _selected_checks(items, required or [])
+
+
+def without_superseded(items: list[dict], runs: list[dict]) -> list[dict]:
+    """The check runs of one sha without those a cancelled run left behind and a newer run settled.
+
+    Only an interrupted check of a cancelled run can go, never one that failed by itself. A cancelled
+    `workflow_dispatch` run is auxiliary and needs no successor. For any other, a newer run is a later
+    one of the same workflow, event and branch: while one is unfinished the interrupted check reads as
+    pending; once all have completed it goes if one of them posted a success under the same name, and
+    stays a failure otherwise.
+    """
+    cancelled = {str(run.get("id")): run for run in runs if run.get("conclusion") == "cancelled"}
+    checks: dict[str, list[dict]] = {}
+    for item in items:
+        checks.setdefault(_actions_run_id(item), []).append(item)
+    kept: list[dict] = []
+    for item in items:
+        run_id = _actions_run_id(item)
+        run = cancelled.get(run_id)
+        if run is None or not _interrupted(item, checks[run_id]):
+            kept.append(item)
+            continue
+        if run.get("event") == "workflow_dispatch":
+            continue
+        newer = _newer_runs(run, runs)
+        if any(other.get("status") != "completed" for other in newer):
+            kept.append({**item, "status": "in_progress", "conclusion": None, "completed_at": None})
+        elif not any(
+            _check_name(check) == _check_name(item) and str(check.get("conclusion") or "").upper() == "SUCCESS"
+            for other in newer
+            for check in checks.get(str(other["id"]), [])
+        ):
+            kept.append(item)
+    return kept
+
+
+def _newer_runs(run: dict, runs: list[dict]) -> list[dict]:
+    """The later runs of the same workflow, event and branch; none when GitHub named no workflow."""
+    lineage = ("workflow_id", "event", "head_branch")
+    if not run.get("workflow_id"):
+        return []
+    return [
+        other
+        for other in runs
+        if all(other.get(key) == run.get(key) for key in lineage) and other["id"] > run["id"]
+    ]
+
+
+def _interrupted(item: dict, own: list[dict]) -> bool:
+    """Whether a check of a cancelled run ended by the cancel: it says so, or it is the aggregate
+    (which runs even then and fails) over suites that were cancelled, with no other failure."""
+    if str(item.get("conclusion") or "").upper() == "CANCELLED":
+        return True
+    others = [other for other in own if _check_result(other) == "fail" and _check_name(other) != _AGGREGATE_JOB]
+    return (
+        _check_name(item) == _AGGREGATE_JOB
+        and _check_result(item) == "fail"
+        and any(_check_name(other).startswith(f"{_AGGREGATE_JOB} / ") for other in others)
+        and all(str(other.get("conclusion") or "").upper() == "CANCELLED" for other in others)
+    )
 
 
 def _selected_checks(items: list[dict], required: list[str]) -> list[dict]:
@@ -435,13 +526,19 @@ def _check_name(item: dict) -> str:
 
 
 def _rollup(
-    items: list[dict], required: list[str] | None = None, *, runs_settled: bool = False
+    items: list[dict],
+    required: list[str] | None = None,
+    *,
+    runs_settled: bool = False,
+    runs_unfinished: bool = False,
 ) -> tuple[str, dict | None]:
     """Combine CI checks into an overall status.
 
 PENDING while any selected check runs. Once every posted check is terminal a failure is FAILURE
 even if a required check was never posted; a required check still absent is PENDING, or a
 FAILURE with conclusion MISSING_CONCLUSION when `runs_settled` says every workflow run completed.
+Without `required`, passed checks are PENDING while `runs_unfinished`: GitHub creates a job's check
+only once the jobs it needs are done, so the posted checks may not be all of them.
     """
     missing: list[str] = []
     if required:
@@ -470,6 +567,8 @@ FAILURE with conclusion MISSING_CONCLUSION when `runs_settled` says every workfl
         if runs_settled:
             return "FAILURE", {"name": missing[0], "status": "completed", "conclusion": MISSING_CONCLUSION}
         return "PENDING", None
+    if runs_unfinished and not required:
+        return "PENDING", None
     return "SUCCESS", None
 
 
@@ -491,7 +590,8 @@ def _failed_log(host, repo: str, item: dict, lines: int = GATE_LOG_FRAGMENT_LINE
     """Extract a failed GitHub Actions job/step and its relevant log fragment.
 
 gh run view --log-failed interleaves steps; keep the selected failure
-bounded and attributed to the appropriate job and step.
+bounded and attributed to the appropriate job and step. The closing step of the
+aggregate job only repeats other jobs' results, so its class comes from them.
     """
     run_id = _actions_run_id(item)
     if not run_id:
@@ -510,6 +610,47 @@ bounded and attributed to the appropriate job and step.
         return _LogFragment(available=False, reason="the gate received an empty log")
     job_name = str(item.get("name") or item.get("context") or "")
     scoped = [entry for entry in entries if not job_name or entry[0] == job_name] or entries
+    fragment = _job_fragment(scoped, lines)
+    if fragment.step == _AGGREGATE_STEP and fragment.failure_class != "infrastructure":
+        return _aggregate_outage(host, repo, run_id, job_name, entries, lines) or fragment
+    return fragment
+
+
+def _aggregate_outage(
+    host, repo: str, run_id: str, aggregate: str, entries: list[tuple[str, str, str]], lines: int
+) -> _LogFragment | None:
+    """The infrastructure failure behind an aggregate red, or None when any job may have failed on its own.
+
+    Every other failed job of the run must have a log that classifies as infrastructure. A failed or
+    cancelled job without one, or an unreadable job list, leaves the red as it is.
+    """
+    logged: dict[str, list[tuple[str, str, str]]] = {}
+    for entry in entries:
+        if entry[0] not in ("", aggregate):
+            logged.setdefault(entry[0], []).append(entry)
+    causes = {name: _job_fragment(own, lines) for name, own in logged.items()}
+    if not causes or any(cause.failure_class != "infrastructure" for cause in causes.values()):
+        return None
+    try:
+        failed = _failed_jobs(host, repo, run_id)
+    except HostError:
+        return None
+    if not set(failed) - {aggregate} <= set(causes):
+        return None
+    kept = max(3, lines // len(causes))
+    return _LogFragment(
+        available=True,
+        step=_AGGREGATE_STEP,
+        text="\n".join(
+            line for name, cause in causes.items() for line in (f"{name}:", *cause.text.splitlines()[-kept:])
+        ),
+        failure_class="infrastructure",
+        failure_reason=", ".join(sorted({cause.failure_reason for cause in causes.values()})),
+    )
+
+
+def _job_fragment(scoped: list[tuple[str, str, str]], lines: int) -> _LogFragment:
+    """The last `lines` log entries up to the failure's cause, classified by their step."""
     cause_idx = next(
         (
             i

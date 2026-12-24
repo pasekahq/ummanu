@@ -28,8 +28,9 @@ class FreezeRoleIsolationTests(unittest.TestCase):
         self.host = SimpleNamespace(stop_head=mock.Mock())
         self.runtime = SimpleNamespace(host=self.host)
 
-    def freeze(self) -> tuple[list[str], list[str], list[str]]:
-        return pause_ops._freeze_heads(self.runtime, {"card-1": self.record}, set())
+    def freeze(self) -> tuple[list[str], list[str], dict[str, str]]:
+        stops = pause_ops._freeze_heads(self.runtime, {"card-1": self.record}, set())
+        return stops.worker, stops.reviewer, stops.refused
 
     def test_reviewer_stop_failure_does_not_skip_worker_stop(self) -> None:
         with (
@@ -116,7 +117,7 @@ class FreezeRoleIsolationTests(unittest.TestCase):
             result = pause_ops._freeze_heads(
                 self.runtime, {"card-1": self.record}, {"/tmp/ummanu-freeze-test"}
             )
-        self.assertEqual(result, ([], [], ["card-1"]))
+        self.assertEqual(result, pause_ops._FreezeStops(excluded=["card-1"]))
         intent.assert_not_called()
         self.host.stop_head.assert_not_called()
 

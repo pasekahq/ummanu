@@ -996,7 +996,7 @@ class LaunchIntentTests(unittest.TestCase):
 
         self.assertEqual(pending["action"], "worker-launch-pending")
         self.assertEqual(self.host.prepared, [REF], "a head that is still starting is not replaced")
-        self.assertNotIn("stop", self.host.calls)
+        self.assertNotIn("stop_workspace", self.host.calls)
         self.assertEqual(self.stored_intent()["role"], "worker")
 
         # Once the window has run out with no heartbeat, the launch counts as one that left

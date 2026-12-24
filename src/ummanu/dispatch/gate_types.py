@@ -14,6 +14,9 @@ GATE_LOG_FRAGMENT_LINES = int(os.environ.get("UMMANU_GATE_LOG_FRAGMENT_LINES", "
 # Consecutive backend silence is bounded before human escalation.
 GATE_TRANSPORT_MAX_ATTEMPTS = max(1, int(os.environ.get("UMMANU_GATE_TRANSPORT_MAX_ATTEMPTS", "5")))
 
+# A rate limit is waited out by time, not attempts: GitHub's primary limit resets within an hour.
+GATE_RATE_LIMIT_CEILING_SECONDS = max(1, int(os.environ.get("UMMANU_GATE_RATE_LIMIT_CEILING_SECONDS", "7200")))
+
 # Enumerated CI-service failures rerun per SHA with a bounded cap.
 GATE_INFRASTRUCTURE_RERUN_MAX_ATTEMPTS = max(
     1, int(os.environ.get("UMMANU_GATE_INFRASTRUCTURE_RERUN_MAX_ATTEMPTS", "2"))
@@ -40,6 +43,8 @@ class GateResult:
     suite_evidence: list[dict[str, str]] = field(default_factory=list)
     # Reusable green evidence names the exact tree and terminal checks.
     attestation: dict[str, object] | None = None
+    # Why the pull request text may not describe this candidate; never part of the verdict.
+    pr_text_failure: str = ""
 
 
 def _fingerprint(*parts: str) -> str:

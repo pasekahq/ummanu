@@ -13,6 +13,7 @@ import ast
 import json
 import os
 import re
+import resource
 import select
 import shlex
 import shutil
@@ -1419,6 +1420,85 @@ class LocalPtySubstrateTests(unittest.TestCase):
         self.assertFalse(status["alive"], status)
         self.assertFalse(status["match"], status)
         self.assertEqual(status["pid"], handle.head_pid, status)
+
+    # -- a journal that cannot be written --------------------------------------------------
+
+    def _fill_disk(self, handle: HeadHandle) -> None:
+        """Let the live supervisor's files grow 20 bytes past its journal: the next record is cut short."""
+        self._await(lambda: self._settled(handle), message="the journal never settled")
+        _, hard = resource.prlimit(handle.supervisor_pid, resource.RLIMIT_FSIZE)
+        resource.prlimit(
+            handle.supervisor_pid, resource.RLIMIT_FSIZE, (handle.journal_path.stat().st_size + 20, hard)
+        )
+
+    def _free_disk(self, handle: HeadHandle) -> None:
+        _, hard = resource.prlimit(handle.supervisor_pid, resource.RLIMIT_FSIZE)
+        resource.prlimit(handle.supervisor_pid, resource.RLIMIT_FSIZE, (hard, hard))
+
+    def _settled(self, handle: HeadHandle) -> bool:
+        kinds = handle.events().kinds
+        return kinds.count(TURN_STARTED) == kinds.count(TURN_FINISHED)
+
+    def test_a_full_disk_delays_the_journal_and_leaves_the_head_running(self) -> None:
+        handle = self._start(run_id="disk-full")
+        client = self._client(handle)
+        self._await_output(client, b"SIZE ")
+        before = handle.events()
+        self._fill_disk(handle)
+
+        self.assertTrue(client.send_input("hello\n")["ok"])
+        self._await_output(client, b"ECHO hello")
+        self._await(lambda: not client.status()["turn_open"], message="the turn never closed")
+        self.assertTrue(_alive(handle.head_pid))
+        self.assertEqual(handle.events(), before, "readers see the last whole record, not a torn one")
+        status = client.status()
+        self.assertGreater(status["journal_seq"], status["journal_written_seq"])
+        self.assertEqual(
+            status["delivery"]["state"], protocol.DELIVERY_IN_FLIGHT,
+            "a delivery is not reported ended before its record is on disk",
+        )
+        self.assertEqual(client.send_input("again\n")["error"], protocol.ERROR_INPUT_IN_FLIGHT)
+
+        self._free_disk(handle)
+        self._await(
+            lambda: client.status()["delivery"]["complete"], timeout=15.0, message="the record was never written"
+        )
+        events = handle.events()
+        self.assertFalse(events.partial_head or events.malformed or events.truncated_tail)
+        self.assertEqual(
+            [kind for kind in events.kinds[len(before.events):] if kind != PROVIDER_PROGRESSED],
+            [INPUT_ACCEPTED, TURN_STARTED, TURN_FINISHED],
+        )
+        self.assertTrue(client.send_input("again\n")["ok"])
+        self._await_output(client, b"ECHO again")
+
+    def test_an_exit_on_a_full_disk_is_recorded_once_there_is_room(self) -> None:
+        handle = self._start(run_id="exit-disk-full")
+        client = self._client(handle)
+        self._await_output(client, b"SIZE ")
+        self._fill_disk(handle)
+        self.assertTrue(client.send_input("exit 7\n")["ok"])
+        self._await(lambda: not client.status()["alive"], message="the head never exited")
+        self.assertFalse(handle.events().of_kind(RUN_EXITED))
+
+        self._free_disk(handle)
+        self._await(lambda: not _alive(handle.supervisor_pid), timeout=15.0, message="the supervisor stayed")
+        self.assertEqual(handle.events().of_kind(RUN_EXITED)[-1]["exit_code"], 7)
+
+    def test_an_exit_that_could_not_be_recorded_is_named_in_the_error_file(self) -> None:
+        handle = self._start(run_id="exit-unrecorded")
+        client = self._client(handle)
+        self._await_output(client, b"SIZE ")
+        self._fill_disk(handle)
+        self.assertTrue(client.send_input("exit 7\n")["ok"])
+        self._await(lambda: not client.status()["alive"], message="the head never exited")
+        _kill(handle.supervisor_pid, signal.SIGTERM)
+        self._await(lambda: not _alive(handle.supervisor_pid), message="the supervisor ignored its stop")
+
+        failure = json.loads((handle.run_dir / protocol.SUPERVISOR_ERROR_NAME).read_text("utf-8"))
+        self.assertEqual(failure["reason"], supervisor_module.RUN_FAILED)
+        self.assertIn("exit_code=7", failure["detail"])
+        self.assertFalse(handle.events().truncated_tail)
 
     # -- endings ---------------------------------------------------------------------------
 

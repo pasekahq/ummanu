@@ -465,7 +465,7 @@ def unimported_reexports(tracked: dict[str, str], candidates: list[tuple[str, in
 
 
 def check(root: Path, base: str, head: str) -> Report:
-    require_candidate(root, base, head)
+    require_candidate(root, head, base)
     added, deleted, new_paths = diff(root, merge_base(root, base, head), head)
     report = Report(
         [Finding(path, 1, "em dash in a file name") for path in sorted(new_paths) if EM_DASH in path]

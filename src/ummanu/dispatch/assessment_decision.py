@@ -13,6 +13,7 @@ from ummanu.dispatch import attempt_accounting, release_lifecycle
 from ummanu.dispatch.assessment_park import complete_park as _complete_park
 from ummanu.dispatch.decision_pointer import decision_pointer
 from ummanu.dispatch.helpers import _last_marker_body
+from ummanu.dispatch.launch import stop_card_heads
 from ummanu.dispatch.review_packet import retain_rework_review
 from ummanu.dispatch.state import DispatcherRecord, attempt_request_id as _attempt_request_id
 from ummanu.dispatch.targeted_review import open_targeted_review
@@ -273,12 +274,13 @@ def reslice_parked(
     unconfirmed = runtime._stop_worker_confirmed(
         record, ref, step="assessment", attempt_id=attempt_id
     )
+    if unconfirmed is None:
+        unconfirmed = stop_card_heads(runtime, record, ref, step="assessment", attempt_id=attempt_id)
     if unconfirmed is not None:
         records[ref] = record
         runtime.save_records(payload, records)
         return unconfirmed
 
-    runtime.host.stop(record)
     attempt_accounting.terminal_effect(runtime, 
         task,
         record,

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 import unittest
+from datetime import UTC, datetime, timedelta
 from unittest import mock
 
 from ummanu.board import sprint_dod
@@ -110,6 +111,47 @@ class LongTextTests(unittest.TestCase):
 
     def test_the_text_is_escaped(self) -> None:
         self.assertNotIn("<script>", page_parts._long("<script>alert(1)</script>"))
+
+
+class RelativeTimeTests(unittest.TestCase):
+    def test_an_older_moment_never_reads_as_the_newer_one(self) -> None:
+        now = datetime(2026, 9, 13, 12, 0, tzinfo=UTC)
+        cases = (
+            (103 * 60, "1h 43m ago", 88 * 60, "1h 28m ago"),
+            (95, "1m ago", 59, "59s ago"),
+            (47 * 3600, "1d 23h ago", 23 * 3600 + 59 * 60, "23h 59m ago"),
+        )
+        for older, older_said, newer, newer_said in cases:
+            for seconds, said in ((older, older_said), (newer, newer_said)):
+                with self.subTest(seconds=seconds):
+                    moment = (now - timedelta(seconds=seconds)).isoformat()
+                    self.assertEqual(
+                        page_parts._when(moment, now),
+                        f'<time datetime="{moment}" title="{moment}">{said}</time>',
+                    )
+
+
+class HistoryNestingTests(unittest.TestCase):
+    def test_the_texts_nested_in_a_step_each_open_on_their_own_control(self) -> None:
+        """A rework step holds the verdict and the decision, each whole and toggled apart from the step."""
+        verdict = ("The export still buffers the whole report. " * 20).strip()
+        decision = ("Observer decision: rework the export path. " * 20).strip()
+        events = [
+            {"event_id": "e1", "kind": "card.verdict", "occurred_at": "2026-09-13T12:00:00Z", "reason": verdict,
+             "data": {"marker": "review:red", "body": verdict}},
+            {"event_id": "e2", "kind": "card.reworked", "occurred_at": "2026-09-13T12:30:00Z", "reason": decision,
+             "transition": {"source": "assessment", "target": "in_progress"}},
+        ]
+        drawn = page_card._timeline(events)
+        summary, detail = drawn[drawn.index("<details") : drawn.index("</details>")].split("</summary>")
+        self.assertTrue(summary.startswith("<details open><summary>"), summary)
+        self.assertNotIn("more-toggle", summary)
+        self.assertNotIn("<details", detail)
+        for text in (verdict, decision):
+            self.assertEqual(detail.count(text), 1)
+        boxes = re.findall(r'<input type="checkbox" class="more" id="([^"]+)"', detail)
+        self.assertEqual(len(set(boxes)), 2)
+        self.assertEqual(re.findall(r'<label class="more-toggle" for="([^"]+)"', detail), boxes)
 
 
 class TabsTests(unittest.TestCase):
