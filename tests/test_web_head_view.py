@@ -36,7 +36,7 @@ from tests.web_head_view_fixtures import (
 from ummanu.config import validate
 from ummanu.dispatch.observer_state import ObserverRecord
 from ummanu.runtime.head_runtimes import LOCAL_PTY_RUNTIME, ORCA_LEGACY_RUNTIME
-from ummanu.web.app import ROUTES
+from ummanu.web.routes import ROUTES
 from ummanu.webproto import head_view as head_reads
 
 

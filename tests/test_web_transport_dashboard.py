@@ -18,7 +18,8 @@ from ummanu.board import sprint_dod
 from ummanu.config import validate
 from ummanu.status import collect_status
 from ummanu.tasks import TaskWriter
-from ummanu.web.app import ROUTES, WebApp
+from ummanu.web.app import WebApp
+from ummanu.web.routes import ROUTES
 from ummanu.webproto.card_ops import MOVE_TARGETS, CardOperationLayer
 from ummanu.webproto.errors import InstallationUnavailable, ReadError
 from ummanu.webproto.reads import ReadLayer, health_summary

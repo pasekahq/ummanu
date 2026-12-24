@@ -5,7 +5,7 @@ Hermetic. Every layer is a recording fake and the one real object is
 counting `fetch_json` and a clock this test moves — which is the only way to ask the question
 criterion 4 asks: does *rendering* cost a provider read. It does not; the cache decides.
 
-The route list is never written out here. :data:`ummanu.web.app.ROUTES` is walked, so a page
+The route list is never written out here. :data:`ummanu.web.routes.ROUTES` is walked, so a page
 route added tomorrow enters these assertions with it and a shell that stopped rendering the bar
 fails on every one of them at once.
 """
@@ -23,7 +23,7 @@ from typing import Any
 from tests.web_fakes import Recording, system_snapshot
 from ummanu.board import sprint_dod
 from ummanu.web import page_assets, page_parts, page_shell, pages
-from ummanu.web.app import ROUTES, WebApp
+from ummanu.web.app import WebApp
 from ummanu.web.provider_usage import (
     CACHE_SECONDS,
     CLAUDE_USAGE_URL,
@@ -31,6 +31,7 @@ from ummanu.web.provider_usage import (
     CODEX_USAGE_URL,
     ProviderUsageLayer,
 )
+from ummanu.web.routes import ROUTES
 from ummanu.webproto.errors import InstallationUnavailable, ValidationRefused
 
 #: What a path placeholder is filled with when this test drives the route it belongs to. A route

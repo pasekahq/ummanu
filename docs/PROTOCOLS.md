@@ -5824,7 +5824,7 @@ before a socket exists. The rendered upstream is checked with the same loopback 
 A request carrying the owner-session cookie (`__Host-ummanu_front`, 30 days, minted only after
 `basicauth` admitted a request; its value derives from a secret rotated with the password) is proxied
 directly; every other request on every path goes through `basicauth`. `ummanu.webfront.guard` parses the rendered file and asks, for every
-entry of `ummanu.web.app.ROUTES`, whether anything answers that path before a password check;
+entry of `ummanu.web.routes.ROUTES`, whether anything answers that path before a password check;
 `tests/test_web_front.py` runs it over the shipped renderer and over counter-examples that must be
 reported.
 

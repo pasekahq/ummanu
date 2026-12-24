@@ -34,7 +34,7 @@ from typing import Any
 from unittest import mock
 
 from tests import source_trees
-from ummanu.web.app import ROUTES
+from ummanu.web.routes import ROUTES
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / "scripts" / "measure_dashboard.py"

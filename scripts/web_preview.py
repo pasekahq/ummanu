@@ -21,7 +21,8 @@ if __package__ in (None, ""):
 
 from scripts import web_preview_fixtures as fixtures
 from ummanu.web import pages
-from ummanu.web.app import HTML_TYPE, Response, WebApp
+from ummanu.web.app import WebApp
+from ummanu.web.responses import HTML_TYPE, Response
 from ummanu.web.server import DEFAULT_HOST, LoopbackOnly, serve
 
 DEFAULT_PORT = 8797

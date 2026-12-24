@@ -380,7 +380,7 @@ Operations, idempotency, ownership and outcomes: [Protocols](PROTOCOLS.md#runnin
 `ummanu.web` serves the dashboard, board, card, sprint, project, history, `/po`, `/doctor` and
 `/owner-events` pages and a JSON API over
 HTTP, using the standard-library `http.server`. It is a transport like `web-read`/`web-run`: each
-entry of `ummanu.web.app.ROUTES` is one `ummanu.webproto` operation, and one table
+entry of `ummanu.web.routes.ROUTES` is one `ummanu.webproto` operation, and one table
 (`ummanu.web.statuses`) maps protocol codes to HTTP status. It holds no snapshot, state derivation,
 liveness rule or mutation of its own. A missing fact is added to the layer, not to a page.
 
@@ -415,7 +415,7 @@ a second challenge.
 - The front is the only public listener; the application cannot bind anywhere else, and pages call
   the read layer in-process, so there is no internal HTTP surface.
 - `ummanu.webfront.guard` parses the rendered file and reports every entry of
-  `ummanu.web.app.ROUTES` that would be answered before the password check.
+  `ummanu.web.routes.ROUTES` that would be answered before the password check.
 - The password and its hash live in the installation secret store. The rendered file is `0600` state
   under the data directory; rotation is `set-password`, `render`, restart, with no commit.
 

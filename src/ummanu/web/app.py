@@ -1,10 +1,10 @@
-"""The routes, and what each of them calls. One layer operation per route, and no route without one.
+"""The web application: one handler per route, and one layer operation behind each.
 
 Stateless transport over :mod:`ummanu.webproto`: no session, cache or state between requests (watch
 cursors and form request ids live in the client). The only decision made here is who may make a
-mutation (:func:`cross_origin_reason`), once on the POST path. `ROUTES` is the whole surface: no
-route runs a command, script or path, and there is no catch-all (unrouted path 404, unrouted method
-405). See docs/PROTOCOLS.md, "Serving the pipeline locally".
+mutation (:func:`ummanu.web.origin.cross_origin_reason`), once on the POST path. The surface is
+`ummanu.web.routes.ROUTES`: an unrouted path is 404 and an unrouted method 405. See docs/PROTOCOLS.md,
+"Serving the pipeline locally".
 """
 
 from __future__ import annotations
@@ -13,198 +13,74 @@ import json
 import uuid
 from collections.abc import Callable
 from contextlib import AbstractContextManager, nullcontext
-from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import parse_qs, quote, unquote
+from urllib.parse import quote, unquote
 
 from ummanu.web import pages
 from ummanu.web.doctor import DoctorLayer
+from ummanu.web.origin import cross_origin_reason
+from ummanu.web.request_parsing import (
+    MAX_BODY_BYTES,
+    _all,
+    _blank_submission,
+    _decisions,
+    _events_count,
+    _fields,
+    _first,
+    _flag,
+    _incomplete,
+    _int,
+    _limit,
+    _one,
+    _payload,
+    _pin,
+    _query,
+    _required,
+    _submission,
+    _text,
+)
+from ummanu.web.responses import Response, _html, _json, _redirect
+from ummanu.web.routes import (
+    CODEX_RESET_FIELDS,
+    IMAGE_BODY,
+    OWNER_EVENT_FIELDS,
+    PAUSE_DRAIN_FIELDS,
+    PAUSE_RESUME_FIELDS,
+    PO_CLOSE_FIELDS,
+    PO_CREATE_FIELDS,
+    PO_PREFIX,
+    PO_RENAME_FIELDS,
+    PO_SEND_FIELDS,
+    PO_STOP_FIELDS,
+    REVIEW_FIELDS,
+    ROUTES,
+    SPRINT_CLOSE_FIELDS,
+    SPRINT_COMMENT_FIELDS,
+    SPRINT_FIELDS,
+    START_FIELDS,
+    TASK_COMMENT_FIELDS,
+    TASK_MOVE_FIELDS,
+    Route,
+)
 from ummanu.web.statuses import status_for
 from ummanu.webproto.errors import OperationPending, ReadError, RuntimeUnavailable, ValidationRefused
-from ummanu.webproto.journal import DEFAULT_LIMIT, MAX_LIMIT
+from ummanu.webproto.journal import MAX_LIMIT
 from ummanu.webproto.owner_events import OwnerEventLayer
 from ummanu.webproto.po_ops import MAX_ATTACHMENT_BYTES
-from ummanu.webproto.reads import TASK_SNAPSHOT_EVENTS
-from ummanu.webproto.sprint_reads import NONE_SPELLING
 
-#: The largest request body read; every accepted body is a handful of short fields.
-MAX_BODY_BYTES = 64 * 1024
-
-JSON_TYPE = "application/json; charset=utf-8"
-HTML_TYPE = "text/html; charset=utf-8"
-FORM_TYPE = "application/x-www-form-urlencoded"
-
-#: Route body encodings: a JSON object (programs) or a submitted form (browsers; the sprint form's
-#: request id lives in the markup, so a double click or retry is one sprint).
-JSON_BODY = "json"
-FORM_BODY = "form"
-#: The raw bytes of one image, up to `MAX_ATTACHMENT_BYTES`.
-IMAGE_BODY = "image"
-
-
-@dataclass(frozen=True, slots=True)
-class Response:
-    """What a handler produced, before any HTTP machinery has touched it."""
-
-    status: int
-    body: bytes
-    content_type: str
-    headers: dict[str, str] = field(default_factory=dict)
-
-
-@dataclass(frozen=True, slots=True)
-class Route:
-    """One reachable thing, and the operation behind it."""
-
-    method: str
-    pattern: str
-    handler: str
-    #: The layer call this route is a transport for, named so the table reads as the contract it is.
-    operation: str
-    #: JSON object or HTML form, which decode to the same shape under the same closed field list, or
-    #: the bytes of one image.
-    body: str = JSON_BODY
-    #: Page routes render a refusal as a page with the same status.
-    page: bool = False
-
-    @property
-    def segments(self) -> tuple[str, ...]:
-        return tuple(part for part in self.pattern.split("/") if part)
-
-
-#: The whole externally reachable surface of this service.
-ROUTES: tuple[Route, ...] = (
-    Route("GET", "/", "dashboard", "reads.system_snapshot", page=True),
-    Route("GET", "/board", "board_page", "reads.board_view", page=True),
-    Route("GET", "/tasks/{ref}", "task_page", "reads.task_snapshot", page=True),
-    # One of the card's local-pty heads, read-only; an unrecorded run id is 404.
-    Route("GET", "/tasks/{ref}/heads/{run_id}", "head_page", "reads.head_view", page=True),
-    Route("GET", "/sprints", "sprints_page", "sprint_reads.sprint_list", page=True),
-    Route("GET", "/projects", "projects_page", "reads.system_snapshot", page=True),
-    Route("GET", "/projects/{project}", "project_page", "reads.system_snapshot", page=True),
-    Route("GET", "/sprints/new", "sprint_form", "sprint_reads.sprint_options", page=True),
-    Route("POST", "/sprints", "sprint_create", "sprint_ops.sprint_create", body=FORM_BODY, page=True),
-    Route("GET", "/sprints/{ref}", "sprint_page", "sprint_reads.sprint_state", page=True),
-    # The sprint's observer head, read-only, in the card head view's shape; another run id is 404.
-    Route("GET", "/sprints/{ref}/heads/{run_id}", "sprint_head_page", "reads.sprint_head_view", page=True),
-    Route("GET", "/api/system", "system", "reads.system_snapshot"),
-    Route("GET", "/api/tasks/{ref}", "task", "reads.task_snapshot"),
-    Route("GET", "/api/tasks/{ref}/events", "events", "reads.task_events"),
-    Route("GET", "/api/tasks/{ref}/runs", "task_runs", "ops.run_list"),
-    Route("GET", "/api/tasks/{ref}/heads/{run_id}", "head", "reads.head_view"),
-    Route("GET", "/api/runs/{run_id}", "run", "ops.run_state"),
-    Route("POST", "/api/runs/start", "start", "ops.run_start"),
-    Route("POST", "/api/runs/review", "review", "ops.run_review"),
-    # The operator's routes: each is one existing layer operation.
-    Route("GET", "/history", "commands_page", "command_reads.command_history", page=True),
-    # The page behind the bottom bar's lamp: recorded problems by code, and which make it red.
-    Route("GET", "/doctor", "doctor_page", "doctor.doctor_snapshot", page=True),
-    Route("GET", "/api/pause", "pause", "pause_reads.pause_state"),
-    Route("GET", "/api/pause/scope", "pause_scope", "pause_reads.pause_scope"),
-    Route("POST", "/api/pause/drain", "pause_drain", "pause_ops.pause_drain"),
-    Route("POST", "/api/pause/resume", "pause_resume", "pause_ops.pause_resume"),
-    Route("GET", "/api/sprints", "sprints", "sprint_reads.sprint_list"),
-    Route("GET", "/api/sprints/{ref}/heads/{run_id}", "sprint_head", "reads.sprint_head_view"),
-    Route("POST", "/api/sprints/{ref}/comment", "sprint_comment", "sprint_ops.sprint_comment"),
-    Route("POST", "/api/sprints/{ref}/close", "sprint_close", "sprint_ops.sprint_close"),
-    Route("GET", "/api/history", "commands", "command_reads.command_history"),
-    Route("GET", "/api/history/{request_id}", "command_request", "command_reads.command_request"),
-    Route("POST", "/api/tasks/{ref}/comment", "task_comment", "card_ops.task_comment"),
-    Route("POST", "/api/tasks/{ref}/move", "task_move", "card_ops.task_move"),
-    # Spends one Codex rate-limit reset credit; idempotent on `request_id` (also the provider's redeem id).
-    Route("POST", "/api/providers/codex/reset-limit", "codex_reset_limit", "provider_ops.codex_reset_limit"),
-    # The PO head, behind the same front password as every other route.
-    Route("GET", "/po", "po_page", "po.po_overview", page=True),
-    Route("POST", "/po/sessions", "po_create", "po.po_create_session", body=FORM_BODY, page=True),
-    Route("GET", "/po/sessions/{session}", "po_session_page", "po.po_session", page=True),
-    Route("POST", "/po/sessions/{session}/messages", "po_send", "po.po_send", body=FORM_BODY, page=True),
-    # The composer's script uploads a pasted or picked image here before the message names it.
-    Route("POST", "/po/sessions/{session}/attachments", "po_attach", "po.po_attach", body=IMAGE_BODY),
-    Route("GET", "/po/sessions/{session}/attachments/{name}", "po_attachment", "po.po_attachment"),
-    Route("POST", "/po/sessions/{session}/stop", "po_stop", "po.po_stop", body=FORM_BODY, page=True),
-    Route("POST", "/po/sessions/{session}/close", "po_close", "po.po_close", body=FORM_BODY, page=True),
-    Route("POST", "/po/sessions/{session}/title", "po_rename", "po.po_rename", body=FORM_BODY, page=True),
-    Route("GET", "/po/api/sessions/{session}", "po_session_json", "po.po_session"),
-    # The owner's bell: list, mark one read, mark all read (notices only); board `owner_events` only.
-    Route("GET", "/owner-events", "owner_events_page", "owner_events.owner_event_list", page=True),
-    Route(
-        "POST",
-        "/owner-events/read-all",
-        "owner_events_read_all",
-        "owner_events.mark_all_read",
-        body=FORM_BODY,
-        page=True,
-    ),
-    Route(
-        "POST",
-        "/owner-events/{event_id}/read",
-        "owner_event_read",
-        "owner_events.mark_read",
-        body=FORM_BODY,
-        page=True,
-    ),
-)
-
-#: Every route under this prefix needs the PO layer.
-PO_PREFIX = "/po"
-PO_CREATE_FIELDS = frozenset({"request_id", "cli", "model", "effort"})
-PO_SEND_FIELDS = frozenset({"request_id", "text", "attachment"})
-PO_STOP_FIELDS = frozenset({"seq"})
-PO_CLOSE_FIELDS: frozenset[str] = frozenset()
-PO_RENAME_FIELDS = frozenset({"title"})
-#: Form fields of every /po POST, by handler. A set with `request_id` marks a route whose operation
-#: takes the id into `PoStore`'s request transaction (held by `tests.test_web_po_transport`).
-PO_FORM_FIELDS = {
-    "po_create": PO_CREATE_FIELDS,
-    "po_send": PO_SEND_FIELDS,
-    "po_stop": PO_STOP_FIELDS,
-    "po_close": PO_CLOSE_FIELDS,
-    "po_rename": PO_RENAME_FIELDS,
-}
 PO_NOT_SERVED = "this web process was built without the PO layers, so /po is not served"
-
-
-#: The fields each POST accepts, and the only ones; unknown fields are refused, never ignored.
-START_FIELDS = frozenset({"ref", "request_id", "profile", "instruction"})
-SPRINT_COMMENT_FIELDS = frozenset({"request_id", "body"})
-SPRINT_CLOSE_FIELDS = frozenset({"request_id", "reason", "closeout", "decisions"})
-PAUSE_DRAIN_FIELDS = frozenset({"reason"})
-PAUSE_RESUME_FIELDS: frozenset[str] = frozenset()
-TASK_COMMENT_FIELDS = frozenset({"request_id", "body"})
-TASK_MOVE_FIELDS = frozenset({"request_id", "target", "reason", "sprint_override", "sprint_override_reason"})
-CODEX_RESET_FIELDS = frozenset({"request_id"})
 PROVIDER_OPS_NOT_BUILT = "this web process was built without the provider operation layer"
-#: Owner event forms carry only the return view: `view=all`, else the unread default.
-OWNER_EVENT_FIELDS = frozenset({"view"})
 OWNER_EVENTS_NOT_BUILT = "this web process was built without the owner events layer"
 
 #: How many commands the dashboard's feed and the commands page show per read.
 FEED_LIMIT = 25
 #: Card-page event read size: enough for a full transition timeline (the API default is a short tail).
 TASK_PAGE_EVENTS = 200
-REVIEW_FIELDS = frozenset({"ref", "request_id", "profile", "worker_run_id"})
-SPRINT_FIELDS = frozenset(
-    {
-        "request_id",
-        "product",
-        "goal",
-        "definition_of_done",
-        "issues",
-        "projects",
-        "observer",
-        "worker",
-        "reviewer",
-        "local_run_exceptions",
-    }
-)
 
 #: Role and actor for writes from here. The web has no identity of its own (the front checks the
 #: owner's password), so it acts as `po` and names itself `web` in the audit.
 SPRINT_ROLE = "po"
 SPRINT_ACTOR = "web"
-
-#: The executor selects' "observer chooses" option; :func:`_pin` turns it into `None` (unpinned).
-EXECUTOR_UNPINNED = ""
 
 
 class WebApp:
@@ -921,7 +797,7 @@ class WebApp:
         return _json(status, {"error": {"code": code, "message": message}})
 
 
-# -- request parsing ----------------------------------------------------------------------------
+# -- helpers of the handlers -------------------------------------------------------------------
 
 
 def _bind(pattern: tuple[str, ...], wanted: list[str]) -> dict[str, Any] | None:
@@ -936,210 +812,6 @@ def _bind(pattern: tuple[str, ...], wanted: list[str]) -> dict[str, Any] | None:
     return params
 
 
-def _query(raw: str) -> dict[str, list[str]]:
-    return parse_qs(raw or "", keep_blank_values=True)
-
-
-def _one(query: dict[str, list[str]], name: str) -> str | None:
-    values = query.get(name) or []
-    return values[-1] if values and values[-1] != "" else None
-
-
-def _int(query: dict[str, list[str]], name: str, default: int, *, ceiling: int) -> int:
-    raw = _one(query, name)
-    if raw is None:
-        return default
-    try:
-        value = int(raw)
-    except ValueError:
-        raise ValidationRefused(f"{name} must be a whole number, not {raw!r}") from None
-    if value < 1 or value > ceiling:
-        raise ValidationRefused(f"{name} must be between 1 and {ceiling}")
-    return value
-
-
-def _limit(query: dict[str, list[str]]) -> int:
-    return _int(query, "limit", DEFAULT_LIMIT, ceiling=MAX_LIMIT)
-
-
-def _events_count(query: dict[str, list[str]]) -> int:
-    return _int(query, "events", TASK_SNAPSHOT_EVENTS, ceiling=MAX_LIMIT)
-
-
-def _payload(route: Route, raw: bytes) -> dict[str, Any]:
-    """The body of this request, decoded the way this route says its clients send one."""
-    if route.method != "POST":
-        return {}
-    if route.body == IMAGE_BODY:
-        if len(raw) > MAX_ATTACHMENT_BYTES:
-            raise ValidationRefused(f"an attachment is at most {MAX_ATTACHMENT_BYTES} bytes")
-        return {"data": raw}
-    return _form(raw) if route.body == FORM_BODY else _body(raw)
-
-
-def _form(raw: bytes) -> dict[str, Any]:
-    """A submitted HTML form, as the fields it carries.
-
-    Repeated fields are lists. Blank values are kept: an empty executor select means "observer
-    chooses", which must differ from an absent field.
-    """
-    if len(raw) > MAX_BODY_BYTES:
-        raise ValidationRefused(f"this request body is larger than the {MAX_BODY_BYTES} bytes accepted here")
-    try:
-        text = raw.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        raise ValidationRefused(f"this form is not UTF-8 text: {exc}") from None
-    return {name: values for name, values in parse_qs(text, keep_blank_values=True).items()}
-
-
-def _body(raw: bytes) -> dict[str, Any]:
-    if len(raw) > MAX_BODY_BYTES:
-        raise ValidationRefused(f"this request body is larger than the {MAX_BODY_BYTES} bytes accepted here")
-    if not raw.strip():
-        raise ValidationRefused("this route takes a JSON object body")
-    try:
-        payload = json.loads(raw.decode("utf-8"))
-    except (ValueError, UnicodeDecodeError) as exc:
-        raise ValidationRefused(f"this request body is not JSON: {exc}") from None
-    if not isinstance(payload, dict):
-        raise ValidationRefused("this route takes a JSON object body")
-    return payload
-
-
-def _fields(body: dict[str, Any], allowed: frozenset[str], operation: str) -> None:
-    unknown = sorted(set(body) - allowed)
-    if unknown:
-        raise ValidationRefused(
-            f"the {operation} operation takes only {', '.join(sorted(allowed))}; "
-            f"it was given {', '.join(unknown)}"
-        )
-
-
-def _required(body: dict[str, Any], name: str) -> str:
-    value = _text(body.get(name))
-    if not value:
-        raise ValidationRefused(f"{name} is required")
-    return value
-
-
-def _text(value: Any) -> str:
-    if value is None:
-        return ""
-    if not isinstance(value, str):
-        raise ValidationRefused("every field of these requests is a string")
-    return value
-
-
-def _flag(value: Any) -> bool:
-    """A JSON boolean, or the strings a form sends for one. Anything else is refused by name."""
-    if value is None or value is False or value == "":
-        return False
-    if value is True:
-        return True
-    if isinstance(value, str) and value.lower() in {"true", "on", "yes", "1"}:
-        return True
-    if isinstance(value, str) and value.lower() in {"false", "off", "no", "0"}:
-        return False
-    raise ValidationRefused("sprint_override is a boolean")
-
-
-def _decisions(value: Any) -> Any:
-    """The close decisions as sent: absent, the CLI's decisions file as text, or its parsed object.
-
-    Not parsed here; the layer uses the CLI's parser, so the web refuses exactly what it refuses.
-    """
-    if value is None or value == "" or value == {}:
-        return None
-    if not isinstance(value, str | dict):
-        raise ValidationRefused("decisions is the decisions document as text, or as an object")
-    return value
-
-
-# -- the sprint submission ----------------------------------------------------------------------
-
-
-def _submission(form: dict[str, Any]) -> dict[str, Any]:
-    """One form as the sprint create's own vocabulary, and as what to put back in the boxes.
-
-    The single shape both the handler and the page use, so a refused submission re-renders from
-    exactly what was sent.
-    """
-    return {
-        "request_id": _first(form, "request_id"),
-        "product": _first(form, "product"),
-        "goal": _first(form, "goal"),
-        "definition_of_done": _first(form, "definition_of_done"),
-        "issues": _all(form, "issues"),
-        "projects": _all(form, "projects"),
-        "observer": _first(form, "observer"),
-        "worker": _first(form, "worker"),
-        "reviewer": _first(form, "reviewer"),
-        "local_run_exceptions": _first(form, "local_run_exceptions"),
-    }
-
-
-def _blank_submission(request_id: str) -> dict[str, Any]:
-    submission = _submission({})
-    submission["request_id"] = request_id
-    return submission
-
-
-def _first(form: dict[str, Any], name: str) -> str:
-    values = _all(form, name)
-    return values[-1] if values else ""
-
-
-def _all(form: dict[str, Any], name: str) -> list[str]:
-    raw = form.get(name)
-    values = raw if isinstance(raw, list) else [] if raw is None else [raw]
-    for value in values:
-        if not isinstance(value, str):
-            raise ValidationRefused("every field of a submitted form is text")
-    return [value.strip() for value in values if str(value).strip()]
-
-
-#: Fields the form itself requires, with their refusal text. Admissibility of filled values is the
-#: writer's, never decided here.
-_REQUIRED: tuple[tuple[str, str], ...] = (
-    (
-        "request_id",
-        "this submission carries no request id, so it cannot be repeated safely; open the form again",
-    ),
-    ("product", "choose the product this sprint serves"),
-    ("goal", "say what this sprint is for; a sprint with no goal cannot be reviewed against one"),
-    ("definition_of_done", "say what would make this sprint done"),
-    ("issues", "choose at least one open issue of that product for this sprint to serve"),
-    ("projects", "choose at least one registered project for this sprint to reserve"),
-    ("observer", "choose the observer head that will run this sprint"),
-)
-
-
-#: `none` is refused on this route only: it raises no observer, so the "start" button would start
-#: nothing. It stays legal for `ummanu sprint create` and existing rows. Compared against the layer's
-#: own `NONE_SPELLING`.
-OBSERVER_MUST_BE_A_PROFILE = (
-    "a sprint opened from here names the head that will run it: opening one with no observer means "
-    "nothing is raised for it, which is not what this page's button says. Choose a profile, or open "
-    "such a sprint with `ummanu sprint create --observer none`"
-)
-
-
-def _incomplete(submitted: dict[str, Any]) -> dict[str, str]:
-    errors = {name: reason for name, reason in _REQUIRED if not submitted.get(name)}
-    if "observer" not in errors and submitted.get("observer") == NONE_SPELLING:
-        errors["observer"] = OBSERVER_MUST_BE_A_PROFILE
-    return errors
-
-
-def _pin(value: str) -> str | None:
-    """One executor select, as the layer spells it: a profile, or `None` (nothing said, unpinned).
-
-    An empty string must never travel down as if it were a profile name.
-    """
-    text = str(value or "").strip()
-    return None if text == EXECUTOR_UNPINNED else text
-
-
 def _owner_events_back(body: dict[str, Any]) -> str:
     """Where an owner event form returns: the all view when pressed from it, else the unread default."""
     return "/owner-events?all=1" if _one(body, "view") == "all" else "/owner-events"
@@ -1148,65 +820,6 @@ def _owner_events_back(body: dict[str, Any]) -> str:
 def _request_id() -> str:
     """The id one form carries for its whole life. See :meth:`WebApp._sprint_form`."""
     return f"web-sprint-{uuid.uuid4()}"
-
-
-# -- who may make a mutation ----------------------------------------------------------------------
-
-#: The cross-origin refusal text, shown on the page.
-CROSS_ORIGIN_REFUSAL = (
-    "this request was made from a page this service did not serve, so it is refused before any "
-    "operation runs; open the page from this service's own address and submit it there"
-)
-
-
-def cross_origin_reason(headers: Any) -> str | None:
-    """Why this POST is refused as cross-origin, or `None` if it may proceed.
-
-    Browsers send `Origin` on every non-GET/HEAD request, so an `Origin` whose host differs from
-    `Host` (or `null`, or no `Host`) is refused. No `Origin` means not a browser (`ummanu web-run`,
-    `curl`) and is allowed. Compare host and port, never scheme: the TLS front proxies to
-    `127.0.0.1` over plain HTTP.
-    """
-    origin = _header(headers, "Origin")
-    if not origin:
-        return None
-    if origin.strip().lower() == "null":
-        return CROSS_ORIGIN_REFUSAL
-    host = _header(headers, "Host")
-    if not host:
-        return CROSS_ORIGIN_REFUSAL
-    return None if _authority(origin) == host.strip().lower() else CROSS_ORIGIN_REFUSAL
-
-
-def _authority(origin: str) -> str:
-    """The `host:port` of an origin, with the scheme dropped. See :func:`cross_origin_reason`."""
-    text = origin.strip().lower()
-    _scheme, separator, rest = text.partition("://")
-    return (rest if separator else text).split("/")[0]
-
-
-def _header(headers: Any, name: str) -> str:
-    """One header, from whatever the caller was handed: a mapping, or `http.client.HTTPMessage`."""
-    if headers is None:
-        return ""
-    getter = getattr(headers, "get", None)
-    if getter is None:
-        return ""
-    value = getter(name)
-    if value is None:
-        value = getter(name.lower())
-    return str(value or "")
-
-
-# -- responses ----------------------------------------------------------------------------------
-
-
-def _json(status: int, document: Any) -> Response:
-    return Response(status, json.dumps(document, sort_keys=True).encode("utf-8"), JSON_TYPE)
-
-
-def _html(status: int, markup: str) -> Response:
-    return Response(status, markup.encode("utf-8"), HTML_TYPE)
 
 
 def _po_request_id() -> str:
@@ -1228,16 +841,6 @@ def _keeps_request_id(exc: ReadError) -> bool:
     id. Anything else may follow an accepted request, and only the same id makes a resend a replay.
     """
     return exc.data.get("nothing_written") is not True
-
-
-def _redirect(location: str, *, what: str = "this sprint is open") -> Response:
-    """See the thing that was made, at its own address.
-
-    303 so the browser GETs the result and a refresh re-reads it instead of re-posting the form.
-    """
-    return Response(
-        303, pages.redirect(location, what=what).encode("utf-8"), HTML_TYPE, {"Location": location}
-    )
 
 
 def _owner_read_feedback(marked: int, document: dict[str, Any]) -> str:

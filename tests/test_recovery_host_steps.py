@@ -52,7 +52,7 @@ from ummanu.installation.upgrade import (
 )
 from ummanu.secret_store import generate_recovery_phrase, initialize_store, set_secret
 from ummanu.sprint_observer import head_choice
-from ummanu.web.app import ROUTES
+from ummanu.web.routes import ROUTES
 from ummanu.webfront.caddyfile import HASH_SECRET_ID, SESSION_SECRET_ID
 from ummanu.webfront.guard import unguarded_routes, upstreams
 

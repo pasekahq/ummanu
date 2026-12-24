@@ -18,7 +18,8 @@ from tests.web_fakes import Recording, system_snapshot
 from ummanu.config import validate
 from ummanu.po.models import DEFAULT_EFFORTS, DEFAULT_MODELS, efforts_from_instance, models_from_instance
 from ummanu.web import page_assets, page_po, pages
-from ummanu.web.app import FORM_BODY, PO_FORM_FIELDS, ROUTES, WebApp
+from ummanu.web.app import WebApp
+from ummanu.web.routes import FORM_BODY, PO_FORM_FIELDS, ROUTES
 from ummanu.webproto.errors import InstallationUnavailable, RuntimeUnavailable
 
 
