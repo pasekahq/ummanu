@@ -1,34 +1,16 @@
-"""Delegated cards: a card returns its result to the PO session that cut it (secretary-1792).
+"""Delegated cards: a card returns each Done or Blocked to the PO session that cut it.
 
-A card created inside a PO turn carries its origin (`board/po_origin.py`). Each of its transitions into
-Done or Blocked owes that session one input, through the path every
-dispatcher result takes to a PO session (`dispatch/po_delivery.py`): a closed or missing origin session
-gets a successor, a service that does not answer postpones the delivery to the next tick, and nothing is
-given up.
+What is owed is one row of the origin-return outbox, written in the transaction that commits the
+transition's audit event, so the move, its event and the obligation stand or fall together. The
+undelivered rows alone decide what is returned; nothing infers it from a card's present state.
 
-What is owed is written down when it becomes owed. The store writes one row of the origin-return
-outbox (`board/origin_outbox.py`, table `origin_returns`) in the transaction that commits the
-transition's audit event (`SqlTaskAudit.append`): the move, its event and the obligation stand or fall
-together, whoever made the move, and archive, reopen or any later move touch no row. Nothing here scans
-cards or infers from a card's present column what it owes.
+Rows go oldest first through the PO delivery path. The submit is idempotent by request id and the
+row is marked only after the session took it, so a crash in between repeats a no-op. A row that does
+not complete stops its card for the tick; nothing is given up, and other cards go on.
 
-:func:`pending_returns` is the one rule and the only thing that decides what is returned: the
-undelivered outbox rows, oldest first, one indexed query per tick. Each row is made on its own: its
-event is fetched from the card's audit by its event id (an archived card's audit included) and rendered
-from that event (the column it entered, when, its result), never from the card's present state; then
-the submit (idempotent by request id) and, only when the session took it, the row is marked delivered.
-The row is the only delivery record. The first row of a card that does not complete stops that card
-for the tick, and its later rows wait; other cards go on. A crash between the submit and the mark
-repeats the submit next tick under the same request id, a no-op for the service. A marked row is never
-selected again.
-
-Two exceptions. A wait card owes no row (the store does not write one): it delivers through its own
-return addresses. A Done whose completion transition records the PO session that ran `task complete`
-(`po_session`, from that turn's `UMMANU_PO_SESSION`), where that session is the origin or one of its
-recorded successors, was completed in a turn of the origin's line, which already has the result: its row
-is marked `skipped`, with no input. Anything else is delivered: a completion by another
-session, one that ran outside a PO turn, any other Done, and every Blocked. The session the dispatcher
-handed the card to (`po_return.executor`) proves nothing and is not asked.
+A wait card owes no row: it delivers through its own return addresses. A Done completed by a PO
+session of the origin's own line is marked skipped, because that session already has the result. The
+session the dispatcher handed the card to proves nothing about who completed it.
 """
 
 from __future__ import annotations
@@ -76,11 +58,10 @@ def record_return_state(runtime: Any, reference: str, state: origin_field.Return
 def succeed_origin(
     runtime: Any, task: dict[str, Any], origin: dict[str, str], state: origin_field.ReturnState, closed: str
 ) -> tuple[str, str]:
-    """The session that succeeds `closed` in the card's origin line: `(session, "")`, or `("", why)`.
+    """The successor of `closed` in the card's origin line: `(session, "")`, or `("", why)`.
 
-    One successor per closed session, recorded in `po_return.successors` (route before the call, id
-    right after), shared by the out-of-sprint execution of a decision/operation card and by every
-    result returned to the origin, so neither opens a second one.
+    One successor per closed session, recorded in `po_return.successors`, is shared by out-of-sprint
+    execution and by every returned result, so neither opens a second one.
     """
     ref = task["ref"]
     record = state.successors.setdefault(closed, {})
@@ -104,12 +85,12 @@ def event_key(event: dict[str, Any]) -> str:
 
 
 def pending_returns(outbox: Any) -> list[OutboxRow]:
-    """The undelivered outbox rows, oldest first: the one rule, and the only thing that decides what is returned."""
+    """The undelivered outbox rows, oldest first: the only thing that decides what is returned."""
     return list(outbox.pending())
 
 
 def reconcile_origin_returns(runtime: Any) -> list[dict[str, Any]]:
-    """Make every owed origin return, oldest first; one tick's pass over the outbox, with no card scan."""
+    """Make every owed origin return, oldest first, without scanning cards."""
     outbox = outbox_for(getattr(runtime.reader, "client", None))
     if outbox is None:
         return []
@@ -131,7 +112,7 @@ def reconcile_origin_returns(runtime: Any) -> list[dict[str, Any]]:
             )
         outcomes.append(outcome)
         if outcome["status"] != "ok":
-            # The card's later rows wait for the next tick; none is made ahead of this one.
+            # A card's later rows never overtake this one.
             stopped.add(row.task_ref)
     return outcomes
 
@@ -142,10 +123,10 @@ def _return_row(
     row: OutboxRow,
     cards: dict[str, tuple[dict[str, Any], origin_field.ReturnState, list[dict[str, Any]]]],
 ) -> dict[str, Any]:
-    """One owed return: the skip, or the submit and the mark, in that order."""
+    """Settle one owed return: the skip, or the submit and then the mark."""
     ref, key, column = row.task_ref, row.event_id, row.target_state
     if ref not in cards:
-        # Read once a tick per card: `show` finds an archived card, `events` its whole audit.
+        # Read once a tick per card; both reads cover an archived card.
         task = runtime.reader.show(ref)
         cards[ref] = (task, origin_field.return_state(task), runtime.audit.events(ref))
     task, state, events = cards[ref]
@@ -163,7 +144,7 @@ def _return_row(
             else "the card's audit does not hold the event",
         )
     terminal = events[index]
-    # Evaluated on this event: the PO session whose turn ran `task complete`, as the event records it.
+    # The PO session whose turn ran `task complete`, as this event records it.
     completer = str(_data(terminal).get(PO_SESSION_KEY) or "") if column == "done" else ""
     if completer and origin_field.in_line(completer, origin["session"], state):
         outbox.mark(row.id, status=SKIPPED, session=completer, po_request_id="")
@@ -193,8 +174,7 @@ def _return_row(
             reason="the origin PO session did not take the card's result; it is repeated next tick under "
             f"the same request id: {detail}",
         )
-    # Marked only after the session took it: a crash before this line repeats the submit under the
-    # same request id, which the service makes a no-op.
+    # Marked only after the session took it: a crash before this line repeats the submit as a no-op.
     outbox.mark(row.id, status=DELIVERED, session=received, po_request_id=request_id)
     return _outcome(
         ref, "origin-returned", state=column, event_id=key, session=received, po_request_id=request_id
@@ -238,9 +218,9 @@ def event_column(event: dict[str, Any]) -> str:
 def _result_lines(events: list[dict[str, Any]], index: int) -> list[str]:
     """The result of the transition at `index`, from that transition and the audit before it only.
 
-    From the transition's own data where it carries one: a completion record (`[completion:...]`),
-    the decision it names, a post-merge CI disposition, the Blocked reason and classification. Otherwise, for a Done, the worker's
-    last done report before it in its round.
+    The transition's own data comes first: a completion record, its decision, a post-merge CI
+    disposition, the Blocked reason and classification. Otherwise a Done quotes the round's last
+    done report.
     """
     terminal = events[index]
     reason = str(terminal.get("reason") or "").strip()
@@ -269,7 +249,7 @@ def _result_lines(events: list[dict[str, Any]], index: int) -> list[str]:
     body = str(report.get("body") or "").strip() if report is not None else ""
     kind = str(report.get("marker") or "").removeprefix("report:") if report is not None else ""
     if reason == BLOCKED_RELAY and kind == "blocked" and body:
-        # The dispatcher's move only relays the worker's report:blocked, which carries the reason.
+        # The move only relays the worker's report:blocked, which carries the reason.
         reason = body
     lines = ["## Why it is Blocked", "", _bounded(reason) or "(the Blocked move carries no reason)", ""]
     lines.append(f"Classification: {classification}")
@@ -295,9 +275,9 @@ def render_origin_input(
 ) -> str:
     """The one input a delegated card's terminal transition becomes in its origin session.
 
-    Built from that transition and the audit before it, plus the card's identity (ref, kind, title,
-    sprint), never from the card's present column: a card already reopened still returns the Done or
-    Blocked it had. The same transition always renders the same text.
+    Built from that transition, the audit before it and the card's identity, never from its present
+    column, so a reopened card still returns the Done or Blocked it had and a repeat renders the
+    same text.
     """
     ref = str(task.get("ref") or "")
     kind = str(task.get("type") or "")

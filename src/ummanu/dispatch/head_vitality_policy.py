@@ -14,27 +14,24 @@ from typing import Any
 
 from ummanu.dispatch.head_vitality_episode import VitalityEpisode, VitalityVerdict
 
-# Serialisation version of RecoveryDecision telemetry payloads. Kept beside the snapshot and
-# episode versions so a schema change answers for old payloads explicitly.
+# Serialisation version of RecoveryDecision telemetry payloads.
 DECISION_VERSION = 1
 
 
 class RecoveryIntent(StrEnum):
     """What the dispatcher may intend for one head, as of one tick."""
 
-    #: Nothing earned: keep watching. Wired.
+    #: Nothing earned: keep watching.
     OBSERVE = "observe"
-    #: One conversational nudge into a suspected-stalled head. Wired (spent through the
-    #: existing ``_prompt_worker_report`` machinery at the call site).
+    #: One conversational nudge into a suspected-stalled head, sent by the call site.
     NUDGE = "nudge"
-    #: Send SIGCONT to the head's process group, identity-fenced at send time. Wired.
+    #: Send SIGCONT to the head's process group, identity-fenced at send time.
     SIGCONT = "sigcont"
-    #: Escalate to a human, touching nothing. Wired.
+    #: Escalate to a human, touching nothing.
     ESCALATE_OPERATOR = "escalate_operator"
 
 
-#: The rungs :func:`decide_recovery` actually climbs this card. Named constants so tests,
-#: docs and telemetry all say the same numbers.
+#: The rungs :func:`decide_recovery` climbs. Episodes persist these numbers, so never renumber them.
 RUNG_NONE = 0
 RUNG_SUSPICION_NOTED = 1
 RUNG_SIGCONT_SENT = 2
@@ -54,33 +51,27 @@ class DeterministicReasonClass(StrEnum):
 
 #: The authoritative deterministic terminal-reason allowlist.
 #:
-#: Entries classify immutable launch refusals, not timing, availability or transport failures.
-#:
-#: Matching is token-in-bounded-string, not prose scraping: producers put machine tokens on
-#: the wire (see ``VitalitySnapshot.from_pane_readiness``, which carries the producer's
-#: diagnostic verbatim inside the bounded reason), and this table matches the token wherever
-#: it appears in that string.
+#: Entries classify immutable launch refusals, never timing, availability or transport failures.
+#: Each is a producer's machine token, matched anywhere in the bounded reason string that carries
+#: it.
 DETERMINISTIC_TERMINAL_REASONS: dict[str, DeterministicReasonClass] = {
     "terminal_split_source_not_found": DeterministicReasonClass.SPLIT_SOURCE_NOT_FOUND,
-    # Invalid launch configuration: the requested profile/split/adaptor combination does not
-    # exist, so every retry of the same request refuses identically.
+    # The requested profile, split and adapter combination does not exist.
     "terminal_split_invalid_request": DeterministicReasonClass.INVALID_CONFIGURATION,
-    # Missing executable: the head's own binary is absent -- a packaging or PATH fact.
+    # The head's own binary is absent.
     "head_executable_not_found": DeterministicReasonClass.MISSING_EXECUTABLE,
-    # Authentication rejected: credentials refused authoritatively, not timed out.
+    # Refused authoritatively, not timed out.
     "authentication_rejected": DeterministicReasonClass.AUTHENTICATION_REJECTED,
-    # Resource exhausted: a hard quota/capacity answer (disk, seats, budget). Transient
-    # pressure instead arrives as source unavailability, which the reducer freezes rather
-    # than spends -- only a terminal refusal lands here.
+    # A terminal quota or capacity answer only; transient pressure arrives as source unavailability,
+    # which the reducer freezes.
     "resource_exhausted": DeterministicReasonClass.RESOURCE_EXHAUSTED,
 }
 
 
 def deterministic_reason_class(reason: str) -> DeterministicReasonClass | None:
-    """The authoritative class a bounded refusal reason belongs to, or ``None``.
+    """The authoritative class of a refusal reason, or ``None`` when it is heuristic or unknown.
 
-    ``None`` means heuristic-or-unknown: however often such a reason repeats, it is NOT
-    evidence, and this function is the single place that distinction is made.
+    A ``None`` reason is not evidence however often it repeats.
     """
     text = str(reason or "")
     for token, cls in DETERMINISTIC_TERMINAL_REASONS.items():
@@ -114,8 +105,8 @@ class RecoveryThresholds:
         object.__setattr__(self, "response_window_seconds", float(value))
 
 
-#: Five minutes: see the docstring above for why this scale. Read per call site through
-#: UMMANU_HEAD_SUSPENSION_RESPONSE_SECONDS so operations can tune it without a release.
+#: Spans several dispatcher ticks yet reaches a human in minutes. Call sites read
+#: UMMANU_HEAD_SUSPENSION_RESPONSE_SECONDS, so operations can tune it without a release.
 DEFAULT_RESPONSE_WINDOW_SECONDS = 5 * 60
 DEFAULT_DETERMINISTIC_REFUSAL_LIMIT = 3
 
@@ -178,15 +169,12 @@ def decide_recovery(
     now = float(now)
 
     if episode.verdict is VitalityVerdict.RETAINED:
-        # The dispatcher itself is holding this process on a stop signal, and it is the caller
-        # who told the reducer so. There is no rung to climb: not SIGCONT (which would wake a
-        # session the gate is deliberately holding still -- secretary-1539), not the nudge, and
-        # not the operator escalation either, since nothing here is unexpected. The ladder is
-        # reset to zero exactly as health resets it, so the retention's own end -- a resume, or a
-        # stop signal nobody intended -- starts a fresh span.
+        # The dispatcher itself holds this process stopped: SIGCONT would wake a session the gate
+        # holds still, and nothing here is unexpected enough for a nudge or an escalation. The
+        # ladder resets, so the end of the retention starts a fresh span.
         #
-        # Deliberately BEFORE the deterministic-refusal arm: this arm is about who owns the stop
-        # signal, and no reason string may promote a retention into a rung.
+        # Checked before the deterministic arm: no reason string may promote a retention into a
+        # rung.
         return RecoveryDecision(
             intent=RecoveryIntent.OBSERVE,
             rung=RUNG_NONE,
@@ -200,9 +188,8 @@ def decide_recovery(
         return _decide_deterministic(episode, previous_rung_state, thresholds, cls)
 
     if episode.verdict is VitalityVerdict.SUSPECTED_STALL:
-        # The nudge itself stays at the call site (it needs the host); the policy records
-        # that this suspicion was consumed, completing the rung table. Idempotency per
-        # round generation remains the nudge machinery's contract, unchanged from S1-4.
+        # The policy only records that this suspicion was consumed. The call site sends the nudge
+        # and keeps it idempotent per round generation.
         return RecoveryDecision(
             intent=RecoveryIntent.NUDGE,
             rung=RUNG_SUSPICION_NOTED,
@@ -216,9 +203,7 @@ def decide_recovery(
 
         return decision
 
-    # Healthy*, Dead, Unverifiable: observe, and clear the ladder. A past span's escalation
-    # does not survive into health -- the operator comment already written stands, but the
-    # next suspension must earn its own rungs from scratch.
+    # Clear the ladder: the next suspension must earn its own rungs from scratch.
     return RecoveryDecision(
         intent=RecoveryIntent.OBSERVE,
         rung=RUNG_NONE,
@@ -229,10 +214,9 @@ def decide_recovery(
 
 
 def _previous_or_observe(previous_rung_state: Any, reason: str) -> RecoveryDecision:
-    """Degrade to observing while keeping whatever rung was already persisted.
+    """Observe while keeping the persisted rung state.
 
-    Hostile input must not rewind rung state (that could re-fire an already-spent SIGCONT
-    on the next sane tick), so the previously persisted values carry through untouched.
+    Rewinding it on unreadable input could re-fire an already-spent SIGCONT on the next sane tick.
     """
     if isinstance(previous_rung_state, VitalityEpisode):
         return RecoveryDecision(
@@ -253,8 +237,7 @@ def _decide_deterministic(
     """Count identical authoritative refusals and escalate fast past the limit."""
     seen = int(episode.deterministic_refusals or 0)
     if isinstance(previous_rung_state, VitalityEpisode):
-        # The caller may pass the fresher episode as both arguments (reduce-then-decide on
-        # one object); the persisted count is whichever the record actually carried.
+        # The caller may pass one reduced episode as both arguments.
         seen = max(seen, int(previous_rung_state.deterministic_refusals or 0))
     refusals = seen + 1
     detail: dict[str, Any] = {
@@ -304,10 +287,8 @@ def _decide_suspended(
     same_span = previous_rung >= RUNG_SIGCONT_SENT and previous_span > 0.0 and previous_span == span
     detail: dict[str, Any] = {"span_started_at": span}
     if not same_span:
-        # Fresh span (or the first policy sighting of it): one identity-fenced SIGCONT.
-        # The rung lands at RESPONSE_WINDOW because sending and waiting are one step from
-        # the caller's perspective; SIGCONT_SENT exists as vocabulary for a caller that had
-        # to persist "sent" before its window bookkeeping could start.
+        # A fresh span earns one SIGCONT. Sending and waiting are one step for the caller, so the
+        # rung goes straight to RESPONSE_WINDOW.
         return RecoveryDecision(
             intent=RecoveryIntent.SIGCONT,
             rung=RUNG_RESPONSE_WINDOW,
@@ -323,8 +304,7 @@ def _decide_suspended(
             },
         )
     if previous_rung >= RUNG_ESCALATED:
-        # Already escalated for this span: stay observable but do not re-fire. The comment
-        # was written once; repeating it per tick would flood the card.
+        # One escalation per span: repeating it every tick would flood the card.
         return RecoveryDecision(
             intent=RecoveryIntent.OBSERVE,
             rung=RUNG_ESCALATED,

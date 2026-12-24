@@ -27,38 +27,31 @@ from ummanu.dispatch.head_vitality import (
 )
 from ummanu.dispatch.watchdog import IDLE_STALL_DEFAULT
 
-# Serialisation version of ``VitalityEpisode``. Strictly coupled to SNAPSHOT_VERSION's discipline:
-# a schema change bumps this and answers for old payloads explicitly instead of reinterpreting
-# them silently.
+# Serialisation version of ``VitalityEpisode``. A field whose absence has one honest reading is
+# optional on load without a bump, so a live dispatcher's records stay readable; any other change
+# bumps it.
 EPISODE_VERSION = 1
 
-# ``basis`` is structured provenance, not prose: fixed tokens naming the source and the fact that
-# drove the verdict, bounded so one noisy batch cannot bloat a durable record.
+# ``basis`` holds fixed provenance tokens, bounded so one noisy batch cannot bloat a durable record.
 BASIS_TOKEN_LIMIT = 80
 BASIS_ENTRY_LIMIT = 10
 
-# How long a *dark* progress source may freeze an episode's stall clock before the episode ages
-# anyway (secretary-1543). See ``VitalityThresholds.dark_ceiling`` for why this number.
+# How long a dark progress source may freeze an episode's stall clock before the episode ages
+# anyway.
 DARK_CEILING_DEFAULT = 2.0 * float(IDLE_STALL_DEFAULT)
 
-# How long advancement seen ONLY in the head's child processes may hold off a stall
-# (secretary-1692). See ``VitalityThresholds.child_activity_ceiling`` for why this number.
+# How long advancement seen only in the head's child processes may hold off a stall.
 CHILD_ACTIVITY_CEILING_DEFAULT = 45.0 * 60.0
 
-# The idle-turn stall (secretary-1739): how long a head whose supervisor journal shows its turn
-# ENDED may sit at its prompt, while it still owes the dispatcher its answer, before it is
-# suspected and then confirmed stalled. Both are measured from the same instant, the start of the
-# idle turn. See ``VitalityThresholds.idle_turn_suspect_after`` for why these numbers.
+# How long a head may sit at its prompt after its journal turn ended, still owing the dispatcher an
+# answer, before it is suspected and then confirmed stalled. Both run from the idle turn's start.
 IDLE_TURN_SUSPECT_DEFAULT = float(IDLE_STALL_DEFAULT)
 IDLE_TURN_CONFIRM_DEFAULT = 2.0 * float(IDLE_STALL_DEFAULT)
 
-# The head adapters (``HeadRun.spec.adapter``) for which a closed journal turn was verified to mean
-# "at its prompt" (secretary-1739 round 2). The supervisor closes a turn after two seconds with no
-# pty output at all, which proves nothing about a foreground command: a head whose child works
-# silently would close its turn too. The Claude Code and Codex TUIs redraw a working indicator
-# while a tool runs, and their production journals show turns open through silent broad runs of
-# three to five minutes (runs f4b46634…, 74bdb481…, dc3dfbd1…). Any other adapter, or none, is
-# outside the idle-turn rule and keeps the child hold and the open-turn ladder.
+# Head adapters for which a closed journal turn means "at its prompt". The supervisor closes a turn
+# after two seconds without pty output, which alone proves nothing about a silent foreground
+# command; the Claude Code and Codex TUIs redraw a working indicator while a tool runs. Any other
+# adapter is outside the idle-turn rule and keeps the child hold and the open-turn ladder.
 IDLE_TURN_ADAPTERS = frozenset({"claude", "codex"})
 
 
@@ -131,7 +124,7 @@ def _finite_timestamp(value: Any, name: str) -> float:
     try:
         stamp = float(value)
     except OverflowError:
-        # An integer beyond the float range (a damaged file) is as unusable as inf.
+        # An integer beyond the float range is as unusable as inf.
         raise HeadVitalityError(f"vitality episode {name} is finite and not negative") from None
     if not math.isfinite(stamp) or stamp < 0:
         raise HeadVitalityError(f"vitality episode {name} is finite and not negative")
@@ -144,30 +137,23 @@ class VitalityEpisode:
 
     run_id: str
     verdict: VitalityVerdict = VitalityVerdict.UNVERIFIABLE
-    # When this episode began accumulating evidence for its run; the quiet reference before any
-    # progress was ever seen.
+    # The quiet reference until any progress is seen.
     started_at: float = 0.0
     suspected_since: float = 0.0
     confirmed_since: float = 0.0
-    # The last instant a non-advisory source showed advancement, with its source's name. 0.0 when
-    # no advancement has ever been observed in this episode.
+    # The last advancement of a non-advisory source; 0.0 when none was ever observed.
     last_progress_at: float = 0.0
     last_progress_source: str = ""
-    # A conversational rung's restart of the quiet clock. The dispatcher's one report nudge asks
-    # the head a question it could not have answered before being asked, so the quiet the ladder
-    # charges it with begins at the prompt -- but the head's real progress history stays on file,
-    # which is why this is its own stamp instead of a rewritten ``last_progress_at``. 0.0 when no
-    # rung has restarted anything; the quiet reference is the later of this and last progress.
+    # When a dispatcher nudge restarted the quiet clock, or 0.0. Kept apart from
+    # ``last_progress_at`` so a nudge never reads as the head's progress; the quiet reference is the
+    # later of the two.
     quiet_since: float = 0.0
-    # Per-source opaque cursors, compared but never parsed: the caller feeds them back as
-    # ``previous_cursor`` when building the next provider snapshot, which is how one reduction
-    # knows the cursor moved.
+    # Opaque per-source cursors; the caller feeds them back as the previous cursor of the next
+    # snapshot.
     evidence_cursors: dict[str, str] = field(default_factory=dict)
-    # Sources that failed to answer, mapped to the instant they were first seen dark in this
-    # episode. A source that answers again leaves this map; while it stays, its stale evidence is
-    # frozen rather than spent.
+    # Sources not answering, with the instant each was first seen dark; an answer removes the
+    # source.
     unavailable_since: dict[str, float] = field(default_factory=dict)
-    # Structured provenance: which sources and axes drove the verdict, newest reduction last.
     basis: tuple[str, ...] = ()
     reason: str = ""
     # Policy-owned recovery state survives reductions; rungs are keyed by suspension span,
@@ -175,44 +161,33 @@ class VitalityEpisode:
     recovery_rung: int = 0
     recovery_span_started_at: float = 0.0
     deterministic_refusals: int = 0
-    # Count of distinct advancement boundaries observed for this run. Each real progress moves the
-    # epoch, so a future policy can tell "quiet since the same old work" from "quiet since fresh
-    # work" without trusting wall-clock arithmetic alone.
+    # Count of distinct advancement boundaries, which tells quiet since old work from quiet since
+    # fresh work without wall-clock arithmetic.
     activity_epoch: int = 0
     updated_at: float = 0.0
-    # Non-zero while the stall clocks are frozen by a suspended reading: the instant the freeze
-    # began. Cleared on the first reduction that no longer sees suspension, whose reference
-    # timestamps are shifted forward by the frozen span so suspended time feeds no threshold.
+    # When a suspended reading froze the stall clocks, or 0.0. On resume the reference timestamps
+    # shift forward by the frozen span, so suspended time feeds no threshold.
     stall_frozen_since: float = 0.0
-    # The last advisory Turn reading this episode saw ("active"/"idle"/""), and the instant a
-    # reading went active -> idle. Advisory evidence stays advisory: neither field may raise a
-    # verdict on its own, and ``turn_ended_at`` is read only to NARROW a conclusion the caller's
-    # own ``answer_owed_since`` already established (secretary-1543). A head that never showed an
-    # active turn -- a Codex head still starting, which answers idle throughout (secretary-1542's
-    # measurement) -- never stamps it.
+    # The last advisory Turn reading ("active"/"idle"/"") and when it went active to idle. Advisory
+    # evidence never raises a verdict: ``turn_ended_at`` only narrows a conclusion the caller's
+    # ``answer_owed_since`` already established. A head never seen active never stamps it.
     last_turn: str = ""
     turn_ended_at: float = 0.0
-    # Child-process activity (secretary-1692). ``child_progress_at`` is the last instant the
-    # head's children were accepted as advancement; it feeds the quiet reference like
-    # ``quiet_since`` does, and is kept apart from ``last_progress_at`` because it is not the
-    # head's own work. ``child_activity_since`` is the head's own quiet reference when the current
-    # child-only streak began (0.0 when none runs): the child activity ceiling is measured from
-    # it, and the head's own advancement clears it.
+    # ``child_progress_at`` feeds the quiet reference but stays apart from ``last_progress_at``: it
+    # is not the head's own work. ``child_activity_since`` is the head's own quiet reference when
+    # the current child-only streak began; the child ceiling runs from it and the head's own
+    # advancement clears it.
     child_progress_at: float = 0.0
     child_activity_since: float = 0.0
-    # The last child reading's described descendant: its ``m:``/``y:pid.start`` key (measured
-    # mover or youngest live descendant), redacted bounded command line and redirected output
-    # file, and when it was read. Cleared by a reading that saw no live descendant; kept while
-    # the child source is not observed. A respawn tells
-    # the successor about this command.
+    # The described descendant of the last child reading, so a respawn can tell the successor about
+    # the interrupted command. Cleared by a reading with no live descendant; kept while the source
+    # is silent.
     last_child_key: str = ""
     last_child_command: str = ""
     last_child_output: str = ""
     last_child_at: float = 0.0
-    # The idle-turn stall (secretary-1739): the instant the head's idle turn is charged from --
-    # the later of the journal's idle start, the owed answer and a nudge's restart -- when the
-    # idle-turn rule decided this reduction, else 0.0. ``recovery_outlook`` reads it for the next
-    # deadline, and an operator reads it as "at its prompt since".
+    # The instant the idle turn is charged from, set only when the idle-turn rule decided this
+    # reduction. ``recovery_outlook`` derives the next deadline from it.
     idle_turn_since: float = 0.0
 
     def __post_init__(self) -> None:
@@ -351,9 +326,7 @@ class VitalityEpisode:
             confirmed_since=_finite_timestamp(payload.get("confirmed_since"), "confirmed_since"),
             last_progress_at=_finite_timestamp(payload.get("last_progress_at"), "last_progress_at"),
             last_progress_source=str(payload.get("last_progress_source") or "")[:80],
-            # Absent in records written before secretary-1543's nudge restart, and absent is
-            # exactly what "no rung has restarted this episode's quiet clock" says, so the field
-            # answers for itself rather than stranding a live dispatcher's records.
+            # Absent: no nudge restarted the quiet clock.
             quiet_since=_finite_timestamp(payload.get("quiet_since", 0.0), "quiet_since"),
             evidence_cursors=dict(cursors),
             unavailable_since=dict(unavailable),
@@ -365,16 +338,10 @@ class VitalityEpisode:
             activity_epoch=epoch,
             updated_at=_finite_timestamp(payload.get("updated_at"), "updated_at"),
             stall_frozen_since=_finite_timestamp(payload.get("stall_frozen_since"), "stall_frozen_since"),
-            # Written before secretary-1543 added the Turn-transition fields: their absence means
-            # no advisory turn was ever recorded for this episode, which is exactly what an
-            # unstamped pair says. Refusing such a record would strand every episode a running
-            # dispatcher persisted under EPISODE_VERSION 1, so the version stays where it is and
-            # the missing fields answer for themselves.
+            # Absent: no advisory turn was recorded.
             last_turn=str(payload.get("last_turn") or ""),
             turn_ended_at=_finite_timestamp(payload.get("turn_ended_at", 0.0), "turn_ended_at"),
-            # Written before secretary-1692 added child activity: absent means no child was ever
-            # read for this episode, which is what the empty values say. Same version, same rule
-            # as the Turn fields above; a reader from before this card ignores the extra keys.
+            # Absent: no child was ever read.
             child_progress_at=_finite_timestamp(payload.get("child_progress_at", 0.0), "child_progress_at"),
             child_activity_since=_finite_timestamp(
                 payload.get("child_activity_since", 0.0), "child_activity_since"
@@ -383,7 +350,7 @@ class VitalityEpisode:
             last_child_command=str(payload.get("last_child_command") or ""),
             last_child_output=str(payload.get("last_child_output") or ""),
             last_child_at=_finite_timestamp(payload.get("last_child_at", 0.0), "last_child_at"),
-            # Written before secretary-1739: absent means the idle-turn rule never decided.
+            # Absent: the idle-turn rule never decided.
             idle_turn_since=_finite_timestamp(payload.get("idle_turn_since", 0.0), "idle_turn_since"),
         )
 
@@ -438,7 +405,7 @@ def reduce_vitality(
         raise HeadVitalityError("reduce_vitality needs the adapter as a string")
 
     if not snapshots:
-        # No observation, no movement: an episode must not age on ticks that looked at nothing.
+        # An episode must not age on a tick that observed nothing.
         if previous is None:
             raise HeadVitalityError("a first episode needs at least one snapshot")
         return previous
@@ -461,9 +428,8 @@ def reduce_vitality(
     )
     episode = _unfreeze_if_resumed(episode, owned, now)
 
-    # The child source is strong about one thing only -- that the head's children are advancing
-    # -- and is fused separately below, so its quiet or its absence never changes which arm the
-    # head's own channels select.
+    # The child source speaks only for the head's children and is fused separately, so its quiet or
+    # absence never changes which arm the head's own channels select.
     strong = [
         snapshot
         for snapshot in owned.values()
@@ -474,10 +440,7 @@ def reduce_vitality(
     progress_evidence = [
         snapshot for snapshot in strong if snapshot.progress in (ProgressState.ADVANCING, ProgressState.QUIET)
     ]
-    # ``owned`` is a dict keyed by source, so iterating it directly would let the batch's answer
-    # order decide the words a deterministic reduction writes. Every ``basis`` token emitted in
-    # this loop names its source, so the loop walks the sorted sources instead: same inputs in any
-    # order, same basis out (the order-independence tests pin exactly this for dark sources too).
+    # Walk sorted sources: the basis tokens written here must not depend on batch order.
     for source_value in sorted(snapshot.source.value for snapshot in owned.values()):
         snapshot = owned[SnapshotSource(source_value)]
         if snapshot.availability is SourceAvailability.UNAVAILABLE:
@@ -506,14 +469,10 @@ def reduce_vitality(
                     evidence_cursors={**episode.evidence_cursors, snapshot.source.value: snapshot.cursor},
                 )
 
-    # A progress source this episode has heard from that produced NO snapshot on this tick is
-    # dark, exactly like one that answered "unavailable" (secretary-1543 round 2). The status
-    # shapes that carry a live heartbeat and no ``provider_progress`` key at all -- an exact live
-    # pid with no matching pane, a pane that is not connected -- used to leave ``unavailable_since``
-    # empty while the cursor from the tick that did answer stayed on file, so the episode read as
-    # "witnessed and not dark": the freeze window this card designed was skipped and the guard
-    # counted one channel as two. Darkness is therefore recorded from the absence of an answer,
-    # not only from an answer of absence, which is what makes "not dark" mean "answering now".
+    # A progress source this episode has heard from is also dark when it produced no snapshot at
+    # all, for example a live pid with no matching pane. Otherwise its stored cursor would read as
+    # "witnessed and not dark", skipping the freeze window and giving the guard a channel that is
+    # not answering.
     answered = {snapshot.source.value for snapshot in owned.values()}
     witnessed_progress = (set(episode.evidence_cursors) | {episode.last_progress_source}) & PROGRESS_SOURCES
     for source_value in sorted(witnessed_progress - answered):
@@ -524,9 +483,8 @@ def reduce_vitality(
             )
             basis.append(f"absent@{source_value}")
 
-    # The Turn axis, recorded and nothing more. An advisory reading that goes active -> idle
-    # stamps ``turn_ended_at``; one that goes back to active clears it. Recording is not
-    # convicting: only ``answer_owed_since`` below ever reads the stamp, and only to narrow.
+    # Recorded, never convicting: only ``answer_owed_since`` below reads the stamp, and only to
+    # narrow.
     advisory_turn = next(
         (
             snapshot
@@ -549,9 +507,8 @@ def reduce_vitality(
                 else episode.turn_ended_at,
             )
 
-    # Child processes (secretary-1692). The reading's described descendant is kept for a respawn
-    # to name; its advancement holds the head healthy only inside ``child_activity_ceiling``,
-    # measured from the head's own quiet reference, so a hung-but-spinning child is still caught.
+    # Child advancement holds the head healthy only inside ``child_activity_ceiling``, measured from
+    # the head's own quiet reference, so a hung but spinning child is still caught.
     child = owned.get(SnapshotSource.EXECUTION_CHILD)
     child_hold = False
     child_since = 0.0
@@ -571,8 +528,7 @@ def reduce_vitality(
             else:
                 basis.append(f"child-ceiling:{int(held)}s@{child.source.value}")
 
-    # The idle-turn stall is decided by ``_idle_turn_stall`` alone; every other arm leaves its stamp
-    # clear, so the stamp always describes the reduction that wrote it.
+    # Cleared first, so the stamp always describes the reduction that wrote it.
     episode = replace(episode, idle_turn_since=0.0)
     idle_turn = _idle_turn_stall(
         episode,
@@ -587,7 +543,7 @@ def reduce_vitality(
 
     verdict = VitalityVerdict.UNVERIFIABLE
     if any(snapshot.process is ProcessState.DEAD for snapshot in strong):
-        # Death outranks everything: a gone process cannot also be quietly working.
+        # Death outranks everything.
         verdict = VitalityVerdict.DEAD
         basis.append(
             "dead@"
@@ -596,9 +552,8 @@ def reduce_vitality(
             )
         )
     elif any(snapshot.process is ProcessState.SUSPENDED for snapshot in strong):
-        # One fact, two possible owners. The kernel says the process is parked; only the caller
-        # knows whether the dispatcher is the one holding it there. A declared retention is the
-        # dispatcher's own intent, so it may not also be read as a head to revive.
+        # The kernel shows only that the process is parked; the caller knows whether the dispatcher
+        # holds it. A declared retention must not read as a head to revive.
         verdict = VitalityVerdict.RETAINED if retained else VitalityVerdict.SUSPENDED
         by_heartbeat = any(
             snapshot.source is SnapshotSource.PID_HEARTBEAT
@@ -625,19 +580,17 @@ def reduce_vitality(
             last_progress_source=advancing.source.value,
             activity_epoch=episode.activity_epoch + (1 if moved_ahead else 0),
             stall_frozen_since=0.0,
-            # The head moved by itself: any child-only streak is over.
+            # The head's own advancement ends any child-only streak.
             child_activity_since=0.0,
             reason="",
         )
     elif idle_turn is not None:
-        # The head's own supervisor says its turn is over and the dispatcher is still owed an
-        # answer: the one rule for that shape, ranked above the child hold on purpose.
+        # Ranked above the child hold on purpose: the head's turn is over and its answer is still
+        # owed.
         verdict, episode, tokens = idle_turn
         basis.extend(tokens)
     elif child_hold:
-        # The head is silent but a child it is waiting on works: not a stall, inside the ceiling.
-        # It does not touch ``last_progress_at`` or the activity epoch -- those are the head's
-        # own work -- only the child stamp the quiet reference reads.
+        # Leaves ``last_progress_at`` and the activity epoch alone: those are the head's own work.
         assert child is not None
         verdict = VitalityVerdict.HEALTHY_ACTIVE
         basis.append(f"advancing@{child.source.value}")
@@ -655,8 +608,7 @@ def reduce_vitality(
             ),
         )
     elif progress_evidence:
-        # Only observed quiet from a strong, admitted source accumulates toward a stall, and it
-        # is measured from the last real progress (or the episode's start), never from the tick.
+        # Quiet is measured from the last real progress or the episode's start, never from the tick.
         quietest = max(progress_evidence, key=lambda snapshot: snapshot.observed_at)
         reference = _quiet_reference(episode)
         quiet_seconds = max(0.0, now - reference)
@@ -688,12 +640,9 @@ def reduce_vitality(
         else:
             verdict = VitalityVerdict.HEALTHY_QUIET
     elif strong:
-        # A progress source that is known to this episode and not answering freezes stall time --
-        # but only for ``dark_ceiling`` (secretary-1543). Past that window the episode ages
-        # exactly as a pid-only run does, because the two situations are the same situation: a
-        # live PID and nothing that can say the work moved. Either path still preserves an earned
-        # confirmation, and a genuinely dark channel is never itself read as no-progress; what
-        # ends is only its power to hold an episode healthy for as long as the PID lives.
+        # A known progress source that stopped answering freezes stall time only for
+        # ``dark_ceiling``; past it the episode ages exactly as a pid-only run does. Darkness itself
+        # is never read as no-progress.
         reference = _quiet_reference(episode)
         quiet_seconds = max(0.0, now - reference)
         basis.append(
@@ -706,14 +655,12 @@ def reduce_vitality(
         dark_since = min(dark_progress.values()) if dark_progress else 0.0
         dark_seconds = max(0.0, now - dark_since) if dark_progress else 0.0
         dark_names = ",".join(sorted(dark_progress))
-        # Naming the source and its darkness on every tick of this arm: the operator question
-        # this card exists to answer is "which channel is missing, and for how long".
+        # Tells the operator which channel is missing and for how long.
         if dark_progress:
             basis.append(f"dark:{int(dark_seconds)}s@{dark_names}")
         within_ceiling = bool(dark_progress) and dark_seconds < thresholds.dark_ceiling
         if episode.verdict is VitalityVerdict.CONFIRMED_STALL:
-            # Sticky, and sticky first: a dark source may not launder a confirmation back to
-            # health, whatever the ceiling has done.
+            # Checked first: a dark source must not launder a confirmation back to health.
             verdict = VitalityVerdict.CONFIRMED_STALL
             episode = replace(
                 episode,
@@ -745,10 +692,8 @@ def reduce_vitality(
             episode = replace(
                 episode,
                 reason=(
-                    # The frozen note is the honest conclusion here, but a dark
-                    # channel's own diagnostic wins when it has one: an authoritative
-                    # launch refusal is more useful to the operator (and to the
-                    # policy's deterministic allowlist) than the generic frozen words.
+                    # A dark channel's own diagnostic wins over the generic note: an authoritative
+                    # launch refusal feeds the policy's deterministic allowlist.
                     next(
                         (
                             snapshot.reason
@@ -765,9 +710,8 @@ def reduce_vitality(
                 ),
             )
         else:
-            # Either no progress source ever answered (the issue 656 pid-only arm) or the one
-            # that did has been dark past the ceiling. Both age on the pid's sustained answer of
-            # "running, and nothing else"; the reason says which, and names the dark source.
+            # Either no progress source ever answered or the known one is dark past the ceiling.
+            # Both age on the pid alone: existence is not liveness.
             aged = (
                 f"{dark_names} has been dark for {int(dark_seconds)}s "
                 f"(past the {int(thresholds.dark_ceiling)}s ceiling) and the head has shown no "
@@ -776,7 +720,6 @@ def reduce_vitality(
                 else f"running with no progress evidence for {int(quiet_seconds)}s"
             )
             if quiet_seconds >= thresholds.suspect_after + thresholds.confirm_after:
-                # A pid-only run ages: existence alone is not liveness.
                 verdict = VitalityVerdict.CONFIRMED_STALL
                 episode = replace(
                     episode,
@@ -799,16 +742,12 @@ def reduce_vitality(
             else:
                 verdict = VitalityVerdict.HEALTHY_QUIET
     else:
-        # Every strong source is dark (or only the advisory pane answered). Nothing may be
-        # concluded -- and an already-confirmed episode is not laundered back to health by its
-        # observers going blind: its confirmation stands frozen until real evidence moves it.
+        # With every strong source dark nothing new is concluded, and an earned confirmation stands
+        # until real evidence moves it.
         if episode.verdict is VitalityVerdict.CONFIRMED_STALL:
             verdict = VitalityVerdict.CONFIRMED_STALL
-            # The confirmation stands, but its onset must be stamped here too: an episode that
-            # arrived confirmed through deserialisation carries the field, yet one reduced into
-            # confirmation by a tick whose observers then went dark does not, and a phase without
-            # its onset is a claim nobody can audit. The quiet it confirmed is still measured
-            # from the same reference every other quiet conclusion uses.
+            # An episode can reach confirmation without its onset stamped, and a phase without an
+            # onset cannot be audited.
             quiet_reference = _quiet_reference(episode)
             episode = replace(
                 episode,
@@ -827,13 +766,10 @@ def reduce_vitality(
         and episode.last_progress_at < answer_owed_since
         and episode.turn_ended_at >= answer_owed_since
     ):
-        # The explicit watchdog signal (secretary-1543): the dispatcher rejected this head's
-        # report at ``answer_owed_since`` and sent it back to work, the head then ENDED a turn,
-        # and no source has shown progress since. That pair is a conclusion on its own -- there is
-        # nothing left running to wait for -- so it does not queue behind the quiet thresholds or
-        # the outer ceiling. It can only raise HealthyQuiet: an advancing, dead, suspended,
-        # retained or already-stalled head is decided by the arms above, and the advisory reading
-        # that stamped ``turn_ended_at`` never establishes health here or anywhere else.
+        # The dispatcher rejected this head's report, the head then ended a turn, and no source has
+        # shown progress since: nothing is left running to wait for, so the quiet thresholds do not
+        # apply. This only raises HealthyQuiet, and the advisory reading behind ``turn_ended_at``
+        # never establishes health.
         verdict = VitalityVerdict.SUSPECTED_STALL
         owed_seconds = int(max(0.0, now - answer_owed_since))
         episode = replace(
@@ -848,8 +784,7 @@ def reduce_vitality(
 
     for snapshot in owned.values():
         if snapshot.advisory and snapshot.availability is SourceAvailability.AVAILABLE:
-            # Corroboration only: recorded so a human reading the basis sees the pane agreed,
-            # weightless by construction.
+            # Recorded for the operator; carries no weight in the verdict.
             basis.append(f"advisory:{snapshot.turn.value}@{snapshot.source.value}")
 
     return replace(
@@ -881,12 +816,12 @@ def _idle_turn_stall(
     answer_owed_since: float,
     child_advancing: bool,
 ) -> tuple[VitalityVerdict, VitalityEpisode, list[str]] | None:
-    """Judge an idle, completed supervisor turn only for supported adapters with
-    a journal answer and a caller-declared outstanding answer.
+    """Judge an idle journal turn while the caller declares an answer outstanding, else ``None``.
 
-    Charge quiet time from the latest idle start, owed-answer time or nudge.
-    Child activity cannot excuse an idle turn; existing stall evidence remains
-    unless a newer question/nudge resets that interval."""
+    Quiet runs from the latest of idle start, owed-answer time and nudge. Child activity cannot
+    excuse an idle turn, and a stall already on file stands unless a newer question or nudge resets
+    it.
+    """
     if (
         journal is None
         or journal.availability is not SourceAvailability.AVAILABLE
@@ -973,8 +908,7 @@ def recovery_outlook(
         VitalityVerdict.HEALTHY_QUIET,
         VitalityVerdict.SUSPECTED_STALL,
     ):
-        # The idle-turn rule decided: its deadlines run from the idle turn's own start, and no
-        # dark source freezes them.
+        # Idle-turn deadlines run from the idle turn's start and no dark source freezes them.
         if episode.verdict is VitalityVerdict.HEALTHY_QUIET:
             becomes = VitalityVerdict.SUSPECTED_STALL.value
             at = episode.idle_turn_since + thresholds.idle_turn_suspect_after
@@ -1023,13 +957,10 @@ def _latest_per_source(snapshots: Sequence[VitalitySnapshot]) -> dict[SnapshotSo
 def _freeze_stall_clocks(episode: VitalityEpisode, now: float, *, retained: bool = False) -> VitalityEpisode:
     """Park the quiet clock for a suspended reading: suspension is not stall evidence.
 
-    The freeze itself is identical for both owners of the stop signal -- a parked process is not
-    accumulating quiet either way. Only the recorded reason differs, so an operator reading
-    ``head-status`` sees which one it is.
+    Retention freezes identically; only the recorded reason differs.
     """
     episode = replace(
         episode,
-        # Suspension is a distinct, recoverable state -- SIGCONT territory, not stall territory.
         suspected_since=0.0,
         confirmed_since=0.0,
         stall_frozen_since=episode.stall_frozen_since or now,
@@ -1048,10 +979,9 @@ def _quiet_reference(episode: VitalityEpisode) -> float:
 
 
 def _head_quiet_reference(episode: VitalityEpisode) -> float:
-    """The quiet reference of the head's OWN channels, ignoring child activity.
+    """The quiet reference of the head's own channels, ignoring child activity.
 
-    The child activity ceiling is measured from here, so the child's movement can never extend
-    the window it is itself bounded by.
+    The child ceiling is measured from here, so a child cannot extend the window that bounds it.
     """
     return max(episode.last_progress_at, episode.quiet_since) or episode.started_at
 
@@ -1059,10 +989,8 @@ def _head_quiet_reference(episode: VitalityEpisode) -> float:
 def _unfreeze_if_resumed(
     episode: VitalityEpisode, owned: Mapping[SnapshotSource, VitalitySnapshot], now: float
 ) -> VitalityEpisode:
-    """Resume the quiet clock after suspension by shifting references past the frozen span.
-
-    The frozen span belongs to neither work nor stall, so every quiet-derived timestamp moves
-    forward by exactly it: the head is charged with the silence it was actually awake for.
+    """Resume the quiet clock after suspension, shifting every quiet-derived stamp by the frozen
+    span.
     """
     if not episode.stall_frozen_since:
         return episode

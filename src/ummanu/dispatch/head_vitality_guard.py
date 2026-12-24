@@ -33,9 +33,8 @@ class GuardRefusal(StrEnum):
     PID_ONLY_CEILING_UNELAPSED = "pid-only-ceiling-unelapsed"
 
 
-#: Verdicts that may never ground a destructive step, each mapped to its refusal class
-#: and the operator-facing why. Spelled out per verdict so a new ladder rung added later
-#: fails here loudly instead of silently falling through to allowed.
+#: Verdicts that never ground a destructive step, each with its refusal class and operator-facing
+#: why.
 _REFUSED_VERDICTS: dict[VitalityVerdict, tuple[GuardRefusal, str]] = {
     VitalityVerdict.HEALTHY_ACTIVE: (
         GuardRefusal.HEALTHY_ACTIVE,
@@ -88,9 +87,10 @@ class GuardDecision:
 
 
 def _progress_source_answering(episode: VitalityEpisode) -> bool:
-    """A progress source is a second witness only when it answered and is still
-    answering now. A dark or never-seen provider leaves PID-only evidence,
-    which requires the additional outer-ceiling hold before destruction."""
+    """Whether a progress source answered in this episode and is still answering now.
+
+    Without that second witness the evidence is PID-only and also needs the outer ceiling.
+    """
     witnessed = bool(set(episode.evidence_cursors) & PROGRESS_SOURCES) or episode.last_progress_at > 0.0
     dark = bool(set(episode.unavailable_since) & PROGRESS_SOURCES)
     return witnessed and not dark
@@ -159,9 +159,8 @@ def assert_destructive_allowed(
             episode,
         )
     if episode.verdict is not VitalityVerdict.CONFIRMED_STALL and episode.verdict is not VitalityVerdict.DEAD:
-        # A ladder rung this card does not know -- or a malformed verdict that never was
-        # one: refuse on principle. New verdicts must be added to the map above
-        # explicitly before they can destroy anything.
+        # A verdict unknown here, or malformed, is refused: a new one must be added to the map or
+        # the allowed pair explicitly before it can destroy anything.
         raw = getattr(episode.verdict, "value", episode.verdict)
         return _refused(
             action,

@@ -27,8 +27,8 @@ def begin_park(
     The round waits for its observer or continues automatic code release without one.
     """
     ref = task["ref"]
-    # Re-pinned after the reviewer's pane was forgotten: the merge gate refuses a release for
-    # a checkout that moved off the reviewed commit, and the park is exactly that window.
+    # Re-pinned after the reviewer's pane was forgotten: the merge gate refuses to release a
+    # checkout that moved off the reviewed commit, and the park is exactly that window.
     record.review_commit = reviewed_commit or record.review_commit
     record.worker_continuation.begin_park(
         phase, len(task.get("comments") or []), move_reason, verdict_outcome
@@ -49,8 +49,8 @@ def complete_park(
 ) -> dict[str, Any]:
     """Finish an open park from the board as it is now.
 
-    Keyed on the baseline the intent was opened against, so the tick that already moved the card
-    and the tick recovering from a crash before that move run the same call and it moves once.
+    Keyed on the baseline the intent was opened against, so a tick recovering from a crash repeats
+    the same request and the card moves once.
     """
     continuation = record.worker_continuation
     rejection = (

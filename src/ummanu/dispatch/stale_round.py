@@ -1,9 +1,8 @@
 """Stale worker round: facts read from the round's checkout and one record per round.
 
-While the dispatcher waits for a worker report it computes the round's facts every tick. The first
-tick that finds the round stale writes one `Stale round:` card comment, keyed on the attempt and the
-report generation, its facts under `STALE_ROUND_KEY` in the event payload. That record wakes the
-sprint observer; nothing else changes: no move, stop, interrupt, charge or owner event.
+The first tick that finds the round stale writes one `Stale round:` card comment, keyed on the
+attempt and report generation, with its facts in the event payload. That record wakes the sprint
+observer and changes nothing else: no move, stop, interrupt, charge or owner event.
 """
 
 from __future__ import annotations

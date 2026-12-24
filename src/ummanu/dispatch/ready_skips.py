@@ -1,8 +1,7 @@
-"""A Ready card the claim pass keeps skipping for one reason gets that reason on the card, once.
+"""Tell a Ready card, once, why the claim pass keeps skipping it.
 
-The tick outcome names every skip, but nobody reads a tick outcome for a card that sits in Ready.
-After `READY_SKIP_NOTICE_SECONDS` of the same reason the card gets one comment with the reason
-and, when a red resource names one, when it comes back. A changed reason starts a new streak.
+After `READY_SKIP_NOTICE_SECONDS` of the same reason the card gets one comment with the reason and,
+when known, the expected return time. A changed reason starts a new streak.
 """
 
 from __future__ import annotations
@@ -26,8 +25,9 @@ def skip_until(outcome: dict[str, Any]) -> float:
 
 
 def ready_skip_reasons(payload: dict[str, Any]) -> dict[str, dict[str, str]]:
-    """The dispatcher's latest skip of each card it keeps a streak for, from a production-state
-    payload: `{ref: {reason, since}}`, `since` the streak's start in UTC. Its readers keep Ready cards."""
+    """The skip streak of each tracked card, `since` in UTC. A streak can outlive the card's stay in
+    Ready, so callers keep only Ready cards.
+    """
     return {
         ref: {
             "reason": streak["reason"],
@@ -42,8 +42,8 @@ def notice_long_ready_skips(
 ) -> list[dict[str, Any]]:
     """Track this pass's skips in `payload` and comment on each card whose streak just got long.
 
-    A pass that ended on a claim did not read the cards after it, so their streaks are kept as
-    they were; a pass that read every Ready card drops the streak of every card it did not skip.
+    A pass that ended on a claim did not read the later cards, so their streaks are kept; a complete
+    pass drops the streak of every card it did not skip.
     """
     skips = list((outcome or {}).get("skipped_ready") or ())
     complete = outcome is None or outcome.get("step") == "production-claim"

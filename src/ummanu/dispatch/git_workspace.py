@@ -1,8 +1,7 @@
 """Place and validate Git-managed card workspaces.
 
-Path shape selects this manager rather than legacy Orca handling. Destructive
-ownership is proved and settled only by dispatch.cleanup, whose durable intent
-survives the card, its claim and the active dispatcher record.
+Destructive ownership is proved and settled only by dispatch.cleanup, whose durable intent survives
+the card, its claim and the dispatcher record.
 """
 
 from __future__ import annotations
@@ -21,8 +20,8 @@ if TYPE_CHECKING:
 
 #: The directory under the data dir that git-managed card workspaces live in.
 WORKSPACES_DIR = "workspaces"
-#: Names the Orca workspaces root, and only it. Read to recognise a legacy record, route curator
-#: discovery and keep role worktrees apart from this root; never to place a card.
+#: Names the Orca workspaces root, read to recognise legacy records and keep roots apart; never to
+#: place a card.
 ORCA_WORKSPACES_ROOT_ENV = "UMMANU_DISPATCHER_WORKSPACES_ROOT"
 
 
@@ -34,9 +33,8 @@ def orca_workspaces_root() -> Path:
 def workspace_roots_overlap(orca_root: Path, data_dir: Path) -> str | None:
     """Why the Orca root and `<data_dir>/workspaces` cannot both be served, or None when disjoint.
 
-    Workspace routing is read from its path shape (`owns`, `_is_git_observer_workspace`),
-    so two roots that are equal or nest would make one path both a git workspace and a legacy Orca
-    one. The dispatcher refuses to start on that rather than let one reading silently win.
+    Workspace routing reads the path shape, so equal or nested roots would make one path both a git
+    workspace and a legacy Orca one.
     """
     orca = _resolved(orca_root)
     git = _resolved(Path(data_dir) / WORKSPACES_DIR)
@@ -72,10 +70,10 @@ class GitWorkspaceManager:
         return self.root / project / worker
 
     def owns(self, workspace: str | Path) -> bool:
-        """Select this manager's placement namespace; this is not deletion authority.
+        """Whether the path has this manager's root/project/worker shape.
 
-        The exact root/project/worker shape is disjoint from legacy Orca routing.
-        Cleanup separately proves registration, attempt, identity and ownership.
+        This is not deletion authority: cleanup separately proves registration, attempt, identity and
+        ownership.
         """
         if not workspace:
             return False
@@ -86,8 +84,8 @@ class GitWorkspaceManager:
     def create(self, task: dict[str, Any], worker_id: str, seed: str, *, expected: str = "") -> str:
         """Cut this card's branch from `seed` into its worktree and accept it only as that.
 
-        A refused registration or adoption is preserved for explicit inventory;
-        failure of the creation contract never authorizes destructive cleanup.
+        A refused registration or adoption is preserved for inventory, never destructively cleaned
+        up.
         """
         project = str(task["project"])
         repo, target = self._placement(project, worker_id, expected)
@@ -111,9 +109,9 @@ class GitWorkspaceManager:
     def attach_kept_branch(self, task: dict[str, Any], worker_id: str, *, expected: str = "") -> bool:
         """Check this card's existing branch out into its missing worktree; False when it cannot be.
 
-        Cleanup keeps an unmerged branch after it removed the clean checkout, and the card's commits
-        live there: the branch is never moved, reset or deleted here. A branch any registration
-        still names, a missing directory's included, is not attached.
+        Cleanup keeps an unmerged branch after removing its checkout, and the card's commits live
+        there: the branch is never moved, reset or deleted here. One that any registration still
+        names is not attached.
         """
         repo, target = self._placement(str(task["project"]), worker_id, expected)
         branch = _legacy_worker_branch(str(task["ref"]))

@@ -1,9 +1,9 @@
 """Push owner events to the secretary's owner inbox through the configured transport command.
 
-The transport runs the inbox relay (docs/operations/owner-events.md, "The owner inbox relay on the secretary's host"):
-one JSON object `{kind, id, payload, source_ts}` on stdin, one JSON line and an exit code back. A durable
-cursor in the production state walks `owner_events` in id order; an outcome worth a retry keeps it in
-place, so the next tick resends the same bytes, and every other answer moves it on.
+The transport takes one JSON object `{kind, id, payload, source_ts}` on stdin and answers with one
+JSON line and an exit code (docs/operations/owner-events.md, "The owner inbox relay on the
+secretary's host"). A durable cursor walks `owner_events` in id order; an outcome worth a retry keeps
+it in place, so the next tick resends the same bytes, and every other answer moves it on.
 """
 
 from __future__ import annotations
@@ -152,9 +152,9 @@ def deliver(transport: Sequence[str], data: bytes, *, timeout: float = SEND_TIME
 
 
 def publish_owner_events(runtime: Any, payload: dict[str, Any]) -> list[dict[str, Any]]:
-    """Send each new event of a forwarded kind past the cursor; nothing when the inbox is not configured.
+    """Send each new event of a forwarded kind past the cursor, if the inbox is configured.
 
-    A failure of the step itself is one degraded outcome naming it; the cursor keeps what was sent.
+    A failure of the step itself is one degraded outcome; the cursor keeps what was sent.
     """
     config = runtime.owner_inbox
     if config is None:

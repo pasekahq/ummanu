@@ -6,12 +6,12 @@ import hashlib
 import os
 from dataclasses import dataclass, field
 
-# Pending CI has a bounded watchdog so missing checks cannot strand a card.
+# Bounds pending CI, so checks that never appear cannot strand a card.
 GATE_PENDING_STALL_SECONDS = int(os.environ.get("UMMANU_GATE_PENDING_STALL_SECONDS", str(6 * 3600)))
 
 GATE_LOG_FRAGMENT_LINES = int(os.environ.get("UMMANU_GATE_LOG_FRAGMENT_LINES", "40"))
 
-# Consecutive backend silence is bounded before human escalation.
+# Consecutive transport failures allowed before a human is asked.
 GATE_TRANSPORT_MAX_ATTEMPTS = max(1, int(os.environ.get("UMMANU_GATE_TRANSPORT_MAX_ATTEMPTS", "5")))
 
 # A rate limit is waited out by time, not attempts: GitHub's primary limit resets within an hour.
@@ -19,7 +19,7 @@ GATE_RATE_LIMIT_CEILING_SECONDS = max(
     1, int(os.environ.get("UMMANU_GATE_RATE_LIMIT_CEILING_SECONDS", "7200"))
 )
 
-# Enumerated CI-service failures rerun per SHA with a bounded cap.
+# Reruns allowed per SHA after a classified CI-service failure.
 GATE_INFRASTRUCTURE_RERUN_MAX_ATTEMPTS = max(
     1, int(os.environ.get("UMMANU_GATE_INFRASTRUCTURE_RERUN_MAX_ATTEMPTS", "2"))
 )
@@ -33,12 +33,12 @@ class GateResult:
     summary: str
     log: str = ""
     fingerprint: str = ""
-    # Structured terminal reds decide whether the exact SHA may rerun.
-    # "substantive" | "infrastructure" | "publication" | "topology"
+    # "substantive" | "infrastructure" | "publication" | "topology"; decides whether the exact SHA
+    # may rerun.
     failure_class: str = "substantive"
     failure_reason: str = ""
-    # The Actions run which supplied an infrastructure-classified red.  Only this concrete run
-    # can be rerun; an external status or a log without a run URL remains a red verdict.
+    # The Actions run behind an infrastructure red. Only this run can be rerun; a red without one
+    # stands.
     failed_run_id: str = ""
     failed_run_repo: str = ""
     # The `ci-evidence-<suite>-<sha>` artifacts the red log was rendered from: run_id, suite, artifact.
@@ -50,9 +50,8 @@ class GateResult:
 
 
 def _fingerprint(*parts: str) -> str:
-    """Stable short digest of supplied fields, used to compare repeated failures.
+    """Stable short digest of the supplied fields, used to compare repeated failures.
 
-    Include the head SHA in the caller's detail so different candidates do not
-    collapse to one apparent repeat.
+    The caller includes the head SHA, or different candidates collapse into one apparent repeat.
     """
     return hashlib.sha256("\x1f".join(parts).encode("utf-8", "surrogateescape")).hexdigest()[:16]

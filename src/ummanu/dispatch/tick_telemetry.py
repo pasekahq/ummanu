@@ -12,9 +12,9 @@ from typing import Any
 TICK_TELEMETRY_RECENT_KEPT = 100
 TICK_P95_MIN_SAMPLES = 20
 TICK_P95_THRESHOLD_MS = 300_000
-# Reject corrupt measurements beyond a year, including integers too large to convert to float.
+# Rejects corrupt measurements, including integers too large to convert to float.
 MAX_DURATION_MS = 366 * 24 * 60 * 60 * 1000
-#: The durable writes a tick made, counted at their publication seams once they succeeded.
+#: The durable writes a tick made, counted at their publication seams only after they succeeded.
 TICK_COUNTERS = ("save_records", "cleanup_intent_writes", "cleanup_bytes_written", "production_state_saves")
 #: The reconcile pass as exclusive sub-phases; their sum is the aggregate reconcile cost.
 RECONCILE_PHASES = ("fence", "reconcile_production", "advance_active")
@@ -23,40 +23,25 @@ TICK_CARDS_KEPT = 10
 #: Head handoff stages (`runtime.head.handoff`) read back per card.
 TICK_CARD_HANDOFFS_KEPT = 12
 MAX_COUNTER = 2**53
-#: Where one card's advance spent its time (`tick_stage`), each millisecond in exactly one stage: a
-#: stage nested in another is taken out of its parent. A closed vocabulary, bounded per card:
-#:   board_read      the fresh card read the advance starts from
-#:   ingress         re-establishing and polling a run's provider event source
-#:   launch          settling a launch intent, launching or recovering a head
-#:   report          the worker report, its continuation, and the review verdict
-#:   headless        deciding whether the worker has a head at all
-#:   comments        delivering comments to a live worker
-#:   gate            the mechanical gate before a review
-#:   observation     the host's status of a waited-on head (heartbeat, terminal, provider, /proc)
-#:   provider        the persisted provider failure that outranks a stall reading
-#:   vitality        reducing the vitality episode and commenting a verdict change
-#:   lifecycle       the wait decision (wait, nudge, recover, escalate) and a verdict parked unreviewed
-#:   flush           a record flush (`save_records`) outside the parts below
-#:   flush_card_read the card reads the cleanup projection of a flush needs
-#:   flush_identity  the workspace identity of the cleanup projection
-#:   flush_journal   publishing a changed cleanup projection into the journal
-#:   flush_lock      waiting for the ownership lock, in the flush and in its journal publication
-#:   flush_write     putting the records into the production state and writing it
-#: A release, decided in Assessment or automatic after a green verdict, first taken or replayed:
-#:   assessment      the Assessment advance outside the stages below: decision intake and replay,
-#:                   rework and reslice, and the release's own orchestration
-#:   release_e2e     the release audit's e2e stage outside its gate read
-#:   release_gate    the fresh release gate and readiness read, and accepting its green result
-#:   release_runtime the production runtime fence before and after the merge
-#:   release_merge   the remote delivery: the pull request's base read and its irreversible merge,
-#:                   or the push onto the integration base
-#:   release_refresh the post-merge fetch and checkout refresh, the production activation included
-#:   release_landed  reading the landed commit back and opening the post-merge watch
-#:   release_evidence the completion evidence: a research report transfer and the fresh card read
-#:   release_teardown tearing the round down: the teardown, or stopping the heads of a blocked path
-#:   release_terminal the terminal board move and outcome, a refused activation's operation and
-#:                   comment, and dropping the record
-#: The card's `ms` less all of them is `unclassified`, measured, never dropped.
+#: Where one card's advance spent its time (`tick_stage`): a closed vocabulary in which each
+#: millisecond belongs to exactly one stage, a nested stage being taken out of its parent. The rest
+#: of the card's `ms` is `unclassified`. Stages whose name does not say what they cover:
+#:
+#: - ingress: re-establishing and polling a run's provider event source
+#: - report: the worker report, its continuation and the review verdict
+#: - headless: deciding whether the worker has a head at all
+#: - observation: the host's status of a waited-on head
+#: - provider: the persisted provider failure that outranks a stall reading
+#: - lifecycle: the wait decision (wait, nudge, recover, escalate) and a verdict parked unreviewed
+#: - flush: a record flush outside its flush_* parts, which are the cleanup projection's card reads
+#:   and workspace identity, its journal publication, the ownership lock waits and the state write
+#: - assessment: the Assessment advance outside the release stages, rework and reslice included
+#: - release_e2e: the release audit's e2e stage outside its gate read
+#: - release_runtime: the production runtime fence before and after the merge
+#: - release_refresh: the post-merge fetch, checkout refresh and production activation
+#: - release_landed: reading the landed commit back and opening the post-merge watch
+#: - release_terminal: the terminal move and outcome, a refused activation's comment, dropping the
+#:   record
 CARD_STAGES = (
     "board_read",
     "ingress",
@@ -133,8 +118,8 @@ def card_staging() -> Iterator[dict[str, float]]:
 def tick_stage(name: str) -> Iterator[None]:
     """Time a stage of the card being advanced, exclusive of the stages nested in it.
 
-    The time of a stage interrupted by an exception is kept, and the exception passes unchanged.
-    Outside a card, or for a name outside `CARD_STAGES`, nothing is read or kept.
+    A stage interrupted by an exception keeps its time. Outside a card, or for a name outside
+    `CARD_STAGES`, nothing is recorded.
     """
     held = _STAGES.get()
     if held is None or name not in CARD_STAGES:
@@ -165,8 +150,8 @@ def tick_stage_entering(name: str, manager: contextlib.AbstractContextManager[An
 def stage_breakdown(stages: dict[str, float], card_ms: float) -> dict[str, float]:
     """The card's stages rounded, with `unclassified` the rest of its inclusive `card_ms`.
 
-    The stages and the remainder sum to `card_ms` within 0.001 ms per stage: rounding that would
-    overshoot is taken off the largest stage, as the tick's phases do it.
+    They sum to `card_ms` within 0.001 ms per stage: a rounding overshoot comes off the largest
+    stage.
     """
     breakdown = {name: round(stages[name], 3) for name in CARD_STAGES if name in stages}
     excess = round(sum(breakdown.values()) - card_ms, 3)
@@ -229,17 +214,16 @@ def card_details(value: Any) -> list[dict[str, Any]] | None:
                 **(counter_values(item) or {}),
                 **({"handoff_ms": handoff_ms} if handoff_ms is not None else {}),
                 **({"handoffs": handoffs} if handoffs else {}),
-                # Absent on a card recorded before stages existed, or with none valid: unknown.
+                # Absent when the card recorded no valid stage: unknown, not zero.
                 **({"stages": stages} if stages else {}),
             }
         )
     return cards
 
 
-#: The counts of a cleanup replay's tick summary: due at selection, reserved attempts, attempts the
-#: allowance cut short, due intents it did not admit, intents whose lifecycle lane was busy,
-#: reservations lost to another owner, and intents whose eligibility the selection did not read
-#: (it had its limit of due intents, or the allowance ended it).
+#: The counts of a cleanup replay's tick summary. `deferred`: attempts the allowance cut short;
+#: `skipped`: due intents not admitted; `busy`: the lifecycle lane was held; `lost`: reserved by
+#: another owner; `unread`: eligibility not read before the selection ended.
 CLEANUP_COUNTS = ("due", "attempted", "deferred", "skipped", "busy", "lost", "unread")
 #: The journal publications of the invocation, by file class, and their bytes.
 CLEANUP_WRITES = ("intent", "meta", "generated", "bytes")
@@ -289,7 +273,7 @@ def handoff_stages(value: Any) -> list[dict[str, Any]]:
                 "subject": str(item.get("subject") or "")[:80],
                 "ms": duration_ms(item.get("ms")),
                 "outcome": str(item.get("outcome") or "")[:40],
-                # The allowance the stage began with: the nominal bound, beside what it took.
+                # The nominal bound the stage began with, beside what it took.
                 **({"allowed_ms": allowed} if allowed is not None else {}),
             }
         )

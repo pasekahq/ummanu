@@ -1,7 +1,7 @@
 """Shared ownership fences and the single bounded cleanup replay allowance.
 
-Board writes, recovery, journal publication and runtime effects use the same locks and context.
-This owner has no dependency on the cleanup effect engine.
+Board writes, recovery, journal publication and runtime effects use the same locks and context, so
+this module must not depend on the cleanup effect engine.
 """
 
 from __future__ import annotations
@@ -23,17 +23,15 @@ _locks: dict[str, threading.RLock] = {}
 _guard = threading.Lock()
 _held = threading.local()
 
-#: The automatic replay's one deadline (ummanu-145), from before its selection until it returns:
-#: admission, every wait and effect, and the outcome and cursor publications, below the sprint's 5 s
-#: phase bound with room to return and report.
+#: The automatic replay's one deadline, from before its selection until it returns. It stays below
+#: the sprint's 5 s phase bound with room to report.
 REPLAY_ALLOWANCE = 4.0
-#: The last part of that deadline, kept for the journal publications that record what happened;
-#: no work, wait or effect is admitted into it, and nothing extends the deadline itself.
+#: The tail of that deadline, reserved for the journal publications that record what happened; no
+#: work, wait or effect is admitted into it.
 PUBLICATION_RESERVE = 0.5
 #: A due intent is reserved only while this much of the work allowance is left.
 ATTEMPT_FLOOR = 1.0
-#: A destructive workspace stage (cache, environment, Git removal, ref deletion) starts only with this
-#: much left, so a stage cut short is the rare case its durable progress recovers, not the routine one.
+#: A destructive workspace stage starts only with this much left, so a stage cut short stays rare.
 EFFECT_FLOOR = 0.5
 _LOCK_POLL = 0.01
 
@@ -43,11 +41,11 @@ class Deferred(HostError):
 
 
 class Allowance:
-    """One automatic replay's deadline on the stdlib monotonic clock.
+    """One automatic replay's deadline on the monotonic clock.
 
-    `remaining()` is what is left for work (selection, admission, waits, effects): the deadline less
-    `reserve`. Journal publications read `remaining(publication=True)`, up to the deadline itself.
-    Nothing nested restarts or extends either.
+    `remaining()` is what is left for work: the deadline less `reserve`. Journal publications read
+    `remaining(publication=True)`, up to the deadline itself. Nothing nested restarts or extends
+    either.
     """
 
     def __init__(
@@ -110,15 +108,17 @@ def _check(what: str) -> None:
 def _wait(
     what: str, acquire: Callable[[bool], bool], *, blocking: bool = True, publication: bool = False
 ) -> None:
-    """Acquire through `acquire(block)`: unbounded outside an automatic replay, and inside one polled
-    for at most what is left of its allowance (none at all when not `blocking`)."""
+    """Acquire through `acquire(block)`; an automatic replay polls until its allowance is spent.
+
+    Outside a replay the wait is unbounded; when not `blocking` there is no wait at all.
+    """
     allowance = _ALLOWANCE.get()
     if allowance is None and blocking:
         acquire(True)
         return
     while not acquire(False):
         if not blocking:
-            # Another owner's turn, not a spent allowance: nothing is marked deferred.
+            # Another owner's turn, not a spent allowance: not counted as deferred.
             raise Deferred("cleanup " + what + " is busy")
         assert allowance is not None
         left = allowance.remaining(publication=publication)
@@ -147,9 +147,8 @@ def ownership_lock(data_dir: Path) -> Iterator[None]:
 
 @contextlib.contextmanager
 def _path_lock(target: Path, *, blocking: bool = True, publication: bool = False) -> Iterator[None]:
-    """Reentrant in one thread, exclusive across threads and installed processes.
-
-    Inside an automatic replay the wait is bounded by its allowance (see `_wait`).
+    """Reentrant in one thread, exclusive across threads and installed processes; bounded as
+    `_wait`.
     """
     path = str(target)
     with _guard:
@@ -175,11 +174,11 @@ def _path_lock(target: Path, *, blocking: bool = True, publication: bool = False
 
 @contextlib.contextmanager
 def bulk_lane(data_dir: Path, *, exclusive: bool = False) -> Iterator[None]:
-    """One descriptor orders bulk recovery against concurrent per-card effects.
+    """Order bulk recovery (exclusive) against concurrent per-card effects (shared).
 
-    Shared holders use independent file descriptions, so threads on different
-    cards do not serialize. Nested callers reuse this thread's current mode.
-    A shared holder cannot silently upgrade and authorize an unfenced bulk write.
+    Shared holders use independent file descriptions, so threads on different cards do not
+    serialize. Nested callers reuse this thread's mode, and a shared holder cannot upgrade: that
+    would authorize an unfenced bulk write.
     """
     path = str(Path(data_dir).resolve() / "dispatcher" / "board-bulk.lock")
     held = getattr(_held, "bulk_lanes", {})
@@ -203,11 +202,11 @@ def bulk_lane(data_dir: Path, *, exclusive: bool = False) -> Iterator[None]:
 def reference_lock(
     data_dir: Path, reference: str, *, lane: str = "effects", blocking: bool = True
 ) -> Iterator[None]:
-    """Separate long lifecycle work from the short board/cleanup effect fence.
+    """Hold one reference's lock in a lane; lifecycle work and the short effect fence are separate.
 
-    Board writers never take the lifecycle lane. The effects lane orders state or
-    claim changes against actual workspace disposal and the launch syscall. A caller
-    that is not `blocking` takes the lane only if no one else holds it (`Deferred`).
+    Board writers never take the lifecycle lane. The effects lane orders state or claim changes
+    against workspace disposal and the launch syscall. When not `blocking`, a held lane raises
+    `Deferred`.
     """
     root = Path(data_dir).resolve()
     with bulk_lane(root) if lane == "effects" else contextlib.nullcontext():
@@ -215,7 +214,6 @@ def reference_lock(
             str(root / "dispatcher" / "board-bulk.lock")
         ):
             # The exclusive bulk owner already excludes every per-card writer.
-            # Reconciliation through their normal helpers needs no extra files.
             yield
             return
         token = hashlib.sha256(reference.encode()).hexdigest()
@@ -245,8 +243,8 @@ def capacity_serialized(method):
 
     @functools.wraps(method)
     def wrapped(self, *args, **kwargs):
-        # Always take the card fence first. A slow disposal of one card must not
-        # monopolize installation capacity while a transition waits for it.
+        # Always take the card fence first: a slow disposal of one card must not hold installation
+        # capacity while a transition waits for it.
         with (
             reference_lock(self.data_dir, kwargs["reference"]),
             reference_lock(self.data_dir, "capacity", lane="admission"),
@@ -258,11 +256,10 @@ def capacity_serialized(method):
 
 
 def owner_operation(method):
-    """Protect an owner's transient manifest context, without blocking board writers.
+    """Protect an owner's transient manifest context, without blocking board writers. Reentrant.
 
-    Inside an automatic replay the wait for another operation of the same owner (an inventory or a
-    targeted replay under its own policy) is bounded by the allowance (`_wait`); a refusal is
-    `Deferred` before anything is read, reserved or written. Nested use is reentrant as before.
+    Inside an automatic replay the wait is bounded by the allowance, and a refusal is `Deferred`
+    before anything is read, reserved or written.
     """
 
     @functools.wraps(method)
@@ -301,10 +298,10 @@ def serialized(method):
 
 
 def journal_mutation(method):
-    """One producer's read/modify/publication, with thread-local replay targeting.
+    """One producer's read, modify and publication, with thread-local replay targeting.
 
-    The per-intent layout is published (migrating a v1 journal) before the producer reads, so a
-    mutation never compares a v1 value with a migrated one.
+    The layout is published, migrating a v1 journal, before the producer reads, so a mutation never
+    compares a v1 value with a migrated one.
     """
 
     @functools.wraps(method)

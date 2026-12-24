@@ -1,8 +1,7 @@
-"""Typed exact-SHA evidence produced by an executed mechanical gate.
+"""Typed exact-SHA evidence of an executed mechanical gate: schema, digest and rendering.
 
-This module owns the receipt schema, normalization, identity digest and rendering.  Dispatcher
-lifecycle code only decides when an accepted receipt is persisted or published; it must not grow
-parallel interpretations of what constitutes reusable validation evidence.
+Lifecycle code only decides when a receipt is persisted or published; what counts as reusable
+evidence is decided here alone.
 """
 
 from __future__ import annotations
@@ -179,9 +178,9 @@ def receiptless_policy(gate_mode: str, *, noop: bool) -> bool:
 
 @dataclass(frozen=True)
 class ReconcileRefusal:
-    """Why a verdict on one SHA does not carry to another: `code` names the rule, `detail` the facts.
+    """Why a verdict on one SHA does not carry to another: the rule's `code` and its `detail`.
 
-    `git_error:<step>` is git not answering that step, which says nothing about the commits.
+    `git_error:<step>` means git did not answer that step, which says nothing about the commits.
     """
 
     code: str
@@ -197,11 +196,11 @@ class ReconcileRefusal:
 
 @dataclass(frozen=True)
 class ReviewOutcome:
-    """How a verdict on `reviewed_sha` stands at HEAD: `unchanged`, `targeted_review`, `rework` or `unanswered`.
+    """How a verdict on `reviewed_sha` stands at HEAD.
 
-    `targeted_review` is a base-only move: its round judges how the base's diff interacts with the
-    card's, and `refusal` names the reconciliation refusal it came from, empty when there was none.
-    `unanswered` is a reconciliation git did not answer: the card stays as it is and is asked again.
+    `kind` is `unchanged`, `targeted_review`, `rework` or `unanswered`.
+    `targeted_review` is a base-only move, with `refusal` the reconciliation refusal it came from,
+    if any. `unanswered` means git did not answer: the card stays as it is and is asked again.
     """
 
     kind: str
@@ -232,8 +231,10 @@ def mint_gate_receipt(
     required_checks: Iterable[Mapping[str, object]],
     check_set_identity: str,
 ) -> dict[str, object] | None:
-    """Create canonical terminal evidence. Failed checks may be represented, but only a passing
-    receipt is accepted for downstream no-rerun decisions."""
+    """Create canonical terminal evidence, or None when any field is unusable.
+
+    Failed checks may be represented, but only a passing receipt is accepted downstream.
+    """
     checks: list[TerminalCheck] = []
     for raw in required_checks:
         name = safe_one_line(raw.get("name") or "")

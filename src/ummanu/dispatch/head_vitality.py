@@ -18,26 +18,22 @@ from ummanu.dispatch.watchdog import (
 )
 from ummanu.runtime.local_pty_head import RunEnd
 
-# Serialisation version of ``VitalitySnapshot``. The next card persists episodes keyed by this
-# vocabulary, so a schema change later must bump this and answer for old payloads explicitly
-# rather than reinterpreting them silently.
+# Serialisation version of ``VitalitySnapshot``; a schema change must bump it and handle old
+# payloads.
 SNAPSHOT_VERSION = 1
 
-# Reasons travel in dispatcher records and operator output. Longer than any diagnostic this module
-# writes, short enough that one snapshot can never smuggle a transcript into durable state.
+# Bounds diagnostics, so a snapshot can never carry a transcript into durable state.
 REASON_LIMIT = 240
 CURSOR_LIMIT = 240
 # Bound on a child's command line carried on a snapshot or an episode.
 COMMAND_LIMIT = 300
 
-# What one ``execution_child`` reading must show, summed over the descendants it can compare, to
-# count as advancement rather than noise. An idle helper the head keeps alive (an MCP server's
-# timers, a watcher) burns tens of milliseconds a minute and moves no bytes; a working test run
-# burns a large fraction of a core or streams output. Half a CPU-second, or a quarter MiB of
-# read+written bytes, between two readings sits well between the two.
+# Movement between two ``execution_child`` readings, summed over the tree, that counts as progress.
+# An idle helper burns tens of CPU milliseconds a minute and moves no bytes; a working test run uses
+# a large fraction of a core or streams output.
 CHILD_CPU_ADVANCE_MS = 500
 CHILD_IO_ADVANCE_BYTES = 256 * 1024
-# ``c2`` carries the whole-tree aggregate; a ``c1`` cursor from round 1 reads as no previous reading.
+# ``c2`` carries the whole-tree aggregate; any other cursor format reads as no previous reading.
 _CHILD_CURSOR_PREFIX = "c2:"
 
 
@@ -73,9 +69,7 @@ class ProgressState(StrEnum):
 class SourceAvailability(StrEnum):
     """Whether the observing channel answered at all.
 
-    ``UNAVAILABLE`` is a statement about the channel, never about the head: a missing pid file, a
-    refused pane probe or an unreadable journal freezes the observer's knowledge instead of voting
-    for a stall.
+    ``UNAVAILABLE`` describes the channel, never the head: it must not vote for a stall.
     """
 
     AVAILABLE = "available"
@@ -83,26 +77,21 @@ class SourceAvailability(StrEnum):
 
 
 class SnapshotSource(StrEnum):
-    """Which channel produced a snapshot.
-
-    One snapshot comes from one channel. Fusing channels is the reducer's job, and keeping the
-    source name on the snapshot is what lets the reducer weight them differently (an advisory pane
-    reading and a pid heartbeat are not equally authoritative about anything).
-    """
+    """Which one channel produced a snapshot; the reducer weights channels by this name."""
 
     PID_HEARTBEAT = "pid_heartbeat"
     PROVIDER_CURSOR = "provider_cursor"
     PANE_ADVISORY = "pane_advisory"
-    # The head's own child processes, read from /proc (secretary-1692): a head blocked on a long
-    # foreground command is silent everywhere else while its child works.
+    # The head's descendants, read from /proc: a head blocked on a long foreground command is silent
+    # everywhere else while its child works.
     EXECUTION_CHILD = "execution_child"
-    # The head's own local-pty supervisor journal (secretary-1739): the Turn axis, and Progress
-    # from `provider.progressed`, which since secretary-1738 is written only for new screen content.
+    # The head's local-pty supervisor journal: the Turn axis, and Progress from
+    # `provider.progressed`, which is written only for new screen content.
     SUPERVISOR_JOURNAL = "supervisor_journal"
 
 
-# Reducer/guard safety vocabulary, deliberately provider-only. Child and journal
-# advancement have separate clocks and must not bypass dark-source or outer ceilings.
+# Provider-only: child and journal advancement have separate clocks and must not bypass the
+# dark-source or outer ceilings.
 PROGRESS_SOURCES = frozenset({SnapshotSource.PROVIDER_CURSOR.value})
 
 
@@ -117,21 +106,17 @@ class VitalitySnapshot:
     process: ProcessState = ProcessState.UNKNOWN
     turn: TurnState = TurnState.UNKNOWN
     progress: ProgressState = ProgressState.UNKNOWN
-    # Opaque, compared but never parsed: the reducer detects advancement per source by inequality
-    # alone. ``None`` when this channel exposed no cursor or could not be read.
+    # Opaque: the reducer compares it per source and never parses it. ``None`` when unavailable.
     cursor: str | None = None
     reason: str = ""
-    # Only the ``execution_child`` source fills these: the one descendant this reading describes
-    # (the busiest measured mover, else the mover on file while it lives, else the youngest live
-    # descendant), as an ``m:``/``y:`` + ``pid.start`` key, its redacted bounded command line and,
-    # best effort, the regular file its stdout goes to. Empty on every other source and when the
-    # reading saw no live descendant.
+    # Filled only by ``execution_child``: the one descendant described, as an ``m:`` (mover) or
+    # ``y:`` (youngest) + ``pid.start`` key, its redacted bounded command line and, best effort, the
+    # regular file its stdout goes to.
     child_key: str = ""
     command: str = ""
     output_path: str = ""
-    # Only the ``supervisor_journal`` source fills it: when the reported Turn state began, in the
-    # journal's own epoch seconds (the open turn's ``turn.started``, or for an idle head the later
-    # of its last ``turn.finished`` and ``input.accepted``/``turn.started``). 0.0 everywhere else.
+    # Filled only by ``supervisor_journal``: when the reported Turn state began, in epoch seconds.
+    # 0.0 means unknown.
     turn_since: float = 0.0
 
     def __post_init__(self) -> None:
@@ -142,8 +127,7 @@ class VitalitySnapshot:
         observed_at = float(self.observed_at)
         if not math.isfinite(observed_at) or observed_at < 0:
             raise HeadVitalityError("a vitality snapshot timestamp is finite and not negative")
-        # Frozen fields are normalised through ``object.__setattr__`` once, at construction, so a
-        # snapshot built from a chatty diagnostic and its serialised form compare equal.
+        # Normalised once at construction, so a snapshot and its serialised form compare equal.
         object.__setattr__(self, "run_id", str(self.run_id))
         object.__setattr__(self, "observed_at", observed_at)
         object.__setattr__(self, "cursor", None if self.cursor is None else str(self.cursor)[:CURSOR_LIMIT])
@@ -186,19 +170,17 @@ class VitalitySnapshot:
         """Read one snapshot back, refusing shapes that would silently change its meaning."""
         if not isinstance(payload, dict):
             raise HeadVitalityError("a vitality snapshot is read from an object")
-        # ``True == 1`` in Python, so an equality check alone would read a boolean version as a
-        # supported one; the version is either this exact int or the payload is not ours.
+        # ``True == 1``, so equality alone would accept a boolean version.
         if type(payload.get("version")) is not int or payload.get("version") != SNAPSHOT_VERSION:
             raise HeadVitalityError("vitality snapshot has an unsupported version")
         raw_observed_at = payload.get("observed_at")
         if isinstance(raw_observed_at, bool) or not isinstance(raw_observed_at, (int, float)):
-            # Unlike a record that may default its claim time to now, a snapshot has no honest
-            # default for "when was this observed": a damaged timestamp is refused, not zeroed.
+            # A damaged observation time has no honest default, so it is refused.
             raise HeadVitalityError("vitality snapshot timestamp is not a number")
         observed_at = float(raw_observed_at)
         if not math.isfinite(observed_at):
-            # NaN sorts neither before nor after anything and inf never ages out, so either value
-            # would silently break every "how long has it been quiet" comparison downstream.
+            # NaN never compares and inf never ages out: either would break every quiet-time
+            # comparison.
             raise HeadVitalityError("vitality snapshot timestamp is not finite")
         try:
             source = SnapshotSource(str(payload.get("source") or ""))
@@ -219,11 +201,11 @@ class VitalitySnapshot:
             progress=progress,
             cursor=None if cursor is None else str(cursor),
             reason=str(payload.get("reason") or ""),
-            # Optional since secretary-1692: a payload written before them names no child.
+            # Optional: an older payload without these fields names no child.
             child_key=str(payload.get("child_key") or ""),
             command=str(payload.get("command") or ""),
             output_path=str(payload.get("output_path") or ""),
-            # Optional since secretary-1739, on the same terms: absent means no journal Turn time.
+            # Optional: absent means no journal Turn time.
             turn_since=_payload_time(payload.get("turn_since", 0.0)),
         )
 
@@ -263,7 +245,6 @@ class VitalitySnapshot:
                 source=SnapshotSource.PID_HEARTBEAT,
                 reason="pid heartbeat belongs to another live HeadRun",
             )
-        # ``not-yet-written``, ``unreadable`` and their kin: the channel said why it cannot answer.
         return cls._unavailable(
             run_id=run_id,
             observed_at=observed_at,
@@ -361,8 +342,9 @@ class VitalitySnapshot:
     ) -> VitalitySnapshot:
         """Wrap one descendant-tree reading against the previous aggregate CPU/I/O cursor.
 
-        A decrease never counts as progress; describe a live descendant even
-        when counters are quiet. Child-only liveness is bounded by the reducer."""
+        A decrease never counts as progress. A live descendant is described even when counters are
+        quiet; the reducer bounds child-only liveness.
+        """
         if not isinstance(evidence, dict) or str(evidence.get("state") or "") != "observed":
             detail = str(evidence.get("reason") or "") if isinstance(evidence, dict) else ""
             return cls._unavailable(
@@ -389,8 +371,7 @@ class VitalitySnapshot:
             except (KeyError, TypeError, ValueError):
                 continue
         uptime = _non_negative_int(evidence.get("uptime_ticks"))
-        # A producer that reports no aggregate (a hand-built reading) is measured over what it
-        # listed; ``read_head_children`` always reports one over the whole tree.
+        # A producer without an aggregate is measured over the descendants it listed.
         total_cpu = (
             _non_negative_int(evidence.get("total_cpu_ms"))
             if "total_cpu_ms" in evidence
@@ -483,7 +464,9 @@ class VitalitySnapshot:
     ) -> VitalitySnapshot:
         """Wrap one head-turn journal reading against its previous cursor.
 
-        Preserve run identity and distinguish a completed turn from progress."""
+        A completed turn is not progress; a sequence that went backwards makes the channel
+        unavailable.
+        """
         reading, refusal = _journal_reading(evidence, run_id=run_id, observed_at=observed_at)
         if reading is None:
             return cls._unavailable(
@@ -575,9 +558,8 @@ def _payload_time(value: Any) -> float:
 
 # ``j1`` names this source's cursor format: the sequence of the last ``provider.progressed``.
 _JOURNAL_CURSOR_PREFIX = "j1:"
-# How far ahead of the observer's clock a journal time may be and still be believed. The journal
-# and the dispatcher share one host clock, so this only absorbs the read landing between two
-# ``time.time()`` calls; a record from further in the future is damaged, not early.
+# The journal and the dispatcher share one host clock, so this only absorbs a read landing between
+# two ``time.time()`` calls; a time further ahead is damaged.
 JOURNAL_CLOCK_SKEW = 60.0
 # The largest sequence a reading may carry (the writer counts from 1 in steps of one).
 _JOURNAL_SEQ_LIMIT = 2**53
@@ -635,8 +617,9 @@ def _non_negative_int(value: Any) -> int:
 
 
 def _child_cursor(uptime: int, total_cpu: int, total_io: int, descendants: list[dict[str, Any]]) -> str:
-    """This source's cursor: the reading's uptime and whole-tree aggregate, then as many described
-    descendants as fit, busiest first (they are what names a mover next time)."""
+    """The reading's uptime and whole-tree aggregate, then as many descendants as fit, busiest
+    first.
+    """
     cursor = f"{_CHILD_CURSOR_PREFIX}{uptime:x}:{total_cpu:x}:{total_io:x};"
     entries: list[str] = []
     for item in sorted(descendants, key=lambda item: (item["cpu_ms"], item["start"]), reverse=True):
@@ -724,8 +707,7 @@ def snapshots_from_status(
             )
         )
     if "supervisor_journal" in status:
-        # Present means the producer asked the journal; any shape it carries answers for itself,
-        # a broken one as an unavailable channel.
+        # A present key means the journal was asked: a broken answer is an unavailable channel.
         snapshots.append(
             VitalitySnapshot.from_supervisor_journal(
                 status.get("supervisor_journal"),
