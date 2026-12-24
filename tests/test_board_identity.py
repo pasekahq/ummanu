@@ -142,9 +142,7 @@ class BoardClientTests(unittest.TestCase):
         stderr = StringIO()
         with redirect_stderr(stderr):
             code = task_commands.run_task_command(
-                lambda: TaskReader(
-                    backend.card_client(Path("/nonexistent-instance"))
-                ).list()
+                lambda: TaskReader(backend.card_client(Path("/nonexistent-instance"))).list()
             )
         document = json.loads(stderr.getvalue())
         self.assertEqual(code, 1)
@@ -167,7 +165,6 @@ class DriverRefusalTests(unittest.TestCase):
         error = SqlCardError("two cards share one card number")
         self.assertIsInstance(error, TaskError)
         self.assertEqual((error.code, error.exit_code), ("backend_error", 1))
-
 
 
 class ArchivedReferenceTests(unittest.TestCase):
@@ -195,6 +192,7 @@ class ArchivedReferenceTests(unittest.TestCase):
     def test_another_client_still_prefers_a_live_duplicate(self) -> None:
         self.assertEqual(self.calls(SimpleNamespace()), ["getTaskByReference", "getAllTasks"])
         self.assertEqual(self.result, self.LIVE)
+
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
