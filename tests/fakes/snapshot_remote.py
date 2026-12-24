@@ -245,6 +245,7 @@ def recover_snapshot(
     fixture: ExporterRemote,
     *,
     board: mock.Mock,
+    board_lost: bool = False,
     failures: dict[str, BaseException] | None = None,
     **overrides,
 ):
@@ -253,6 +254,7 @@ def recover_snapshot(
     makes the named installation callable raise instead."""
     patches = {
         "check_prerequisites": mock.Mock(),
+        "board_is_empty": mock.Mock(return_value=board_lost),
         "check_product_runtime": mock.Mock(),
         "import_normalized_board": board,
         "rebuild_memory_index": mock.Mock(side_effect=_rebuilt_index),
@@ -269,6 +271,7 @@ def recover_snapshot(
     owners = {
         "_materialize_live_root": installation_clone,
         "check_prerequisites": installation_commands,
+        "board_is_empty": installation_commands,
         "check_product_runtime": installation_materialize,
         "import_normalized_board": installation_commands,
         "rebuild_memory_index": installation_commands,

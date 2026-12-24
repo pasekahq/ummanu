@@ -129,6 +129,7 @@ class RecoveryCase(unittest.TestCase):
         patches = (
             mock.patch("ummanu.installation.commands._ensure_installation_user"),
             mock.patch("ummanu.installation.commands.check_prerequisites"),
+            mock.patch("ummanu.installation.commands.board_is_empty", return_value=False),
             mock.patch("ummanu.installation.commands.import_normalized_board", return_value=1),
             mock.patch("ummanu.installation.commands.rebuild_memory_index", return_value=1),
             mock.patch(

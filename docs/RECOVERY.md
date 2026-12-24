@@ -761,6 +761,25 @@ step starts `ummanu-memory-mcp`, so the model is resident in one process at a ti
 and the memory service together (re-drill 3 on a 4 GB host without swap was OOM-killed when it was).
 On a host near the minimum, keep 2-4 GB of swap for the board store, the web and the heads.
 
+### A lost board on a live host
+
+When only the board's PostgreSQL volume is gone, the same two commands restore it in place, over the
+existing data directory. Stop the installation's units first:
+
+```bash
+sudo systemctl stop 'UNIT_PREFIX*.timer' 'UNIT_PREFIX*.service'
+```
+
+`UNIT_PREFIX` is `host.unit_prefix` of `instance.yaml`. A unit left running writes into the empty board
+`bootstrap` has just created, for example a provider notice, and `recover` then refuses the restored
+rows that differ from it. Should that happen before any card is restored, stop the units, remove the
+new container and its volume, and start again from `bootstrap`.
+
+Recovery protects itself from a checkpoint run in between: the exporter refuses to publish an empty
+board, `recover` holds the checkpoint lock while it imports, and until the import is complete it lays the
+checkpoint out again instead of trusting `<data>/board`, which the timer rewrites. A volume lost again
+after a recovery of the same tip is imported again.
+
 ### Bootstrap
 
 `sudo ummanu bootstrap` runs as root on Ubuntu 24.04 only (a `--dry-run` excepted) and is safe to
@@ -1582,7 +1601,10 @@ parity, memory corruption, unsafe host materialisation and operator interruption
 Recovery merges nothing into a reused snapshot repository or checkout: it is fast-forwarded or
 refused. One with local-only history (a snapshot tip the remote does not extend; in a legacy checkout
 an operator commit, or a head-registry checkpoint an older recovery kept) is refused with both tips
-preserved; nothing is reset, rebased, merged or force-pushed.
+preserved; nothing is reset, rebased, merged or force-pushed. A snapshot repository that is only ahead
+of the remote holds cuts made after the last push (the push window is 30 minutes), so it is the newer
+recovery point: the refusal names the `git push` that publishes them, and the same command then uses
+them.
 
 ### Retry
 

@@ -584,6 +584,23 @@ class SnapshotRefusalTests(SnapshotRecoverCase):
         self.assertEqual(git(self.repository, "rev-parse", SNAPSHOT_REF), kept)
         self.assertFalse(self.fixture.target.exists())
 
+    def test_a_snapshot_repository_only_ahead_of_the_remote_names_the_push(self):
+        self.assertEqual(self.recover().status, "ok")
+        tip = self.fixture.tip
+        tree = git(self.repository, "rev-parse", f"{tip}^{{tree}}")
+        ahead = git(
+            self.repository,
+            *("-c", "user.name=t", "-c", "user.email=t@example.invalid"),
+            *("commit-tree", tree, "-p", tip, "-m", "a cut before its push window"),
+        )
+        git(self.repository, "update-ref", SNAPSHOT_REF, ahead)
+
+        refused = self.recover()
+
+        self.assertEqual(refused.status, "failed")
+        self.assertIn(f"--git-dir {self.repository} push REMOTE", self.steps(refused)["install"][1])
+        self.assertEqual(git(self.repository, "rev-parse", SNAPSHOT_REF), ahead)
+
     def test_a_snapshot_on_another_branch_than_main_is_refused(self):
         git(self.fixture.remote, "branch", "-m", "main", "trunk")
 
@@ -646,6 +663,35 @@ class SnapshotRetryTests(SnapshotRecoverCase):
         self.assertEqual({k: v for k, v in self.live_files().items() if k != "board-store.env"}, live_before)
         self.assert_recovered()
         self.assertEqual(self.progress()["identity"], identity)
+
+    def test_a_retry_imports_the_checkpoint_not_the_export_of_the_empty_board(self):
+        """The checkpoint timer of a running installation exports the provisioned, still empty store."""
+        self.recover(failures={"import_normalized_board": InstallError("simulated interruption")})
+        board = self.fixture.data_dir / "board"
+        (board / "cards.ndjson").write_text("", encoding="utf-8")
+        (board / "audit.json").write_text('{"version": 1, "events": []}', encoding="utf-8")
+        imported = []
+
+        def read_board(data_dir: Path, **_kwargs) -> int:
+            imported.extend(json.loads(line) for line in (data_dir / "board" / "cards.ndjson").open())
+            self.assertFalse((data_dir / "board" / "audit.json").exists())
+            return len(imported)
+
+        self.board.side_effect = read_board
+
+        resumed = self.recover()
+
+        self.assertEqual(resumed.status, "ok", resumed.render())
+        self.assertEqual(imported, self.fixture.cards)
+
+    def test_a_store_lost_again_after_a_recovery_of_the_same_tip_is_imported_again(self):
+        self.assertEqual(self.recover().status, "ok")
+
+        again = self.recover(board_lost=True)
+
+        self.assertEqual(again.status, "ok", again.render())
+        self.assertEqual(self.steps(again)["board"][0], "changed")
+        self.assertEqual(self.board.call_count, 2)
 
     def test_a_fast_forward_of_an_interrupted_snapshot_repository_resumes_on_the_new_tip(self):
         self.recover(failures={"_materialize_live_root": InstallError("simulated interruption")})
@@ -872,6 +918,7 @@ class LegacyShapeTests(unittest.TestCase):
                 with (
                     mock.patch.object(installation_commands, "_clone_or_reuse", legacy_clone),
                     mock.patch.object(installation_commands, "check_prerequisites"),
+                    mock.patch.object(installation_commands, "board_is_empty", return_value=False),
                     mock.patch.object(installation_commands, "import_normalized_board", return_value=1),
                     mock.patch.object(installation_commands, "rebuild_memory_index", return_value=1),
                     mock.patch.object(
@@ -1070,6 +1117,7 @@ class CleanHostRecoverTests(unittest.TestCase):
     def recover_legacy(self, source: Path, target: Path, phrase: Path):
         with (
             mock.patch.object(installation_commands, "check_prerequisites"),
+            mock.patch.object(installation_commands, "board_is_empty", return_value=False),
             mock.patch.object(installation_commands, "import_normalized_board", self.board),
             mock.patch.object(installation_commands, "rebuild_memory_index", return_value=1),
             mock.patch.object(installation_commands, "materialize_host", return_value=SimpleNamespace(steps=[])),

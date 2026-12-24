@@ -38,7 +38,7 @@ from ummanu.board.po_checkpoint import LEGACY_PO_COVERAGE
 from ummanu.checkpoint import CheckpointPusher
 from ummanu.cli import main
 from ummanu.config import InstanceReport
-from ummanu.data import export_runs
+from ummanu.data import export_runs, init_layout
 from ummanu.host import CollectResult, HostInventory
 from ummanu.host_apply import resolve_systemd_layout
 from ummanu.installation import (
@@ -1218,6 +1218,7 @@ class InstallationTests(unittest.TestCase):
                 ),
                 mock.patch("ummanu.installation.commands.read_runtime_env", return_value={}),
                 mock.patch("ummanu.installation.commands.check_prerequisites"),
+                mock.patch("ummanu.installation.commands.board_is_empty", return_value=False),
                 mock.patch("ummanu.installation.commands._validated_instance", return_value=report),
                 mock.patch("ummanu.installation.commands.import_normalized_board", return_value=1),
                 mock.patch("ummanu.installation.commands.rebuild_memory_index", return_value=1),
@@ -1319,6 +1320,7 @@ class InstallationTests(unittest.TestCase):
                 ),
                 mock.patch("ummanu.installation.commands.read_runtime_env", return_value={}),
                 mock.patch("ummanu.installation.commands.check_prerequisites"),
+                mock.patch("ummanu.installation.commands.board_is_empty", return_value=False),
                 mock.patch("ummanu.installation.commands._validated_instance", return_value=report),
                 mock.patch("ummanu.installation.commands.import_normalized_board", return_value=0),
                 mock.patch("ummanu.installation.commands.rebuild_memory_index", return_value=0),
@@ -1406,6 +1408,7 @@ class InstallationTests(unittest.TestCase):
                 ),
                 mock.patch("ummanu.installation.commands.read_runtime_env", return_value={}),
                 mock.patch("ummanu.installation.commands.check_prerequisites"),
+                mock.patch("ummanu.installation.commands.board_is_empty", return_value=False),
                 mock.patch("ummanu.installation.commands._validated_instance", return_value=report),
                 mock.patch(
                     "ummanu.installation.commands.import_normalized_board",
@@ -1663,6 +1666,26 @@ class InstallationTests(unittest.TestCase):
             self.assertFalse((data / "memory" / "index.sqlite").exists())
             self.assertFalse((data / "worktrees").exists())
 
+    def test_checkpoint_materialization_drops_the_audit_export_of_another_board(self):
+        """A checkpoint run between bootstrap and recover exports the empty store beside the checkpoint."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            instance = root / "instance"
+            data = root / "data"
+            instance.mkdir()
+            _checkpoint(instance, data)
+            (instance / "state" / "board" / "audit.ndjson").write_text('{"request_id": "r-1"}\n', "utf-8")
+            init_layout(data)
+            stale = data / "board" / "audit.json"
+            stale.write_text('{"version": 1, "events": []}', encoding="utf-8")
+
+            self.assertEqual(materialize_checkpoint(instance, data), (1, 0))
+
+            self.assertFalse(stale.exists())
+            self.assertEqual(
+                (data / "board" / "audit.ndjson").read_text(encoding="utf-8"), '{"request_id": "r-1"}\n'
+            )
+
     def test_checkpoint_materialization_rebuilds_the_sprint_export(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
@@ -1883,6 +1906,7 @@ class InstallationTests(unittest.TestCase):
                 mock.patch("ummanu.installation.commands.restore_findings", return_value=[]),
             )
             with (
+                mock.patch("ummanu.installation.commands.board_is_empty", return_value=False),
                 patches[0],
                 patches[1] as board_restore,
                 patches[2],
@@ -1948,6 +1972,7 @@ class InstallationTests(unittest.TestCase):
 
             with (
                 mock.patch("ummanu.installation.commands.check_prerequisites") as prerequisites,
+                mock.patch("ummanu.installation.commands.board_is_empty", return_value=False),
                 mock.patch("ummanu.installation.commands.import_normalized_board") as board,
                 mock.patch("ummanu.installation.commands.rebuild_memory_index") as memory,
                 mock.patch("ummanu.installation.commands.materialize_host") as host,
@@ -2119,6 +2144,7 @@ class BootstrapCheckoutRecoveryTests(unittest.TestCase):
             mock.patch("ummanu.installation.support._set_installation_owner"),
             mock.patch("ummanu.installation.commands._open_secret_store", return_value=store),
             mock.patch("ummanu.installation.commands.check_prerequisites", steps.check_prerequisites),
+            mock.patch("ummanu.installation.commands.board_is_empty", return_value=False),
             mock.patch("ummanu.installation.commands.import_normalized_board", steps.import_normalized_board),
             mock.patch("ummanu.installation.commands.restore_po", steps.restore_po),
             mock.patch("ummanu.installation.commands.rebuild_memory_index", steps.rebuild_memory_index),

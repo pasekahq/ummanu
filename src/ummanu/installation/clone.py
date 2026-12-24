@@ -436,6 +436,18 @@ def _adopt_snapshot_repository(staging: Path, repository: Path, installation_use
     os.replace(staging, repository)
 
 
+def _snapshot_extends(repository: Path, older: str, newer: str) -> bool:
+    try:
+        result = state_repo.run_git(
+            repository,
+            ["--git-dir", str(repository), "merge-base", "--is-ancestor", older, newer],
+            label="snapshot ancestry",
+        )
+    except StateRepoError:
+        return False
+    return result.returncode == 0
+
+
 def _fast_forward_snapshot_repository(
     repository: Path,
     remote: str,
@@ -469,9 +481,16 @@ def _fast_forward_snapshot_repository(
     except StateRepoError as exc:
         raise InstallError(str(exc)) from None
     if ancestry.returncode == 1:
+        advice = "preserve and inspect it"
+        if _snapshot_extends(repository, tip, existing):
+            # The host lost its board after a cut and before that cut's push window.
+            advice = (
+                "it only adds snapshots the remote lacks; publish them as the installation user with "
+                f"`git --git-dir {repository} push REMOTE {SNAPSHOT_REF}` and rerun the same command"
+            )
         raise InstallError(
             f"snapshot repository {repository} is at {existing[:12]}, which the remote tip {tip[:12]} does "
-            "not extend; preserve and inspect it, no files were overwritten"
+            f"not extend; {advice}, no files were overwritten"
         )
     if ancestry.returncode:
         raise InstallError(f"snapshot ancestry: {state_repo.git_failure_detail(ancestry, stdout=False)}")
