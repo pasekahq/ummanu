@@ -166,10 +166,15 @@ class MetadataStatementTests(PoolCase):
         return executed
 
     def test_create_shaped_metadata_writes_the_task_row_once(self) -> None:
-        executed = self.record({
-            "record_type": "task", "project": "ummanu", "task_type": "code",
-            "complexity": "standard", "family_preference": "auto",
-        })
+        executed = self.record(
+            {
+                "record_type": "task",
+                "project": "ummanu",
+                "task_type": "code",
+                "complexity": "standard",
+                "family_preference": "auto",
+            }
+        )
         updates = [(sql, params) for sql, params in executed if sql.startswith("UPDATE tasks ")]
         self.assertEqual(len(updates), 1, executed)
         self.assertEqual(sum(sql.startswith("SELECT task_ref ") for sql, _ in executed), 1)
@@ -341,15 +346,26 @@ class TransactionPinningTests(PoolCase):
             self.read("SELECT sprints")
             self.assertIs(self.client._connection, connection)
             self.assertEqual(connection.commits, 0)
-        self.assertEqual(connection.statements, [
-            "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY", "SELECT cards",
-            "SELECT metadata", "SELECT comments", "SELECT audit", "SELECT sprints",
-        ])
+        self.assertEqual(
+            connection.statements,
+            [
+                "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY",
+                "SELECT cards",
+                "SELECT metadata",
+                "SELECT comments",
+                "SELECT audit",
+                "SELECT sprints",
+            ],
+        )
         self.assertEqual(connection.commits, 1)
         self.assertIsNone(self.client._connection)
 
     def test_checkpoint_read_snapshot_refuses_a_mutation_transaction_and_rolls_back_errors(self) -> None:
-        with self.client.transaction(), self.assertRaisesRegex(TaskError, "outside a mutation"), self.client.read_snapshot():
+        with (
+            self.client.transaction(),
+            self.assertRaisesRegex(TaskError, "outside a mutation"),
+            self.client.read_snapshot(),
+        ):
             self.fail("snapshot entered a mutation")
         with self.assertRaisesRegex(ValueError, "cut failed"), self.client.read_snapshot():
             connection = self.client._connection
@@ -373,7 +389,9 @@ class TransactionPinningTests(PoolCase):
             self.assertEqual(first.commits, 1, "the nested commit is the transaction's")
         self.assertEqual(len(self.opened), 1)
         self.assertEqual(first.commits, 2)
-        self.assertEqual(first.statements[1:3], ["UPDATE tasks SET title = 'a'", "UPDATE tasks SET title = 'b'"])
+        self.assertEqual(
+            first.statements[1:3], ["UPDATE tasks SET title = 'a'", "UPDATE tasks SET title = 'b'"]
+        )
         self.assertIsNone(self.client._connection, "unpinned when the transaction ends")
 
     def test_a_read_on_another_thread_does_not_join_or_wait_for_a_transaction(self) -> None:

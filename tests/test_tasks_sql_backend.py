@@ -109,7 +109,9 @@ class SqlTaskReaderTests(SqlBoardCase):
             self.client.add_card(key, reference, closed=archived, project=None)
         self.assertEqual(self.client.call("getNextTaskReference", project="ummanu"), "ummanu-1405")
         self.assertEqual(self.client.call("getNextTaskReference", project="unused"), "unused-1")
-        self.assertEqual(self.client.call("getNextTaskReference", project="ummanu-child"), "ummanu-child-9001")
+        self.assertEqual(
+            self.client.call("getNextTaskReference", project="ummanu-child"), "ummanu-child-9001"
+        )
 
     def test_steward_signal_cards_report_the_bounded_view(self) -> None:
         cards = self.reader.steward_signal_cards(project="ummanu")
@@ -141,9 +143,13 @@ class SqlTaskWriterTests(SqlBoardCase):
         board = StewardSignalBoard(self.reader)
         cards = {"ummanu-468", "old-1"}
 
-        for role, target, expected in (("dispatcher", "in_progress", set()), ("steward", "blocked", {"ummanu-468"}),
-                                       ("po", "ready", set()), ("dispatcher", "in_progress", set()),
-                                       ("dispatcher", "blocked", set())):
+        for role, target, expected in (
+            ("dispatcher", "in_progress", set()),
+            ("steward", "blocked", {"ummanu-468"}),
+            ("po", "ready", set()),
+            ("dispatcher", "in_progress", set()),
+            ("dispatcher", "blocked", set()),
+        ):
             self.writer.move(role=role, actor="a", reference="ummanu-468", target=target, reason="why")
             self.assertEqual(board.blocked_by_steward(cards), expected, f"{role} to {target}")
 
@@ -163,9 +169,7 @@ class SqlTaskWriterTests(SqlBoardCase):
 
     def _set_metadata(self, reference: str, **values: str) -> None:
         card = self.reader.show(reference)
-        self.client.call(
-            "saveTaskMetadata", task_id=int(card["id"].rsplit("_", 1)[1]), values=dict(values)
-        )
+        self.client.call("saveTaskMetadata", task_id=int(card["id"].rsplit("_", 1)[1]), values=dict(values))
 
     @contextlib.contextmanager
     def _drops_the_call_after(self, method: str):
@@ -221,15 +225,11 @@ class SqlTaskWriterTests(SqlBoardCase):
     def assertNothingSurvived(self, request_id: str) -> None:
         """Neither half of the mutation is there: no request row, and no published event."""
         self.assertEqual(
-            self.client._query(
-                "SELECT count(*) FROM requests WHERE request_id = %s", (request_id,)
-            ),
+            self.client._query("SELECT count(*) FROM requests WHERE request_id = %s", (request_id,)),
             [(0,)],
         )
         self.assertEqual(
-            self.client._query(
-                "SELECT count(*) FROM board_events WHERE request_id = %s", (request_id,)
-            ),
+            self.client._query("SELECT count(*) FROM board_events WHERE request_id = %s", (request_id,)),
             [(0,)],
         )
 
@@ -298,9 +298,7 @@ class SqlTaskWriterTests(SqlBoardCase):
         would have cleared.
         """
         self._place("ummanu-468", "in_progress")
-        self._set_metadata(
-            "ummanu-468", resolved_head="codex-terra", resolved_review_head="codex-reviewer"
-        )
+        self._set_metadata("ummanu-468", resolved_head="codex-terra", resolved_review_head="codex-reviewer")
 
         with (
             self._loses_the_reply_to("saveTaskMetadata"),
@@ -343,8 +341,11 @@ class SqlTaskWriterTests(SqlBoardCase):
             [{"reference": "ummanu-468", "date_moved": None}],
         )
         result = self.writer.retire_done(
-            reference="ummanu-468", expected_date_moved=100, cutoff=101,
-            retention_days=14, request_id="rq-retire-unknown",
+            reference="ummanu-468",
+            expected_date_moved=100,
+            cutoff=101,
+            retention_days=14,
+            request_id="rq-retire-unknown",
         )
         self.assertTrue(result["skipped"])
         self.assertNothingSurvived("rq-retire-unknown")
@@ -413,9 +414,7 @@ class SqlTaskWriterTests(SqlBoardCase):
             [(1,)],
         )
         self.assertEqual(
-            self.client._query(
-                "SELECT status FROM requests WHERE request_id = %s", ("rq-retire-committed",)
-            ),
+            self.client._query("SELECT status FROM requests WHERE request_id = %s", ("rq-retire-committed",)),
             [("committed",)],
         )
         replay = self.writer.retire_done(
@@ -440,16 +439,17 @@ class SqlTaskWriterTests(SqlBoardCase):
         moved_at = self._move_time("ummanu-468")
 
         result = self.writer.retire_done(
-            reference="ummanu-468", expected_date_moved=moved_at, cutoff=moved_at,
-            retention_days=14, request_id="rq-retire-fresh",
+            reference="ummanu-468",
+            expected_date_moved=moved_at,
+            cutoff=moved_at,
+            retention_days=14,
+            request_id="rq-retire-fresh",
         )
 
         self.assertTrue(result["skipped"])
         self.assertFalse(result["retired"])
         self.assertEqual(
-            self.client._query(
-                "SELECT archived FROM tasks WHERE task_ref = %s", ("ummanu-468",)
-            ),
+            self.client._query("SELECT archived FROM tasks WHERE task_ref = %s", ("ummanu-468",)),
             [(False,)],
         )
         self.assertNothingSurvived("rq-retire-fresh")
@@ -465,9 +465,7 @@ class SqlTaskWriterTests(SqlBoardCase):
             "SELECT status, operation, ref FROM requests WHERE request_id = %s", ("rq-1",)
         )
         self.assertEqual(rows, [("committed", "commented", "ummanu-468")])
-        task_id = self.client.call(
-            "getTaskByReference", project_id=1, reference="ummanu-468"
-        )["id"]
+        task_id = self.client.call("getTaskByReference", project_id=1, reference="ummanu-468")["id"]
         bodies = [row["comment"] for row in self.client.call("getAllComments", task_id=task_id)]
         self.assertIn("hello", "\n".join(bodies))
 
@@ -480,9 +478,7 @@ class SqlTaskWriterTests(SqlBoardCase):
         )
 
         self.assertTrue(again["replayed"])
-        task_id = self.client.call(
-            "getTaskByReference", project_id=1, reference="ummanu-468"
-        )["id"]
+        task_id = self.client.call("getTaskByReference", project_id=1, reference="ummanu-468")["id"]
         bodies = [row["comment"] for row in self.client.call("getAllComments", task_id=task_id)]
         self.assertEqual(sum("once" in body for body in bodies), 1)
 
@@ -517,9 +513,7 @@ class SqlTaskWriterTests(SqlBoardCase):
             title="kit collision updated",
         )
         self.assertEqual(
-            self.client._query(
-                "SELECT board_key FROM tasks WHERE task_ref = 'codegen-product-kit-1'"
-            ),
+            self.client._query("SELECT board_key FROM tasks WHERE task_ref = 'codegen-product-kit-1'"),
             [(keys["codegen-product-kit-1"],)],
         )
         self.assertEqual(
@@ -530,24 +524,39 @@ class SqlTaskWriterTests(SqlBoardCase):
             [("butler-1", 1), ("codegen-product-kit-1", 1)],
         )
         self.writer.comment(
-            role="po", actor="operator", reference="butler-1", body="butler only",
+            role="po",
+            actor="operator",
+            reference="butler-1",
+            body="butler only",
             request_id="collision-comment-butler",
         )
         replay = self.writer.comment(
-            role="po", actor="operator", reference="butler-1", body="butler only",
+            role="po",
+            actor="operator",
+            reference="butler-1",
+            body="butler only",
             request_id="collision-comment-butler",
         )
         self.assertTrue(replay["replayed"])
         self.writer.comment(
-            role="po", actor="operator", reference="codegen-product-kit-1", body="kit only",
+            role="po",
+            actor="operator",
+            reference="codegen-product-kit-1",
+            body="kit only",
             request_id="collision-comment-kit",
         )
         self.client.call(
-            "moveTaskPosition", project_id=1, task_id=keys["codegen-product-kit-1"],
-            column_id=_COLUMN_ID_BY_STATE["in_progress"], position=1,
+            "moveTaskPosition",
+            project_id=1,
+            task_id=keys["codegen-product-kit-1"],
+            column_id=_COLUMN_ID_BY_STATE["in_progress"],
+            position=1,
         )
         self.writer.archive(
-            role="po", actor="operator", reference="butler-1", reason="fixture archive",
+            role="po",
+            actor="operator",
+            reference="butler-1",
+            reason="fixture archive",
             request_id="collision-archive-butler",
         )
 
@@ -623,7 +632,14 @@ class SqlTaskWriterTests(SqlBoardCase):
             self.client._execute(
                 "INSERT INTO sprints (ref, board_key, goal, definition_of_done, status, created_at, updated_at) "
                 "VALUES (%s, %s, %s, %s, 'open', %s, %s) ON CONFLICT (ref) DO NOTHING",
-                ("sprint:test", backend.record_key("sprint", "sprint:test"), "a goal", "a definition", now, now),
+                (
+                    "sprint:test",
+                    backend.record_key("sprint", "sprint:test"),
+                    "a goal",
+                    "a definition",
+                    now,
+                    now,
+                ),
             )
         with (
             mock.patch("ummanu.sprints.sprint_guard_index_initialized", return_value=True),
@@ -684,8 +700,10 @@ class SqlTaskWriterTests(SqlBoardCase):
         self.assertEqual(sum(sql.startswith("INSERT INTO projects ") for sql in phases["metadata"]), 1)
         self.assertEqual(sum(sql.startswith("SELECT task_ref ") for sql in phases["metadata"]), 1)
         self.assertEqual(sum(sql.startswith("INSERT INTO tasks ") for sql in phases["create"]), 1)
-        print("create metadata phase: tasks UPDATE=1, reference SELECT=1, projects INSERT=1; "
-              f"createTask phase statements={len(phases['create'])}, tasks INSERT=1")
+        print(
+            "create metadata phase: tasks UPDATE=1, reference SELECT=1, projects INSERT=1; "
+            f"createTask phase statements={len(phases['create'])}, tasks INSERT=1"
+        )
         card = self.reader.show(result["task"]["ref"])
         self.assertEqual(card["project"], "ummanu")
         self.assertEqual(card["type"], "code")
@@ -706,9 +724,10 @@ class SqlTaskWriterTests(SqlBoardCase):
         ):
             self._create(request_id="rq-create-driver-failure", title="Rollback metadata create")
         self.assertNothingSurvived("rq-create-driver-failure")
-        self.assertEqual(self.client._query(
-            "SELECT count(*) FROM tasks WHERE title = %s", ("Rollback metadata create",)
-        ), [(0,)])
+        self.assertEqual(
+            self.client._query("SELECT count(*) FROM tasks WHERE title = %s", ("Rollback metadata create",)),
+            [(0,)],
+        )
 
     def test_a_create_that_fails_after_its_claim_leaves_no_row_of_any_kind(self) -> None:
         """The boundary the same defect sat on: one transaction from the claim to the record.
@@ -739,9 +758,7 @@ class SqlTaskWriterTests(SqlBoardCase):
 
         self.assertEqual(raised.exception.code, "audit_pending")
         self.assertEqual(
-            self.client._query(
-                "SELECT count(*) FROM requests WHERE request_id = %s", ("rq-create-2",)
-            ),
+            self.client._query("SELECT count(*) FROM requests WHERE request_id = %s", ("rq-create-2",)),
             [(0,)],
         )
         self.assertEqual(
@@ -786,11 +803,15 @@ class SqlMetadataWriteTests(SqlBoardCase):
         return self.client._query(
             "SELECT extensions, updated_at, created_at, date_moved, task_ref, board_key, "
             "claim_worker, complexity, family_preference, live_impact, retry_same, retry_switch, "
-            "quota_snapshot_at, project_id FROM tasks WHERE board_key = %s", (self.key,)
+            "quota_snapshot_at, project_id FROM tasks WHERE board_key = %s",
+            (self.key,),
         )[0]
 
     def write(self, values):
-        with mock.patch("ummanu.board.sql_cards._now", return_value=self.new_time), metadata_statements() as sql:
+        with (
+            mock.patch("ummanu.board.sql_cards._now", return_value=self.new_time),
+            metadata_statements() as sql,
+        ):
             self.client.call("saveTaskMetadata", task_id=self.key, values=values)
         self.assertEqual(sum(query.startswith("UPDATE tasks ") for query in sql), int(bool(values)), sql)
         self.assertEqual(sum(query.startswith("SELECT task_ref ") for query in sql), 1, sql)
@@ -799,23 +820,49 @@ class SqlMetadataWriteTests(SqlBoardCase):
     def test_mixed_round_trip_preserves_markers_and_counts_satellite_work(self) -> None:
         strange_key = "unknown'\\\"; UPDATE tasks SET title = 'oops'; --"
         strange_value = "value'\\\"\n雪"
-        extensions = {"marker": {"request": [1, 2]}, "nested": {"a": {"b": True}}, "extra": {
-            "swimlane": "ummanu", "keep": "untouched", "claim": "stale", "project": "stale",
-            "live_impact": "stale", "retry_heads": "stale", "drop": "old",
-            "retry_same": "legacy counter", "retry_switch": "legacy switch",
-        }}
+        extensions = {
+            "marker": {"request": [1, 2]},
+            "nested": {"a": {"b": True}},
+            "extra": {
+                "swimlane": "ummanu",
+                "keep": "untouched",
+                "claim": "stale",
+                "project": "stale",
+                "live_impact": "stale",
+                "retry_heads": "stale",
+                "drop": "old",
+                "retry_same": "legacy counter",
+                "retry_switch": "legacy switch",
+            },
+        }
         self.seed(extensions)
         before = self.row()
-        sql = self.write({
-            "claim": "worker", "project": "ummanu", "record_type": "task", "drop": "",
-            strange_key: strange_value, "live_impact": "false", "retry_same": "0", "retry_switch": "-3",
-            "quota_snapshot_at": "2026-09-30T23:04:05.123456+02:00", "retry_heads": "head-a, head-b",
-        })
+        sql = self.write(
+            {
+                "claim": "worker",
+                "project": "ummanu",
+                "record_type": "task",
+                "drop": "",
+                strange_key: strange_value,
+                "live_impact": "false",
+                "retry_same": "0",
+                "retry_switch": "-3",
+                "quota_snapshot_at": "2026-09-30T23:04:05.123456+02:00",
+                "retry_heads": "head-a, head-b",
+            }
+        )
         after = self.row()
-        expected = {**extensions, "extra": {
-            "swimlane": "ummanu", "keep": "untouched", "record_type": "task",
-            "retry_same": "legacy counter", "retry_switch": "legacy switch", strange_key: strange_value,
-        }}
+        expected = {
+            **extensions,
+            "extra": {
+                "swimlane": "ummanu",
+                "keep": "untouched",
+                "record_type": "task",
+                "retry_same": "legacy counter",
+                "retry_switch": "legacy switch",
+                strange_key: strange_value,
+            },
+        }
         self.assertEqual(after[0], expected)
         self.assertEqual(after[1], self.new_time)
         self.assertEqual(after[2:6], before[2:6])
@@ -826,27 +873,51 @@ class SqlMetadataWriteTests(SqlBoardCase):
         self.assertEqual(sum(q.startswith("DELETE FROM task_retry_heads ") for q in sql), 1)
         self.assertEqual(sum(q.startswith("INSERT INTO task_retry_heads ") for q in sql), 1)
         self.assertEqual(len(sql), 5, sql)
-        self.assertEqual(self.client._query(
-            "SELECT ordinal, head FROM task_retry_heads WHERE task_ref = %s ORDER BY ordinal",
-            ("ummanu-468",)
-        ), [(0, "head-a"), (1, "head-b")])
+        self.assertEqual(
+            self.client._query(
+                "SELECT ordinal, head FROM task_retry_heads WHERE task_ref = %s ORDER BY ordinal",
+                ("ummanu-468",),
+            ),
+            [(0, "head-a"), (1, "head-b")],
+        )
         meta = self.client.metadata(self.key)
         self.assertEqual(meta["claim"], "worker")
         self.assertEqual(meta[strange_key], strange_value)
         self.assertEqual(meta["retry_heads"], "head-a,head-b")
-        print("mixed metadata: tasks UPDATE=1, reference SELECT=1, projects INSERT=1, "
-              "retry_heads DELETE=1/INSERT=1; total=5")
+        print(
+            "mixed metadata: tasks UPDATE=1, reference SELECT=1, projects INSERT=1, "
+            "retry_heads DELETE=1/INSERT=1; total=5"
+        )
 
     def test_empty_typed_values_keep_markers_defaults_and_false_values(self) -> None:
         self.seed({"extra": {"claim": "stale", "complexity": "stale", "live_impact": "stale"}})
-        self.write({"claim": "", "complexity": "", "family_preference": "", "project": "",
-                    "live_impact": "false", "retry_same": "invalid", "retry_switch": "0",
-                    "quota_snapshot_at": "", "retry_heads": ""})
+        self.write(
+            {
+                "claim": "",
+                "complexity": "",
+                "family_preference": "",
+                "project": "",
+                "live_impact": "false",
+                "retry_same": "invalid",
+                "retry_switch": "0",
+                "quota_snapshot_at": "",
+                "retry_heads": "",
+            }
+        )
         after = self.row()
-        self.assertEqual(after[0], {"extra": {
-            "claim": "", "complexity": "", "family_preference": "", "project": "",
-            "quota_snapshot_at": "", "retry_heads": "",
-        }})
+        self.assertEqual(
+            after[0],
+            {
+                "extra": {
+                    "claim": "",
+                    "complexity": "",
+                    "family_preference": "",
+                    "project": "",
+                    "quota_snapshot_at": "",
+                    "retry_heads": "",
+                }
+            },
+        )
         self.assertEqual(after[6:14], (None, "standard", "auto", False, 0, 0, None, None))
         self.assertEqual(after[1], self.new_time)
 
@@ -879,7 +950,9 @@ class SqlMetadataWriteTests(SqlBoardCase):
                     sql = self.write(values)
                     after = self.row()
                     self.assertEqual(len(sql), 1 + int(bool(values)))
-                    self.assertEqual(after[1], self.old_time if mode in {"remove", "empty"} else self.new_time)
+                    self.assertEqual(
+                        after[1], self.old_time if mode in {"remove", "empty"} else self.new_time
+                    )
                     self.assertEqual(after[2:6], before[2:6])
                     expected = dict(initial["extra"])
                     expected.update({key: val for key, val in values.items() if val and key != "retry_same"})
@@ -907,8 +980,14 @@ class SqlMetadataWriteTests(SqlBoardCase):
             self.write({"new": "value", "claim": "worker"})
         self.assertEqual(self.row(), before)
         for kind in ("product", "issue", "epic"):
-            with self.subTest(kind=kind), metadata_statements() as sql, self.assertRaisesRegex(TaskError, "is a task"):
-                self.client.call("saveTaskMetadata", task_id=self.key, values={"record_type": kind, "claim": "worker"})
+            with (
+                self.subTest(kind=kind),
+                metadata_statements() as sql,
+                self.assertRaisesRegex(TaskError, "is a task"),
+            ):
+                self.client.call(
+                    "saveTaskMetadata", task_id=self.key, values={"record_type": kind, "claim": "worker"}
+                )
             self.assertEqual(len(sql), 1, sql)
             self.assertTrue(sql[0].startswith("SELECT task_ref "))
         self.assertEqual(self.row(), before)
@@ -928,9 +1007,12 @@ class SqlMetadataWriteTests(SqlBoardCase):
                 self.write({"claim": "worker", "new": "value", "keep": "", "retry_heads": "head-a"})
                 raise RuntimeError("abort metadata")
             self.assertEqual(self.row(), before)
-            self.assertEqual(self.client._query(
-                "SELECT head FROM task_retry_heads WHERE task_ref = %s ORDER BY ordinal", ("ummanu-468",)
-            ), heads_before)
+            self.assertEqual(
+                self.client._query(
+                    "SELECT head FROM task_retry_heads WHERE task_ref = %s ORDER BY ordinal", ("ummanu-468",)
+                ),
+                heads_before,
+            )
 
 
 if __name__ == "__main__":  # pragma: no cover

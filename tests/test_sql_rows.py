@@ -18,8 +18,18 @@ from ummanu.board.sql_sprints import SqlSprintRecords
 
 CREATED = datetime(1970, 1, 1, 2, 0, 1, 900000, tzinfo=timezone(timedelta(hours=2)))
 UPDATED = datetime(1970, 1, 1, 0, 0, 4, 800000, tzinfo=UTC)
-KEYS = ["id", "reference", "title", "description", "column_id", "position", "swimlane_id",
-        "date_creation", "date_modification", "is_active"]
+KEYS = [
+    "id",
+    "reference",
+    "title",
+    "description",
+    "column_id",
+    "position",
+    "swimlane_id",
+    "date_creation",
+    "date_modification",
+    "is_active",
+]
 
 
 class SqlRowsTests(unittest.TestCase):
@@ -33,10 +43,27 @@ class SqlRowsTests(unittest.TestCase):
         self.records = ProductIssueRecords(self.client)
         self.sprints = SqlSprintRecords(self.client)
 
-    def check_row(self, actual, identity, reference, title, description, column, lane,
-                  updated="4", active=1, position=0, moved=None) -> None:
-        expected = dict(zip(KEYS, [identity, reference, title, description, column, position,
-                                   lane, "1", updated, active], strict=True))
+    def check_row(
+        self,
+        actual,
+        identity,
+        reference,
+        title,
+        description,
+        column,
+        lane,
+        updated="4",
+        active=1,
+        position=0,
+        moved=None,
+    ) -> None:
+        expected = dict(
+            zip(
+                KEYS,
+                [identity, reference, title, description, column, position, lane, "1", updated, active],
+                strict=True,
+            )
+        )
         order = KEYS.copy()
         if moved is not None:
             expected["date_moved"] = moved
@@ -45,9 +72,19 @@ class SqlRowsTests(unittest.TestCase):
         self.assertEqual(list(actual), order)
 
     def card_values(self, **changes):
-        values = {"ref": "ummanu-1", "key": 1, "title": None, "description": None, "state": "ready",
-                  "archived": False, "position": 3, "extensions": {"extra": {"swimlane": "lane"}},
-                  "created": CREATED, "updated": UPDATED, "moved": None}
+        values = {
+            "ref": "ummanu-1",
+            "key": 1,
+            "title": None,
+            "description": None,
+            "state": "ready",
+            "archived": False,
+            "position": 3,
+            "extensions": {"extra": {"swimlane": "lane"}},
+            "created": CREATED,
+            "updated": UPDATED,
+            "moved": None,
+        }
         values.update(changes)
         return tuple(values.values())
 
@@ -55,8 +92,7 @@ class SqlRowsTests(unittest.TestCase):
         for moved, expected in ((None, None), (UPDATED, "4")):
             with self.subTest(moved=moved):
                 row = self.client._row(self.card_values(moved=moved, archived=True))
-                self.check_row(row, 1, "ummanu-1", "", "", 2, 7, active=0,
-                               position=3, moved=expected)
+                self.check_row(row, 1, "ummanu-1", "", "", 2, 7, active=0, position=3, moved=expected)
         self.assertEqual(self.client._lane_id.call_args_list, [mock.call("lane")] * 2)
         self.client._query.assert_not_called()
 
@@ -72,12 +108,9 @@ class SqlRowsTests(unittest.TestCase):
         self.client._query.assert_not_called()
 
     def test_persisted_sprint_str_none_and_staged_raw_values(self) -> None:
-        self.check_row(self.sprints._row((None, "9", None, CREATED, UPDATED)),
-                       9, "None", "None", "", 1, 0)
-        staged = {"reference": "sprint:9", "title": None, "description": None,
-                  "created_at": CREATED}
-        self.check_row(self.sprints._staged_row("9", staged), "9", "sprint:9", None, None,
-                       1, 0, updated="1")
+        self.check_row(self.sprints._row((None, "9", None, CREATED, UPDATED)), 9, "None", "None", "", 1, 0)
+        staged = {"reference": "sprint:9", "title": None, "description": None, "created_at": CREATED}
+        self.check_row(self.sprints._staged_row("9", staged), "9", "sprint:9", None, None, 1, 0, updated="1")
         del staged["description"]
         self.assertEqual(self.sprints._staged_row(9, staged)["description"], "")
         self.client._lane_id.assert_not_called()
@@ -97,12 +130,29 @@ class SqlRowsTests(unittest.TestCase):
             issue = self.records._issue_row(("i", "9", "p", None, None, state, CREATED, UPDATED))
             self.check_row(product, 8, "product:p", "", "", 8, 7, active=int(state != "archived"))
             self.check_row(issue, 9, "issue:i", "", "", 8, 7, active=int(state != "closed"))
-        staged = {10: {"reference": "issue:staged", "title": None, "description": None,
-                       "lane": "raw", "created_at": CREATED}}
+        staged = {
+            10: {
+                "reference": "issue:staged",
+                "title": None,
+                "description": None,
+                "lane": "raw",
+                "created_at": CREATED,
+            }
+        }
         self.client._staged.return_value = staged
         self.check_row(self.records._staged_row(10), 10, "issue:staged", None, None, 8, 7, updated="1")
-        self.assertEqual(events, [item for lane in ["p"] * 6 + ["raw"] for item in (
-            ("getProjectByName", {"name": "Pipeline"}), ("getColumns", {"project_id": 1}), ("lane", lane))])
+        self.assertEqual(
+            events,
+            [
+                item
+                for lane in ["p"] * 6 + ["raw"]
+                for item in (
+                    ("getProjectByName", {"name": "Pipeline"}),
+                    ("getColumns", {"project_id": 1}),
+                    ("lane", lane),
+                )
+            ],
+        )
 
     def test_product_column_refusal_does_not_resolve_lane(self) -> None:
         for columns in ([], [{"id": 1, "title": "Issues"}] * 2):
@@ -113,15 +163,19 @@ class SqlRowsTests(unittest.TestCase):
 
     def test_comment_projections_keep_raw_values_group_order_and_empty_keys(self) -> None:
         body, identifier = object(), object()
-        expected = [{"id": identifier, "date_creation": "1", "comment": body},
-                    {"id": "2", "date_creation": "1", "comment": "second"}]
-        self.client._query.side_effect = [[(1, "ummanu-1"), (2, "ummanu-2")],
-                                         [("ummanu-1", identifier, body, CREATED),
-                                          ("ummanu-1", "2", "second", CREATED)]]
+        expected = [
+            {"id": identifier, "date_creation": "1", "comment": body},
+            {"id": "2", "date_creation": "1", "comment": "second"},
+        ]
+        self.client._query.side_effect = [
+            [(1, "ummanu-1"), (2, "ummanu-2")],
+            [("ummanu-1", identifier, body, CREATED), ("ummanu-1", "2", "second", CREATED)],
+        ]
         card = self.client._card_comments([1, 2])
         self.sprints._references = mock.Mock(return_value={1: ("sprint:1",), 2: ("sprint:2",)})
-        self.client._query.side_effect = [[("sprint:1", identifier, body, CREATED),
-                                          ("sprint:1", "2", "second", CREATED)]]
+        self.client._query.side_effect = [
+            [("sprint:1", identifier, body, CREATED), ("sprint:1", "2", "second", CREATED)]
+        ]
         sprint = self.sprints.comments_of([1, 2])
         self.records._by_kind = mock.Mock(return_value=([3], {"product": [1, 2]}))
         self.records._stored = mock.Mock(return_value={1: ("p",), 2: ("q",)})
@@ -141,13 +195,24 @@ class SqlRowsTests(unittest.TestCase):
         self.sprints._request = mock.Mock(return_value=("request", {"actor": {"role": "po", "id": "owner"}}))
         self.records.identifier_for = mock.Mock(return_value="p")
         key = record_key("product", "p")
-        for content, marker in (("", None), ("[]", ""), ("[po]\r\nbody", "po"),
-                                (" [po]", None), ("[po] ", None), ("[[x]]\n[y]", "[x]"),
-                                ("\n[po]", None), ("[ a ]", " a "), ("no marker", None)):
+        for content, marker in (
+            ("", None),
+            ("[]", ""),
+            ("[po]\r\nbody", "po"),
+            (" [po]", None),
+            ("[po] ", None),
+            ("[[x]]\n[y]", "[x]"),
+            ("\n[po]", None),
+            ("[ a ]", " a "),
+            ("no marker", None),
+        ):
             with self.subTest(content=content):
                 self.assertEqual(sql_rows.comment_marker(content), marker)
                 for module, create in (
-                    (sql_cards, lambda content=content: self.client._rpc_createComment(task_id=1, content=content)),
+                    (
+                        sql_cards,
+                        lambda content=content: self.client._rpc_createComment(task_id=1, content=content),
+                    ),
                     (sql_sprints, lambda content=content: self.sprints.create_comment(1, content)),
                     (sql_product_issues, lambda content=content: self.records.create_comment(key, content)),
                 ):
@@ -156,9 +221,18 @@ class SqlRowsTests(unittest.TestCase):
                     with mock.patch.object(module, "_now", return_value=CREATED) as clock:
                         self.assertEqual(create(), 11)
                     params = self.client._query.call_args.args[1]
-                    self.assertEqual(params[:3], ("sprint:1" if module is sql_sprints else
-                                                 "p" if module is sql_product_issues else "ummanu-1",
-                                                 marker, content))
+                    self.assertEqual(
+                        params[:3],
+                        (
+                            "sprint:1"
+                            if module is sql_sprints
+                            else "p"
+                            if module is sql_product_issues
+                            else "ummanu-1",
+                            marker,
+                            content,
+                        ),
+                    )
                     self.assertEqual(params[-1], CREATED)
                     clock.assert_called_once_with()
                     if module is sql_sprints:
@@ -166,8 +240,10 @@ class SqlRowsTests(unittest.TestCase):
 
     def test_task_supplied_comment_time_refuses_before_insert(self) -> None:
         self.client._ref_of = mock.Mock(return_value="ummanu-1")
-        with (mock.patch.object(sql_cards, "_now", return_value=CREATED),
-              self.assertRaisesRegex(SqlCardError, "which is not a time")):
+        with (
+            mock.patch.object(sql_cards, "_now", return_value=CREATED),
+            self.assertRaisesRegex(SqlCardError, "which is not a time"),
+        ):
             self.client._rpc_createComment(task_id=1, content="[]", created_at="invalid")
         self.client._query.assert_not_called()
 
@@ -180,14 +256,23 @@ class SqlRowsTests(unittest.TestCase):
                 self.assertIs(decode(value), value)
             for value in (None, "", False, 0, [], b""):
                 self.assertEqual(decode(value), {})
-            for text, expected in (("null", None), ("[]", []), ("1", 1), ('"text"', "text"),
-                                   ('{"extra":{"spelling":"kept"}}', {"extra": {"spelling": "kept"}})):
+            for text, expected in (
+                ("null", None),
+                ("[]", []),
+                ("1", 1),
+                ('"text"', "text"),
+                ('{"extra":{"spelling":"kept"}}', {"extra": {"spelling": "kept"}}),
+            ):
                 self.assertEqual(decode(text), expected)
             with self.assertRaises(json.JSONDecodeError):
                 decode("invalid")
             with self.assertRaises(TypeError):
                 decode([1])
-        for value, error in (("null", AttributeError), ("[]", AttributeError), ("invalid", json.JSONDecodeError)):
+        for value, error in (
+            ("null", AttributeError),
+            ("[]", AttributeError),
+            ("invalid", json.JSONDecodeError),
+        ):
             with self.assertRaises(error):
                 self.client._row(self.card_values(extensions=value))
 
@@ -216,8 +301,12 @@ class SqlRowsTests(unittest.TestCase):
             self.assertEqual(meta["empty"], "")
             self.assertEqual(meta["record_type"], "task")
             self.records._by_kind = mock.Mock(return_value=([], {"product": [8], "issue": [9]}))
-            self.records._stored = mock.Mock(side_effect=[{8: ("p", stored_bag)},
-                                                         {9: ("i", "p", "bug", "P2", None, None, None, stored_bag)}])
+            self.records._stored = mock.Mock(
+                side_effect=[
+                    {8: ("p", stored_bag)},
+                    {9: ("i", "p", "bug", "P2", None, None, None, stored_bag)},
+                ]
+            )
             self.client._query.side_effect = [[]]
             metadata = self.records.metadata_of([8, 9])
             for key, kind in ((8, "product"), (9, "issue")):
@@ -230,21 +319,46 @@ class SqlRowsTests(unittest.TestCase):
         leaf = ast.parse(Path(sql_rows.__file__).read_text())
         for node in ast.walk(leaf):
             if isinstance(node, (ast.Import, ast.ImportFrom)):
-                names = [alias.name for alias in node.names] if isinstance(node, ast.Import) else [node.module]
+                names = (
+                    [alias.name for alias in node.names] if isinstance(node, ast.Import) else [node.module]
+                )
                 self.assertTrue(all(name.split(".")[0] in sys.stdlib_module_names for name in names))
         projections = {"board_row", "comment_row", "comment_marker", "json_document"}
         for function in leaf.body:
             if isinstance(function, ast.FunctionDef) and function.name in projections:
                 for call in (node for node in ast.walk(function) if isinstance(node, ast.Call)):
-                    self.assertIn(ast.unparse(call.func), {"epoch", "isinstance", "json.loads",
-                                                         "content.splitlines", "first.startswith", "first.endswith"})
+                    self.assertIn(
+                        ast.unparse(call.func),
+                        {
+                            "epoch",
+                            "isinstance",
+                            "json.loads",
+                            "content.splitlines",
+                            "first.startswith",
+                            "first.endswith",
+                        },
+                    )
         targets = {
-            sql_cards: {"_row": "board_row", "_card_comments": "comment_row", "_rpc_createComment": "comment_marker",
-                        "_card_metadata": "json_document"},
-            sql_sprints: {"_row": "board_row", "_staged_row": "board_row", "comments_of": "comment_row",
-                          "create_comment": "comment_marker"},
-            sql_product_issues: {"_product_row": "board_row", "_issue_row": "board_row", "_staged_row": "board_row",
-                                 "comments_of": "comment_row", "create_comment": "comment_marker", "metadata_of": "json_document"},
+            sql_cards: {
+                "_row": "board_row",
+                "_card_comments": "comment_row",
+                "_rpc_createComment": "comment_marker",
+                "_card_metadata": "json_document",
+            },
+            sql_sprints: {
+                "_row": "board_row",
+                "_staged_row": "board_row",
+                "comments_of": "comment_row",
+                "create_comment": "comment_marker",
+            },
+            sql_product_issues: {
+                "_product_row": "board_row",
+                "_issue_row": "board_row",
+                "_staged_row": "board_row",
+                "comments_of": "comment_row",
+                "create_comment": "comment_marker",
+                "metadata_of": "json_document",
+            },
             sql_audit: {"_document": "json_document"},
         }
         for module, owners in targets.items():
@@ -253,8 +367,12 @@ class SqlRowsTests(unittest.TestCase):
             for owner, helper in owners.items():
                 with self.subTest(module=module.__name__, owner=owner):
                     function = functions[owner]
-                    self.assertTrue(any(isinstance(node, ast.Call) and ast.unparse(node.func) == helper
-                                        for node in ast.walk(function)))
+                    self.assertTrue(
+                        any(
+                            isinstance(node, ast.Call) and ast.unparse(node.func) == helper
+                            for node in ast.walk(function)
+                        )
+                    )
             for node in ast.walk(tree):
                 if isinstance(node, ast.Dict):
                     keys = {key.value for key in node.keys if isinstance(key, ast.Constant)}
