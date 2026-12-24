@@ -166,6 +166,7 @@ class ClaimAuditContractTests(DispatcherRuntimeFixture, unittest.TestCase):
         with (
             mock.patch.object(audit, "committed_event", wraps=audit.committed_event) as committed,
             mock.patch.object(audit, "pending_event", wraps=audit.pending_event) as pending,
+            mock.patch.object(audit, "_owner_row", wraps=audit._owner_row) as owner,
             mock.patch.object(audit, "events", wraps=audit.events) as history,
         ):
             result = production._production_claim_ready(
@@ -174,22 +175,25 @@ class ClaimAuditContractTests(DispatcherRuntimeFixture, unittest.TestCase):
         request_id = attempt_request_id(result["attempt_id"], "claim", CARD_REF)
         preflight = [
             call
-            for call in committed.call_args_list
+            for call in committed.call_args_list + owner.call_args_list
             if "blocked" in call.args[0] or "wait-stall" in call.args[0] or "pending-stall" in call.args[0]
         ]
         writer = [call for call in committed.call_args_list if call.args[0] == request_id]
         writer_pending = [call for call in pending.call_args_list if call.args[0] == request_id]
+        writer_owner = [call for call in owner.call_args_list if call.args[0] == request_id]
         events = [event for event in audit.events(CARD_REF) if event not in before]
         protocols = [event for event in events if event.get("record_type") == Event.RECORD_TYPE]
         counts = {
             "committed": committed.call_count,
             "pending": pending.call_count,
+            "owner": owner.call_count,
             "history": history.call_count,
-            "total": committed.call_count + pending.call_count + history.call_count,
+            "total": committed.call_count + pending.call_count + owner.call_count + history.call_count,
             "terminal_preflight": len(preflight),
             "claim_writer_committed": len(writer),
             "claim_writer_pending": len(writer_pending),
-            "claim_writer_total": len(writer) + len(writer_pending),
+            "claim_writer_owner": len(writer_owner),
+            "claim_writer_total": len(writer) + len(writer_pending) + len(writer_owner),
             "protocol_events": len(protocols),
             "all_events": len(events),
         }
@@ -198,14 +202,16 @@ class ClaimAuditContractTests(DispatcherRuntimeFixture, unittest.TestCase):
         self.assertEqual(
             counts,
             {
-                "committed": 22,
-                "pending": 19,
+                "committed": 7,
+                "pending": 4,
+                "owner": 15,
                 "history": 6,
-                "total": 47,
+                "total": 32,
                 "terminal_preflight": 0,
-                "claim_writer_committed": 8,
-                "claim_writer_pending": 7,
-                "claim_writer_total": 15,
+                "claim_writer_committed": 2,
+                "claim_writer_pending": 1,
+                "claim_writer_owner": 6,
+                "claim_writer_total": 9,
                 "protocol_events": 1,
                 "all_events": 4,
             },

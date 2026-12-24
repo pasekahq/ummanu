@@ -91,10 +91,6 @@ def _kinds_answering(kind: str) -> set[str]:
     return {kind} | {stored for stored, action in _MARKER_EVENT_ACTIONS.items() if action == kind}
 
 
-class SqlAuditError(RuntimeError):
-    pass
-
-
 def _advisory_key(text: str) -> int:
     digest = hashlib.sha256(text.encode("utf-8")).digest()[:8]
     return int.from_bytes(digest, "big", signed=True)
@@ -140,6 +136,11 @@ class SqlTaskAudit:
         )
         return self._document(rows[0][0]) if rows else None
 
+    def _owner_row(self, request_id: str) -> tuple[str, dict[str, Any]] | None:
+        """The status and record of the one row that owns `request_id`, read in one statement."""
+        rows = self._query("SELECT status, intent FROM requests WHERE request_id = %s", (request_id,))
+        return (rows[0][0], self._document(rows[0][1])) if rows else None
+
     # --- the audit owner surface -------------------------------------------------------
 
     def committed_event(self, request_id: str) -> dict[str, Any] | None:
@@ -149,8 +150,8 @@ class SqlTaskAudit:
         return self._record(request_id, "staged")
 
     def event(self, request_id: str) -> dict[str, Any] | None:
-        committed = self.committed_event(request_id)
-        return committed if committed is not None else self.pending_event(request_id)
+        owner = self._owner_row(request_id)
+        return owner[1] if owner is not None and owner[0] in {"committed", "staged"} else None
 
     def events(
         self,
@@ -297,27 +298,28 @@ class SqlTaskAudit:
     def _pending_owner(
         self, request_id: str, event: dict[str, Any] | None, *, operation: str
     ) -> tuple[dict[str, Any] | None, dict[str, Any] | None, bool]:
-        """Which record owns `request_id`, over the two statuses of one `requests` row."""
-        committed = self.committed_event(request_id)
-        if committed is not None:
-            if event is not None:
-                self._require_same_event(committed, event)
-            return committed, None, False
-        pending = self.pending_event(request_id)
-        if pending is None:
-            if self._record(request_id, "discarded") is not None:
-                if operation == "discard":
-                    return None, None, False
-                from ummanu.kernel.errors import TaskError
-
-                refusal = self.refusal(request_id) or {}
-                reason = refusal.get("reason") or "no reason recorded"
-                raise TaskError(
-                    "validation",
-                    f"request id was refused when its stale staged record was settled: {reason}",
-                    2,
-                )
+        """Which record owns `request_id`, over the statuses of one `requests` row."""
+        owner = self._owner_row(request_id)
+        if owner is None:
             return None, None, False
+        status, record = owner
+        if status == "committed":
+            if event is not None:
+                self._require_same_event(record, event)
+            return record, None, False
+        if status == "discarded":
+            if operation == "discard":
+                return None, None, False
+            from ummanu.kernel.errors import TaskError
+
+            refusal = record.get(REFUSAL_KEY)
+            reason = (refusal.get("reason") if isinstance(refusal, dict) else "") or "no reason recorded"
+            raise TaskError(
+                "validation",
+                f"request id was refused when its stale staged record was settled: {reason}",
+                2,
+            )
+        pending = record
         if operation == "reconcile" and is_protocol_event(pending):
             self._require_same_event(pending, {})
         if event is not None and pending == event:
@@ -745,4 +747,4 @@ class SqlTaskAudit:
         return [(self._document(intent), status == "staged") for status, intent in rows]
 
 
-__all__ = ["SqlAuditError", "SqlTaskAudit"]
+__all__ = ["SqlTaskAudit"]

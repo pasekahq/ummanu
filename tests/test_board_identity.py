@@ -14,7 +14,6 @@ from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 from typing import ClassVar
-from unittest import mock
 
 from tests.retired_board import RETIRED_STORE
 from ummanu.board import backend
@@ -84,11 +83,7 @@ class BoardHostIdentityTests(unittest.TestCase):
     def _host(self, identity: str):
         from ummanu.board.sql_host import SqlBoardHost
 
-        host = SqlBoardHost.__new__(SqlBoardHost)
-        host.client = object()
-        with mock.patch("ummanu.board.sql_host.TaskReader") as reader:
-            reader.return_value.show.return_value = {"id": identity, "ref": "ummanu-468"}
-            return host._card_task_id("ummanu-468")
+        return SqlBoardHost._card_task_id({"id": identity, "ref": "ummanu-468"})
 
     def test_a_card_minted_now_or_before_the_cutover_resolves_to_its_number(self) -> None:
         self.assertEqual(self._host(f"task_{RETIRED_STORE}_468"), 468)

@@ -694,14 +694,15 @@ class SqlBoardHost:
             content = self.render_marker(event)
 
             def effect() -> None:
-                # Re-read before comment; post-write transport failure is uncertain.
-                entity = self.read(EntityKind.CARD, operation.ref)
-                if not isinstance(entity, Card):
-                    raise BoardProtocolError("Card marker comment resolved a non-Card entity")
+                # Re-read before comment, `_card` refusing a non-Card; post-write transport failure is
+                # uncertain.
+                task = TaskReader(self.client).show(operation.ref)
+                _card(task)
+                task_id = self._card_task_id(task)
                 try:
                     reply = self.client.call(
                         "createComment",
-                        task_id=self._card_task_id(operation.ref),
+                        task_id=task_id,
                         user_id=0,
                         content=content,
                     )
@@ -719,10 +720,7 @@ class SqlBoardHost:
                 task = TaskReader(self.client).show(operation.ref)
                 if not self._marker_is_proven(event, task):
                     raise BoardProtocolError("Card marker comment is not proven on the board store")
-                entity = self.read(EntityKind.CARD, operation.ref)
-                if not isinstance(entity, Card):
-                    raise BoardProtocolError("Card marker comment resolved a non-Card entity")
-                return entity
+                return _card(task)
 
             entity = MutationEventTransaction(
                 self.canon,
@@ -1416,14 +1414,14 @@ class SqlBoardHost:
         ):
             raise BoardProtocolError("board store rejected the Card transition")
 
-    def _card_task_id(self, ref: str) -> int:
+    @staticmethod
+    def _card_task_id(task: dict[str, Any]) -> int:
         """The card's number, read through the one identity parser rather than one prefix.
 
         A literal identity prefix here once answered `None` for every card another store word
         normalized, so `report`, `verdict` and `decide` refused while the reader that produced
         the identity worked (`board/backend.py`).
         """
-        task = TaskReader(self.client).show(ref)
         task_id = entity_number("task", task.get("id"))
         if task_id is None:
             raise BoardProtocolError("board store returned an invalid Card")
