@@ -82,7 +82,7 @@ def run_gate(
     try:
         result = runtime.host.gate_check(task, record)
     except GateTransportError as exc:
-        retry = gate_transport_retry(
+        return gate_unanswered(
             runtime,
             task,
             record,
@@ -90,17 +90,6 @@ def run_gate(
             payload,
             attempt_id,
             exc,
-            step="gate",
-        )
-        if retry is not None:
-            return retry
-        return block_gate_transport(
-            runtime,
-            task,
-            record,
-            records,
-            payload,
-            attempt_id,
             step="gate",
             action="gate-transport-blocked",
         )
@@ -696,6 +685,29 @@ def gate_answered(
     record.gate_rate_limited_since = 0.0
     records[ref] = record
     runtime.save_records(payload, records)
+
+
+def gate_unanswered(
+    runtime: Any,
+    task: dict[str, Any],
+    record: DispatcherRecord,
+    records: dict[str, DispatcherRecord],
+    payload: dict[str, Any],
+    attempt_id: str,
+    exc: GateTransportError,
+    *,
+    step: str,
+    action: str,
+    prefix: str = "",
+) -> dict[str, Any]:
+    """A gate question that got no answer: asked again until the retry budget is spent, then Blocked
+    under `action`, with `prefix` before the reason."""
+    retry = gate_transport_retry(runtime, task, record, records, payload, attempt_id, exc, step=step)
+    if retry is not None:
+        return retry
+    return block_gate_transport(
+        runtime, task, record, records, payload, attempt_id, step=step, action=action, prefix=prefix
+    )
 
 
 def gate_transport_retry(

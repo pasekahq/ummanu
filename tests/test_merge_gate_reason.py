@@ -127,6 +127,42 @@ class MergeGateReasonTests(unittest.TestCase):
         self.assertEqual(self.terminal.call_args.kwargs["blocked_reason"], "gate")
         self.runtime.host.complete_green.assert_not_called()
 
+    def test_each_gate_reader_retries_and_blocks_an_unanswered_question_under_its_own_name(self):
+        self.runtime.host.gate_check.side_effect = GateTransportError("backend unreachable")
+        attempts = gate_lifecycle.GATE_TRANSPORT_MAX_ATTEMPTS
+        reason = (
+            f"the mechanical gate could not reach its backend on {attempts} consecutive attempts, so it never "
+            "returned a verdict; this is a transport failure, not a red gate. Last transport error: "
+            "backend unreachable"
+        )
+        for reader, step, action, prefix in (
+            (gate_lifecycle.run_gate, "gate", "gate-transport-blocked", ""),
+            (review_verdict.read_merge_gate, "review", "merge-gate-transport-blocked", ""),
+            (
+                release_lifecycle.read_release_gate,
+                "assessment",
+                "release-gate-transport-blocked",
+                "Observer decision: accept. ",
+            ),
+        ):
+            with self.subTest(step=step):
+                self.record.gate_transport_failures = 0
+                self.records[self.task["ref"]] = self.record
+                self.terminal.reset_mock()
+                outcomes = []
+                for _ in range(attempts):
+                    answer = reader(self.runtime, self.task, self.record, self.records, {}, "tick-attempt")
+                    outcomes.append(answer[0] if isinstance(answer, tuple) else answer)
+                self.assertEqual(
+                    [(item["action"], item["step"], item["attempts"]) for item in outcomes[:-1]],
+                    [("gate-transport-retry", step, count) for count in range(1, attempts)],
+                )
+                self.assertEqual((outcomes[-1]["status"], outcomes[-1]["step"]), ("blocked", step))
+                self.terminal.assert_called_once()
+                terminal = self.terminal.call_args.kwargs
+                self.assertEqual(terminal["request_id"], f"dispatcher-attempt-fixture-{action}-ummanu-252")
+                self.assertEqual(terminal["reason"], prefix + reason)
+
     def test_a_rate_limit_is_waited_out_by_time_and_blocks_past_its_ceiling(self):
         self.runtime.host.gate_check.side_effect = GateTransportError(
             "gate gh api got no answer: gh: API rate limit exceeded for user ID 1. (HTTP 403)"

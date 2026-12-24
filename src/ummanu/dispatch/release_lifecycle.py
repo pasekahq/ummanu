@@ -519,18 +519,14 @@ def _release_gate_unanswered(
     """A release that could not ask GitHub was not refused: retried up to the ceiling, then Blocked."""
     from ummanu.dispatch import gate_lifecycle
 
-    retry = gate_lifecycle.gate_transport_retry(
-        runtime, task, record, records, payload, attempt_id, exc, step="assessment"
-    )
-    if retry is not None:
-        return retry
-    return gate_lifecycle.block_gate_transport(
+    return gate_lifecycle.gate_unanswered(
         runtime,
         task,
         record,
         records,
         payload,
         attempt_id,
+        exc,
         step="assessment",
         action="release-gate-transport-blocked",
         prefix="Observer decision: accept. ",
