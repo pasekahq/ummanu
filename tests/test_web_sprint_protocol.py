@@ -1374,15 +1374,15 @@ class CurrentCardsInWorkTests(SprintWorkFixture):
     def test_a_closed_card_drops_out_although_the_cards_source_leaves_it_out(self) -> None:
         self._move(self.first, "Done")
         self._move(self.second, "Ready")
-        original = sprint_reads_module.linked_cards
+        original = sprints_module.SprintReader.linked_cards
 
-        def archived(reader: Any) -> dict[str, list[dict[str, Any]]]:
+        def archived(reader: Any, **options: Any) -> dict[str, list[dict[str, Any]]]:
             return {
                 ref: [{**card, "closed": True} if card["ref"] == self.second else card for card in items]
-                for ref, items in original(reader).items()
+                for ref, items in original(reader, **options).items()
             }
 
-        with mock.patch.object(sprint_reads_module, "linked_cards", archived):
+        with mock.patch.object(sprints_module.SprintReader, "linked_cards", archived):
             self.assertEqual(self._lanes(), [[], []])
 
     def test_without_the_cards_every_ref_of_the_set_stays(self) -> None:
