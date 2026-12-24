@@ -12,8 +12,8 @@ What a head reads: the system, its toolchain, the product checkout, its workspac
 the workspace belongs to, the installation's configuration, and the roots its profile names. What
 it writes: the workspace, its own Claude config dir and temp dir, the cargo caches, its transcript
 directory, the board's lock files and what its role needs (a worker or reviewer: its own card's
-report/verdict bodies; every sprint role: the two sprint locks). A worker or reviewer also reads its own
-card's task documents, and every sprint role the sprint reservation index. The rest of the home (other
+report/verdict bodies; every sprint role: the two sprint locks). A reviewer also reads its own card's
+review documents, and every sprint role the sprint reservation index. The rest of the home (other
 projects, agent profiles, other transcripts, installation state) is refused by the kernel.
 """
 
@@ -120,22 +120,21 @@ DATA_WRITE_FILES = ("board/.create.lock", "board/.audit.lock", "dispatcher/board
 DATA_WRITE_DIRS = ("board/assessment-decisions", "board/sql-sprint-locks", "board/product-issue-transactions",
                    "dispatcher/effects", "dispatcher/admission", "dispatcher/lifecycle")
 # Per role, from the role env the trusted launch command bound (`BOARD_ROLE`, `UMMANU_HEAD_CARD`): a
-# worker or reviewer reads its own card's task documents and writes its own card's report/verdict
-# bodies (`dispatch.host_runtime.packets`), never another card's. Every sprint role reads the sprint
-# reservation index and takes its locks (the sprint guard of `task move`/`comment` and `sprint resume`);
+# worker or reviewer writes its own card's report/verdict bodies, and a reviewer reads its own card's
+# review documents (`dispatch.host_runtime.packets`), never another card's; a worker's task document is
+# TASK.md in its workspace. Every sprint role reads the sprint reservation index and takes its locks
+# (the sprint guard of `task move`/`comment` and `sprint resume`);
 # `sprints/` itself stays read-only, so a head cannot plant a link there that an unconfined writer of
 # the index would follow, and its own index refresh is skipped (`board.sprint_protocol.reservations`).
 ROLE_ENV = "BOARD_ROLE"
 CARD_ENV = "UMMANU_HEAD_CARD"
 CARD_ROLES = ("worker", "reviewer")
+REVIEW_ROLE = "reviewer"
 CARD_READ = "artifacts/prompts"
 CARD_WRITE = "artifacts/bodies"
 SPRINT_ROLES = ("worker", "reviewer", "observer")
 SPRINT_READ = "sprints"
 SPRINT_LOCKS = ("sprints/active-repositories.lock", "sprints/admission.lock")
-# The dispatcher's overrides of the artifacts roots (`dispatch.host_runtime.packets`).
-BODY_DIR_ENV = "UMMANU_DISPATCHER_BODY_DIR"
-PROMPT_DIR_ENV = "UMMANU_DISPATCHER_PROMPT_DIR"
 # A rule binds the inode, and the dispatcher replaces its state files atomically, so its directory is
 # the read root: `ummanu sprint status` and `task show` read the production state from there.
 DATA_READ = ("dispatcher", "data-manifest.json")
@@ -320,8 +319,17 @@ def card_token(reference: str) -> str:
     return re.sub(r"[^A-Za-z0-9_.-]+", "-", reference).strip("-") or "empty"
 
 
-def role_paths(data_dir: Path, environ: Mapping[str, str]) -> tuple[list[Path], list[Path]]:
-    """Extra read and write roots of this head's role, made private (0700) before the ruleset."""
+def role_paths(
+    data_dir: Path,
+    environ: Mapping[str, str],
+    *,
+    prompt_root: Path | None = None,
+    body_root: Path | None = None,
+) -> tuple[list[Path], list[Path]]:
+    """Extra read and write roots of this head's role, made private (0700) before the ruleset.
+
+    `prompt_root` and `body_root` are the dispatcher's overrides of the artifacts roots.
+    """
     role = environ.get(ROLE_ENV, "").strip()
     card = environ.get(CARD_ENV, "").strip()
     read: list[Path] = []
@@ -330,15 +338,13 @@ def role_paths(data_dir: Path, environ: Mapping[str, str]) -> tuple[list[Path], 
         token = card_token(card)
         if token in (".", ".."):
             raise SandboxError(f"card {card!r} names no directory of its own")
-        prompt_root = Path(environ.get(PROMPT_DIR_ENV, "").strip() or data_dir / CARD_READ).expanduser()
-        body_root = Path(environ.get(BODY_DIR_ENV, "").strip().rstrip("/") or data_dir / CARD_WRITE).expanduser()
-        if not (prompt_root.is_absolute() and body_root.is_absolute()):
-            raise SandboxError("the dispatcher's prompt and body directories must be absolute")
-        prompts, bodies = prompt_root / token, body_root / token
-        for path in (prompts.parent, prompts, bodies.parent, bodies):
+        granted = [(write, (body_root or data_dir / CARD_WRITE) / token)]
+        if role == REVIEW_ROLE:
+            granted.append((read, (prompt_root or data_dir / CARD_READ) / token))
+        for roots, path in granted:
+            _owned_private_dir(path.parent)
             _owned_private_dir(path)
-        read.append(prompts)
-        write.append(bodies)
+            roots.append(path)
     if role in SPRINT_ROLES:
         (data_dir / SPRINT_READ).mkdir(parents=True, exist_ok=True)
         read.append(data_dir / SPRINT_READ)
@@ -947,14 +953,17 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     parser.add_argument("--claude", action="store_true", help="give Claude Code its own config dir")
     parser.add_argument("--read", action="append", default=[], type=Path)
     parser.add_argument("--loopback-port", action="append", default=[], type=int)
+    parser.add_argument("--prompt-dir", type=Path, help="the dispatcher's override of the prompts root")
+    parser.add_argument("--body-dir", type=Path, help="the dispatcher's override of the bodies root")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args(list(argv))
     if args.command[:1] == ["--"]:
         args.command = args.command[1:]
     if not args.command:
         parser.error("a command to run is required after --")
-    for path in (args.workspace, args.product_root, *([args.state] if args.state else []), *args.read):
-        if not path.is_absolute():
+    named = (args.workspace, args.product_root, args.state, args.prompt_dir, args.body_dir, *args.read)
+    for path in named:
+        if path is not None and not path.is_absolute():
             parser.error(f"{path} must be absolute")
     return args
 
@@ -984,7 +993,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         if data_dir is not None:
             data_dir = data_dir.resolve()
             prepare_data_locks(data_dir)
-            role_read, role_write = role_paths(data_dir, os.environ)
+            role_read, role_write = role_paths(
+                data_dir, os.environ, prompt_root=args.prompt_dir, body_root=args.body_dir
+            )
             args.read += role_read
             private += role_write
         policy = build_policy(

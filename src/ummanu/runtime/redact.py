@@ -25,6 +25,10 @@ DEFAULT_ENV_FILES = [
 # Set by the head sandbox launcher on its confined child (`ummanu.runtime.head.sandbox`). Inside it the
 # kernel refuses the secret store and the env files; a value the process cannot read cannot reach its
 # text either, so a refused input is skipped and the process's own environment is scrubbed instead.
+# The trade-off: any process can set the marker, and it turns a refused store from an error into a skip.
+# That stays safe only while a sandboxed head can read none of these inputs, so no sandbox grant may
+# cover them (`tests.test_head_sandbox` holds every role's roots to that). `board-store.env` is the one
+# readable credential file, and `redact` scrubs its values.
 HEAD_SANDBOX_ENV = "UMMANU_HEAD_SANDBOX"
 
 
