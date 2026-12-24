@@ -77,7 +77,6 @@ from ummanu.dispatch.launch import (
     infrastructure_action as _infrastructure_action,
     launch_delivery,
 )
-from ummanu.dispatch.observer import ObserverLaunchAborted as ObserverLaunchAborted
 from ummanu.dispatch.post_merge import pr_merge_commit
 from ummanu.dispatch.production_checkout import ProductionActivationRefused
 from ummanu.dispatch.provider_failure import (

@@ -17,13 +17,15 @@ from ummanu.dispatch.host_runtime.contracts import (
     _launch_command,
     _runtime_writes_launch_identity,
 )
-from ummanu.dispatch.observer import (
-    OBSERVER_PROMPT_FILE,
+from ummanu.dispatch.observer_events import render_observer_wake_context as _render_observer_wake_context
+from ummanu.dispatch.observer_head import (
     OBSERVER_ROLE,
     ObserverLaunchAborted,
-    observer_launch_prompt as _observer_launch_prompt,
     observer_pid_file as _observer_pid_file,
-    render_observer_wake_context as _render_observer_wake_context,
+)
+from ummanu.dispatch.observer_prompt import (
+    OBSERVER_PROMPT_FILE,
+    observer_launch_prompt as _observer_launch_prompt,
 )
 from ummanu.dispatch.provider_failure import (
     provider_failure_for_persisted_run as _provider_failure_for_persisted_run,

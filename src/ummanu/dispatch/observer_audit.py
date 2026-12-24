@@ -1,7 +1,6 @@
 """Observer audit staging, commitment, reconcile outcomes and event/cursor lookup helpers.
 
 Keep request IDs, serialized events, and commit/repair ordering unchanged.
-Observer lifecycle and persistence remain in observer.py.
 """
 
 from __future__ import annotations

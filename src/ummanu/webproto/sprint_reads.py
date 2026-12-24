@@ -46,12 +46,8 @@ from ummanu.board.wait_card import (
 )
 from ummanu.config import InstanceReport, validate_instance
 from ummanu.dispatch.headless import headless_cards
-from ummanu.dispatch.observer import (
-    DeliveryStage,
-    ObserverDelivery,
-    delivery_evidence_summary,
-    observer_snapshot,
-)
+from ummanu.dispatch.observer_state import DeliveryStage, ObserverDelivery, delivery_evidence_summary
+from ummanu.dispatch.observer_view import observer_snapshot
 from ummanu.dispatch.post_merge import WATCHES_KEY
 from ummanu.dispatch.ready_skips import ready_skip_reasons
 from ummanu.head_registry import HeadRegistryConfigError, installed_heads, installed_pair

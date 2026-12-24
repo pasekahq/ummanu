@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from ummanu import status
-from ummanu.dispatch import observer, pause_ops
+from ummanu.dispatch import observer, observer_view, pause_ops
 from ummanu.dispatch.launch import REVIEW_ROLE, WORKER_ROLE
 from ummanu.dispatch.types import STOPPED_BY_OPERATOR, HostError
 
@@ -176,10 +176,10 @@ class ObserverStateReasonTests(unittest.TestCase):
         }
         for now, reason in expected.items():
             with (
-                mock.patch.object(observer, "observer_alive", return_value=dead),
+                mock.patch.object(observer_view, "observer_alive", return_value=dead),
                 mock.patch.object(observer.time, "time", return_value=now),
             ):
-                snapshot = observer.observer_snapshot(payload)
+                snapshot = observer_view.observer_snapshot(payload)
                 status_rows = status._observers(payload)
             self.assertEqual(snapshot[0]["state_reason"], reason)
             self.assertEqual(snapshot[0]["idle_reason"], reason)
@@ -191,9 +191,9 @@ class ObserverStateReasonTests(unittest.TestCase):
         observer._set_observer_state(record, "running")
         payload = {"observers": {"sprint:1": record.to_json()}}
         with mock.patch.object(
-            observer, "observer_alive", return_value={"alive": True, "pid_known": True, "reason": "pid"}
+            observer_view, "observer_alive", return_value={"alive": True, "pid_known": True, "reason": "pid"}
         ):
-            snapshot = observer.observer_snapshot(payload)
+            snapshot = observer_view.observer_snapshot(payload)
         self.assertEqual(snapshot[0]["idle_reason"], "")
         self.assertEqual(snapshot[0]["idle_since"], 0.0)
 

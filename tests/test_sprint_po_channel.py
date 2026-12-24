@@ -24,7 +24,7 @@ from ummanu.board.sprint_write import SprintCreateIntent
 from ummanu.board.sql_sprints import SqlSprintRecords
 from ummanu.cli import main
 from ummanu.data import normalize_sprint_entity
-from ummanu.dispatch.observer import render_observer_prompt
+from ummanu.dispatch.observer_prompt import render_observer_prompt
 from ummanu.po import PO_SESSION_ENV
 from ummanu.po.store import SESSION_CLOSED, SessionNotFound
 from ummanu.restore import _restore_sprint_metadata, _sprint_core

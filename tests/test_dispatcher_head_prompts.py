@@ -19,7 +19,6 @@ from tests.fakes.dispatcher import FakeCatalog, dispatcher_seed
 from tests.fakes.review_packet import marker_event
 from tests.integration_setup import require_disposable_board_fixture
 from tests.sql_backend_fixtures import PostgresBoard, card_store
-from ummanu.dispatch import host as dispatcher_host_module
 from ummanu.dispatch.heartbeat import run_heartbeat_identity
 from ummanu.dispatch.helpers import _decision_record_line, _task_doc_decision
 from ummanu.dispatch.host import (
@@ -31,6 +30,7 @@ from ummanu.dispatch.host import (
     _report_nudge_prompt,
 )
 from ummanu.dispatch.host_runtime import lifecycle as host_lifecycle
+from ummanu.dispatch.observer_head import ObserverLaunchAborted
 from ummanu.dispatch.state import DispatcherRecord, attempt_request_id as _attempt_request_id
 from ummanu.dispatch.types import HostError
 from ummanu.dispatch.watchdog import (
@@ -1091,7 +1091,7 @@ class ObserverLaunchDeliveryRefusalTests(unittest.TestCase):
     def test_a_launch_prompt_refused_by_the_drain_gate_is_not_a_delivered_launch(self) -> None:
         self._refuse(DeliverReceipt(status=HEAD_DRAINING, reason="a drain was requested for this head"))
 
-        with self.assertRaises(dispatcher_host_module.ObserverLaunchAborted):
+        with self.assertRaises(ObserverLaunchAborted):
             self.host.prepare_observer({"ref": "sprint:1462"}, "codex-observer", prompt="# Sprint")
 
         self.assertEqual(self.stopped, [str(self.workspace)], "the pane it opened was taken back down")

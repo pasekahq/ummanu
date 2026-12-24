@@ -47,32 +47,33 @@ from ummanu.dispatch.cleanup import RETRY_COOLDOWN, CleanupOwner
 from ummanu.dispatch.heartbeat import heartbeat_identity
 from ummanu.dispatch.host import CommandHostRuntime, InstanceCatalog
 from ummanu.dispatch.launch import infrastructure_action
-from ummanu.dispatch.observer import (
+from ummanu.dispatch.observer import reconcile_observers
+from ummanu.dispatch.observer_audit import observer_request_id
+from ummanu.dispatch.observer_events import _observer_event_state
+from ummanu.dispatch.observer_fence import EVENT_CLEARED, EVENT_FENCED
+from ummanu.dispatch.observer_head import (
     EVENT_DEFERRED,
     EVENT_LAUNCHED,
     EVENT_RELAUNCHED,
     EVENT_STOPPED,
-    DeliveryStage,
-    ObserverDelivery,
     ObserverLaunchAborted,
-    ObserverRecord,
-    ObserverWakeLiveness,
-    _observer_event_state,
-    _wake_for_event,
-    load_observers,
     observer_ack_deadline_seconds,
     observer_alive,
-    observer_launch_prompt,
     observer_pid_file,
-    observer_request_id,
-    observer_snapshot,
     observer_wake_max_attempts,
-    put_observers,
-    reconcile_observers,
-    render_observer_prompt,
     stop_observer_head,
 )
-from ummanu.dispatch.observer_fence import EVENT_CLEARED, EVENT_FENCED
+from ummanu.dispatch.observer_nudge import _wake_for_event
+from ummanu.dispatch.observer_prompt import observer_launch_prompt, render_observer_prompt
+from ummanu.dispatch.observer_state import (
+    DeliveryStage,
+    ObserverDelivery,
+    ObserverRecord,
+    ObserverWakeLiveness,
+    load_observers,
+    put_observers,
+)
+from ummanu.dispatch.observer_view import observer_snapshot
 from ummanu.dispatch.production import (
     _budget_event_type,
     _production_claim_ready,
@@ -486,7 +487,7 @@ class ObserverLifecycleTests(TwoOpenSprintAdmission, unittest.TestCase):
             )
 
     def test_links_that_keep_changing_leave_the_observer_state_unestablished(self) -> None:
-        from ummanu.dispatch.observer import _observer_event_state
+        from ummanu.dispatch.observer_events import _observer_event_state
 
         self.open_sprint()
         self.board.save_metadata(12, sprint_ref="sprint:1")
@@ -513,7 +514,7 @@ class ObserverLifecycleTests(TwoOpenSprintAdmission, unittest.TestCase):
         )
 
     def test_a_cursor_outside_the_slice_is_found_by_its_own_key(self) -> None:
-        from ummanu.dispatch.observer import _observer_event_state
+        from ummanu.dispatch.observer_events import _observer_event_state
 
         self.open_sprint()
         self.board.save_metadata(12, sprint_ref="sprint:1")

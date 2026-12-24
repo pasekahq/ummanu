@@ -22,7 +22,8 @@ from ummanu.codex_provider_events import (
 )
 from ummanu.dispatch import (
     launch as dispatcher_launch,
-    observer as dispatcher_observer,
+    observer_bringup,
+    observer_head,
     review as dispatcher_review,
     worker_continuation,
 )
@@ -36,13 +37,11 @@ from ummanu.dispatch.launch import (
     resolve_launch_intent,
     write_launch_intent,
 )
-from ummanu.dispatch.observer import (
-    OBSERVER_ROLE,
-    ObserverRecord,
-    _adopt_launch_intent as adopt_observer_launch_intent,
-    _bind_codex_provider_ingress,
-    _write_launch_intent as write_observer_launch_intent,
-)
+from ummanu.dispatch.observer_bringup import _adopt_launch_intent as adopt_observer_launch_intent
+from ummanu.dispatch.observer_head import OBSERVER_ROLE
+from ummanu.dispatch.observer_ingress import _bind_codex_provider_ingress
+from ummanu.dispatch.observer_launch import _write_launch_intent as write_observer_launch_intent
+from ummanu.dispatch.observer_state import ObserverRecord
 from ummanu.dispatch.production import ProductionState
 from ummanu.dispatch.provider_failure import provider_failure_for_persisted_run, provider_failure_for_run
 from ummanu.dispatch.runtime import DispatcherRuntime
@@ -1315,7 +1314,7 @@ class PreparedProviderSourceLaunchHandoffTests(unittest.TestCase):
             role=OBSERVER_ROLE,
             workspace=str(workspace),
             task_ref=TaskRef.sprint(sprint),
-            pid_file=dispatcher_observer.observer_pid_file(sprint),
+            pid_file=observer_head.observer_pid_file(sprint),
             run_id="observer-run-1",
         )
         self._install_ingress(prepared)
@@ -1997,7 +1996,7 @@ class ProductionPostDeliveryHandoffContractTests(unittest.TestCase):
         # secretary-1461, so what adoption must not do is measured from where the launch left it.
         sent_by_the_launch = len(self.session.sent)
         with mock.patch.object(
-            dispatcher_observer,
+            observer_bringup,
             "observer_alive",
             return_value={"alive": True, "pid_known": True},
         ):

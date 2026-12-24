@@ -23,7 +23,7 @@ from typing import Any
 
 from ummanu.board.backend import SPRINT, board_client
 from ummanu.config import InstanceReport
-from ummanu.dispatch.observer import observer_snapshot
+from ummanu.dispatch.observer_view import observer_snapshot
 from ummanu.dispatch.pause import (
     ProductionPause,
     auto_resume_status,

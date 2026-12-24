@@ -1,7 +1,6 @@
 """Observer bring-up support.
 
-Head choice, launch intents and launch deferral. The launch itself and its Codex provider ingress
-binding stay in `ummanu.dispatch.observer`.
+Head choice, launch intents and launch deferral. The launch itself is in `observer_bringup`.
 """
 
 from __future__ import annotations
@@ -42,6 +41,10 @@ from ummanu.sprint_observer import (
     ObserverMetadataError,
     executable_observer,
 )
+
+# The deferral a drain writes on an open sprint's record. Nothing failed: the launch waits for the
+# resume, and the fence reads exactly this reason to tell that apart from a failed bring-up.
+DRAIN_DEFERRED_REASON = "pipeline is draining"
 
 
 def _bring_up_request_id(ref: str, generation: str, attempt: int) -> str:

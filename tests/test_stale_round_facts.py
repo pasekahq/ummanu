@@ -14,7 +14,7 @@ from unittest import mock
 from ummanu.board.estimate import DEFAULT_ESTIMATE_MINUTES
 from ummanu.board.task_protocol.rows import is_significant_card_event, stale_round_fact
 from ummanu.dispatch.head_vitality_episode import VitalityVerdict
-from ummanu.dispatch.observer import render_observer_wake_context
+from ummanu.dispatch.observer_events import render_observer_wake_context
 from ummanu.dispatch.stale_round import (
     DEFAULT_QUIET_MINUTES,
     ESTIMATE_FACTOR,

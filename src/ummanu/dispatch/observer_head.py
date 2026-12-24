@@ -13,6 +13,7 @@ from ummanu.dispatch.observer_state import ObserverRecord, QuietStopJudgement, p
 from ummanu.dispatch.types import HostError
 from ummanu.dispatch.watchdog import (
     head_run_process_status,
+    heartbeat_is_dead,
     heartbeat_is_live_match,
     heartbeat_is_mismatch,
     initial_output_stall_seconds,
@@ -120,6 +121,24 @@ def observer_alive(
     if record.launched_at and now - record.launched_at <= grace:
         return {"alive": True, "reason": "pid-not-written-yet", "pid_known": False}
     return {"alive": False, "reason": "pid-file-is-unreadable", "pid_known": False}
+
+
+def observer_head_end(runtime: Any, record: ObserverRecord, status: dict[str, Any]) -> RunEnd | None:
+    """This observer run's proven end, or None, from its journal and launch boot."""
+    return runtime.host.head_run_end(
+        record.head_run,
+        heartbeat_state=str(status.get("state") or ""),
+        launched_boot=record.launched_boot,
+    )
+
+
+def observer_head_is_dead(status: dict[str, Any], end: RunEnd | None) -> bool:
+    """Whether the observer's recorded process is positively dead.
+
+    A readable identity naming a pid gone or unreaped on this boot, or a proven run end.
+    Anything else is inconclusive.
+    """
+    return heartbeat_is_dead(status) or end is not None
 
 
 def observer_ack_deadline_seconds() -> int:

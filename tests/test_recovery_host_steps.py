@@ -34,8 +34,9 @@ from tests.fakes.upgrade import FakeUnitInstaller
 from ummanu import bootstrap, restore, upgrade
 from ummanu.config import validate_instance
 from ummanu.dispatch import commands, production
-from ummanu.dispatch.observer import DRAIN_DEFERRED_REASON, ObserverRecord, put_observers
 from ummanu.dispatch.observer_fence import REASON_DEFERRED, REASON_NO_RECORD, observer_fence
+from ummanu.dispatch.observer_launch import DRAIN_DEFERRED_REASON
+from ummanu.dispatch.observer_state import ObserverRecord, put_observers
 from ummanu.host import HostInventory, build_doctor_expectations, build_expectations, inventory
 from ummanu.installation import (
     materialize as installation_materialize,

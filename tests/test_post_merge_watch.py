@@ -36,7 +36,7 @@ from ummanu.board.transitions import transition_for
 from ummanu.dispatch import post_merge, release_lifecycle
 from ummanu.dispatch.gate_receipt import mint_gate_receipt
 from ummanu.dispatch.host import CommandHostRuntime
-from ummanu.dispatch.observer import render_observer_wake_context
+from ummanu.dispatch.observer_events import render_observer_wake_context
 from ummanu.dispatch.origin_returns import render_origin_input
 from ummanu.dispatch.state import DispatcherRecord, PersistedGateReceipt
 from ummanu.dispatch.types import HostError, MergeLanding

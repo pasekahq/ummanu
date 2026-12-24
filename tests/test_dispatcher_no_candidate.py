@@ -27,7 +27,7 @@ from ummanu.board.completion_evidence import (
 )
 from ummanu.dispatch import release_lifecycle
 from ummanu.dispatch.host import CommandHostRuntime
-from ummanu.dispatch.observer import render_observer_prompt
+from ummanu.dispatch.observer_prompt import render_observer_prompt
 from ummanu.tasks import TaskError
 
 INFRA_REPORT = "## What was done\nRotated the relay key.\n\n## How to verify\n`ssh relay true` exits 0\n"
