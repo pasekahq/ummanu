@@ -109,7 +109,7 @@ from ummanu.product_issues import (
     ProductIssueValidationError,
     registered_projects,
 )
-from ummanu.runtime.redact import redact
+from ummanu.runtime.redact import redactor
 from ummanu.state_repo import BOARD_RUNS_PATHSPEC
 from ummanu.tasks import task_audit_for
 
@@ -129,21 +129,23 @@ _REVIEWED_SYNTHETIC_RE = re.compile(
 _REVIEWED_SYNTHETIC_MARK = "«reviewed-synthetic»"
 
 
-def _scan_redact(text: str, *, runtime_env: Path, secret_values: tuple[str, ...]) -> str:
-    """`redact` for the checkpoint secret gate: `text` unchanged when its only matches are
-    `REVIEWED_SYNTHETIC_SECRET_VALUES`, else `redact` of the original text."""
-    scrubbed = redact(text, env_files=[runtime_env], secret_values=secret_values)
-    if scrubbed == text:
-        return text
-    masked = _REVIEWED_SYNTHETIC_RE.sub(_REVIEWED_SYNTHETIC_MARK, text)
-    if masked != text and redact(masked, env_files=[runtime_env], secret_values=secret_values) == masked:
-        return text
-    return scrubbed
-
-
 def _secret_scanner(runtime_env: Path, secret_values: tuple[str, ...]) -> Callable[[str], str]:
-    """`_scan_redact` bound to one installation, as the per-file scanners take it."""
-    return lambda value: _scan_redact(value, runtime_env=runtime_env, secret_values=secret_values)
+    """`redact` for the checkpoint secret gate of one installation: a text comes back unchanged when its
+    only matches are `REVIEWED_SYNTHETIC_SECRET_VALUES`, else redacted from the original.
+
+    Build one per scan: the env files are read here, not again for each of the many texts of a cut.
+    """
+    scrub = redactor([runtime_env], secret_values)
+
+    def scan(text: str) -> str:
+        # Masked first, so the usual clean file that quotes a reviewed value is scrubbed once, not twice.
+        if any(value in text for value in REVIEWED_SYNTHETIC_SECRET_VALUES):
+            masked = _REVIEWED_SYNTHETIC_RE.sub(_REVIEWED_SYNTHETIC_MARK, text)
+            if scrub(masked) == masked:
+                return text
+        return scrub(text)
+
+    return scan
 
 
 # Canonical checkpoint entries per component. `events.ndjson` is stored history: the
@@ -284,8 +286,11 @@ def _write_analytics_manifest(directory: Path) -> None:
         raise CheckpointBlocked(f"could not write board analytics manifest: {exc}") from None
 
 
-def verify_analytics_checkpoint(directory: Path) -> AnalyticsCheckpoint:
+def verify_analytics_checkpoint(directory: Path, *, records_validated: bool = False) -> AnalyticsCheckpoint:
     """Verify a sealed board cut using only files beneath ``directory``.
+
+    `records_validated` is for the writer that has just run `_validate_board` over these same files: the
+    seal is checked in full, and the records, hundreds of megabytes of them, are not parsed again.
 
     This deliberately has no board, dispatcher, provider, transcript, comment,
     or runtime dependency. It returns only the sealed-cut identity; a later
@@ -379,7 +384,8 @@ def verify_analytics_checkpoint(directory: Path) -> AnalyticsCheckpoint:
     expected_id = _analytics_checkpoint_id(canonical_entries)
     if checkpoint_id != expected_id:
         _analytics_failure(manifest_path, "checkpoint_id does not match manifest file entries")
-    _verify_analytics_export_summary(board)
+    if not records_validated:
+        _verify_analytics_export_summary(board)
     return AnalyticsCheckpoint(checkpoint_id=checkpoint_id, directory=root, board=board)
 
 
@@ -842,7 +848,7 @@ class CheckpointWriter:
         if component == "board":
             _write_analytics_manifest(staging)
             try:
-                verify_analytics_checkpoint(staging)
+                verify_analytics_checkpoint(staging, records_validated=True)
             except AnalyticsManifestError as exc:
                 raise CheckpointBlocked(str(exc)) from None
             staged = (*staged, ANALYTICS_MANIFEST)
@@ -890,7 +896,7 @@ class CheckpointWriter:
         as a secret pasted into a document by hand. A hit blocks the tick by path before anything is
         published or staged.
         """
-        runtime_env = self.instance_dir / "runtime.env"
+        scan = _secret_scanner(self.instance_dir / "runtime.env", secret_values)
         hits: list[str] = []
         for relative in self._live_files():
             path = self.instance_dir / relative
@@ -904,7 +910,7 @@ class CheckpointWriter:
                     continue
             except OSError as exc:
                 raise CheckpointBlocked(f"could not read {relative}: {exc}") from None
-            if _scan_redact(text, runtime_env=runtime_env, secret_values=secret_values) != text:
+            if scan(text) != text:
                 hits.append(relative)
         if hits:
             raise CheckpointBlocked(f"secret detected in {', '.join(hits)}")
@@ -1553,24 +1559,24 @@ class SnapshotExporter(CheckpointWriter):
     def _scan_cut(self, cut: Path, paths: list[str], secret_values: tuple[str, ...]) -> None:
         """The whole cut leaves the host, so every file of it passes the secret scan."""
         hits: list[str] = []
-        runtime_env = self.instance_dir / "runtime.env"
+        scan = _secret_scanner(self.instance_dir / "runtime.env", secret_values)
         try:
             board = open_checkpoint_board(cut / "state" / "board")
             if board.has("sprints.ndjson"):
                 scan_close_secrets(
                     board.read_text("sprints.ndjson"),
-                    _secret_scanner(runtime_env, secret_values),
+                    scan,
                 )
             # Queue and image parts may cut a line, a token or a UTF-8 sequence, so the whole logical file is scanned.
             if board.has(QUEUE_CHECKPOINT_FILE):
                 scan_queue_secrets(
                     board.read_text(QUEUE_CHECKPOINT_FILE),
-                    _secret_scanner(runtime_env, secret_values),
+                    scan,
                 )
             if board.has(ATTACHMENTS_CHECKPOINT_FILE):
                 scan_attachment_secrets(
                     board.read_text(ATTACHMENTS_CHECKPOINT_FILE),
-                    _secret_scanner(runtime_env, secret_values),
+                    scan,
                 )
         except (
             CloseCheckpointError,
@@ -1585,21 +1591,21 @@ class SnapshotExporter(CheckpointWriter):
                 try:
                     scan_owner_secrets(
                         text,
-                        _secret_scanner(runtime_env, secret_values),
+                        scan,
                     )
                 except OwnerCheckpointError as exc:
                     raise CheckpointBlocked(str(exc)) from None
             if path == f"state/board/{PO_FILE}":
                 try:
-                    scan_po_secrets(text, _secret_scanner(runtime_env, secret_values))
+                    scan_po_secrets(text, scan)
                 except PoCheckpointError as exc:
                     raise CheckpointBlocked(str(exc)) from None
             if path == f"state/board/{NOTES_CHECKPOINT_FILE}":
                 try:
-                    scan_notes_secrets(text, _secret_scanner(runtime_env, secret_values))
+                    scan_notes_secrets(text, scan)
                 except PoNotesError as exc:
                     raise CheckpointBlocked(str(exc)) from None
-            if _scan_redact(text, runtime_env=runtime_env, secret_values=secret_values) != text:
+            if scan(text) != text:
                 hits.append(path)
         if hits:
             raise CheckpointBlocked(f"secret detected in snapshot: {', '.join(hits)}")
@@ -2682,43 +2688,43 @@ def _scan_for_secrets(
     secret_values: tuple[str, ...],
 ) -> None:
     """`state/` is what leaves the host, so a pasted token stops the commit here."""
+    scan = _secret_scanner(runtime_env, secret_values)
     for entry in staged:
         text = _read_text(staging / entry, entry)
         if component == "board" and entry == "sprints.ndjson":
             try:
-                scan_close_secrets(text, _secret_scanner(runtime_env, secret_values))
+                scan_close_secrets(text, scan)
             except CloseCheckpointError as exc:
                 raise CheckpointBlocked(str(exc)) from None
         if component == "board" and entry == OWNER_FILE:
             try:
-                scan_owner_secrets(text, _secret_scanner(runtime_env, secret_values))
+                scan_owner_secrets(text, scan)
             except OwnerCheckpointError as exc:
                 raise CheckpointBlocked(str(exc)) from None
         if component == "board" and entry == PO_FILE:
             try:
-                scan_po_secrets(text, _secret_scanner(runtime_env, secret_values))
+                scan_po_secrets(text, scan)
             except PoCheckpointError as exc:
                 raise CheckpointBlocked(str(exc)) from None
         if component == "board" and entry == NOTES_CHECKPOINT_FILE:
             try:
-                scan_notes_secrets(text, _secret_scanner(runtime_env, secret_values))
+                scan_notes_secrets(text, scan)
             except PoNotesError as exc:
                 raise CheckpointBlocked(str(exc)) from None
         if component == "board" and entry == QUEUE_CHECKPOINT_FILE:
             try:
-                scan_queue_secrets(text, _secret_scanner(runtime_env, secret_values))
+                scan_queue_secrets(text, scan)
             except PoQueueCheckpointError as exc:
                 raise CheckpointBlocked(str(exc)) from None
         if component == "board" and entry == ATTACHMENTS_CHECKPOINT_FILE:
             try:
-                scan_attachment_secrets(text, _secret_scanner(runtime_env, secret_values))
+                scan_attachment_secrets(text, scan)
             except PoAttachmentsCheckpointError as exc:
                 raise CheckpointBlocked(str(exc)) from None
         # Scan against this installation rather than the process home default:
         # a recovery/doctor can intentionally point at another instance, and a
         # credential in that instance must still fail closed.
-        scrubbed = _scan_redact(text, runtime_env=runtime_env, secret_values=secret_values)
-        if scrubbed != text:
+        if scan(text) != text:
             raise CheckpointBlocked(f"secret detected in state/{component}/{entry}")
 
 

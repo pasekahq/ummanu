@@ -7,7 +7,7 @@ import json
 import os
 import re
 import uuid
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -223,14 +223,21 @@ class TaskReader:
         project: str | None = None,
         sprint: str | None = None,
         include_archived: bool = False,
+        of_sprints: Collection[str] | None = None,
     ) -> list[dict[str, Any]]:
-        """List active cards, or explicitly opt into archived history before filtering."""
+        """List active cards, or explicitly opt into archived history before filtering.
+
+        `of_sprints` reads only the cards linked to those sprints, archived ones included; the store
+        filters them, so the cost follows those sprints and not the board's history.
+        """
         project_id, columns, swimlanes = self._board()
-        cards = (
-            all_project_cards(self.client, project_id)
-            if include_archived
-            else self.client.call("getAllTasks", project_id=project_id, status_id=1) or []
-        )
+        cards: Any
+        if of_sprints is not None:
+            cards = self.client.call("getSprintCards", references=sorted(of_sprints))
+        elif include_archived:
+            cards = all_project_cards(self.client, project_id)
+        else:
+            cards = self.client.call("getAllTasks", project_id=project_id, status_id=1) or []
         if not isinstance(cards, list):
             raise TaskError("backend_error", "board store returned an invalid task list", 1)
         rows = [card for card in cards if isinstance(card, dict)]

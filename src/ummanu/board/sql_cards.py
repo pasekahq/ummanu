@@ -1156,6 +1156,10 @@ class SqlCardClient:
             ('%"after_merge%',),
         )
 
+    def _rpc_getSprintCards(self, *, references: list[str]) -> list[dict[str, Any]]:
+        """Every card linked to one of these sprints, archived included; no Product or Issue row."""
+        return self._rows("sprint_ref = ANY(%s::text[])", (references,))
+
     def _rpc_getCapacityReferences(self) -> list[str]:
         """Admission needs fresh keys, including cards activated by another process.
 

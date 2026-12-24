@@ -83,7 +83,6 @@ from ummanu.tasks import RELEASE_MERGE_KEY, post_merge_ci_fact, recorded_card_tr
 from ummanu.webproto import sources
 from ummanu.webproto._values import _reason
 from ummanu.webproto.boundary import ProtocolBoundary
-from ummanu.webproto.card_listing import linked_cards
 from ummanu.webproto.errors import (
     InstallationUnavailable,
     RuntimeUnavailable,
@@ -1402,7 +1401,19 @@ class SprintReadLayer(ProtocolBoundary):
         client = self._client()
         liveness = self._production(data_dir, now=now)
         reader = SprintReader(client, data_dir=data_dir, thresholds=_thresholds(report))
-        cards = self._linked_cards(reader, data_dir, now=now)
+        rows: list[dict[str, Any]] | None = None
+        refused: Exception | None = None
+        try:
+            rows = reader.list(statuses=set(listing or ()), create=False)
+            if sprint is not None:
+                rows = [row for row in rows if str(row.get("ref") or "") == sprint]
+        except Exception as exc:  # noqa: BLE001 -- confined to this source read
+            refused = exc
+        # Only the listed sprints' cards: the whole board holds every card ever archived. With no
+        # rows the slice is empty and still reads the store, so the cards' mark is a real attempt.
+        cards = self._linked_cards(
+            reader, data_dir, now=now, sprints={str(row.get("ref") or "") for row in rows or []}
+        )
         linked = cards.value if cards.answered else {}
         closed = Reading(
             SOURCE_CLOSED_CARDS,
@@ -1412,14 +1423,6 @@ class SprintReadLayer(ProtocolBoundary):
             else None,
         )
         production: _Production | None = liveness.value if liveness.answered else None
-        rows: list[dict[str, Any]] | None = None
-        refused: Exception | None = None
-        try:
-            rows = reader.list(statuses=set(listing or ()), create=False)
-            if sprint is not None:
-                rows = [row for row in rows if str(row.get("ref") or "") == sprint]
-        except Exception as exc:  # noqa: BLE001 -- confined to this source read
-            refused = exc
         journal = self._journal(
             data_dir,
             client=client,
@@ -1549,10 +1552,12 @@ class SprintReadLayer(ProtocolBoundary):
             )
         return Reading(SOURCE_JOURNAL, sources.available(now), events)
 
-    def _linked_cards(self, reader: SprintReader, data_dir: Path, *, now: float) -> Reading:
-        """Every sprint's cards, in one Pipeline listing, or the reason there are none to show."""
+    def _linked_cards(
+        self, reader: SprintReader, data_dir: Path, *, now: float, sprints: set[str]
+    ) -> Reading:
+        """These sprints' cards, in one Pipeline listing, or the reason there are none to show."""
         try:
-            linked = linked_cards(reader)
+            linked = reader.linked_cards(sprints=sprints)
         except Exception as exc:  # noqa: BLE001 -- confined to this source read
             return Reading(
                 SOURCE_CARDS,

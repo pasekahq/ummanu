@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -575,11 +575,19 @@ class SprintReader:
             result["e2e"]["summary"] += f"; no more e2e (standing decision {result['ref']}/{refusal['id']})"
         return result
 
-    def linked_cards(self, *, include_archived: bool = False) -> dict[str, list[dict[str, Any]]]:
-        """Group every sprint's Pipeline cards in one listing with batched metadata, not one per sprint."""
+    def linked_cards(
+        self, *, include_archived: bool = False, sprints: Collection[str] | None = None
+    ) -> dict[str, list[dict[str, Any]]]:
+        """Group every sprint's Pipeline cards in one listing with batched metadata, not one per sprint.
+
+        `sprints` narrows the listing to those sprints' cards, archived ones included.
+        """
         linked: dict[str, list[dict[str, Any]]] = {}
         reader = TaskReader(self.client)
-        cards = reader.list(include_archived=True) if include_archived else select_cards(reader)
+        if sprints is not None:
+            cards = reader.list(of_sprints=sprints)
+        else:
+            cards = reader.list(include_archived=True) if include_archived else select_cards(reader)
         for card in cards:
             linked.setdefault(str(card.get("sprint") or ""), []).append(card)
         return linked
@@ -596,19 +604,27 @@ class SprintReader:
         structured = [sprint for sprint in sprints if sprint["dod"]["structured"]]
         if not structured:
             return
-        events = None
+        by_ref: dict[str, list[dict[str, Any]]] | None = None
         if linked is not None and unavailable is None:
             refs = {sprint["ref"] for sprint in structured}
             refs.update(card["ref"] for sprint in structured for card in linked.get(sprint["ref"], []))
             try:
-                events = audit.events(refs)
+                # Each item reads only its sprint's cards' events: a listing holds every sprint's.
+                by_ref = {}
+                for event in audit.events(refs):
+                    by_ref.setdefault(str(event.get("ref") or ""), []).append(event)
             except (TaskError, OSError, ValueError) as exc:
-                unavailable = f"committed audit unavailable: {exc}"
+                by_ref, unavailable = None, f"committed audit unavailable: {exc}"
         for sprint in structured:
+            cards = None if linked is None else linked.get(sprint["ref"], [])
             sprint["dod"] = sprint_dod.section(
                 sprint_dod.items_of(sprint["dod"]),
-                cards=None if linked is None else linked.get(sprint["ref"], []),
-                events=events,
+                cards=cards,
+                events=(
+                    None
+                    if by_ref is None
+                    else [event for card in cards or [] for event in by_ref.get(card["ref"], [])]
+                ),
                 unavailable=unavailable,
             )
 

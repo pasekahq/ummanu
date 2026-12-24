@@ -12,10 +12,64 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from typing import ClassVar
 from unittest import mock
 
-from ummanu.runtime.redact import REDACTED, redact, scrub_secrets
+from ummanu.runtime.redact import PATTERNS, REDACTED, redact, redactor, scrub_secrets
 from ummanu.runtime.role_env import load_env_file
+
+
+class RedactorTests(unittest.TestCase):
+    #: One match per pattern, assembled here so that no file holds a whole key shape.
+    SHAPES: ClassVar[dict[str, tuple[str, ...]]] = {
+        "age-secret-key": ("AGE-SECRET-" + "KEY-1" + "Q" * 58,),
+        "anthropic-key": ("sk-" + "ant-" + "a" * 24,),
+        "openrouter-key": ("sk-" + "or-v1-" + "a" * 24,),
+        "openai-project-key": ("sk-" + "proj-" + "a" * 24,),
+        "openai-key": ("sk-" + "a" * 40,),
+        "github-token": tuple(f"gh{kind}_" + "a" * 36 for kind in "pousr"),
+        "github-pat": ("github_" + "pat_" + "a" * 24,),
+        "slack-token": tuple(f"xox{kind}-" + "1" * 12 for kind in "baprs"),
+        "slack-webhook": ("https://hooks.slack.com/" + "services/T1/B1/abc",),
+        "aws-access-key-id": ("AKIA" + "A1" * 8,),
+        "google-api-key": ("AIza" + "a" * 35,),
+        "bearer-token": ("Bearer " + "a" * 24, "bearer " + "a" * 24, "BEARER " + "a" * 24),
+        "private-key-block": ("-----BEGIN RSA PRIVATE " + "KEY-----\nx\n-----END RSA PRIVATE KEY-----",),
+    }
+
+    def test_every_pattern_fires_where_its_start_stands(self):
+        self.assertEqual(set(self.SHAPES), {label for _pattern, label in PATTERNS})
+        for label, samples in self.SHAPES.items():
+            for sample in samples:
+                with self.subTest(label=label, sample=sample[:12]):
+                    self.assertEqual(redact(f"before {sample} after"), f"before {REDACTED}:{label} after")
+
+    def test_a_key_shape_inside_a_word_is_still_no_key(self):
+        """The lookbehind sees the character before the place the pattern is tried at."""
+        for label in ("openai-key", "github-token", "aws-access-key-id"):
+            for sample in self.SHAPES[label]:
+                with self.subTest(label=label, sample=sample[:6]):
+                    self.assertEqual(redact(f"ta{sample}"), f"ta{sample}")
+                    self.assertEqual(redact(f"ta{sample} {sample}"), f"ta{sample} {REDACTED}:{label}")
+
+    def test_a_key_block_needs_an_end_after_a_begin(self):
+        begin, end = ("-----" + word + " PRIVATE " + "KEY-----" for word in ("BEGIN", "END"))
+        for text in (begin, end, f"{end} {begin}", f"{begin} {begin} x"):
+            with self.subTest(text=text):
+                self.assertEqual(redact(text), text)
+        self.assertEqual(redact(f"{end} {begin} x {end}"), f"{end} {REDACTED}:private-key-block")
+
+    def test_a_redactor_reads_its_env_file_once_and_answers_as_redact(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            runtime = Path(tmpdir) / "runtime.env"
+            runtime.write_text("SOME_TOKEN=synthetic-runtime-value\n", encoding="utf-8")
+            texts = ["", "clean", "x synthetic-runtime-value y", "z synthetic-stored-value"]
+            with mock.patch("ummanu.runtime.redact.DEFAULT_ENV_FILES", []):
+                expected = [redact(text, [runtime], ["synthetic-stored-value"]) for text in texts]
+                scrub = redactor([runtime], ["synthetic-stored-value"])
+                runtime.unlink()
+                self.assertEqual([scrub(text) for text in texts], expected)
+        self.assertEqual(expected[2:], [f"x {REDACTED}:env-value y", f"z {REDACTED}:env-value"])
 
 
 class ScrubSecretsTests(unittest.TestCase):
@@ -217,7 +271,9 @@ class HeadSandboxRedactionTests(unittest.TestCase):
             finally:
                 secrets.chmod(0o700)
             with mock.patch.dict("os.environ", {"UMMANU_HEAD_SANDBOX": "1"}):
-                self.assertFalse(secret_store_refused(secrets / "values"))  # readable, no values/: read as always
+                self.assertFalse(
+                    secret_store_refused(secrets / "values")
+                )  # readable, no values/: read as always
 
     def test_inside_the_sandbox_the_readable_board_credentials_are_scrubbed(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -248,7 +304,10 @@ class HeadSandboxRedactionTests(unittest.TestCase):
                 with mock.patch.dict("os.environ", {"UMMANU_HEAD_SANDBOX": "1"}):
                     self.assertEqual(TaskWriter._redaction_values(writer), ())
                 # Unmarked, a store it cannot list is still an error, never an empty redaction.
-                with mock.patch.dict("os.environ", {"UMMANU_HEAD_SANDBOX": ""}), self.assertRaises(PermissionError):
+                with (
+                    mock.patch.dict("os.environ", {"UMMANU_HEAD_SANDBOX": ""}),
+                    self.assertRaises(PermissionError),
+                ):
                     TaskWriter._redaction_values(writer)
             finally:
                 values.chmod(0o700)
@@ -258,6 +317,7 @@ class HeadSandboxRedactionTests(unittest.TestCase):
                 mock.patch("ummanu.secret_store.redaction_values", return_value=("store-secret-value",)),
             ):
                 self.assertEqual(TaskWriter._redaction_values(writer), ("store-secret-value",))
+
 
 if __name__ == "__main__":
     unittest.main()
