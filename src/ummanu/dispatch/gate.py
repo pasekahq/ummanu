@@ -62,7 +62,7 @@ def gate_check(host, task: dict, record) -> GateResult:
         # A noop proves no command ran.  It may preserve dispatcher control flow, but must never
         # look like reusable validation evidence.
         return GateResult("green", "noop gate")
-    ci = github_ci._validation(host, task).get("ci") or "none"
+    ci = github_ci.project_validation(host, task).get("ci") or "none"
     workspace = record.workspace
     # Every mode, including none, needs a readable checkout for candidate preflight.
     if not workspace or not Path(workspace).is_dir():
@@ -85,7 +85,7 @@ def gate_check(host, task: dict, record) -> GateResult:
     if ci == "local":
         return _local_gate(host, task, record, workspace)
     if ci == "github":
-        return _github_gate(host, task, record, workspace, base, github_ci._required_checks(host, task))
+        return _github_gate(host, task, record, workspace, base, github_ci.required_checks(host, task))
     raise HostError(f"unsupported validation ci mode {ci!r}; expected local, github or none")
 
 
@@ -103,7 +103,7 @@ def _candidate_history_gate(host, workspace: str, base: str) -> GateResult | Non
     except UnicodeError as exc:
         raise HostError("gate candidate history could not be decoded") from exc
     if listing.returncode != 0:
-        raise HostError(f"gate candidate history could not be read: {_tail(github_ci._answer(listing))}")
+        raise HostError(f"gate candidate history could not be read: {_tail(github_ci.answer(listing))}")
     try:
         shas = parse_shas(listing.stdout or "")
     except ValueError as exc:
@@ -119,8 +119,7 @@ def _candidate_history_gate(host, workspace: str, base: str) -> GateResult | Non
             raise HostError(f"gate candidate history could not be decoded for {sha[:12]}") from exc
         if message.returncode != 0:
             raise HostError(
-                f"gate candidate history could not be read for {sha[:12]}: "
-                f"{_tail(github_ci._answer(message))}"
+                f"gate candidate history could not be read for {sha[:12]}: {_tail(github_ci.answer(message))}"
             )
         commits.append(Commit(sha=sha, message=message.stdout or ""))
     attributions = ai_attributions(commits)
@@ -156,19 +155,19 @@ def _history_range(host, workspace: str, base: str) -> str:
 def validation_ci(host, task: dict) -> str:
     """The project's declared mechanical-gate mode: "local" | "github" | "none". Read by the
     dispatcher's merge step to pick a github PR merge over the local fast-forward."""
-    return github_ci._validation(host, task).get("ci") or "none"
+    return github_ci.project_validation(host, task).get("ci") or "none"
 
 
 def _recover_base(host, workspace: str, base: str, project: str) -> str:
     """Fast-forward the worker branch onto the latest base. Returns "clean" (already current),
     "recovered" (merged base in), or "conflict" (a textual conflict, aborted)."""
-    fetch = github_ci._backend_call(
+    fetch = github_ci.backend_call(
         host, ["git", "-C", workspace, "fetch", "origin", base], "gate base fetch", project=project
     )
     if fetch.returncode != 0:
         # An answered refusal (a base branch the remote does not have, a rejected credential) is
         # a determinate gate failure, exactly as it was before this call moved here.
-        raise HostError(f"gate base fetch (git fetch) refused: {_tail(github_ci._answer(fetch))}")
+        raise HostError(f"gate base fetch (git fetch) refused: {_tail(github_ci.answer(fetch))}")
     behind = host._run(
         ["git", "-C", workspace, "rev-list", "--count", f"HEAD..origin/{base}"],
         "gate base compare",
@@ -194,7 +193,7 @@ def local_gate_timeout(validation: dict) -> int:
 
 
 def _local_gate(host, task: dict, record, workspace: str) -> GateResult:
-    validation = github_ci._validation(host, task)
+    validation = github_ci.project_validation(host, task)
     command = validation.get("command")
     if not isinstance(command, str) or not command.strip():
         raise HostError("local validation has no command")
@@ -250,7 +249,7 @@ def _local_gate(host, task: dict, record, workspace: str) -> GateResult:
     )
     if completed.returncode == 0:
         return GateResult("green", "local validation passed", attestation=receipt)
-    tail = _tail(github_ci._answer(completed), github_ci.GATE_LOG_FRAGMENT_LINES) or "(no output)"
+    tail = _tail(github_ci.answer(completed), github_ci.GATE_LOG_FRAGMENT_LINES) or "(no output)"
     # Local output lacks Actions provenance and cannot classify infrastructure.
     return GateResult(
         "red", "local validation failed", tail, fingerprint=_fingerprint("local", tail), attestation=receipt
@@ -292,11 +291,11 @@ def _github_gate(
     if refused is not None:
         return refused
     closes = _closing_issue_links(host, task)
-    repo = github_ci._name_with_owner(host, workspace) if closes else ""
+    repo = github_ci.name_with_owner(host, workspace) if closes else ""
     text_failure = gate_pr._ensure_pr(
         host, workspace, task, record, branch, base, sha, required or [], closes, repo
     )
-    repo = repo or github_ci._name_with_owner(host, workspace)
+    repo = repo or github_ci.name_with_owner(host, workspace)
     result = _github_verdict(host, record, workspace, repo, branch, base, sha, required)
     result.pr_text_failure = text_failure
     return result
@@ -309,7 +308,7 @@ def _github_verdict(
     rerun_run_id = str(getattr(record, "gate_infrastructure_rerun_run_id", "") or "")
     rerun_sha = str(getattr(record, "gate_infrastructure_reruns_sha", "") or "")
     if rerun_run_id and rerun_sha == sha:
-        status, _conclusion = github_ci._rerun_status(host, repo, rerun_run_id)
+        status, _conclusion = github_ci.rerun_status(host, repo, rerun_run_id)
         if status != "COMPLETED":
             return GateResult(
                 "pending",
@@ -319,14 +318,14 @@ def _github_verdict(
                 failed_run_id=rerun_run_id,
                 failed_run_repo=repo,
             )
-    rollup, failed, checked = github_ci._poll_ci(host, repo, sha, required or [])
+    rollup, failed, checked = github_ci.poll_ci(host, repo, sha, required or [])
     receipt = mint_gate_receipt(
         validated_sha=sha,
         base_sha=_base_sha(host, workspace, base),
         gate_mode="github",
-        required_checks=[github_ci._terminal_check(item) for item in checked],
+        required_checks=[github_ci.terminal_check(item) for item in checked],
         check_set_identity=json.dumps(
-            {"required": sorted(required or [github_ci._check_name(item) for item in checked])},
+            {"required": sorted(required or [github_ci.check_name(item) for item in checked])},
             sort_keys=True,
             separators=(",", ":"),
         ),
@@ -345,17 +344,17 @@ def _github_verdict(
                 fingerprint=_fingerprint("github-missing-check", job, sha),
                 attestation=receipt,
             )
-        fragment = github_ci._failed_log(host, repo, failed or {})
+        fragment = github_ci.failed_log(host, repo, failed or {})
         where = f"job «{job}»"
         if fragment.step:
             where += f', step "{safe_one_line(fragment.step)}"'
         summary = f"CI red: {where} failed on `{branch}` @ `{short}`"
         if fragment.failure_class == "infrastructure":
             summary += f"; infrastructure failure: {fragment.failure_reason}"
-        suite_log = github_ci._suite_log(host, repo, failed or {}, fragment, sha)
+        suite_log = github_ci.suite_log(host, repo, failed or {}, fragment, sha)
         cause = fragment.text if fragment.available else f"unavailable:{fragment.reason}"
         fingerprint = _fingerprint("github", job, fragment.step, cause)
-        failed_run_id = github_ci._actions_run_id(failed or {})
+        failed_run_id = github_ci.actions_run_id(failed or {})
         return GateResult(
             "red",
             summary,

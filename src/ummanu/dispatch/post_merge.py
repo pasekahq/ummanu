@@ -16,15 +16,15 @@ from typing import Any
 
 from ummanu.dispatch.gate_workflows import push_trigger_absent_reason
 from ummanu.dispatch.github_ci import (
-    _actions_run_id,
-    _backend_call,
-    _check_name,
-    _check_result,
-    _failed_log,
-    _name_with_owner,
-    _required_checks,
-    _rollup,
-    _selected_checks,
+    actions_run_id as _actions_run_id,
+    backend_call as _backend_call,
+    check_name as _check_name,
+    check_result as _check_result,
+    check_rollup as _rollup,
+    failed_log as _failed_log,
+    name_with_owner as _name_with_owner,
+    required_checks as _required_checks,
+    selected_checks as _selected_checks,
     without_superseded,
 )
 from ummanu.dispatch.helpers import safe_one_line

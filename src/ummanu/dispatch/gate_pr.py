@@ -71,14 +71,14 @@ def _remember_published_ref(host, record, branch: str, sha: str) -> None:
 
 def _remote_branch_sha(host, workspace: str, branch: str, project: str) -> str:
     """The object id `origin/<branch>` carries right now, or "" when the remote has no such ref."""
-    listing = github_ci._backend_call(
+    listing = github_ci.backend_call(
         host,
         ["git", "-C", workspace, "ls-remote", "origin", f"refs/heads/{branch}"],
         "gate remote branch sha",
         project=project,
     )
     if listing.returncode != 0:
-        raise HostError(f"gate could not read the remote branch: {_tail(github_ci._answer(listing))}")
+        raise HostError(f"gate could not read the remote branch: {_tail(github_ci.answer(listing))}")
     first = (listing.stdout or "").strip().splitlines()
     sha = first[0].split()[0].strip() if first and first[0].split() else ""
     return sha if is_exact_sha(sha) else ""
@@ -104,7 +104,7 @@ def _push_leased(host, workspace: str, branch: str, expected: str, project: str)
 
     Only this push opts out of the host pre-push hook; the lease is its fence against foreign writes.
     """
-    return github_ci._backend_call(
+    return github_ci.backend_call(
         host,
         [
             "git",
@@ -143,13 +143,13 @@ def _publish_branch(host, record, workspace: str, branch: str, sha: str, project
             return _publication_unowned(branch, sha, expected)
     push = _push_leased(host, workspace, branch, expected, project)
     if push.returncode != 0:
-        text = _tail(github_ci._answer(push))
+        text = _tail(github_ci.answer(push))
         if not _LEASE_REFUSED_RE.search(text):
             raise HostError(f"gate publish branch failed: {text}")
         observed = _remote_branch_sha(host, workspace, branch, project)
         if leased and _contained_in_candidate(host, workspace, observed, sha):
             push = _push_leased(host, workspace, branch, observed, project)
-            text = _tail(github_ci._answer(push))
+            text = _tail(github_ci.answer(push))
         if push.returncode != 0:
             if not _LEASE_REFUSED_RE.search(text):
                 raise HostError(f"gate publish branch failed: {text}")
@@ -371,11 +371,11 @@ def _pr_view(host, workspace: str, number: int) -> dict:
 
 def _pr_text_call(host, workspace: str, args: list[str], label: str):
     try:
-        completed = github_ci._backend_call(host, args, label, cwd=Path(workspace))
+        completed = github_ci.backend_call(host, args, label, cwd=Path(workspace))
     except GateTransportError as exc:
         raise _PrTextError(str(exc)) from None
     if completed.returncode != 0:
-        raise _PrTextError(f"{label} failed: {_tail(github_ci._answer(completed))}")
+        raise _PrTextError(f"{label} failed: {_tail(github_ci.answer(completed))}")
     return completed
 
 
@@ -437,7 +437,7 @@ def _ensure_pr(
         except _PrTextError as exc:
             return f"PR #{number} @ `{sha[:12]}`: {exc}"
         return ""
-    created = github_ci._backend_call(
+    created = github_ci.backend_call(
         host,
         ["gh", "pr", "create", "--base", base, "--head", branch, "--title", title, "--body", body],
         "gate pr create",
@@ -449,7 +449,7 @@ def _ensure_pr(
         except _PrTextError as exc:
             return f"new PR of `{branch}` @ `{sha[:12]}`: {exc}"
         return ""
-    text = github_ci._answer(created)
+    text = github_ci.answer(created)
     try:
         # gh refusing to duplicate a PR, or a concurrent tick that opened one first: the create
         # answered "no", and it is only tolerated when the backend also answers that a PR is open.
@@ -479,11 +479,11 @@ def _retarget_pr(host, workspace: str, number: int, observed: str, base: str) ->
         (["gh", "pr", "close", str(number)], "gate pr close"),
         (["gh", "pr", "reopen", str(number)], "gate pr reopen"),
     ):
-        completed = github_ci._backend_call(host, args, label, cwd=Path(workspace))
+        completed = github_ci.backend_call(host, args, label, cwd=Path(workspace))
         if completed.returncode != 0:
             raise HostError(
                 f"{label} failed for PR #{number} (base {observed!r} -> {base!r}): "
-                f"{_tail(github_ci._answer(completed))}"
+                f"{_tail(github_ci.answer(completed))}"
             )
 
 
@@ -511,7 +511,7 @@ def _open_pr(host, workspace: str, branch: str) -> dict | None:
     Read all from one PR listing without inspecting its prose. Empty results
     mean no PR; a failed backend call must not be mistaken for an empty result.
     """
-    completed = github_ci._backend_call(
+    completed = github_ci.backend_call(
         host,
         [
             "gh",
@@ -528,7 +528,7 @@ def _open_pr(host, workspace: str, branch: str) -> dict | None:
         cwd=Path(workspace),
     )
     if completed.returncode != 0:
-        raise HostError(f"gate pr list failed: {_tail(github_ci._answer(completed))}")
+        raise HostError(f"gate pr list failed: {_tail(github_ci.answer(completed))}")
     text = (completed.stdout or "").strip()
     if not text:
         return None

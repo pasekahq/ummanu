@@ -98,11 +98,11 @@ def _close(host: Any, repo: Path, number: int, branch: str, comment: str) -> dic
 
 def _gh(host: Any, repo: Path, args: list[str]) -> Any:
     label = f"cancel pr {args[0]}"
-    completed = github_ci._backend_call(
+    completed = github_ci.backend_call(
         host, ["gh", "pr", *args], label, cwd=repo, timeout=GITHUB_COMMAND_SECONDS
     )
     if completed.returncode != 0:
-        raise HostError(f"{label} failed: {_tail(github_ci._answer(completed))}")
+        raise HostError(f"{label} failed: {_tail(github_ci.answer(completed))}")
     return completed
 
 

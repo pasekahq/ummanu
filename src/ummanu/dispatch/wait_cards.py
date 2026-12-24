@@ -71,7 +71,7 @@ from ummanu.board.wait_card import (
     parse_utc,
     utc_text,
 )
-from ummanu.dispatch.github_ci import _HTTP_STATUS_RE, _gh_api
+from ummanu.dispatch.github_ci import HTTP_STATUS_RE as _HTTP_STATUS_RE, gh_api as _gh_api
 from ummanu.dispatch.helpers import _worker_id
 from ummanu.dispatch.po_delivery import deliver, open_successor
 from ummanu.dispatch.state import (
