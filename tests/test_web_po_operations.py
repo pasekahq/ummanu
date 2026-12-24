@@ -75,8 +75,9 @@ class PoWebOperationTests(unittest.TestCase):
         self.store = PoStore(config.for_role("app"))
         # The Codex home is the test's own, so no turn reads a rollout of this host's.
         env = {**os.environ, "FAKE_LOG": str(self.log)}
-        self.runner = PoRunner(self.store, self.data, executables=executables, env=env,
-                               turn_launcher=unscoped_test_launch)
+        self.runner = PoRunner(
+            self.store, self.data, executables=executables, env=env, turn_launcher=unscoped_test_launch
+        )
         self.addCleanup(self.stop_everything)
         self.service = PoService(self.runner, data_dir=self.data)
         self.enterContext(listening(self.service))
@@ -438,7 +439,11 @@ class PoWebOperationTests(unittest.TestCase):
 
         response = self.post(
             f"/po/sessions/{session_id}/messages",
-            [("request_id", "message-image"), ("text", "what is wrong here?"), ("attachment", stored["name"])],
+            [
+                ("request_id", "message-image"),
+                ("text", "what is wrong here?"),
+                ("attachment", stored["name"]),
+            ],
         )
 
         self.assertEqual(response.status, 303, response.body.decode())
@@ -462,7 +467,9 @@ class PoWebOperationTests(unittest.TestCase):
         for data in (b"GIF89a" + b"\x00" * 16, b"<svg xmlns='http://www.w3.org/2000/svg'/>", b""):
             with self.subTest(data=data[:6]):
                 self.assertEqual(self.upload(session_id, data).status, 400)
-        stored = sorted(path.suffix for path in (self.data / "po" / "sessions" / session_id / "attachments").iterdir())
+        stored = sorted(
+            path.suffix for path in (self.data / "po" / "sessions" / session_id / "attachments").iterdir()
+        )
         self.assertEqual(stored, [".jpg", ".png", ".webp"])
 
     def test_a_message_naming_an_image_the_session_does_not_hold_starts_no_turn(self) -> None:
@@ -471,7 +478,8 @@ class PoWebOperationTests(unittest.TestCase):
         name = json.loads(self.upload(holder, PNG).body)["name"]
 
         response = self.post(
-            f"/po/sessions/{other}/messages", [("request_id", "message-foreign"), ("text", "see"), ("attachment", name)]
+            f"/po/sessions/{other}/messages",
+            [("request_id", "message-foreign"), ("text", "see"), ("attachment", name)],
         )
 
         self.assertEqual(response.status, 400)

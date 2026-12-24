@@ -58,7 +58,9 @@ class TheCardPageListsItsHeadsTests(HeadViewFixture):
         self.assertEqual((worker["role"], worker["state"], worker["local_pty"]), ("worker", "finished", True))
         self.assertTrue(worker["current"])
         legacy = rows[LEGACY]
-        self.assertEqual((legacy["role"], legacy["runtime"], legacy["local_pty"]), ("reviewer", ORCA_LEGACY_RUNTIME, False))
+        self.assertEqual(
+            (legacy["role"], legacy["runtime"], legacy["local_pty"]), ("reviewer", ORCA_LEGACY_RUNTIME, False)
+        )
         self.assertEqual(legacy["reason"], head_reads.LEGACY_NOTICE)
         # Named only by the history and with no run directory: a head no supervisor ever held.
         self.assertEqual(rows[FINISHED_EARLIER]["reason"], head_reads.LEGACY_NOTICE)
@@ -92,7 +94,10 @@ class AFinishedHeadTests(HeadViewFixture):
         document = json.loads(response.body)
         self.assertEqual(document["kind"], "head_view")
         self.assertNotIn("transcript", document)
-        self.assertEqual({key for record in document["journal"]["tail"] for key in record} - set(head_reads.JOURNAL_KEYS), set())
+        self.assertEqual(
+            {key for record in document["journal"]["tail"] for key in record} - set(head_reads.JOURNAL_KEYS),
+            set(),
+        )
 
     def test_a_legacy_head_has_no_local_pty_journal(self) -> None:
         status, page = self.get(f"/tasks/{REF}/heads/{LEGACY}")
@@ -103,10 +108,7 @@ class AFinishedHeadTests(HeadViewFixture):
 
 class NothingSecretReachesThePageTests(HeadViewFixture):
     def test_a_planted_memory_token_is_on_neither_the_page_nor_the_document(self) -> None:
-        tail = (
-            f"export UMMANU_MEMORY_ACCESS_TOKEN={TOKEN}\r\n"
-            f"the token is {TOKEN} ok\r\n"
-        ).encode()
+        tail = (f"export UMMANU_MEMORY_ACCESS_TOKEN={TOKEN}\r\nthe token is {TOKEN} ok\r\n").encode()
         directory = self.run_dir(WORKER, tail=tail, subject=f"deliver {TOKEN}")
         # The plant is really there, in both places, before the page is asked for.
         self.assertIn(TOKEN, (directory / "journal.jsonl").read_text())
@@ -118,7 +120,6 @@ class NothingSecretReachesThePageTests(HeadViewFixture):
                 self.assertNotIn(TOKEN, body)
                 self.assertNotIn(SECRET, body)
                 self.assertNotIn("--dangerously", body, "run.started's command is never shown")
-
 
 
 class OnlyTheCardsOwnRunsTests(HeadViewFixture):
@@ -135,7 +136,13 @@ class OnlyTheCardsOwnRunsTests(HeadViewFixture):
 
     def test_path_traversal_in_the_run_id_is_not_found(self) -> None:
         (self.data_dir / "secret.txt").write_text("outside the heads root")
-        for run_id in ("..", "..%2F..%2Fsecret.txt", "..%2Fdispatcher", "%2Fetc%2Fpasswd", f"{WORKER}%2F..%2F.."):
+        for run_id in (
+            "..",
+            "..%2F..%2Fsecret.txt",
+            "..%2Fdispatcher",
+            "%2Fetc%2Fpasswd",
+            f"{WORKER}%2F..%2F..",
+        ):
             for prefix in ("/tasks", "/api/tasks"):
                 with self.subTest(prefix=prefix, run_id=run_id):
                     status, body = self.get(f"{prefix}/{REF}/heads/{run_id}")
@@ -154,10 +161,13 @@ class OnlyTheCardsOwnRunsTests(HeadViewFixture):
 
     def test_the_view_is_read_only(self) -> None:
         views = [route for route in ROUTES if route.operation == "reads.head_view"]
-        self.assertEqual({(route.method, route.pattern) for route in views}, {
-            ("GET", "/tasks/{ref}/heads/{run_id}"),
-            ("GET", "/api/tasks/{ref}/heads/{run_id}"),
-        })
+        self.assertEqual(
+            {(route.method, route.pattern) for route in views},
+            {
+                ("GET", "/tasks/{ref}/heads/{run_id}"),
+                ("GET", "/api/tasks/{ref}/heads/{run_id}"),
+            },
+        )
         self.run_dir(WORKER)
         response = self.app().handle("POST", f"/tasks/{REF}/heads/{WORKER}", headers={})
         self.assertEqual(response.status, 405)
@@ -184,7 +194,10 @@ class ASourceInAnyStateIsAPageTests(HeadViewFixture):
     def test_every_reader_raising_is_still_a_page(self) -> None:
         self.run_dir(WORKER)
         for name in ("head_run_first_record", "head_run_supervisor_lease", "head_run_journal_tail"):
-            with self.subTest(reader=name), mock.patch.object(head_reads, name, side_effect=RuntimeError("boom")):
+            with (
+                self.subTest(reader=name),
+                mock.patch.object(head_reads, name, side_effect=RuntimeError("boom")),
+            ):
                 for path in (f"/tasks/{REF}", f"/tasks/{REF}/heads/{WORKER}"):
                     status, _body = self.get(path)
                     self.assertEqual(status, 200, f"{path} with {name} raising")
@@ -265,7 +278,10 @@ class HostileJournalValuesTests(HeadViewFixture):
 
         self.run_dir(WORKER, tail=b"x\n")
         for section in ("_head_header", "_head_journal"):
-            with self.subTest(section=section), mock.patch.object(page_card, section, side_effect=RuntimeError("boom")) as failed:
+            with (
+                self.subTest(section=section),
+                mock.patch.object(page_card, section, side_effect=RuntimeError("boom")) as failed,
+            ):
                 status, page = self.get(f"/tasks/{REF}/heads/{WORKER}")
                 failed.assert_called_once()
                 self.assertEqual(status, 200)
