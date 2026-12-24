@@ -172,7 +172,8 @@ class SprintOperationLayer(ProtocolBoundary):
         repository_roots = list(repositories or [])
         try:
             exceptions = [
-                entry.to_document() for entry in parse_local_run_exceptions(
+                entry.to_document()
+                for entry in parse_local_run_exceptions(
                     [] if local_run_exceptions is None else local_run_exceptions, projects=project_ids
                 )
             ]
@@ -268,9 +269,7 @@ class SprintOperationLayer(ProtocolBoundary):
             raise self._comment_refusal(exc, request_id=request_id) from None
         comment_id = str(written.get("event_id") or "")
         if not comment_id:
-            raise RuntimeUnavailable(
-                "the sprint writer saved a comment that carries no durable identifier"
-            )
+            raise RuntimeUnavailable("the sprint writer saved a comment that carries no durable identifier")
         return {
             "schema_version": SCHEMA_VERSION,
             "kind": "sprint_comment",
@@ -358,9 +357,7 @@ class SprintOperationLayer(ProtocolBoundary):
         Reusing an id over different inputs is a validation conflict, as in `run_start`.
         """
         try:
-            return store.by_request(
-                request_id, operation=SPRINT_CREATE_OPERATION, fingerprint=fingerprint
-            )
+            return store.by_request(request_id, operation=SPRINT_CREATE_OPERATION, fingerprint=fingerprint)
         except RequestMismatch as exc:
             raise ValidationRefused(str(exc)) from None
         except RunStoreError as exc:
@@ -530,9 +527,7 @@ class SprintOperationLayer(ProtocolBoundary):
             clock=self._clock,
         )
 
-    def _document(
-        self, reference: str, *, request_id: str, claimed: bool, now: float
-    ) -> dict[str, Any]:
+    def _document(self, reference: str, *, request_id: str, claimed: bool, now: float) -> dict[str, Any]:
         """What a create answers with: the request, and the sprint as the read layer reads it.
 
         Right after a create the launch state honestly says the entity is saved and no observer is up.

@@ -28,9 +28,7 @@ _BELL_SOURCE: ContextVar[Callable[[], dict[str, Any] | None] | None] = ContextVa
 
 
 #: The countdown clock, per render; unset (every real request) means wall clock, tests set it.
-_RENDER_CLOCK: ContextVar[Callable[[], datetime] | None] = ContextVar(
-    "ummanu.web.render_clock", default=None
-)
+_RENDER_CLOCK: ContextVar[Callable[[], datetime] | None] = ContextVar("ummanu.web.render_clock", default=None)
 
 
 #: Whether this request answers a POST; such a page must not reload (the browser would resubmit).
@@ -76,7 +74,6 @@ def _mapping(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
-
 @contextmanager
 def _bind(variable: ContextVar, value: Any) -> Iterator[None]:
     """Bind one request value, restoring its token even when rendering fails."""
@@ -85,4 +82,3 @@ def _bind(variable: ContextVar, value: Any) -> Iterator[None]:
         yield
     finally:
         variable.reset(token)
-

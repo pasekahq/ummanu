@@ -195,6 +195,7 @@ def _observer_comments(sprint: dict[str, Any]) -> list[Any]:
         raise TaskError("backend_error", "live sprint comments are unavailable", 1)
     return comments
 
+
 def _dod_item_lines(dod: dict[str, Any] | None) -> list[str]:
     """The addressable DoD items with state and weight, or nothing for a free-text DoD."""
     if not dod or not dod.get("structured"):

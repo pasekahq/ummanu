@@ -34,10 +34,15 @@ def reconcile_validation(
             raise HostError("Validate review checkpoint has no accepted gate; the round is retained")
         target = "review" if reviewing else "ci"
         runtime.writer.move(
-            role="dispatcher", actor=runtime.owner, reference=ref, target=target,
+            role="dispatcher",
+            actor=runtime.owner,
+            reference=ref,
+            target=target,
             reason=f"Migrate live code Validate checkpoint to {target}; retain the current round.",
             request_id=attempt_request_id(
-                record.attempt_id or attempt_id, "validation-stage-migration", ref,
+                record.attempt_id or attempt_id,
+                "validation-stage-migration",
+                ref,
                 str(record.report_generation),
             ),
         )

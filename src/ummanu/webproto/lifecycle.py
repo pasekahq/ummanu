@@ -113,8 +113,7 @@ class RunLifecycle:
         """
         if to not in ALLOWED.get(run.phase, frozenset()):
             raise RuntimeUnavailable(
-                f"a product run does not move from {run.phase!r} to {to!r}; this run is "
-                f"{run.run_id}"
+                f"a product run does not move from {run.phase!r} to {to!r}; this run is {run.run_id}"
             )
         if to == RAISING:
             return self._prepare(run, **evidence)
@@ -124,7 +123,9 @@ class RunLifecycle:
 
     # -- claimed -> raising --------------------------------------------------------------------
 
-    def _prepare(self, run: ProductRun, *, spec: HeadSpec, profile: dict[str, Any], document: Path) -> ProductRun:
+    def _prepare(
+        self, run: ProductRun, *, spec: HeadSpec, profile: dict[str, Any], document: Path
+    ) -> ProductRun:
         """The write-ahead. After this the record can address and stop a head; before it, nothing can.
 
         The `HeadRun` written here is the one `LocalPtyHeadRuntime.start` would build, and every
@@ -175,9 +176,7 @@ class RunLifecycle:
             try:
                 rendered = render_head_command(profile, prompt=prompt, workspace=run.workspace, role="")
             except HeadCommandError as exc:
-                raise ValidationRefused(
-                    f"this run's head command could not be rendered: {exc}"
-                ) from None
+                raise ValidationRefused(f"this run's head command could not be rendered: {exc}") from None
             ahead = HeadRun.from_json(run.head_run)
             receipt = self.runtime.start(
                 spec,
@@ -196,8 +195,7 @@ class RunLifecycle:
                 raise OwnerConflict(f"a head is already up for run {run.run_id}: {receipt.reason}")
             if not receipt.ok or receipt.run is None:
                 raise RuntimeUnavailable(
-                    "the product runtime could not raise this run's head: "
-                    f"{receipt.reason or receipt.status}"
+                    f"the product runtime could not raise this run's head: {receipt.reason or receipt.status}"
                 )
             # A process provably exists from here; no close may skip ending and confirming it.
             spawned = True

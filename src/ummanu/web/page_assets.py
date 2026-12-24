@@ -46,4 +46,3 @@ _PO_FORM_SCRIPT = files("ummanu.web").joinpath("static/po-form.js").read_text(en
 
 
 _PO_SESSION_SCRIPT = files("ummanu.web").joinpath("static/po-session.js").read_text(encoding="utf-8")
-

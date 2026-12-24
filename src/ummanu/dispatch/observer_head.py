@@ -79,8 +79,8 @@ class ObserverLaunchAborted(HostError):
 def observer_head_status(record: ObserverRecord) -> dict[str, Any]:
     """Read this observer's launch identity once, retaining its liveness classification.
 
-A missing or unreadable identity is not positive evidence of death; only a
-confirmed-dead process permits a replacement.
+    A missing or unreadable identity is not positive evidence of death; only a
+    confirmed-dead process permits a replacement.
     """
     return head_run_process_status(
         record.pid_file or observer_pid_file(record.sprint),
@@ -100,8 +100,8 @@ def observer_alive(
 ) -> dict[str, Any]:
     """Observer liveness with its evidence.
 
-A proven run end (`observer_head_end`) is death; an unreadable pid file alone is
-inconclusive; a new head is alive during its grace period. Reuse a supplied status.
+    A proven run end (`observer_head_end`) is death; an unreadable pid file alone is
+    inconclusive; a new head is alive during its grace period. Reuse a supplied status.
     """
     now = time.time() if now is None else now
     status = observer_head_status(record) if status is None else status
@@ -188,10 +188,10 @@ def stop_observer_head(
 ) -> bool:
     """Stop an observer; return false when the host cannot confirm removal.
 
-Ordinary rotation supplies a judgement with activity epoch and pid liveness:
-the runtime checks the same head is still quiet under its lock. Emergency,
-operator, freeze and policy stops are unconditional. Preserve the record for
-any refused stop, including a live or indeterminate head.
+    Ordinary rotation supplies a judgement with activity epoch and pid liveness:
+    the runtime checks the same head is still quiet under its lock. Emergency,
+    operator, freeze and policy stops are unconditional. Preserve the record for
+    any refused stop, including a live or indeterminate head.
     """
     if not _needs_teardown(record):
         return True

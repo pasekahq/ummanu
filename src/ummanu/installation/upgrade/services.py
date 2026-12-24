@@ -383,12 +383,14 @@ def po_process_inputs(product_root: Path, *, context: UpgradeContext | None = No
     return {
         "product_revision": revision,
         "product_sha256": (
-            _source_digest(context, PRODUCT_SOURCE_PATHS, revision) if context is not None
+            _source_digest(context, PRODUCT_SOURCE_PATHS, revision)
+            if context is not None
             else _git_tracked_digest(product_root, PRODUCT_SOURCE_PATHS)
         ),
         "dependency_sha256": _git_tracked_digest(product_root, DEPENDENCY_PATHS),
         "schemas_sha256": (
-            _source_digest(context, SCHEMA_PATHS, revision) if context is not None
+            _source_digest(context, SCHEMA_PATHS, revision)
+            if context is not None
             else _git_tracked_digest(product_root, SCHEMA_PATHS)
         ),
     }

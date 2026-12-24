@@ -290,36 +290,54 @@ def render_po_card_input(
     first, second = completion_sections(kind)
     from ummanu.po.input_context import excerpt
 
-    lines = [f"Card: {reference} ({kind}): {task.get('title') or ''}", "",
-             excerpt(str(task.get("description") or "")), "",
-             "## Service instructions", "",
-             (f"The dispatcher hands you this card {_of_sprint(submission, task)}. "
-             "Answer it in this turn and complete the card before the turn ends; "
-             "a turn that ends with the card still In progress Blocks it, "
-             "unless you handed it to the owner in this turn."), ""]
+    lines = [
+        f"Card: {reference} ({kind}): {task.get('title') or ''}",
+        "",
+        excerpt(str(task.get("description") or "")),
+        "",
+        "## Service instructions",
+        "",
+        (
+            f"The dispatcher hands you this card {_of_sprint(submission, task)}. "
+            "Answer it in this turn and complete the card before the turn ends; "
+            "a turn that ends with the card still In progress Blocks it, "
+            "unless you handed it to the owner in this turn."
+        ),
+        "",
+    ]
     if kind != OPERATION_KIND:
-        lines += ["## Production rights", "",
-                  "This decision input grants no production permission.", ""]
+        lines += ["## Production rights", "", "This decision input grants no production permission.", ""]
     else:
         lines += _production_lines(submission) + [""]
-    lines += ["## Full text", "",
-              f"Card: `python3 -P -m ummanu task show --ref {reference}`"]
-    for label, value in (("Card URL", task.get("url")),
-                         ("Sprint URL", (sprint or {}).get("url"))):
+    lines += ["## Full text", "", f"Card: `python3 -P -m ummanu task show --ref {reference}`"]
+    for label, value in (("Card URL", task.get("url")), ("Sprint URL", (sprint or {}).get("url"))):
         if value:
             lines.append(f"{label}: {value}")
     if submission.sprint_ref:
         lines.append(f"Sprint: `python3 -P -m ummanu sprint show --ref {submission.sprint_ref}`")
-    lines += ["", "## Complete the card", "",
-              (f"Write two non-empty sections: `## {first}` and `## {second}` "
-              "(repeatable verification). Run exactly:"), "",
-              "    " + complete_command(reference, kind, submission.complete_request_id), "",
-              "## Or hand it to the owner", "",
-              ("Only for money, owner-only access or an owner product decision; architecture is yours. "
-              "Write the unresolved question to a reason file, run this and end the turn. "
-              "The card waits and the owner's answer returns to this session:"), "",
-              "    " + handover_command(reference, submission.handover_request_id), "",
-              "Keep the turn short; anything long-running becomes a card."]
+    lines += [
+        "",
+        "## Complete the card",
+        "",
+        (
+            f"Write two non-empty sections: `## {first}` and `## {second}` "
+            "(repeatable verification). Run exactly:"
+        ),
+        "",
+        "    " + complete_command(reference, kind, submission.complete_request_id),
+        "",
+        "## Or hand it to the owner",
+        "",
+        (
+            "Only for money, owner-only access or an owner product decision; architecture is yours. "
+            "Write the unresolved question to a reason file, run this and end the turn. "
+            "The card waits and the owner's answer returns to this session:"
+        ),
+        "",
+        "    " + handover_command(reference, submission.handover_request_id),
+        "",
+        "Keep the turn short; anything long-running becomes a card.",
+    ]
     return "\n".join(lines).rstrip() + "\n"
 
 
@@ -358,7 +376,9 @@ def _production_lines(submission: PoSubmission, *, owner_answer: bool = False) -
     ]
 
 
-def po_card_facts(task: dict[str, Any], submission: PoSubmission, *, input: str = CARD_INPUT) -> dict[str, Any]:
+def po_card_facts(
+    task: dict[str, Any], submission: PoSubmission, *, input: str = CARD_INPUT
+) -> dict[str, Any]:
     """The facts an input about this card carries beside its text (`PoService.submit`)."""
     return card_facts(
         card_ref=str(task.get("ref") or ""),
@@ -371,7 +391,9 @@ def po_card_facts(task: dict[str, Any], submission: PoSubmission, *, input: str 
 
 def owner_answer_request_id(reference: str, event_id: str) -> str:
     """The follow-up input's request id: the card ref and the owner comment's event id, nothing else."""
-    return "-".join(request_token(part) for part in ("dispatcher", PO_OWNER_ANSWER_ACTION, reference, event_id))
+    return "-".join(
+        request_token(part) for part in ("dispatcher", PO_OWNER_ANSWER_ACTION, reference, event_id)
+    )
 
 
 def render_owner_answer_input(
@@ -398,8 +420,11 @@ def render_owner_answer_input(
         "",
         "## Full text",
         f"Card: `python3 -P -m ummanu task show --ref {reference}`",
-        *([f"Sprint: `python3 -P -m ummanu sprint show --ref {submission.sprint_ref}`"]
-          if submission.sprint_ref else []),
+        *(
+            [f"Sprint: `python3 -P -m ummanu sprint show --ref {submission.sprint_ref}`"]
+            if submission.sprint_ref
+            else []
+        ),
         "",
         "## Why you handed it to the owner",
         "",
@@ -410,8 +435,13 @@ def render_owner_answer_input(
     ]
     for answer in answers:
         lines += [f"### {answer['created_at'] or 'undated'}", "", answer["body"] or "(empty)", ""]
-    lines += [("Recording this answer applies no grant. Reference an existing standing decision by its ID; "
-              "do not apply an already recorded grant again."), ""]
+    lines += [
+        (
+            "Recording this answer applies no grant. Reference an existing standing decision by its ID; "
+            "do not apply an already recorded grant again."
+        ),
+        "",
+    ]
     if submission.owner_event_id:
         # A command that applies the owner's answer on the owner's authority names it (`--authorized-by`
         # of `sprint e2e-budget`, secretary-1796).
@@ -419,9 +449,14 @@ def render_owner_answer_input(
         if answer.get("channel", "comment") == "comment":
             lines += [f"The owner's comment is event `{submission.owner_event_id}`.", ""]
         else:
-            lines += [f"The quoted owner answer is recorded as event `{submission.owner_event_id}`.",
-                ("This answer applies no grant. Record new sprint authority with `sprint record-owner-decisions` "
-                "and stable decision IDs; do not apply an already recorded grant again."), ""]
+            lines += [
+                f"The quoted owner answer is recorded as event `{submission.owner_event_id}`.",
+                (
+                    "This answer applies no grant. Record new sprint authority with `sprint record-owner-decisions` "
+                    "and stable decision IDs; do not apply an already recorded grant again."
+                ),
+                "",
+            ]
     lines += [
         "",
         "## Complete the card",
@@ -466,8 +501,11 @@ def claim_po_card(
     record = _po_record(claimed, attempt_id)
     records[ref] = record
     runtime.save_records(payload, records)
-    if (not record.po_submission.sprint_ref and origin_field.po_origin(claimed) is None
-            and execution_field.assignment(claimed) is None):
+    if (
+        not record.po_submission.sprint_ref
+        and origin_field.po_origin(claimed) is None
+        and execution_field.assignment(claimed) is None
+    ):
         # Outside every sprint only the PO session that cut it executes it (secretary-1792).
         return _block(
             runtime,
@@ -591,7 +629,9 @@ def _submit(
                 submission.session_outcome = "created" if answer.get("created") else "recorded"
             elif origin is not None:
                 # Cut outside every sprint inside a PO turn: that session (or its successor) runs it.
-                submission.session_id = origin_field.line_head(origin["session"], origin_field.return_state(task))
+                submission.session_id = origin_field.line_head(
+                    origin["session"], origin_field.return_state(task)
+                )
                 submission.session_outcome = ORIGIN_SESSION
             else:
                 execution = execution_field.assignment(task)
@@ -614,7 +654,8 @@ def _submit(
 
             submission.card["display_summary"] = (
                 f"Card: {ref} ({submission.kind}): {task.get('title') or ''}\n\n"
-                + excerpt(str(task.get("description") or "")))
+                + excerpt(str(task.get("description") or ""))
+            )
             if sprint is not None:
                 submission.card["deliver_sprint_comments"] = True
             submission.text = render_po_card_input(task, sprint, submission)
@@ -715,8 +756,9 @@ def _submit_card(
 
 
 def _record_execution(runtime: Any, task: dict[str, Any], execution: execution_field.PoExecution) -> None:
-    runtime.writer.record_po_execution(role="dispatcher", actor=runtime.owner,
-                                       reference=task["ref"], state=execution.text())
+    runtime.writer.record_po_execution(
+        role="dispatcher", actor=runtime.owner, reference=task["ref"], state=execution.text()
+    )
     current = execution_field.assignment(runtime.reader.show(task["ref"]))
     if current is None:
         raise PoStoreError("the committed PO execution assignment cannot be read")
@@ -731,21 +773,37 @@ def _record_execution(runtime: Any, task: dict[str, Any], execution: execution_f
 
 def _assigned_session(runtime: Any, task: dict[str, Any], execution: execution_field.PoExecution) -> str:
     if not execution.initial.get("session"):
-        session, why = open_successor(runtime, reference=task["ref"], sprint_ref="", closed="",
-            record=execution.initial, persist=lambda: _record_execution(runtime, task, execution),
-            request_id=execution.request + "-po-session", freeze_choice=True)
+        session, why = open_successor(
+            runtime,
+            reference=task["ref"],
+            sprint_ref="",
+            closed="",
+            record=execution.initial,
+            persist=lambda: _record_execution(runtime, task, execution),
+            request_id=execution.request + "-po-session",
+            freeze_choice=True,
+        )
         if not session:
             raise _SuccessorNotOpen(why)
-    return origin_field.line_head(execution.initial["session"],
-                                 origin_field.ReturnState(successors=execution.successors))
+    return origin_field.line_head(
+        execution.initial["session"], origin_field.ReturnState(successors=execution.successors)
+    )
 
 
-def _assigned_successor(runtime: Any, task: dict[str, Any], execution: execution_field.PoExecution,
-                        closed: str) -> tuple[str, str]:
+def _assigned_successor(
+    runtime: Any, task: dict[str, Any], execution: execution_field.PoExecution, closed: str
+) -> tuple[str, str]:
     row = execution.successors.setdefault(closed, {})
-    return open_successor(runtime, reference=task["ref"], sprint_ref="", closed=closed, record=row,
+    return open_successor(
+        runtime,
+        reference=task["ref"],
+        sprint_ref="",
+        closed=closed,
+        record=row,
         persist=lambda: _record_execution(runtime, task, execution),
-        request_id=execution.request + "-po-successor-" + request_token(closed), freeze_choice=True)
+        request_id=execution.request + "-po-successor-" + request_token(closed),
+        freeze_choice=True,
+    )
 
 
 def _settle(
@@ -779,21 +837,32 @@ def _episode_outcome(
     ref = task["ref"]
     current = runtime.reader.show(ref)
     superseded = getattr(runtime.writer, "_card_superseded", None)
-    if (current.get("closed") or current.get("state") != "in_progress"
-            or (superseded is not None and superseded(ref))):
+    if (
+        current.get("closed")
+        or current.get("state") != "in_progress"
+        or (superseded is not None and superseded(ref))
+    ):
         records.pop(ref, None)
         runtime.save_records(payload, records)
         return _closed(current, record.attempt_id, record)
     if waiting_owner(current) is not None:
-        return _waiting(record, ref, "po-card-waiting-owner", f"handed to the owner: {waiting_owner(current)['reason']}")
+        return _waiting(
+            record, ref, "po-card-waiting-owner", f"handed to the owner: {waiting_owner(current)['reason']}"
+        )
     answer = attention_record(current, OWNER_ANSWER)
     previous = attention_record(task, OWNER_ANSWER)
     if answer != previous:
-        return _await_owner(runtime, current, record, records, payload) if answer else _episode_outcome(
-            runtime, current, record, records, payload)
+        return (
+            _await_owner(runtime, current, record, records, payload)
+            if answer
+            else _episode_outcome(runtime, current, record, records, payload)
+        )
     submission = record.po_submission
-    episode = ({"event_id": answer["event_id"], "occurred_at": answer["at"]} if answer
-               else po_episode(runtime.audit.events(ref)))
+    episode = (
+        {"event_id": answer["event_id"], "occurred_at": answer["at"]}
+        if answer
+        else po_episode(runtime.audit.events(ref))
+    )
     request_id = owner_answer_request_id(ref, answer["event_id"]) if answer else submission.submit_request_id
     turn = None
     try:
@@ -826,35 +895,75 @@ def _episode_outcome(
         runtime.save_records(payload, records)
     if set_aside is not None:
         subject = "owner's answer" if answer else "card's input"
-        return _block(runtime, current, records, payload, record.attempt_id,
-                      f"the PO service set the {subject} aside and will not run it: "
-                      f"{set_aside.get('reason') or 'no reason recorded'}")
+        return _block(
+            runtime,
+            current,
+            records,
+            payload,
+            record.attempt_id,
+            f"the PO service set the {subject} aside and will not run it: "
+            f"{set_aside.get('reason') or 'no reason recorded'}",
+        )
     if turn is not None and turn.state in {COMPLETED, INTERRUPTED}:
         if turn.state == INTERRUPTED and answer:
-            return _waiting(record, ref, "po-card-owner-answer-turn-ended",
-                            "the recorded owner answer reached the PO, but its turn was interrupted; "
-                            "a new owner comment requires a new explicit handover for a new question")
-        return _block(runtime, current, records, payload, record.attempt_id,
-                      f"PO turn {turn.session_id}/{turn.seq} ended {turn.state} without completing the card")
+            return _waiting(
+                record,
+                ref,
+                "po-card-owner-answer-turn-ended",
+                "the recorded owner answer reached the PO, but its turn was interrupted; "
+                "a new owner comment requires a new explicit handover for a new question",
+            )
+        return _block(
+            runtime,
+            current,
+            records,
+            payload,
+            record.attempt_id,
+            f"PO turn {turn.session_id}/{turn.seq} ended {turn.state} without completing the card",
+        )
     failed = turn is not None and turn.state == FAILED
     if episode is not None and (failed or time.time() - _utc_timestamp(episode["occurred_at"]) >= 30 * 60):
         from ummanu.kernel.errors import TaskError
-        reason = (f"PO execution failed without its required response{_turn_failure_detail(turn)}" if failed
-                  else "PO ownership episode has no required response after 30 minutes")
+
+        reason = (
+            f"PO execution failed without its required response{_turn_failure_detail(turn)}"
+            if failed
+            else "PO ownership episode has no required response after 30 minutes"
+        )
         try:
-            runtime.writer.escalate_po_card(actor=runtime.owner, reference=ref,
-                                           episode=episode["event_id"], reason=reason)
+            runtime.writer.escalate_po_card(
+                actor=runtime.owner, reference=ref, episode=episode["event_id"], reason=reason
+            )
         except TaskError as exc:
             if exc.code != "attention_resolved":
                 raise
     if turn is not None:
-        action = "po-card-owner-answer-turn-ended" if answer and failed else (
-            "po-card-owner-answered" if answer else "po-card-turn-failed" if failed else "po-card-turn-running")
-        return _waiting(record, ref, action, "PO execution failed; unresolved episode escalated" if failed
-                        else f"PO turn {turn.session_id}/{turn.seq} runs")
+        action = (
+            "po-card-owner-answer-turn-ended"
+            if answer and failed
+            else (
+                "po-card-owner-answered"
+                if answer
+                else "po-card-turn-failed"
+                if failed
+                else "po-card-turn-running"
+            )
+        )
+        return _waiting(
+            record,
+            ref,
+            action,
+            "PO execution failed; unresolved episode escalated"
+            if failed
+            else f"PO turn {turn.session_id}/{turn.seq} runs",
+        )
     if known is not None or queued is not None:
-        return _waiting(record, ref, "po-card-owner-answered" if answer else "po-card-queued",
-                        "the input waits in the PO queue")
+        return _waiting(
+            record,
+            ref,
+            "po-card-owner-answered" if answer else "po-card-queued",
+            "the input waits in the PO queue",
+        )
     return None
 
 
@@ -900,6 +1009,7 @@ def _turn_failure_detail(turn: Turn) -> str:
     except Exception:  # noqa: BLE001 - an unreadable turn still escalates, with the plain reason
         return ""
 
+
 def _await_owner(
     runtime: Any,
     task: dict[str, Any],
@@ -923,6 +1033,7 @@ def _await_owner(
         try:
             answered = owner_answer_event_ids(runtime.audit.events(ref))
             from ummanu.kernel.errors import TaskError
+
             for event_id in reversed(answered):
                 try:
                     runtime.writer.accept_owner_comment(actor=runtime.owner, reference=ref, event_id=event_id)
@@ -934,10 +1045,16 @@ def _await_owner(
                 answer = attention_record(task, OWNER_ANSWER)
                 break
         except Exception as exc:  # noqa: BLE001 - recovery is retried, never guessed by a read
-            return {**_waiting(record, ref, "po-owner-answer-unread", f"owner answer recovery unavailable: {exc}"),
-                    "status": "degraded"}
+            return {
+                **_waiting(
+                    record, ref, "po-owner-answer-unread", f"owner answer recovery unavailable: {exc}"
+                ),
+                "status": "degraded",
+            }
     if answer is None:
-        return _waiting(record, ref, "po-card-waiting-owner", f"handed to the owner: {mark.get('reason') or ''}")
+        return _waiting(
+            record, ref, "po-card-waiting-owner", f"handed to the owner: {mark.get('reason') or ''}"
+        )
     outcome = _episode_outcome(runtime, task, record, records, payload)
     if outcome is not None:
         return outcome
@@ -957,12 +1074,15 @@ def _await_owner(
                 submission.session_id = initial.session_id
             elif submission.sprint_ref:
                 try:
-                    resolved = runtime.po.sprint_session(sprint_ref=submission.sprint_ref,
-                                                        request_id=submission.session_request_id)
+                    resolved = runtime.po.sprint_session(
+                        sprint_ref=submission.sprint_ref, request_id=submission.session_request_id
+                    )
                     submission.session_id = str(resolved["session_id"])
                 except ServiceRefused as exc:
                     if _unanswered_refusal(exc):
-                        return _unanswered(runtime, task, record, records, payload, "owner answer session", exc)
+                        return _unanswered(
+                            runtime, task, record, records, payload, "owner answer session", exc
+                        )
                     return _refused(runtime, task, record, records, payload, "owner answer session", exc)
                 except (SessionClosed, SessionNotFound) as exc:
                     return _refused(runtime, task, record, records, payload, "owner answer session", exc)
@@ -976,11 +1096,17 @@ def _await_owner(
                     try:
                         submission.session_id = _assigned_session(runtime, task, execution)
                     except (PoServiceError, PoStoreError) as exc:
-                        return _unanswered(runtime, task, record, records, payload, "owner answer session", exc)
+                        return _unanswered(
+                            runtime, task, record, records, payload, "owner answer session", exc
+                        )
         submission.owner_event_id = answer["event_id"]
         submission.owner_request_id = request_id
-        submission.owner_text = render_owner_answer_input(task, submission, mark,
-            answer.get("comments") or [{"created_at": answer["at"], "body": answer["quotation"]}])
+        submission.owner_text = render_owner_answer_input(
+            task,
+            submission,
+            mark,
+            answer.get("comments") or [{"created_at": answer["at"], "body": answer["quotation"]}],
+        )
         submission.owner_submitted = False
         runtime.save_records(payload, records)
     submission.owner_submitted = False
@@ -993,8 +1119,7 @@ def _await_owner(
             facts["display_summary"] = "Owner answer for " + submission.card["display_summary"]
         if submission.card.get("deliver_sprint_comments") is True:
             facts["deliver_sprint_comments"] = True
-        followup = replace(submission, text=submission.owner_text, submit_request_id=request_id,
-                           card=facts)
+        followup = replace(submission, text=submission.owner_text, submit_request_id=request_id, card=facts)
         _submit_card(runtime, task, origin_field.po_origin(task), followup, records, payload)
         submission.session_id = followup.session_id
     except _SuccessorNotOpen as exc:
@@ -1102,13 +1227,18 @@ def _block(
     current = runtime.reader.show(ref)
     record = records.get(ref)
     superseded = getattr(runtime.writer, "_card_superseded", None)
-    if (current.get("closed") or (task.get("state") == "in_progress" and current.get("state") != "in_progress")
-            or (superseded is not None and superseded(ref))):
+    if (
+        current.get("closed")
+        or (task.get("state") == "in_progress" and current.get("state") != "in_progress")
+        or (superseded is not None and superseded(ref))
+    ):
         records.pop(ref, None)
         runtime.save_records(payload, records)
         return _closed(current, attempt_id, record)
-    if record is not None and (waiting_owner(current) is not None or
-            attention_record(current, OWNER_ANSWER) != attention_record(task, OWNER_ANSWER)):
+    if record is not None and (
+        waiting_owner(current) is not None
+        or attention_record(current, OWNER_ANSWER) != attention_record(task, OWNER_ANSWER)
+    ):
         return _await_owner(runtime, current, record, records, payload)
     runtime.writer.move(
         role="dispatcher",

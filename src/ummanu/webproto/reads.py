@@ -53,10 +53,20 @@ from ummanu.webproto.section import Reading, read_source
 SCHEMA_VERSION = 1
 
 #: The states a card is "current" in: what the pipeline carries now (not `issues` backlog or `done`).
-CURRENT_TASK_STATES = ("ready", "in_progress", "validate", "ci", "review", "assessment", "post_merge_ci", "blocked")
+CURRENT_TASK_STATES = (
+    "ready",
+    "in_progress",
+    "validate",
+    "ci",
+    "review",
+    "assessment",
+    "post_merge_ci",
+    "blocked",
+)
 
 #: How many of a card's most recent events its task snapshot opens with.
 TASK_SNAPSHOT_EVENTS = 20
+
 
 def hold_store_exclusion(instance: str | Path) -> str | None:
     """Run the board store's exclusion guard once for this process; the refusal, if it refused.
@@ -153,8 +163,7 @@ class ReadLayer(ProtocolBoundary):
             next_cursor=position or Cursor(ref=ref, offset=0),
             has_more=False,
             source=sources.unavailable(
-                f"the card backend that owns this card's history could not be established: "
-                f"{_reason(exc)}",
+                f"the card backend that owns this card's history could not be established: {_reason(exc)}",
                 now=now,
                 evidence=data_dir / "board",
             ),
@@ -308,25 +317,37 @@ class ReadLayer(ProtocolBoundary):
         )
         if production.answered:
             skips = read_source(
-                "ready_skips", lambda: ready_skip_reasons(production.value),
+                "ready_skips",
+                lambda: ready_skip_reasons(production.value),
                 refusal=lambda exc: f"the dispatcher's Ready skips could not be read: {_reason(exc)}",
-                now=now, evidence=None,
+                now=now,
+                evidence=None,
             )
             records = read_source(
-                "records", lambda: records_from(production.value),
+                "records",
+                lambda: records_from(production.value),
                 refusal=lambda exc: f"the dispatcher production state could not be read: {_reason(exc)}",
-                now=now, evidence=None,
+                now=now,
+                evidence=None,
             )
         else:
             skips = Reading("ready_skips", production.source)
             records = Reading("records", production.source)
         try:
             return board_reads.board_document(
-                self._client(), now=now, project=project, sprint=sprint, skips=skips, records=records,
+                self._client(),
+                now=now,
+                project=project,
+                sprint=sprint,
+                skips=skips,
+                records=records,
             )
         except Exception as exc:  # noqa: BLE001 -- the board read's one guard
             return board_reads.unreadable(
-                f"the board could not be read: {_reason(exc)}", now=now, project=project, sprint=sprint,
+                f"the board could not be read: {_reason(exc)}",
+                now=now,
+                project=project,
+                sprint=sprint,
                 skips=skips,
             )
 
@@ -356,7 +377,10 @@ class ReadLayer(ProtocolBoundary):
             "schema_version": board_reads.SCHEMA_VERSION,
             "kind": "board_filters",
             "observed_at": sources.isoformat(now),
-            **{reading.key: {"source": reading.source.to_json(), "items": reading.value} for reading in readings},
+            **{
+                reading.key: {"source": reading.source.to_json(), "items": reading.value}
+                for reading in readings
+            },
         }
 
     def task_events(
@@ -379,11 +403,7 @@ class ReadLayer(ProtocolBoundary):
         except Exception as exc:  # noqa: BLE001 -- confined to this source read
             page = self._unselected(reference, cursor, exc, data_dir, now=now)
             return _events_document(reference, page, now=now, cursor=cursor)
-        position: Cursor | None = (
-            None
-            if cursor in (None, "")
-            else decode(str(cursor), ref=reference)
-        )
+        position: Cursor | None = None if cursor in (None, "") else decode(str(cursor), ref=reference)
         page = reader.page(reference, cursor=position, limit=limit, now=now)
         return _events_document(reference, page, now=now, cursor=cursor)
 
@@ -853,8 +873,11 @@ def problem_severity(code: str) -> str:
 
 def lamp_colour(findings: Iterable[dict[str, Any]]) -> str:
     """Red if anything red is present, else yellow if anything yellow is, else green."""
-    severities = {problem_severity(_text(finding.get("code"))) for finding in findings
-                  if finding.get("source") == "status" or not accepted(finding)}
+    severities = {
+        problem_severity(_text(finding.get("code")))
+        for finding in findings
+        if finding.get("source") == "status" or not accepted(finding)
+    }
     if "red" in severities:
         return "red"
     if severities:
@@ -918,7 +941,11 @@ def health_summary(status: dict[str, Any]) -> dict[str, Any]:
         found(
             "checkpoint.last_failed",
             "the last checkpoint failed"
-            + (f": {_text(checkpoint.get('checkpoint_last_failure_reason'))}" if _text(checkpoint.get("checkpoint_last_failure_reason")) else ""),
+            + (
+                f": {_text(checkpoint.get('checkpoint_last_failure_reason'))}"
+                if _text(checkpoint.get("checkpoint_last_failure_reason"))
+                else ""
+            ),
         )
     if checkpoint.get("rpo_exceeded"):
         found(CHECKPOINT_RPO_EXCEEDED, rpo_problem(checkpoint))
@@ -950,7 +977,10 @@ def health_summary(status: dict[str, Any]) -> dict[str, Any]:
             "pause_mode": _text(pause.get("mode")) or None,
             "active_attempts": len(dispatcher.get("active_attempts") or []),
             "observers": len(dispatcher.get("observers") or []),
-            "last_tick_finished_at": _text(_object(dispatcher.get("reconciliation")).get("last_tick_finished_at")) or None,
+            "last_tick_finished_at": _text(
+                _object(dispatcher.get("reconciliation")).get("last_tick_finished_at")
+            )
+            or None,
         },
         "units": units,
         "checkpoint": {

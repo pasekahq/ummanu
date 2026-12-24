@@ -310,9 +310,9 @@ def _wake_pending(ref: str, record: ObserverRecord) -> dict[str, Any]:
 def _redelivery_reason(status: dict[str, Any], delivery: ObserverDelivery, *, now: float) -> str:
     """Return the reason to redeliver, or empty text while awaiting acknowledgement.
 
-An observed idle head with readable activity may receive a known-sent batch
-again immediately. A pending DELIVERY_INTENT may never have reached the pane;
-its deadline, not idle state alone, controls retry.
+    An observed idle head with readable activity may receive a known-sent batch
+    again immediately. A pending DELIVERY_INTENT may never have reached the pane;
+    its deadline, not idle state alone, controls retry.
     """
     if now >= delivery.deadline:
         return (

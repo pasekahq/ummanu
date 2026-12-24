@@ -102,7 +102,9 @@ class ProductionRuntime:
         ]
         try:
             if within is None:
-                completed = subprocess.run(argv, text=True, capture_output=True, timeout=30, check=False, env=env)
+                completed = subprocess.run(
+                    argv, text=True, capture_output=True, timeout=30, check=False, env=env
+                )
             else:
                 completed = _proc.run_isolated(argv, env=env, timeout=30, within=within)
         except subprocess.TimeoutExpired:

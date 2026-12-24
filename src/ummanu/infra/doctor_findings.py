@@ -20,6 +20,9 @@ def apply_acceptance(findings: list[dict[str, Any]], instance: dict[str, Any]) -
     result = []
     for finding in findings:
         declaration = next((entry for entry in declarations if entry["finding"] == finding), None)
-        result.append({**finding, "accepted": True, "acceptance_reason": declaration["reason"]}
-                      if declaration is not None else finding)
+        result.append(
+            {**finding, "accepted": True, "acceptance_reason": declaration["reason"]}
+            if declaration is not None
+            else finding
+        )
     return result

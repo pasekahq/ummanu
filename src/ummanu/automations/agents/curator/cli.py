@@ -353,6 +353,7 @@ def cmd_rebind(dry_run: bool) -> int:
     changes and carries the digest of the state it is about to publish.  A failed publication is
     rolled back and followed by a best-effort `rebind-failed` line with the same digest.
     """
+
     def plan() -> rebind.RebindPlan:
         return rebind.plan_rebind(
             STATE, home=Path.home(), projects=discover.CLAUDE_PROJECTS, current=harvest.current_identity()

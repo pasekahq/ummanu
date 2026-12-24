@@ -25,27 +25,44 @@ def digest(value: str) -> str:
 
 
 def delivery_context(
-    record: DispatcherRecord, *, ref: str, owner: str, attempt_id: str, stage: str,
+    record: DispatcherRecord,
+    *,
+    ref: str,
+    owner: str,
+    attempt_id: str,
+    stage: str,
     e2e_reconciliation: dict[str, Any] | None,
 ) -> dict[str, Any]:
     # `review_reconciliation` stays None: no review verdict carries across a moved HEAD. The key
     # keeps the identity of committed attestations and the grammar of deployed release bodies.
-    return copy.deepcopy({
-        "ref": ref, "actor": owner, "attempt_id": record.attempt_id or attempt_id,
-        "stage": stage, "review_baseline": record.review_baseline,
-        "comment_baseline": record.comment_baseline,
-        "report_generation": record.report_generation or record.review_baseline,
-        "review_commit": record.review_commit,
-        "review_reconciliation": None,
-        "e2e_reconciliation": e2e_reconciliation,
-    })
+    return copy.deepcopy(
+        {
+            "ref": ref,
+            "actor": owner,
+            "attempt_id": record.attempt_id or attempt_id,
+            "stage": stage,
+            "review_baseline": record.review_baseline,
+            "comment_baseline": record.comment_baseline,
+            "report_generation": record.report_generation or record.review_baseline,
+            "review_commit": record.review_commit,
+            "review_reconciliation": None,
+            "e2e_reconciliation": e2e_reconciliation,
+        }
+    )
 
 
 def semantic_identity(receipt: GateReceipt, context: dict[str, Any]) -> str:
     facts = receipt.as_dict()
     del facts["completed_at"]
-    return digest(json.dumps({"receipt": facts, "delivery": context}, sort_keys=True,
-                             separators=(",", ":"), ensure_ascii=True, allow_nan=False))
+    return digest(
+        json.dumps(
+            {"receipt": facts, "delivery": context},
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=True,
+            allow_nan=False,
+        )
+    )
 
 
 def render_body(receipt: GateReceipt, context: dict[str, Any]) -> str:
@@ -71,23 +88,25 @@ def render_body(receipt: GateReceipt, context: dict[str, Any]) -> str:
     closing = (
         "The observer consumes this fresh receipt, the worker report and the reviewer "
         "verdict before opening code or running any check."
-        if stage == "assessment" else
-        "Exact-SHA pre-merge gate receipt is valid; merge follows as a separate effect."
+        if stage == "assessment"
+        else "Exact-SHA pre-merge gate receipt is valid; merge follows as a separate effect."
     )
     return body + f"\n\n{closing}"
 
 
 def effect_request(context: dict[str, Any], identity: str) -> str:
-    return attempt_request_id(context["attempt_id"], f"gate-attestation-{context['stage']}",
-                              context["ref"], f"v2-{identity}")
+    return attempt_request_id(
+        context["attempt_id"], f"gate-attestation-{context['stage']}", context["ref"], f"v2-{identity}"
+    )
 
 
 def legacy_request(receipt: GateReceipt, context: dict[str, Any]) -> str:
     suffix = receipt.command_or_check_set_digest[:12]
     if context["stage"] == "assessment":
         suffix = f"{context['review_baseline']}-{suffix}"
-    return attempt_request_id(context["attempt_id"], f"gate-attestation-{context['stage']}",
-                              context["ref"], suffix)
+    return attempt_request_id(
+        context["attempt_id"], f"gate-attestation-{context['stage']}", context["ref"], suffix
+    )
 
 
 class AttestationRefusal(Exception):
@@ -109,17 +128,28 @@ def read_committed(runtime: Any, request_id: str) -> dict[str, Any] | None:
 
 
 def verify_claim(event: dict[str, Any], request_id: str, context: dict[str, Any], body: str) -> None:
-    if (event.get("request_id") != request_id or not event.get("event_id")
-            or event.get("outcome") != "success"
-            or event.get("actor") != {"role": "dispatcher", "id": context["actor"]}):
-        raise AttestationRefusal(request_id, "inspect conflicting committed ownership; audit facts must remain immutable", event)
+    if (
+        event.get("request_id") != request_id
+        or not event.get("event_id")
+        or event.get("outcome") != "success"
+        or event.get("actor") != {"role": "dispatcher", "id": context["actor"]}
+    ):
+        raise AttestationRefusal(
+            request_id, "inspect conflicting committed ownership; audit facts must remain immutable", event
+        )
     from ummanu.board.audit_contract import require_claim
 
     try:
-        require_claim(event, kind="commented", reference=context["ref"],
-                      identity={"marker": "dispatcher", "body_sha256": digest(body)})
+        require_claim(
+            event,
+            kind="commented",
+            reference=context["ref"],
+            identity={"marker": "dispatcher", "body_sha256": digest(body)},
+        )
     except TaskError:
-        raise AttestationRefusal(request_id, "inspect conflicting committed payload; audit facts must remain immutable", event) from None
+        raise AttestationRefusal(
+            request_id, "inspect conflicting committed payload; audit facts must remain immutable", event
+        ) from None
 
 
 def _legacy_receipt(body: str) -> GateReceipt | None:
@@ -128,12 +158,17 @@ def _legacy_receipt(body: str) -> GateReceipt | None:
     if len(lines) < 7 or lines[3] != "- required terminal checks:":
         return None
     fields = {}
-    for index, name in ((0, "validated_sha"), (1, "base_sha"), (2, "gate_mode"),
-                        (-2, "completed_at"), (-1, "command_or_check_set_digest")):
+    for index, name in (
+        (0, "validated_sha"),
+        (1, "base_sha"),
+        (2, "gate_mode"),
+        (-2, "completed_at"),
+        (-1, "command_or_check_set_digest"),
+    ):
         prefix = f"- {name}: "
         if not lines[index].startswith(prefix):
             return None
-        fields[name] = lines[index][len(prefix):]
+        fields[name] = lines[index][len(prefix) :]
     checks = []
     for line in lines[4:-2]:
         match = re.fullmatch(r"  - (.*): (SUCCESS|NEUTRAL|SKIPPED)(?: \((.*)\))?", line)
@@ -173,8 +208,12 @@ def _legacy_context(body: str, context: dict[str, Any]) -> dict[str, Any] | None
             if not all(is_exact_sha(match[index]) for index in (1, 2, 3)):
                 return None
             seen.add(key)
-            original[key] = {"reviewed_sha": match[1], "head_sha": match[2],
-                             "base_sha": match[3], "reviewed_paths": int(match[4])}
+            original[key] = {
+                "reviewed_sha": match[1],
+                "head_sha": match[2],
+                "base_sha": match[3],
+                "reviewed_paths": int(match[4]),
+            }
             break
         else:
             return None
@@ -182,7 +221,9 @@ def _legacy_context(body: str, context: dict[str, Any]) -> dict[str, Any] | None
 
 
 def recover_legacy(
-    runtime: Any, receipt: GateReceipt, context: dict[str, Any],
+    runtime: Any,
+    receipt: GateReceipt,
+    context: dict[str, Any],
 ) -> dict[str, Any] | None:
     request_id = legacy_request(receipt, context)
     event = read_committed(runtime, request_id)
@@ -191,9 +232,13 @@ def recover_legacy(
         try:
             pending = runtime.audit.pending_event(request_id)
         except Exception:  # noqa: BLE001 - any unreadable pending audit refuses adoption
-            raise AttestationRefusal(request_id, "restore authoritative pending audit readability and retry") from None
+            raise AttestationRefusal(
+                request_id, "restore authoritative pending audit readability and retry"
+            ) from None
         if pending is not None:
-            raise AttestationRefusal(request_id, "settle the staged legacy request through supported audit recovery", pending)
+            raise AttestationRefusal(
+                request_id, "settle the staged legacy request through supported audit recovery", pending
+            )
         return None
     try:
         card = runtime.reader.show(context["ref"])
@@ -206,9 +251,15 @@ def recover_legacy(
             if comment.get("marker") == "dispatcher" and digest(body) == expected_digest:
                 bodies.append((index, body))
     except Exception:  # noqa: BLE001 - any unreadable board evidence refuses adoption
-        raise AttestationRefusal(request_id, "restore authoritative board comment readability and retry", event) from None
+        raise AttestationRefusal(
+            request_id, "restore authoritative board comment readability and retry", event
+        ) from None
     if len(bodies) != 1:
-        raise AttestationRefusal(request_id, "recover one unambiguous original board comment matching the immutable audit digest", event)
+        raise AttestationRefusal(
+            request_id,
+            "recover one unambiguous original board comment matching the immutable audit digest",
+            event,
+        )
     index, body = bodies[0]
     verify_claim(event, request_id, context, body)
     stamps = re.findall(r"^- completed_at: (.+)$", body, re.MULTILINE)
@@ -222,18 +273,28 @@ def recover_legacy(
         raise AttestationRefusal(request_id, "inspect invalid legacy observation timestamp", event) from None
     original = _legacy_receipt(body)
     original_context = _legacy_context(body, context)
-    if (original is not None and legacy_request(original, context) == request_id
-            and original_context is not None and render_body(original, original_context) == body):
-        if (semantic_identity(original, original_context) != semantic_identity(receipt, context)
-                or (context["stage"] == "release" and index < context["review_baseline"])):
+    if (
+        original is not None
+        and legacy_request(original, context) == request_id
+        and original_context is not None
+        and render_body(original, original_context) == body
+    ):
+        if semantic_identity(original, original_context) != semantic_identity(receipt, context) or (
+            context["stage"] == "release" and index < context["review_baseline"]
+        ):
             return None  # verified old effect; this admitted receipt needs its own identity
-        return {"receipt": original.as_dict(), "context": context, "body": body,
-                "request_id": request_id}
-    raise AttestationRefusal(request_id, "legacy evidence or delivery context drifted; inspect original receipt before retry", event)
+        return {"receipt": original.as_dict(), "context": context, "body": body, "request_id": request_id}
+    raise AttestationRefusal(
+        request_id,
+        "legacy evidence or delivery context drifted; inspect original receipt before retry",
+        event,
+    )
 
 
 def select_effect(
-    runtime: Any, record: DispatcherRecord, receipt: GateReceipt,
+    runtime: Any,
+    record: DispatcherRecord,
+    receipt: GateReceipt,
     context: dict[str, Any],
 ) -> tuple[str, dict[str, Any]]:
     identity = semantic_identity(receipt, context)
@@ -244,16 +305,25 @@ def select_effect(
     if effect is None:
         effect = recover_legacy(runtime, receipt, context)
         if effect is None:
-            effect = {"receipt": receipt.as_dict(), "context": context,
-                      "request_id": request_id, "body": render_body(receipt, context)}
+            effect = {
+                "receipt": receipt.as_dict(),
+                "context": context,
+                "request_id": request_id,
+                "body": render_body(receipt, context),
+            }
     if not isinstance(effect, dict):
         raise AttestationRefusal(request_id, "inspect malformed frozen attestation effect")
     frozen = GateReceipt.accept(effect.get("receipt"), current_sha=receipt.validated_sha)
-    if (frozen is None or effect.get("context") != context
-            or semantic_identity(frozen, context) != identity
-            or effect.get("request_id") not in {request_id, legacy_request(frozen, context)}
-            or effect.get("body") != render_body(frozen, context)):
-        raise AttestationRefusal(request_id, "inspect corrupt frozen attestation effect; do not rewrite audit facts")
+    if (
+        frozen is None
+        or effect.get("context") != context
+        or semantic_identity(frozen, context) != identity
+        or effect.get("request_id") not in {request_id, legacy_request(frozen, context)}
+        or effect.get("body") != render_body(frozen, context)
+    ):
+        raise AttestationRefusal(
+            request_id, "inspect corrupt frozen attestation effect; do not rewrite audit facts"
+        )
     committed = read_committed(runtime, effect["request_id"])
     if committed is not None:
         verify_claim(committed, effect["request_id"], context, effect["body"])

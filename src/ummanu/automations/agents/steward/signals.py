@@ -439,9 +439,8 @@ def _transition_text(flip: dict) -> str:
     if not move:
         return f"-> {flip['status']}"
     at = datetime.fromtimestamp(float(move["at"]), tz=UTC).strftime("%Y-%m-%d %H:%M UTC")
-    return (
-        f"{move['from']} -> {move['to']} at {at}: {move['reason']}"
-        + (f" (was: {move['from_reason']})" if move["from_reason"] else "")
+    return f"{move['from']} -> {move['to']} at {at}: {move['reason']}" + (
+        f" (was: {move['from_reason']})" if move["from_reason"] else ""
     )
 
 
@@ -482,6 +481,7 @@ def _orphan_signals(mark: dict, reader: StewardSignalReader | None = None) -> tu
     notified = set(mark["notified_orphans"])
     new = [o for o in orphans if o not in notified]
     return new, orphans
+
 
 def scan(reader: StewardSignalReader | None = None) -> dict:
     """Everything precheck/the skill need: signals since the watermark, plus the raw state to

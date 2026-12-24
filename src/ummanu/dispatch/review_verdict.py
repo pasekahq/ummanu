@@ -62,14 +62,16 @@ def advance_review_verdict(
         # The verdict closes a targeted round, if one was open; the next round is a full one.
         record.targeted_review = {}
     if marker == "review:green":
-        attempt_accounting.capture_outcome_source(runtime, 
-            task, record, phase="verdict", kind="card.verdict", marker=marker
+        attempt_accounting.capture_outcome_source(
+            runtime, task, record, phase="verdict", kind="card.verdict", marker=marker
         )
         return park_green_verdict(runtime, task, record, records, payload, attempt_id)
     if marker != "review:red":
         return None
 
-    attempt_accounting.capture_outcome_source(runtime, task, record, phase="verdict", kind="card.verdict", marker=marker)
+    attempt_accounting.capture_outcome_source(
+        runtime, task, record, phase="verdict", kind="card.verdict", marker=marker
+    )
     # Only the reviewer's lifecycle ends here: a full `stop` would take the worktree's
     # terminals down, and this checkout is about to be parked and is never re-created from
     # base. An unconfirmed stop ends the tick before the card moves. The commit is read
@@ -138,8 +140,7 @@ def advance_review_verdict(
         move_reason=(
             "review:red. The card is parked in Assessment: the reviewer is stopped and "
             "the worker of this round is held, waiting for an accept, rework or reslice "
-            "decision."
-            + (f" Repeated open blockers: {', '.join(repeated)}." if repeated else "")
+            "decision." + (f" Repeated open blockers: {', '.join(repeated)}." if repeated else "")
         ),
     )
 
@@ -190,14 +191,21 @@ def park_green_verdict(
             gated = merge_ready_for_park(runtime, task, record, records, payload, attempt_id)
         else:
             gated = accept_merge_gate(
-                runtime, task, record, records, payload, attempt_id, e2e.result, e2e_reconciliation=e2e.reconciliation
+                runtime,
+                task,
+                record,
+                records,
+                payload,
+                attempt_id,
+                e2e.result,
+                e2e_reconciliation=e2e.reconciliation,
             )
         if gated is not None:
             return gated
     else:
         # Before the park or the release: the observer decides with the report in knowledge.
-        refused = release_lifecycle.transfer_research_report(runtime,
-            task, record, records, payload, attempt_id, step="review"
+        refused = release_lifecycle.transfer_research_report(
+            runtime, task, record, records, payload, attempt_id, step="review"
         )
         if refused is not None:
             return refused
@@ -205,7 +213,12 @@ def park_green_verdict(
     pinned = (record.review_commit or runtime.host.head_commit(record)) if has_candidate(task) else ""
     if reviewed and (parks or task.get("type") == "code"):
         unconfirmed = runtime._end_review_pane_confirmed(
-            record, records, payload, ref, step="review", attempt_id=attempt_id,
+            record,
+            records,
+            payload,
+            ref,
+            step="review",
+            attempt_id=attempt_id,
             initiator=STOPPED_BY_REVIEW_VERDICT,
         )
         if unconfirmed is not None:
@@ -213,13 +226,19 @@ def park_green_verdict(
     if not parks:
         if task.get("type") == "code":
             begin_park(
-                runtime, task, record, records, payload, attempt_id,
+                runtime,
+                task,
+                record,
+                records,
+                payload,
+                attempt_id,
                 verdict_outcome="green" if reviewed else "missing",
                 reviewed_commit=pinned,
                 move_reason=AUTOMATIC_ASSESSMENT_REASON,
             )
             task = runtime.reader.show(ref)
-        return release_lifecycle.release_effect(runtime,
+        return release_lifecycle.release_effect(
+            runtime,
             task,
             record,
             records,
@@ -235,7 +254,8 @@ def park_green_verdict(
         waits = "the mechanical gate is green and the merge waits"
     else:
         waits = "the mechanical gate is green, no reviewer runs, and the merge waits"
-    return begin_park(runtime, 
+    return begin_park(
+        runtime,
         task,
         record,
         records,
@@ -285,8 +305,9 @@ def accept_merge_gate(
     """
     outcome = release_lifecycle.review_outcome(runtime, task, record, result.attestation)
     if outcome is not None and outcome.kind == "rework":
-        return _review_rework(runtime, task, record, records, payload, attempt_id,
-                              release_lifecycle.rework_reason(outcome))
+        return _review_rework(
+            runtime, task, record, records, payload, attempt_id, release_lifecycle.rework_reason(outcome)
+        )
     if outcome is not None and outcome.kind == "targeted_review":
         return open_targeted_review(
             runtime, task, record, records, payload, attempt_id, label=outcome.label(), step="review"
@@ -317,8 +338,8 @@ def _review_rework(
     detail: str,
 ) -> dict[str, Any]:
     """Outcome `rework` at the Validate seam; the bounce clears the record's gate state itself."""
-    return _gate_red_to_worker(runtime,
-        task, record, records, payload, attempt_id, GateResult("red", detail), phase="review-freeze"
+    return _gate_red_to_worker(
+        runtime, task, record, records, payload, attempt_id, GateResult("red", detail), phase="review-freeze"
     )
 
 
@@ -335,7 +356,8 @@ def read_merge_gate(
     ref = task["ref"]
     kind, result, detail = release_lifecycle.merge_readiness(runtime, task, record)
     if kind == "transport":
-        retry = _gate_transport_retry(runtime, 
+        retry = _gate_transport_retry(
+            runtime,
             task,
             record,
             records,
@@ -346,7 +368,8 @@ def read_merge_gate(
         )
         if retry is not None:
             return retry, None
-        return _block_gate_transport(runtime, 
+        return _block_gate_transport(
+            runtime,
             task,
             record,
             records,
@@ -365,7 +388,8 @@ def read_merge_gate(
     if kind == "unanswered":
         return release_lifecycle.reconcile_retry(task, attempt_id, detail, step="review"), None
     if kind == "failed":
-        return release_lifecycle.block_merge_path(runtime,
+        return release_lifecycle.block_merge_path(
+            runtime,
             task,
             record,
             records,
@@ -379,7 +403,8 @@ def read_merge_gate(
         ), None
     if kind == "pending":
         if result is None:
-            return release_lifecycle.block_merge_path(runtime,
+            return release_lifecycle.block_merge_path(
+                runtime,
                 task,
                 record,
                 records,
@@ -391,7 +416,8 @@ def read_merge_gate(
                 step="review",
                 outcome="merge gate result unavailable",
             ), None
-        return _gate_pending(runtime, 
+        return _gate_pending(
+            runtime,
             task,
             record,
             records,
@@ -403,7 +429,8 @@ def read_merge_gate(
         ), None
     if kind != "green":
         if result is None:
-            return release_lifecycle.block_merge_path(runtime,
+            return release_lifecycle.block_merge_path(
+                runtime,
                 task,
                 record,
                 records,
@@ -415,11 +442,12 @@ def read_merge_gate(
                 step="review",
                 outcome="merge gate result unavailable",
             ), None
-        return _gate_red_to_worker(runtime, 
-            task, record, records, payload, attempt_id, result, phase="merge-gate"
+        return _gate_red_to_worker(
+            runtime, task, record, records, payload, attempt_id, result, phase="merge-gate"
         ), None
     if result is None:
-        return release_lifecycle.block_merge_path(runtime,
+        return release_lifecycle.block_merge_path(
+            runtime,
             task,
             record,
             records,
@@ -452,14 +480,15 @@ def block_unobserved_red_review(
         "instead of opening another worker round. The PO that cut the card decides between "
         "the card's goal and its wording. The workspace and the branch are kept as the last "
         "round left them."
-        if repeated else
-        f"review:red. This card has now collected {reds} substantive red reviews and its "
+        if repeated
+        else f"review:red. This card has now collected {reds} substantive red reviews and its "
         f"sprint has no observer to decide for it, so the no-observer ceiling of "
         f"{RED_REVIEW_CEILING} is reached: the card is Blocked instead of opening another "
         f"worker round. The workspace and the branch are kept as the last round left "
         f"them; unblock the card to continue."
     )
-    return release_lifecycle.block_merge_path(runtime,
+    return release_lifecycle.block_merge_path(
+        runtime,
         task,
         record,
         records,

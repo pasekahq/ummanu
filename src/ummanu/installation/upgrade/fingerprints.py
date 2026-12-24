@@ -28,8 +28,15 @@ def _file_stamp(info: os.stat_result) -> tuple[int, ...]:
     if not stat.S_ISREG(info.st_mode):
         raise OSError("not a regular file")
     stamp = (
-        info.st_dev, info.st_ino, info.st_mode, info.st_nlink, info.st_uid, info.st_gid,
-        info.st_size, info.st_mtime_ns, info.st_ctime_ns,
+        info.st_dev,
+        info.st_ino,
+        info.st_mode,
+        info.st_nlink,
+        info.st_uid,
+        info.st_gid,
+        info.st_size,
+        info.st_mtime_ns,
+        info.st_ctime_ns,
     )
     if any(type(value) is not int for value in stamp):
         raise OSError("incomplete source metadata")

@@ -114,7 +114,8 @@ def step_git_hooks(context: UpgradeContext) -> StepResult:
         checkouts = [
             binding["repo"]
             for binding in context.report.bindings
-            if isinstance(binding.get("repo"), str) and context.project_availability.allows(str(binding.get("id")))
+            if isinstance(binding.get("repo"), str)
+            and context.project_availability.allows(str(binding.get("id")))
         ]
         changed = git_hooks.install_hooks_path(
             context.runtime_home, context.product_root, checkouts, dry_run=context.dry_run

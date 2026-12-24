@@ -219,7 +219,7 @@ def run_probe(resource: str, probe: str, now: float, *, timeout: float | None = 
         return HeadReadiness(resource, "unknown", f"probe could not run: {type(exc).__name__}", now)
     if completed.returncode == 0:
         warnings = [
-            line.strip()[len(PROBE_WARNING_PREFIX):]
+            line.strip()[len(PROBE_WARNING_PREFIX) :]
             for line in (completed.stdout or "").splitlines()
             if line.strip().startswith(PROBE_WARNING_PREFIX)
         ]
@@ -466,7 +466,11 @@ class HeadHealth:
             fresh = now < until and age < HELD_VERDICT_REPROBE_SECONDS if until else age < PROBE_TTL_SECONDS
             if until and now < until:
                 held = HeadReadiness(
-                    resource, str(entry.get("status") or "unknown"), str(entry.get("reason") or ""), now, until=until
+                    resource,
+                    str(entry.get("status") or "unknown"),
+                    str(entry.get("reason") or ""),
+                    now,
+                    until=until,
                 )
             if fresh:
                 return _cached_readiness(resource, entry)
@@ -570,8 +574,12 @@ class HeadHealth:
 
 def _cached_readiness(resource: str, entry: dict[str, Any]) -> HeadReadiness:
     return HeadReadiness(
-        resource, str(entry.get("status") or "unknown"), str(entry.get("reason") or ""),
-        _float(entry.get("checked_at")), True, _float(entry.get("until")),
+        resource,
+        str(entry.get("status") or "unknown"),
+        str(entry.get("reason") or ""),
+        _float(entry.get("checked_at")),
+        True,
+        _float(entry.get("until")),
     )
 
 

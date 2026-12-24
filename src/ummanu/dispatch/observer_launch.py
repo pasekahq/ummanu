@@ -51,8 +51,8 @@ def _bring_up_request_id(ref: str, generation: str, attempt: int) -> str:
 def _abandon_launch_intent(runtime: Any, ref: str, record: ObserverRecord) -> None:
     """Settle an intent whose head cannot be found alive.
 
-An already committed attempt is spent; a pending-only attempt retries under
-its original identity. Close possible workspace residue before relaunch.
+    An already committed attempt is spent; a pending-only attempt retries under
+    its original identity. Close possible workspace residue before relaunch.
     """
     attempt = record.pending_launch
     record.state = "pending"
@@ -75,8 +75,8 @@ its original identity. Close possible workspace residue before relaunch.
 def observer_decision(runtime: Any, sprint: dict[str, Any]) -> dict[str, Any]:
     """Resolve the observer profile declared by this sprint.
 
-Accept an existing registered head or an explicit 'none'. Never fall back to
-role defaults; reject absent, unreadable, provenance-only or unknown metadata.
+    Accept an existing registered head or an explicit 'none'. Never fall back to
+    role defaults; reject absent, unreadable, provenance-only or unknown metadata.
     """
     value = executable_observer(sprint)
     if value["kind"] == KIND_NONE:
@@ -171,9 +171,9 @@ def _write_launch_intent(
 ) -> str | None:
     """Persist the observer launch intent before calling the host.
 
-Keep the declared profile and the actual fallback launch profile separate.
-Bind the provider episode to the profile that will run; compute workspace/pid
-identity before the host responds so interrupted launches remain recoverable.
+    Keep the declared profile and the actual fallback launch profile separate.
+    Bind the provider episode to the profile that will run; compute workspace/pid
+    identity before the host responds so interrupted launches remain recoverable.
     """
     previous = record.to_json()
     now = time.time()
@@ -284,8 +284,8 @@ def _defer(
 ) -> dict[str, Any]:
     """Defer launch while preserving the current sprint and intent.
 
-Change only deferral fields (or preserve state entirely with keep_state).
-Failed launches back off exponentially; deliberate drains retry after drain.
+    Change only deferral fields (or preserve state entirely with keep_state).
+    Failed launches back off exponentially; deliberate drains retry after drain.
     """
     record = record or ObserverRecord(sprint=ref)
     policy_refusal = reason.startswith("codex-fanout-policy:")

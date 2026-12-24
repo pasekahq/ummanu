@@ -63,7 +63,6 @@ OBSERVER_REPO_BRANCH = "observers"
 
 
 class ObserverHostMixin:
-
     def observer_workspace(self, reference: str) -> str:
         """Where one sprint observer runs.
 
@@ -133,7 +132,9 @@ class ObserverHostMixin:
             return False
         listed = self._observer_git(["worktree", "list", "--porcelain"], repo)
         if listed.returncode != 0:
-            raise HostError(f"git worktree list failed: {_tail((listed.stderr or listed.stdout or '').strip())}")
+            raise HostError(
+                f"git worktree list failed: {_tail((listed.stderr or listed.stdout or '').strip())}"
+            )
         target = _resolved_path(Path(workspace))
         return any(
             "worktree" in row and _resolved_path(Path(row["worktree"])) == target
@@ -151,7 +152,9 @@ class ObserverHostMixin:
         result = git_worktree.add(self._observer_git, repo, workspace, OBSERVER_REPO_BRANCH)
         if result.returncode != 0:
             detail = _tail((result.stderr or result.stdout or "").strip())
-            raise HostError(f"git worktree add failed for the observer workspace: {detail}; residue preserved")
+            raise HostError(
+                f"git worktree add failed for the observer workspace: {detail}; residue preserved"
+            )
         return workspace
 
     def _observer_git(self, argv: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
@@ -362,7 +365,9 @@ class ObserverHostMixin:
         # A stopped closeout head whose workspace removal waits only for card cleanup is down;
         # the journal replays the rest.
         progress = result.get("progress") or {}
-        if result["status"] == "pending" and not (progress.get("heads_stopped") and progress.get("awaits_cards")):
+        if result["status"] == "pending" and not (
+            progress.get("heads_stopped") and progress.get("awaits_cards")
+        ):
             raise HostError("observer cleanup pending: " + result["reason"])
         observer_run = self._observer_lifecycle_run(record)
         self.head_runtime_for(observer_run).forget_head(observer_run.run_id)

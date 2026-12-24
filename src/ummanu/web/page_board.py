@@ -97,7 +97,7 @@ def _tile(tile: dict[str, Any], *, blocked: bool) -> str:
     skip = _mapping(tile.get("ready_skip"))
     skipped = (
         f'<p class="tile-skip" title="{escape(str(skip["reason"]))}">not taken since '
-        f'{escape(str(skip["since"]))}: {escape(str(skip["reason"]))}</p>'
+        f"{escape(str(skip['since']))}: {escape(str(skip['reason']))}</p>"
         if skip
         else ""
     )

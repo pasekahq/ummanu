@@ -72,9 +72,7 @@ def _pending_attempt_usage(runtime: Any) -> list[str]:
     canon = runtime.writer.board_host.canon
     if canon is None:
         return []
-    return [
-        occurrence.event.ref for occurrence in canon.attempt_usage_occurrences() if occurrence.pending
-    ]
+    return [occurrence.event.ref for occurrence in canon.attempt_usage_occurrences() if occurrence.pending]
 
 
 def _attempt_outcome_obligation(
@@ -101,9 +99,7 @@ def _attempt_outcome_obligation(
     worker_context = context.get("worker")
     attempt_id = (worker_context.attempt_id if worker_context is not None else record.attempt_id) or ""
     attempt = worker_context.attempt if worker_context is not None else record.attempt_round
-    generation = (
-        worker_context.report_generation if worker_context is not None else record.report_generation
-    )
+    generation = worker_context.report_generation if worker_context is not None else record.report_generation
     if not attempt_id or attempt < 1 or generation < 1:
         return None
     reviewed = "review" in context or bool(record.review_run)
@@ -125,7 +121,8 @@ def _attempt_outcome_obligation(
     )
     verdict_relevant = reviewed and verdict in {"green", "red"}
     decision_relevant = bool(decision)
-    source, diagnostic = _outcome_lineage_sources(runtime, 
+    source, diagnostic = _outcome_lineage_sources(
+        runtime,
         reference,
         revision=revision,
         context=context,
@@ -225,25 +222,36 @@ def _outcome_lineage_sources(
     decision_context = context.get("decision")
     diagnostics = [
         one(
-            "report", "report", "card.reported",
+            "report",
+            "report",
+            "card.reported",
             report_context.marker if report_context is not None else "",
         )
-        if report_required else "",
+        if report_required
+        else "",
         one(
-            "verdict", "verdict", "card.verdict",
+            "verdict",
+            "verdict",
+            "card.verdict",
             verdict_context.marker if verdict_context is not None else "",
         )
-        if verdict_required else "",
+        if verdict_required
+        else "",
         one(
-            "decision", "decision", "card.decided",
+            "decision",
+            "decision",
+            "card.decided",
             decision_context.marker if decision_context is not None else "",
         )
-        if decision_required else "",
+        if decision_required
+        else "",
     ]
     return source, next((diagnostic for diagnostic in diagnostics if diagnostic), "")
 
 
-def _outcome_round_context_request_id(runtime: Any, record: DispatcherRecord, reference: str, phase: str) -> str:
+def _outcome_round_context_request_id(
+    runtime: Any, record: DispatcherRecord, reference: str, phase: str
+) -> str:
     return _attempt_request_id(
         record.attempt_id, f"outcome-round-context-{phase}", reference, str(record.report_generation)
     )
@@ -312,16 +320,8 @@ def persist_outcome_round_context(
             version=2,
             phase=OutcomeRoundPhase(phase),
             round_id=round_id,
-            attempt_id=(
-                worker.attempt_id
-                if phase != "worker" and worker is not None
-                else record.attempt_id
-            ),
-            attempt=(
-                worker.attempt
-                if phase != "worker" and worker is not None
-                else record.attempt_round
-            ),
+            attempt_id=(worker.attempt_id if phase != "worker" and worker is not None else record.attempt_id),
+            attempt=(worker.attempt if phase != "worker" and worker is not None else record.attempt_round),
             report_generation=(
                 worker.report_generation
                 if phase != "worker" and worker is not None
@@ -336,8 +336,11 @@ def persist_outcome_round_context(
     except ValueError as exc:
         raise TaskError("validation", str(exc), 2) from None
     runtime.writer.outcome_round_context(
-        role="dispatcher", actor=runtime.owner, reference=reference,
-        request_id=context_request, data=context,
+        role="dispatcher",
+        actor=runtime.owner,
+        reference=reference,
+        request_id=context_request,
+        data=context,
     )
 
 
@@ -378,7 +381,8 @@ def capture_outcome_source(
     if len(matches) != 1:
         return
     try:
-        persist_outcome_round_context(runtime, 
+        persist_outcome_round_context(
+            runtime,
             task,
             record,
             phase=phase,
@@ -407,9 +411,7 @@ def _outcome_round_context(
     payloads: list[OutcomeRoundContext] = []
     for event in runtime.audit.events(reference, kind="outcome_round_context"):
         payload = (
-            event.get("data")
-            if event.get("record_type") == "board.protocol_event"
-            else event.get("payload")
+            event.get("data") if event.get("record_type") == "board.protocol_event" else event.get("payload")
         )
         if not isinstance(payload, dict) or payload.get("version") != 2:
             continue
@@ -419,7 +421,8 @@ def _outcome_round_context(
             continue
     workers = [payload for payload in payloads if payload.phase is OutcomeRoundPhase.WORKER]
     exact = [
-        payload for payload in workers
+        payload
+        for payload in workers
         if payload.attempt_id == record.attempt_id
         and payload.attempt == record.attempt_round
         and payload.report_generation == record.report_generation
@@ -433,7 +436,8 @@ def _outcome_round_context(
             if isinstance((data := event.data.get("attempt_outcome_owed")), dict)
         }
         unsettled = [
-            payload for payload in workers
+            payload
+            for payload in workers
             if (payload.attempt_id, payload.attempt, payload.report_generation) not in sealed
         ]
         if len(unsettled) != 1:
@@ -544,7 +548,8 @@ def terminal_effect(
         # rejected at its typed boundary but cannot delay or retract it.
         pass
     obligation = (
-        _attempt_outcome_obligation(runtime, 
+        _attempt_outcome_obligation(
+            runtime,
             task,
             record,
             terminal_state=terminal_state,
@@ -567,9 +572,7 @@ def terminal_effect(
         if (
             existing is not None
             and existing.entity_kind is EntityKind.CARD
-            and existing.kind is (
-                EventKind.CARD_RELEASED if decision == "accept" else EventKind.CARD_BLOCKED
-            )
+            and existing.kind is (EventKind.CARD_RELEASED if decision == "accept" else EventKind.CARD_BLOCKED)
             and existing.ref == task["ref"]
             and existing.actor == Actor("dispatcher", runtime.owner)
             and existing.target_state == target
@@ -691,7 +694,9 @@ def publish_pending_attempt_usage(runtime: Any) -> list[dict[str, Any]]:
     return [outcome]
 
 
-def record_attempt_usage(runtime: Any, ref: str, record: DispatcherRecord, *, role: str, attempt_id: str) -> None:
+def record_attempt_usage(
+    runtime: Any, ref: str, record: DispatcherRecord, *, role: str, attempt_id: str
+) -> None:
     """Persist what the phase that just finished cost, before the card can advance past it.
 
     Called on the acceptance paths themselves — a terminal worker report, a reviewer verdict —
@@ -717,7 +722,9 @@ def record_attempt_usage(runtime: Any, ref: str, record: DispatcherRecord, *, ro
         return
 
 
-def _write_attempt_usage(runtime: Any, ref: str, record: DispatcherRecord, *, role: str, attempt_id: str) -> None:
+def _write_attempt_usage(
+    runtime: Any, ref: str, record: DispatcherRecord, *, role: str, attempt_id: str
+) -> None:
     phase = "worker" if role == Role.WORKER.value else "review"
     journal_role = WORKER if role == Role.WORKER.value else REVIEWER
     # A round is what binds the occurrence to a phase. Every accepted terminal report has one;
@@ -754,9 +761,7 @@ def _write_attempt_usage(runtime: Any, ref: str, record: DispatcherRecord, *, ro
             role=journal_role,
         )
     except (OSError, TypeError, ValueError, TaskError) as exc:
-        raise TaskError(
-            "audit_unavailable", f"attempt usage projection is unreadable: {exc}", 4
-        ) from None
+        raise TaskError("audit_unavailable", f"attempt usage projection is unreadable: {exc}", 4) from None
     # The provider read second: a whole-session total, with no arithmetic of its own.
     collection = _collect_usage(
         adapter=run.adapter,
@@ -766,9 +771,7 @@ def _write_attempt_usage(runtime: Any, ref: str, record: DispatcherRecord, *, ro
     try:
         collection = _attribute_phase(collection, predecessor)
     except (TypeError, ValueError) as exc:
-        raise TaskError(
-            "audit_unavailable", f"attempt usage projection is unreadable: {exc}", 4
-        ) from None
+        raise TaskError("audit_unavailable", f"attempt usage projection is unreadable: {exc}", 4) from None
     data = _attempt_usage_data(
         attempt=attempt,
         attempt_id=record.attempt_id or attempt_id,

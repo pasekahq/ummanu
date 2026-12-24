@@ -112,7 +112,9 @@ def _judge(
         return _settled(ref) if settled else None
     minutes = int(quiet // 60)
     text = _stall_text(ref, cards, moved_at, minutes, record, skips)
-    recorded = owner_events.record_checked(owner_events.SPRINT_STALLED, ref, text, key, to=runtime.reader.client)
+    recorded = owner_events.record_checked(
+        owner_events.SPRINT_STALLED, ref, text, key, to=runtime.reader.client
+    )
     held[ref] = key
     if not recorded:
         return None
@@ -147,7 +149,9 @@ def _stall_text(
 def _observer_line(record: ObserverRecord | None) -> str:
     if record is None:
         return "Observer: the dispatcher holds no launch record."
-    idle = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(record.idle_since)) if record.idle_since else "never"
+    idle = (
+        time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(record.idle_since)) if record.idle_since else "never"
+    )
     return (
         f"Observer: launch state {record.state}, idle since {idle}, "
         f"wake attempts {record.delivery.wake_attempts}, wake failures {record.delivery.wake_failures}."

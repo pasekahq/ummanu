@@ -360,9 +360,7 @@ def _declared_contract(
             f"adapter {adapter_name!r} declares broad-check arguments that are not a list of strings",
         )
     local = configured.get("local")
-    collection_roots = (
-        tuple(configured["collection_roots"]) if "collection_roots" in configured else None
-    )
+    collection_roots = tuple(configured["collection_roots"]) if "collection_roots" in configured else None
     if local is not None:
         from ummanu.broad_check import BroadCheckError
         from ummanu.projects.local_check import validate_declaration
@@ -438,7 +436,11 @@ def _declared_contract(
         )
     return ContractVerdict.as_fit(
         ModuleContract(
-            interpreter, import_package, module=module, args=args, local=local,
+            interpreter,
+            import_package,
+            module=module,
+            args=args,
+            local=local,
             collection_roots=collection_roots,
         ),
         adapter_name,

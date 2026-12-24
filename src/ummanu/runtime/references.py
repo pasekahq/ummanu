@@ -66,9 +66,7 @@ def reference_allocation_lock(data_dir: Path | str | None = None) -> Iterator[No
     reference unclaimed and create a duplicate. The lock lives in the data directory (`data_dir`, or
     `UMMANU_DATA_DIR`).
     """
-    root = (
-        Path(data_dir) if data_dir else Path(os.environ.get(DATA_DIR_ENV) or Path.home() / "ummanu-data")
-    )
+    root = Path(data_dir) if data_dir else Path(os.environ.get(DATA_DIR_ENV) or Path.home() / "ummanu-data")
     board = root / "board"
     board.mkdir(parents=True, exist_ok=True)
     with (board / ".create.lock").open("a+", encoding="utf-8") as lock:

@@ -9,13 +9,11 @@ class InstallError(RuntimeError):
     """A controlled install/recovery refusal."""
 
 
-
 @dataclass
 class InstallStep:
     name: str
     status: str
     detail: str = ""
-
 
 
 @dataclass(frozen=True)
@@ -27,7 +25,6 @@ class ProjectProvisionResult:
     code: str
     reason: str
     retryable: bool
-
 
 
 @dataclass
@@ -70,12 +67,10 @@ class InstallResult:
         return "\n".join(lines)
 
 
-
 @dataclass(frozen=True)
 class PipelineStateMaterialization:
     records: int
     changed: bool
-
 
 
 RECOVERY_PROGRESS_FILE = "recovery-progress.json"

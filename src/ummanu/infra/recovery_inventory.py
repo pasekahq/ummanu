@@ -142,7 +142,8 @@ def _runs_openrouter_probe(probe: str) -> bool:
     except ValueError:
         return False
     return any(
-        word == "--resource=openrouter" or (word == "--resource" and words[index + 1 : index + 2] == ["openrouter"])
+        word == "--resource=openrouter"
+        or (word == "--resource" and words[index + 1 : index + 2] == ["openrouter"])
         for index, word in enumerate(words)
     )
 
@@ -541,7 +542,9 @@ def git_bypass_entries(show_origin_output: str) -> list[tuple[str, str, str]]:
             origin, setting = "unknown", line
         key, _, value = setting.partition(" ")
         lower = key.lower()
-        kind = "insteadOf" if lower.startswith("url.") and lower.endswith(".insteadof") else "credential-helper"
+        kind = (
+            "insteadOf" if lower.startswith("url.") and lower.endswith(".insteadof") else "credential-helper"
+        )
         entries.append((origin, kind, value))
     return entries
 

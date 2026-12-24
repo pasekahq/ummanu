@@ -230,12 +230,30 @@ def enqueue(runtime: Any, payload: dict[str, Any], watch: dict[str, Any]) -> Enq
         mark = e2e_record.e2e_state(task).after_merge
         if mark is not None and mark.merge_sha == merge_sha:
             return Enqueued(True)
-        proposed = AfterMergeMark(merge_sha=merge_sha, state=AM_PENDING,
-                                 charged=list(mark.charged) if mark else [])
-        if runtime.writer.record_after_merge_projection(role="dispatcher", actor=runtime.owner,
-                reference=ref, expected=mark, proposed=proposed, published_merge=True) is None:
-            return Enqueued(False, _outcome(project, "e2e-after-merge-not-queued", ref=ref,
-                status="degraded", reason="Merge ownership changed during pending admission; keep the watch"))
+        proposed = AfterMergeMark(
+            merge_sha=merge_sha, state=AM_PENDING, charged=list(mark.charged) if mark else []
+        )
+        if (
+            runtime.writer.record_after_merge_projection(
+                role="dispatcher",
+                actor=runtime.owner,
+                reference=ref,
+                expected=mark,
+                proposed=proposed,
+                published_merge=True,
+            )
+            is None
+        ):
+            return Enqueued(
+                False,
+                _outcome(
+                    project,
+                    "e2e-after-merge-not-queued",
+                    ref=ref,
+                    status="degraded",
+                    reason="Merge ownership changed during pending admission; keep the watch",
+                ),
+            )
     except TaskError as exc:
         return Enqueued(
             False,
@@ -273,8 +291,10 @@ def reconcile_after_merge(
         snapshot = current_snapshot(runtime.reader)
         if snapshot is not None and snapshot.archive_error is not None:
             raise snapshot.archive_error
-        cards = select_cards(runtime.reader, include_archived=True) if snapshot is not None else (
-            runtime.reader.list() + runtime.reader.archived_after_merge_cards()
+        cards = (
+            select_cards(runtime.reader, include_archived=True)
+            if snapshot is not None
+            else (runtime.reader.list() + runtime.reader.archived_after_merge_cards())
         )
     except (TaskError, ValueError, TypeError, KeyError) as exc:
         cards = []
@@ -282,11 +302,18 @@ def reconcile_after_merge(
         try:
             cards = select_cards(runtime.reader)
         except (TaskError, ValueError, TypeError, KeyError) as active_exc:
-            outcomes.append(_outcome("", "e2e-after-merge-route-unread", status="degraded", reason=str(active_exc)))
+            outcomes.append(
+                _outcome("", "e2e-after-merge-route-unread", status="degraded", reason=str(active_exc))
+            )
     # Released 0024 hotfix creates can name a carrier outside the active listing.
     carriers = {card["ref"] for card in cards if e2e_record.e2e_state(card).after_merge_runs}
     for hotfix in cards:
-        if hotfix.get("type") != "code" or hotfix.get("state") != "blocked" or hotfix.get("sprint") or origin_field.po_origin(hotfix):
+        if (
+            hotfix.get("type") != "code"
+            or hotfix.get("state") != "blocked"
+            or hotfix.get("sprint")
+            or origin_field.po_origin(hotfix)
+        ):
             continue
         try:
             for event in runtime.audit.events(hotfix["ref"], kind="created"):
@@ -296,8 +323,15 @@ def reconcile_after_merge(
                 dispatch_id = request.removeprefix(e2e_record.AFTER_MERGE_HOTFIX_REQUEST_PREFIX)
                 carriers.add(dispatch_id.split(DISPATCH_INFIX, 1)[0])
         except (TaskError, ValueError, TypeError, KeyError) as exc:
-            outcomes.append(_outcome(str(hotfix.get("project") or ""), "e2e-after-merge-route-unread",
-                                     ref=hotfix["ref"], status="degraded", reason=str(exc)))
+            outcomes.append(
+                _outcome(
+                    str(hotfix.get("project") or ""),
+                    "e2e-after-merge-route-unread",
+                    ref=hotfix["ref"],
+                    status="degraded",
+                    reason=str(exc),
+                )
+            )
     # A disposition settled below can return its covered marks to pending in this same pass.
     settled: set[str] = set()
     for carrier_ref in sorted(carriers):
@@ -307,8 +341,11 @@ def reconcile_after_merge(
             run_ids = [run.dispatch_id for run in runs]
             settled.update(item["ref"] for run in runs for item in run.covered)
         except (TaskError, ValueError, TypeError, KeyError) as exc:
-            outcomes.append(_outcome("", "e2e-after-merge-route-unread", ref=carrier_ref,
-                                     status="degraded", reason=str(exc)))
+            outcomes.append(
+                _outcome(
+                    "", "e2e-after-merge-route-unread", ref=carrier_ref, status="degraded", reason=str(exc)
+                )
+            )
             continue
         for dispatch_id in run_ids:
             try:
@@ -316,8 +353,15 @@ def reconcile_after_merge(
                 if outcome:
                     outcomes.append(outcome)
             except (TaskError, HostError, OSError, ValueError, TypeError, KeyError) as exc:
-                outcomes.append(_outcome(str(carrier["project"]), "e2e-after-merge-disposition-unread",
-                                         ref=carrier_ref, status="degraded", reason=str(exc)))
+                outcomes.append(
+                    _outcome(
+                        str(carrier["project"]),
+                        "e2e-after-merge-disposition-unread",
+                        ref=carrier_ref,
+                        status="degraded",
+                        reason=str(exc),
+                    )
+                )
     outcomes += _recover_pending(runtime, payload, records, cards, settled)
     for project in sorted(queues(payload)):
         try:
@@ -384,8 +428,10 @@ def _mark_queued(
         task = runtime.reader.show(str(entry["ref"]))
         superseded = runtime.writer._card_superseded(task["ref"])
         if entry.get("marked"):
-            if (e2e_disposition.source_obligation(task, superseded=superseded)
-                    and e2e_record.e2e_state(task).after_merge is None):
+            if (
+                e2e_disposition.source_obligation(task, superseded=superseded)
+                and e2e_record.e2e_state(task).after_merge is None
+            ):
                 raise TaskError("backend_error", "Queued obligation has no readable committed mark", 1)
             if not e2e_disposition.pending_mark(task, superseded=superseded, merge_sha=entry["merge_sha"]):
                 queue["pending"].remove(entry)
@@ -398,10 +444,22 @@ def _mark_queued(
         if previous and previous.merge_sha == entry["merge_sha"]:
             admitted = e2e_disposition.pending_mark(task, superseded=superseded, merge_sha=entry["merge_sha"])
         else:
-            proposed = AfterMergeMark(merge_sha=str(entry["merge_sha"]), state=AM_PENDING,
-                charged=list(previous.charged) if previous else [])
-            admitted = runtime.writer.record_after_merge_projection(role="dispatcher", actor=runtime.owner,
-                reference=task["ref"], expected=previous, proposed=proposed, published_merge=True) is not None
+            proposed = AfterMergeMark(
+                merge_sha=str(entry["merge_sha"]),
+                state=AM_PENDING,
+                charged=list(previous.charged) if previous else [],
+            )
+            admitted = (
+                runtime.writer.record_after_merge_projection(
+                    role="dispatcher",
+                    actor=runtime.owner,
+                    reference=task["ref"],
+                    expected=previous,
+                    proposed=proposed,
+                    published_merge=True,
+                )
+                is not None
+            )
         if admitted:
             entry["marked"] = True
         else:
@@ -411,8 +469,9 @@ def _mark_queued(
         runtime.save_records(payload, records)
 
 
-def _reconcile_disposition(runtime: Any, payload: dict[str, Any], records: dict[str, Any],
-                           carrier_ref: str, dispatch_id: str) -> dict[str, Any] | None:
+def _reconcile_disposition(
+    runtime: Any, payload: dict[str, Any], records: dict[str, Any], carrier_ref: str, dispatch_id: str
+) -> dict[str, Any] | None:
     """All producers converge here: uncertain ends, closing recovery and 0024 routes."""
     carrier = runtime.reader.show(carrier_ref)
     project = str(carrier["project"])
@@ -423,50 +482,97 @@ def _reconcile_disposition(runtime: Any, payload: dict[str, Any], records: dict[
     if not run.acted:
         queue = _queue(payload, project)
         if not queue["run"]:
-            queue["run"] = {"carrier": carrier_ref, "dispatch_id": dispatch_id, "sha": run.sha,
-                "entries": [{**item, "repo": run.repo, "sprint": str(carrier.get("sprint") or ""),
-                             "merged_at": 0, "marked": True} for item in run.covered]}
+            queue["run"] = {
+                "carrier": carrier_ref,
+                "dispatch_id": dispatch_id,
+                "sha": run.sha,
+                "entries": [
+                    {
+                        **item,
+                        "repo": run.repo,
+                        "sprint": str(carrier.get("sprint") or ""),
+                        "merged_at": 0,
+                        "marked": True,
+                    }
+                    for item in run.covered
+                ],
+            }
             runtime.save_records(payload, records)
     elif run.git_ref and run.git_ref_state != "deleted":
         queue = _queue(payload, project)
         if not any(item["dispatch_id"] == dispatch_id for item in queue["cleanup"]):
-            queue["cleanup"].append({"carrier": carrier_ref, "dispatch_id": dispatch_id,
-                                    "repo": run.repo, "ref": run.git_ref})
+            queue["cleanup"].append(
+                {"carrier": carrier_ref, "dispatch_id": dispatch_id, "repo": run.repo, "ref": run.git_ref}
+            )
             runtime.save_records(payload, records)
     if not run.disposition:
         if run.resolution == AM_RED and run.hotfix and not _red_marked(runtime, run):
             _red(runtime, project, carrier_ref, state, run)
-        elif (run.acted or run.closing or run.result) and run.resolution in {AM_REQUEUED, AM_BLOCKED} and not _safe_retry(run):
-            run.disposition = _disposition(runtime, project, carrier_ref, run,
+        elif (
+            (run.acted or run.closing or run.result)
+            and run.resolution in {AM_REQUEUED, AM_BLOCKED}
+            and not _safe_retry(run)
+        ):
+            run.disposition = _disposition(
+                runtime,
+                project,
+                carrier_ref,
+                run,
                 "Resolve the unconfirmed after-merge result before any further paid run. "
-                "Investigate the prior effect and record retry, decline or concrete planned follow-up.")
+                "Investigate the prior effect and record retry, decline or concrete planned follow-up.",
+            )
             _persist_run(runtime, carrier_ref, state, run)
     if not run.disposition:
         return None
-    effect = runtime.writer.reconcile_after_merge_disposition(role="dispatcher", actor=runtime.owner,
-        carrier=carrier_ref, dispatch_id=dispatch_id)
+    effect = runtime.writer.reconcile_after_merge_disposition(
+        role="dispatcher", actor=runtime.owner, carrier=carrier_ref, dispatch_id=dispatch_id
+    )
     changed = effect.pop("changed")
     # Board receipt and marks commit first. Save failures/deleted queues recover
     # from the same pending marks next pass, without a second completion or charge.
     publication = {key: value for key, value in effect.items() if key != "covered"}
     for item in run.covered:
         ref = item["ref"]
-        runtime.writer.comment(role="dispatcher", actor=runtime.owner, reference=ref,
-            body=(f"PO operation {run.disposition} for after-merge run {dispatch_id}: {effect['status']}; {effect['reason']}. "
-                  + (f"Live holder: {effect['holder']}." if effect["holder"] else "No wait on the completed operation.")
-                  + " Retry, if explicitly selected, still requires normal standing/budget admission."),
-            request_id=stage_request_id("e2e-am-disposition-" + ref + "-" + effect["status"],
-                                         dispatch_id + "-" + hashlib.sha256(json.dumps(publication, sort_keys=True).encode()).hexdigest()[:16]))
+        runtime.writer.comment(
+            role="dispatcher",
+            actor=runtime.owner,
+            reference=ref,
+            body=(
+                f"PO operation {run.disposition} for after-merge run {dispatch_id}: {effect['status']}; {effect['reason']}. "
+                + (
+                    f"Live holder: {effect['holder']}."
+                    if effect["holder"]
+                    else "No wait on the completed operation."
+                )
+                + " Retry, if explicitly selected, still requires normal standing/budget admission."
+            ),
+            request_id=stage_request_id(
+                "e2e-am-disposition-" + ref + "-" + effect["status"],
+                dispatch_id
+                + "-"
+                + hashlib.sha256(json.dumps(publication, sort_keys=True).encode()).hexdigest()[:16],
+            ),
+        )
     if not changed:
         return None
-    return _outcome(project, "e2e-after-merge-disposition-" + effect["status"], ref=carrier_ref,
-                    status="degraded" if effect["status"] == "neutral" else "ok",
-                    disposition_action=effect["action"], disposition_status=effect["status"],
-                    **{key: value for key, value in effect.items() if key not in {"action", "status"}})
+    return _outcome(
+        project,
+        "e2e-after-merge-disposition-" + effect["status"],
+        ref=carrier_ref,
+        status="degraded" if effect["status"] == "neutral" else "ok",
+        disposition_action=effect["action"],
+        disposition_status=effect["status"],
+        **{key: value for key, value in effect.items() if key not in {"action", "status"}},
+    )
 
 
-def _recover_pending(runtime: Any, payload: dict[str, Any], records: dict[str, Any],
-                     cards: list[dict[str, Any]], settled: set[str] | frozenset[str] = frozenset()) -> list[dict[str, Any]]:
+def _recover_pending(
+    runtime: Any,
+    payload: dict[str, Any],
+    records: dict[str, Any],
+    cards: list[dict[str, Any]],
+    settled: set[str] | frozenset[str] = frozenset(),
+) -> list[dict[str, Any]]:
     """Pending marks survive queue deletion and committed-transition/save crashes."""
     changed = False
     outcomes = []
@@ -475,18 +581,23 @@ def _recover_pending(runtime: Any, payload: dict[str, Any], records: dict[str, A
         # card a disposition of this pass covers, earns the per-card show and supersession reads.
         # Any other mark that turns pending after the snapshot is picked up next tick.
         listed = e2e_record.e2e_state(card).after_merge
-        if card["ref"] not in settled and (listed is None or listed.state not in {AM_PENDING, AM_BUDGET_WAIT}):
+        if card["ref"] not in settled and (
+            listed is None or listed.state not in {AM_PENDING, AM_BUDGET_WAIT}
+        ):
             continue
         try:
             task = runtime.reader.show(card["ref"])
             mark = e2e_record.e2e_state(task).after_merge
-            if not e2e_disposition.pending_mark(task,
-                    superseded=runtime.writer._card_superseded(task["ref"])):
+            if not e2e_disposition.pending_mark(
+                task, superseded=runtime.writer._card_superseded(task["ref"])
+            ):
                 continue
             project = str(task["project"])
             queue = _queue(payload, project)
             if mark.state == AM_BUDGET_WAIT:
-                wait = next((wait for wait in queue["budget_waits"] if wait["decision"] == mark.decision), None)
+                wait = next(
+                    (wait for wait in queue["budget_waits"] if wait["decision"] == mark.decision), None
+                )
                 if wait is None:
                     wait = _recover_budget_wait(runtime, task, mark)
                     queue["budget_waits"].append(wait)
@@ -495,17 +606,37 @@ def _recover_pending(runtime: Any, payload: dict[str, Any], records: dict[str, A
                     wait["cards"].append(task["ref"])
                     changed = True
             existing = [*queue["pending"], *((queue.get("run") or {}).get("entries") or [])]
-            if any(entry["ref"] == task["ref"] and entry["merge_sha"] == mark.merge_sha for entry in existing):
+            if any(
+                entry["ref"] == task["ref"] and entry["merge_sha"] == mark.merge_sha for entry in existing
+            ):
                 continue
-            carried = (e2e_record.e2e_state(runtime.reader.show(mark.carrier)).after_merge_run(mark.dispatch_id)
-                       if mark.carrier and mark.dispatch_id else None)
-            queue["pending"].append({"ref": task["ref"], "merge_sha": mark.merge_sha,
-                "sprint": str(task.get("sprint") or ""), "merged_at": time.time(),
-                "repo": carried.repo if carried else "", "base": "main", "marked": True})
+            carried = (
+                e2e_record.e2e_state(runtime.reader.show(mark.carrier)).after_merge_run(mark.dispatch_id)
+                if mark.carrier and mark.dispatch_id
+                else None
+            )
+            queue["pending"].append(
+                {
+                    "ref": task["ref"],
+                    "merge_sha": mark.merge_sha,
+                    "sprint": str(task.get("sprint") or ""),
+                    "merged_at": time.time(),
+                    "repo": carried.repo if carried else "",
+                    "base": "main",
+                    "marked": True,
+                }
+            )
             changed = True
         except TaskError as exc:
-            outcomes.append(_outcome(str(card.get("project") or ""), "e2e-after-merge-pending-unread",
-                ref=card["ref"], status="degraded", reason=f"{exc.code}: {exc.message}"))
+            outcomes.append(
+                _outcome(
+                    str(card.get("project") or ""),
+                    "e2e-after-merge-pending-unread",
+                    ref=card["ref"],
+                    status="degraded",
+                    reason=f"{exc.code}: {exc.message}",
+                )
+            )
     if changed:
         runtime.save_records(payload, records)
     return outcomes
@@ -520,14 +651,24 @@ def _recover_budget_wait(runtime: Any, task: dict[str, Any], mark: AfterMergeMar
         request = str(event.get("request_id") or "")
         spent = e2e_budget.batch_decision_cards(request)
         if spent:
-            return {"decision": mark.decision, "generation": int(request.split("-")[3]),
-                    "scope": "cards", "scope_ref": task["ref"], "request_id": request,
-                    "spent": spent, "cards": []}
+            return {
+                "decision": mark.decision,
+                "generation": int(request.split("-")[3]),
+                "scope": "cards",
+                "scope_ref": task["ref"],
+                "request_id": request,
+                "spent": spent,
+                "cards": [],
+            }
         sprint = str(decision.get("sprint") or "")
         if sprint and request.startswith(e2e_budget.decision_prefix(sprint)):
-            return {"decision": mark.decision,
-                    "generation": int(request.removeprefix(e2e_budget.decision_prefix(sprint))),
-                    "scope": "sprint", "scope_ref": sprint, "cards": []}
+            return {
+                "decision": mark.decision,
+                "generation": int(request.removeprefix(e2e_budget.decision_prefix(sprint))),
+                "scope": "sprint",
+                "scope_ref": sprint,
+                "cards": [],
+            }
     raise TaskError("backend_error", "after-merge budget holder has no supported committed budget create", 1)
 
 
@@ -536,17 +677,31 @@ def _persist(runtime: Any, ref: str, state: E2eState) -> None:
 
 
 def _persist_run(runtime: Any, ref: str, state: E2eState, run: E2eRun) -> None:
-    current = runtime.writer.record_after_merge_run(role="dispatcher", actor=runtime.owner,
-                                                   reference=ref, run=run)
+    current = runtime.writer.record_after_merge_run(
+        role="dispatcher", actor=runtime.owner, reference=ref, run=run
+    )
     state.after_merge = current.after_merge
 
 
-def _remark(runtime: Any, ref: str, carrier_ref: str, carrier_state: E2eState,
-            *, run: E2eRun | None = None, **changes: Any) -> None:
+def _remark(
+    runtime: Any,
+    ref: str,
+    carrier_ref: str,
+    carrier_state: E2eState,
+    *,
+    run: E2eRun | None = None,
+    **changes: Any,
+) -> None:
     """Rewrite one covered card's mark; the carrier's goes into the state that also holds the run."""
     if run is not None:
-        current = runtime.writer.record_after_merge_mark(role="dispatcher", actor=runtime.owner,
-            reference=ref, carrier=carrier_ref, run=run, changes=changes)
+        current = runtime.writer.record_after_merge_mark(
+            role="dispatcher",
+            actor=runtime.owner,
+            reference=ref,
+            carrier=carrier_ref,
+            run=run,
+            changes=changes,
+        )
         if ref == carrier_ref:
             carrier_state.after_merge = current.after_merge
         return
@@ -555,11 +710,16 @@ def _remark(runtime: Any, ref: str, carrier_ref: str, carrier_state: E2eState,
     else:
         state = e2e_record.e2e_state(runtime.reader.show(ref))
     expected = state.after_merge
-    mark = AfterMergeMark(**asdict(expected)) if expected else AfterMergeMark(merge_sha=str(changes.get("merge_sha") or ""))
+    mark = (
+        AfterMergeMark(**asdict(expected))
+        if expected
+        else AfterMergeMark(merge_sha=str(changes.get("merge_sha") or ""))
+    )
     for name, value in changes.items():
         setattr(mark, name, value)
-    current = runtime.writer.record_after_merge_projection(role="dispatcher", actor=runtime.owner,
-        reference=ref, expected=expected, proposed=mark)
+    current = runtime.writer.record_after_merge_projection(
+        role="dispatcher", actor=runtime.owner, reference=ref, expected=expected, proposed=mark
+    )
     if current is not None:
         state.after_merge = current.after_merge
 
@@ -688,8 +848,12 @@ def _start(
     if not charged.get("charged"):
         if charged.get("stale"):
             _mark_queued(runtime, payload, records, queue)
-            return _outcome(project, "e2e-after-merge-admission-changed", status="degraded",
-                            reason="Covered marks changed before atomic intent; no run was charged or dispatched")
+            return _outcome(
+                project,
+                "e2e-after-merge-admission-changed",
+                status="degraded",
+                reason="Covered marks changed before atomic intent; no run was charged or dispatched",
+            )
         return _budget_spent(runtime, payload, records, project, queue, tasks, covered, sprint, charged)
     queue["run"] = {"carrier": carrier_ref, "dispatch_id": dispatch_id, "sha": sha, "entries": covered}
     queue["pending"] = [entry for entry in queue["pending"] if entry not in covered]
@@ -1120,7 +1284,9 @@ def _green(runtime: Any, carrier_ref: str, state: E2eState, run: E2eRun) -> None
             ),
             request_id=stage_request_id("e2e-am-green-" + item["ref"], run.dispatch_id),
         )
-        _remark(runtime, item["ref"], carrier_ref, state, run=run, state=AM_GREEN, run_url=run.run_url, note="")
+        _remark(
+            runtime, item["ref"], carrier_ref, state, run=run, state=AM_GREEN, run_url=run.run_url, note=""
+        )
 
 
 def _hotfix_description(run: E2eRun, summary: str, log: str) -> str:
@@ -1161,24 +1327,34 @@ def _hotfix_description(run: E2eRun, summary: str, log: str) -> str:
 
 def _red(runtime: Any, project: str, carrier_ref: str, state: E2eState, run: E2eRun) -> None:
     """One `code` hotfix card per run, then each covered card names it."""
-    with runtime.writer.after_merge_disposition_admission(role="dispatcher", actor=runtime.owner,
-                                                        carrier=carrier_ref, run=run) as owned:
+    with runtime.writer.after_merge_disposition_admission(
+        role="dispatcher", actor=runtime.owner, carrier=carrier_ref, run=run
+    ) as owned:
         if not owned:
             return
         if not run.hotfix:
             run.hotfix = _hotfix(runtime, project, carrier_ref, run)
             _persist_run(runtime, carrier_ref, state, run)
         if runtime.writer._after_merge_hotfix_obligation(runtime.reader.show(carrier_ref), run):
-            run.disposition = _disposition(runtime, project, carrier_ref, run,
+            run.disposition = _disposition(
+                runtime,
+                project,
+                carrier_ref,
+                run,
                 f"Assign the return route and disposition of unowned hotfix {run.hotfix}. "
                 "Inspect the run evidence, then create planned follow-up work through an appropriate "
                 "open sprint or a real PO turn, or document why no correction is needed. "
-                "Do not fabricate a PO origin or rewrite a closed sprint.")
+                "Do not fabricate a PO origin or rewrite a closed sprint.",
+            )
             _persist_run(runtime, carrier_ref, state, run)
             if run.disposition:
-                runtime.writer.comment(role="dispatcher", actor=runtime.owner, reference=run.hotfix,
+                runtime.writer.comment(
+                    role="dispatcher",
+                    actor=runtime.owner,
+                    reference=run.hotfix,
                     body=f"PO operation {run.disposition} owns this hotfix's return-route assignment and disposition.",
-                    request_id=stage_request_id("e2e-am-hotfix-route", run.dispatch_id))
+                    request_id=stage_request_id("e2e-am-hotfix-route", run.dispatch_id),
+                )
     for item in run.covered:
         runtime.writer.comment(
             role="dispatcher",
@@ -1193,8 +1369,15 @@ def _red(runtime: Any, project: str, carrier_ref: str, state: E2eState, run: E2e
             request_id=stage_request_id("e2e-am-red-" + item["ref"], run.dispatch_id),
         )
         _remark(
-            runtime, item["ref"], carrier_ref, state, run=run, state=AM_RED, hotfix=run.hotfix,
-            decision=run.disposition, run_url=run.run_url
+            runtime,
+            item["ref"],
+            carrier_ref,
+            state,
+            run=run,
+            state=AM_RED,
+            hotfix=run.hotfix,
+            decision=run.disposition,
+            run_url=run.run_url,
         )
 
 
@@ -1260,13 +1443,15 @@ def _hotfix(runtime: Any, project: str, carrier_ref: str, run: E2eRun) -> str:
 
 def _disposition(runtime: Any, project: str, carrier_ref: str, run: E2eRun, action: str) -> str:
     """One PO operation per run, including committed-but-not-linked recovery."""
-    with runtime.writer.after_merge_disposition_admission(role="dispatcher", actor=runtime.owner,
-                                                        carrier=carrier_ref, run=run) as owned:
+    with runtime.writer.after_merge_disposition_admission(
+        role="dispatcher", actor=runtime.owner, carrier=carrier_ref, run=run
+    ) as owned:
         if not owned:
             return ""
         run.disposition = _create_disposition(runtime, project, carrier_ref, run, action)
-        runtime.writer.record_after_merge_run(role="dispatcher", actor=runtime.owner,
-            reference=carrier_ref, run=run)
+        runtime.writer.record_after_merge_run(
+            role="dispatcher", actor=runtime.owner, reference=carrier_ref, run=run
+        )
         return run.disposition
 
 
@@ -1279,31 +1464,80 @@ def _create_disposition(runtime: Any, project: str, carrier_ref: str, run: E2eRu
     carrier = runtime.reader.show(carrier_ref)
     sprint = str(carrier.get("sprint") or "")
     sprint = sprint if _sprint_open(runtime, sprint) else ""
-    origin = None if sprint else next((found for ref in [carrier_ref, *(item["ref"] for item in run.covered)]
-                                      if (found := origin_field.po_origin(runtime.reader.show(ref))) is not None), None)
-    created = runtime.writer.create(role="dispatcher", actor=runtime.owner, project=project,
-        task_type="operation", title=f"PO disposition: after-merge e2e {run.dispatch_id}",
-        description="\n".join([action, "", "## Evidence", "", f"Run: {run.run_url or run.dispatch_id}",
-            f"Target SHA: {run.sha}; wait card: {run.wait_ref or 'none'}; hotfix: {run.hotfix or 'none'}",
-            *_covered_lines(run), "", run.closing_reason or str(run.result or {}), "",
-            "## Completion", "", ("Use native task complete with What was done and How to verify. Add a plain JSON object "
-            "under ## E2E disposition: operation (this card ref), carrier, run, covered (the exact ref/merge_sha "
-            "objects below), action (retry, decline, follow_up), evidence (investigation and verification). "
-            "Retry additionally needs prior_effect: not_started or finished, attesting investigation resolved the "
-            "prior uncertain effect. Follow_up additionally needs holder: an actual planned card in an open sprint "
-            "or from a genuine PO turn; its Done settles this disposition. Other fields are refused by the consumer. "
-            "Bare Done/free prose does not retry. A missing/malformed disposition needs PO reopening and corrected "
-            "native completion of this same operation. "
-            "Apply effective standing decisions before spending. This assignment grants no monetary or "
-            "production authority. Use task handover --to owner only for a new uncovered owner decision."),
-            "", "Bound identity (fill operation with this card's actual ref):", "",
-            json.dumps({"operation": "<this operation>", "carrier": carrier_ref, "run": run.dispatch_id,
-                        "covered": run.covered}, sort_keys=True)]),
-        target="ready", sprint=sprint, origin=origin, touches_production="none",
+    origin = (
+        None
+        if sprint
+        else next(
+            (
+                found
+                for ref in [carrier_ref, *(item["ref"] for item in run.covered)]
+                if (found := origin_field.po_origin(runtime.reader.show(ref))) is not None
+            ),
+            None,
+        )
+    )
+    created = runtime.writer.create(
+        role="dispatcher",
+        actor=runtime.owner,
+        project=project,
+        task_type="operation",
+        title=f"PO disposition: after-merge e2e {run.dispatch_id}",
+        description="\n".join(
+            [
+                action,
+                "",
+                "## Evidence",
+                "",
+                f"Run: {run.run_url or run.dispatch_id}",
+                f"Target SHA: {run.sha}; wait card: {run.wait_ref or 'none'}; hotfix: {run.hotfix or 'none'}",
+                *_covered_lines(run),
+                "",
+                run.closing_reason or str(run.result or {}),
+                "",
+                "## Completion",
+                "",
+                (
+                    "Use native task complete with What was done and How to verify. Add a plain JSON object "
+                    "under ## E2E disposition: operation (this card ref), carrier, run, covered (the exact ref/merge_sha "
+                    "objects below), action (retry, decline, follow_up), evidence (investigation and verification). "
+                    "Retry additionally needs prior_effect: not_started or finished, attesting investigation resolved the "
+                    "prior uncertain effect. Follow_up additionally needs holder: an actual planned card in an open sprint "
+                    "or from a genuine PO turn; its Done settles this disposition. Other fields are refused by the consumer. "
+                    "Bare Done/free prose does not retry. A missing/malformed disposition needs PO reopening and corrected "
+                    "native completion of this same operation. "
+                    "Apply effective standing decisions before spending. This assignment grants no monetary or "
+                    "production authority. Use task handover --to owner only for a new uncovered owner decision."
+                ),
+                "",
+                "Bound identity (fill operation with this card's actual ref):",
+                "",
+                json.dumps(
+                    {
+                        "operation": "<this operation>",
+                        "carrier": carrier_ref,
+                        "run": run.dispatch_id,
+                        "covered": run.covered,
+                    },
+                    sort_keys=True,
+                ),
+            ]
+        ),
+        target="ready",
+        sprint=sprint,
+        origin=origin,
+        touches_production="none",
         **({"dod_item": carrier["dod_item"]} if sprint and carrier.get("dod_item") else {}),
-        **({"po_execution": po_execution.create_assignment(request_id, "e2e_disposition",
-                                                           [item["ref"] for item in run.covered])}
-           if not sprint and origin is None else {}), request_id=request_id)
+        **(
+            {
+                "po_execution": po_execution.create_assignment(
+                    request_id, "e2e_disposition", [item["ref"] for item in run.covered]
+                )
+            }
+            if not sprint and origin is None
+            else {}
+        ),
+        request_id=request_id,
+    )
     return str(created["task"]["ref"])
 
 
@@ -1337,9 +1571,14 @@ def _requeue(
     # Unknown dispatch/SHA/source evidence needs PO disposition before another paid attempt.
     retry = _safe_retry(run)
     if not retry:
-        run.disposition = _disposition(runtime, str(runtime.reader.show(carrier_ref)["project"]),
-            carrier_ref, run, "Resolve the unconfirmed after-merge result before any further paid run. "
-            "Investigate the evidence and record a safe disposition, or create follow-up work.")
+        run.disposition = _disposition(
+            runtime,
+            str(runtime.reader.show(carrier_ref)["project"]),
+            carrier_ref,
+            run,
+            "Resolve the unconfirmed after-merge result before any further paid run. "
+            "Investigate the evidence and record a safe disposition, or create follow-up work.",
+        )
         _persist_run(runtime, carrier_ref, state, run)
         if not run.disposition:
             # Ownership was replaced while this paid effect ended. Keep its
@@ -1352,20 +1591,34 @@ def _requeue(
             reference=item["ref"],
             body=(
                 f"## E2E after merge — {run.resolution}\n\n{what}\n\nThat is not this change's code: no hotfix "
-                "card is cut. " + (
+                "card is cut. "
+                + (
                     "The covered cards are pending again; the next run covers them under normal budget admission."
-                    if retry else f"PO operation {run.disposition} owns the unresolved disposition; no automatic paid retry."
-                ) + "\n\nCovered cards:\n" + "\n".join(_covered_lines(run))
+                    if retry
+                    else f"PO operation {run.disposition} owns the unresolved disposition; no automatic paid retry."
+                )
+                + "\n\nCovered cards:\n"
+                + "\n".join(_covered_lines(run))
             ),
             request_id=stage_request_id("e2e-am-requeued-" + item["ref"], run.dispatch_id),
         )
         _remark(
-            runtime, item["ref"], carrier_ref, state, run=run, state=AM_PENDING if retry else AM_BLOCKED,
-            decision=run.disposition, holder=run.disposition or None, note=note, run_url=""
+            runtime,
+            item["ref"],
+            carrier_ref,
+            state,
+            run=run,
+            state=AM_PENDING if retry else AM_BLOCKED,
+            decision=run.disposition,
+            holder=run.disposition or None,
+            note=note,
+            run_url="",
         )
     if not retry:
         covered = {(item["ref"], item["merge_sha"]) for item in run.covered}
-        queue["pending"] = [entry for entry in queue["pending"] if (entry["ref"], entry["merge_sha"]) not in covered]
+        queue["pending"] = [
+            entry for entry in queue["pending"] if (entry["ref"], entry["merge_sha"]) not in covered
+        ]
         return
     known = {str(entry.get("ref")) for entry in queue["pending"]}
     queue["pending"] = [
@@ -1376,6 +1629,7 @@ def _requeue(
 
 def _safe_retry(run: E2eRun) -> bool:
     from ummanu.board.e2e_disposition import safe_retry
+
     return safe_retry(run)
 
 
@@ -1546,11 +1800,16 @@ def _batch_decision(
         shown = runtime.reader.show(decision)
         for ref in by_ref:
             if f"- {ref} waits " not in str(shown.get("description") or ""):
-                runtime.writer.comment(role="dispatcher", actor=runtime.owner, reference=decision,
+                runtime.writer.comment(
+                    role="dispatcher",
+                    actor=runtime.owner,
+                    reference=decision,
                     body=_cap_line(ref, tasks[ref], str(by_ref[ref]["merge_sha"]), [])
-                         + "\n\nIt joins the batch: the same disposition applies to it.",
-                    request_id="-".join(request_token(part) for part in
-                                        ("dispatcher", "e2e-budget-join", decision, ref)))
+                    + "\n\nIt joins the batch: the same disposition applies to it.",
+                    request_id="-".join(
+                        request_token(part) for part in ("dispatcher", "e2e-budget-join", decision, ref)
+                    ),
+                )
         return decision
     commands = [
         f"      python3 -P -m ummanu task e2e-budget --ref {ref} --role po --authorized-by <event id>"
@@ -1627,8 +1886,11 @@ def _batch_decision(
             target="ready",
             sprint="",
             origin=origin,
-            **({"po_execution": po_execution.create_assignment(request_id, "e2e_budget", list(by_ref))}
-               if origin is None else {}),
+            **(
+                {"po_execution": po_execution.create_assignment(request_id, "e2e_budget", list(by_ref))}
+                if origin is None
+                else {}
+            ),
             request_id=request_id,
         )
     except TaskError:
@@ -1679,7 +1941,11 @@ def _decline_all(
 
 
 def _standing_declines(
-    runtime: Any, payload: dict[str, Any], records: dict[str, Any], project: str, queue: dict[str, Any],
+    runtime: Any,
+    payload: dict[str, Any],
+    records: dict[str, Any],
+    project: str,
+    queue: dict[str, Any],
 ) -> dict[str, Any] | None:
     """Decline pending cards before joining/creating a decision or picking a batch. Paid runs settle first."""
     budgets: dict[str, Any] = {}
@@ -1693,8 +1959,13 @@ def _standing_declines(
             budgets[sprint] = runtime.reader.sprint_e2e_budget(sprint)
         refusal = (budgets[sprint] or {}).get("refusal")
         if refusal is not None:
-            _decline(runtime, queue, ref, owner_decisions.refusal_text(sprint, refusal),
-                     decision=f"{sprint}/{refusal['id']}")
+            _decline(
+                runtime,
+                queue,
+                ref,
+                owner_decisions.refusal_text(sprint, refusal),
+                decision=f"{sprint}/{refusal['id']}",
+            )
             declined.append(ref)
     if not declined:
         return None
@@ -1811,7 +2082,15 @@ def _join(
                     for part in ("dispatcher", "e2e-budget-join", str(wait["decision"]), ref)
                 ),
             )
-        _remark(runtime, ref, "", E2eState(), state=AM_BUDGET_WAIT, decision=str(wait["decision"]), holder=str(wait["decision"]))
+        _remark(
+            runtime,
+            ref,
+            "",
+            E2eState(),
+            state=AM_BUDGET_WAIT,
+            decision=str(wait["decision"]),
+            holder=str(wait["decision"]),
+        )
         cards.append(ref)
         wait["cards"] = cards
         runtime.save_records(payload, records)

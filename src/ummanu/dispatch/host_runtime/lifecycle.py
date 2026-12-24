@@ -42,7 +42,6 @@ def _conversation_addressable(handle: str, run: Any) -> bool:
 
 
 class HeadLifecycleMixin:
-
     def stop_workspace(self, record: DispatcherRecord) -> None:
         """Stop every head of this workspace and let a refusal reach the caller.
 
@@ -84,15 +83,28 @@ class HeadLifecycleMixin:
             if not receipt.ok:
                 raise HostError(f"the {role} head of {workspace} was not stopped: {receipt.reason}")
 
-    def fence_cleanup_scopes(self, workspace: str, task: head_ops.TaskRef,
-                             runs: Sequence[head_ops.HeadRun], *, recorded_only: bool = False,
-                             remaining: Callable[[], float] | None = None) -> None:
+    def fence_cleanup_scopes(
+        self,
+        workspace: str,
+        task: head_ops.TaskRef,
+        runs: Sequence[head_ops.HeadRun],
+        *,
+        recorded_only: bool = False,
+        remaining: Callable[[], float] | None = None,
+    ) -> None:
         """Read scope ownership through the runtime's supported boundary, its native observations cut
         to a caller's `remaining`."""
         from ummanu.runtime.local_pty_head import fence_cleanup_scopes
+
         try:
-            fence_cleanup_scopes(Path(self._local_pty_root()), workspace, task, runs,
-                                 recorded_only=recorded_only, remaining=remaining)
+            fence_cleanup_scopes(
+                Path(self._local_pty_root()),
+                workspace,
+                task,
+                runs,
+                recorded_only=recorded_only,
+                remaining=remaining,
+            )
         except (OSError, ValueError, RuntimeError) as exc:
             raise HostError(f"cleanup scope evidence unavailable: {exc}") from exc
 

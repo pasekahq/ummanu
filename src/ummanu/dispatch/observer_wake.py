@@ -52,9 +52,9 @@ def _observer_provider_source(
 def _observer_has_provider_liveness_contract(record: ObserverRecord) -> bool:
     """Whether this wake must use run-bound provider progress.
 
-Current bound runs retain this contract even when their telemetry breaks;
-never fall back to screen liveness after losing a previously bound source.
-Legacy runs without a provider binding take the separate unbound path.
+    Current bound runs retain this contract even when their telemetry breaks;
+    never fall back to screen liveness after losing a previously bound source.
+    Legacy runs without a provider binding take the separate unbound path.
     """
     _run, _source, source_present = _observer_provider_source(record)
     if source_present:
@@ -158,8 +158,8 @@ def _observer_provider_failure(runtime: Any, record: ObserverRecord) -> dict[str
 def _observer_wake_ceiling_seconds(record: ObserverRecord) -> int:
     """Allowed hold time for a head never observed ready for input.
 
-An admitted provider cursor uses the bounded no-progress policy instead.
-Other heads use the appropriate clock for unavailable or unbound telemetry.
+    An admitted provider cursor uses the bounded no-progress policy instead.
+    Other heads use the appropriate clock for unavailable or unbound telemetry.
     """
     if record.wake_liveness.admitted:
         return 0
@@ -171,8 +171,8 @@ Other heads use the appropriate clock for unavailable or unbound telemetry.
 def _turn_ceiling_overrun(delivery: ObserverDelivery, ceiling: int, *, now: float) -> str:
     """Return why an unready head has held a batch too long, or empty text.
 
-This ceiling covers a busy-looking head; it is longer than the acknowledgement
-deadline for a head standing at its prompt.
+    This ceiling covers a busy-looking head; it is longer than the acknowledgement
+    deadline for a head standing at its prompt.
     """
     if delivery.stage == DeliveryStage.IDLE:
         return ""
@@ -188,5 +188,3 @@ deadline for a head standing at its prompt.
         f"the observer head held this delivery for {int(held)}s without ever being ready for "
         f"input, past the {ceiling}s turn ceiling"
     )
-
-

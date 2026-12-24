@@ -489,35 +489,57 @@ class _TickReports:
         self.settled = True
 
     def undispatched(self, cmd: DispatchCommand, note: str) -> None:
-        _move_report(self.state, self.event, cmd.card_ref, target="done", reason=note,
-                     action="dispatch-release", report_board=self.report_board)
+        _move_report(
+            self.state,
+            self.event,
+            cmd.card_ref,
+            target="done",
+            reason=note,
+            action="dispatch-release",
+            report_board=self.report_board,
+        )
         self.settled = True
 
     def busy_stale(self, cmd: DispatchCommand, note: str) -> None:
-        _move_report(self.state, self.event, cmd.card_ref, target="blocked", reason=note,
-                     action="dispatch-busy-escalation", report_board=self.report_board)
+        _move_report(
+            self.state,
+            self.event,
+            cmd.card_ref,
+            target="blocked",
+            reason=note,
+            action="dispatch-busy-escalation",
+            report_board=self.report_board,
+        )
         self.settled = True
 
     def failed(self, cmd: DispatchCommand, failure: BaseException) -> None:
         _move_report(
-            self.state, self.event, cmd.card_ref, target="done",
+            self.state,
+            self.event,
+            cmd.card_ref,
+            target="done",
             reason=(
-                "steward dispatch failed before the head accepted the report-card run.\n\n"
-                f"failure: {failure}"
+                f"steward dispatch failed before the head accepted the report-card run.\n\nfailure: {failure}"
             ),
-            action="dispatch-recovery", report_board=self.report_board,
+            action="dispatch-recovery",
+            report_board=self.report_board,
         )
         self.settled = True
 
     def preflight_failed(self, cmd: DispatchCommand, failure: BaseException) -> None:
         _move_report(
-            self.state, self.event, cmd.card_ref, target="blocked",
+            self.state,
+            self.event,
+            cmd.card_ref,
+            target="blocked",
             reason=(
                 "steward dispatch could not prepare the head workspace, so no head was started "
                 "and no sweep ran.\n\n"
                 f"failure: {failure}"
             ),
-            action="dispatch-preflight", report_board=self.report_board, cause=failure,
+            action="dispatch-preflight",
+            report_board=self.report_board,
+            cause=failure,
         )
         self.settled = True
 
@@ -753,7 +775,9 @@ def _retire_refused_head(
         print(f"dispatch[{agent}]: could not stop the refused head ({type(exc).__name__}: {exc})")
         return
     if not stopped.ok:
-        print(f"dispatch[{agent}]: the refused head {run.run_id} was not stopped ({stopped.reason or stopped.status})")
+        print(
+            f"dispatch[{agent}]: the refused head {run.run_id} was not stopped ({stopped.reason or stopped.status})"
+        )
         return
     _forget_stopped_head(runtime, run)
     state.log_run(
@@ -786,7 +810,11 @@ def _launch_death(runtime: Any, run: HeadRun) -> str | None:
         if seen.status == HEAD_GONE:
             return f"the head {run.run_id} exited at launch ({seen.reason}: {seen.evidence})"
         if time.monotonic() >= deadline:
-            return None if seen.ok else f"the head {run.run_id} could not be observed after launch ({seen.reason})"
+            return (
+                None
+                if seen.ok
+                else f"the head {run.run_id} could not be observed after launch ({seen.reason})"
+            )
         time.sleep(LAUNCH_CONFIRM_POLL_SECONDS)
 
 
@@ -858,7 +886,9 @@ def _supervised_bring_up(
         launched = _head_launched_at(state)
         stale = launched is None or time.time() - launched > STALE_BUSY_HEAD_SECONDS
         if stale:
-            launch_text = "unrecorded" if launched is None else datetime.fromtimestamp(launched, UTC).isoformat()
+            launch_text = (
+                "unrecorded" if launched is None else datetime.fromtimestamp(launched, UTC).isoformat()
+            )
             reports.busy_stale(
                 cmd,
                 f"the head of this role has been working since its launch longer than "

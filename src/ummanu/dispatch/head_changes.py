@@ -57,7 +57,9 @@ def owe_head_change(
     }
 
 
-def settle_head_change(runtime: Any, ref: str, record: DispatcherRecord, *, kind: str, successor: bool) -> None:
+def settle_head_change(
+    runtime: Any, ref: str, record: DispatcherRecord, *, kind: str, successor: bool
+) -> None:
     """Write the owed change of one role, then forget it.
 
     `successor` reads the role's run on the record as `after`; a run that is not a distinct run of
@@ -89,7 +91,9 @@ def settle_head_change(runtime: Any, ref: str, record: DispatcherRecord, *, kind
             request_id=owed["request_id"],
         )
     record.head_changes_owed = {
-        owed_kind: change for owed_kind, change in record.head_changes_owed.items() if owed_kind != card_kind(kind)
+        owed_kind: change
+        for owed_kind, change in record.head_changes_owed.items()
+        if owed_kind != card_kind(kind)
     }
 
 

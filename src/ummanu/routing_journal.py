@@ -197,16 +197,12 @@ def routing_head_snapshot_from_launch(
     """
     snapshot = run.to_json() if isinstance(run, RoutingHeadSnapshot) else dict(run)
     lifecycle = (
-        lifecycle_run.to_json()
-        if isinstance(lifecycle_run, LifecycleHeadRun)
-        else dict(lifecycle_run or {})
+        lifecycle_run.to_json() if isinstance(lifecycle_run, LifecycleHeadRun) else dict(lifecycle_run or {})
     )
     return _enrich_routing_head_snapshot(snapshot, lifecycle)
 
 
-def _enrich_routing_head_snapshot(
-    snapshot: dict[str, Any], lifecycle: dict[str, Any]
-) -> RoutingHeadSnapshot:
+def _enrich_routing_head_snapshot(snapshot: dict[str, Any], lifecycle: dict[str, Any]) -> RoutingHeadSnapshot:
     session_id, session_id_reason = _session_identity(lifecycle)
     # A launcher that already captured an adapter-specific identity has better information than a
     # recovery snapshot. Do not replace it with a later unavailable provider-source observation.
@@ -309,9 +305,7 @@ def routing_payload(
         "attempt_id": attempt_id,
         "phase": phase,
         "outcome": outcome,
-        "heads": [
-            head.to_json() if isinstance(head, RoutingHeadSnapshot) else dict(head) for head in heads
-        ],
+        "heads": [head.to_json() if isinstance(head, RoutingHeadSnapshot) else dict(head) for head in heads],
     }
 
 

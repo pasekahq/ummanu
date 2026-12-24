@@ -45,7 +45,9 @@ def reviewer_head() -> bool:
 
 def check_refusal() -> int | None:
     if reviewer_head():
-        sys.stderr.write("test-guard: reviewer ummanu check refused; read worker artifacts and CI evidence; request validation from worker or CI\n")
+        sys.stderr.write(
+            "test-guard: reviewer ummanu check refused; read worker artifacts and CI evidence; request validation from worker or CI\n"
+        )
         return 125
     return None
 
@@ -89,8 +91,11 @@ def authorized(workspace: str, digest: str) -> bool:
 def guidance(runner: str, args: list[str]) -> str:
     selectors: list[str] = []
     skip = False
-    values = ({"-k", "-m", "-p", "-c", "-o", "--rootdir"} if runner == "pytest"
-              else {"--start-directory", "-s", "-t", "--pattern", "-p"})
+    values = (
+        {"-k", "-m", "-p", "-c", "-o", "--rootdir"}
+        if runner == "pytest"
+        else {"--start-directory", "-s", "-t", "--pattern", "-p"}
+    )
     for arg in args:
         if skip:
             skip = False
@@ -111,8 +116,11 @@ def install(workspace: str, digest: str) -> None:
             runner = "pytest"
         if runner and (reviewer_head() or not authorized(workspace, digest)):
             # Exiting from an audit hook avoids site/runpy tracebacks and imports no test runner.
-            message = ("test-guard: reviewer test execution refused, including ummanu check; read worker artifacts and CI evidence\n"
-                       if reviewer_head() else guidance(runner, sys.argv[1:]))
+            message = (
+                "test-guard: reviewer test execution refused, including ummanu check; read worker artifacts and CI evidence\n"
+                if reviewer_head()
+                else guidance(runner, sys.argv[1:])
+            )
             os.write(2, message.encode())
             os._exit(125)
 

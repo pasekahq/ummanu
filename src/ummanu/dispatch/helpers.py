@@ -277,7 +277,9 @@ def _round_worker_check(audit: Any, reference: str, round_ids: set[str]) -> dict
     for event in audit.events(reference):
         if str(event.get("request_id") or "") not in round_ids:
             continue
-        data = event.get("data") if event.get("record_type") == "board.protocol_event" else event.get("payload")
+        data = (
+            event.get("data") if event.get("record_type") == "board.protocol_event" else event.get("payload")
+        )
         if isinstance(data, dict) and data.get("marker") == "report:done":
             value = data.get("worker_check")
             evidence = value if isinstance(value, dict) else None

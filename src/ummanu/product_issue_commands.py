@@ -186,6 +186,7 @@ def _actor(args: argparse.Namespace) -> str:
 
 def _write(args: argparse.Namespace, callback) -> int:
     """A Product or Issue write, refused before the store is built when it names no actor."""
+
     def command() -> object:
         actor = _actor(args)
         return callback(_store(args), actor)
@@ -335,7 +336,10 @@ def run_issue_edit(args):
         admit_role(args.role, actor, {"po"})
         replaces_text = args.description is not None or args.body_file is not None
         replaces_fields = (
-            args.title is not None or args.kind is not None or args.github_issue is not None or args.clear_github_issue
+            args.title is not None
+            or args.kind is not None
+            or args.github_issue is not None
+            or args.clear_github_issue
         )
         if replaces_text == replaces_fields:
             raise TaskError(

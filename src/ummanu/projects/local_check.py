@@ -13,32 +13,127 @@ from ummanu.broad_check import BroadCheckError
 
 # Built-in pytest options with a separate value. Unknown plugin options require explicit roots;
 # equals-form options are self-contained and never consume a following collection argument.
-_PYTEST_VALUES = frozenset({
-    "-m", "--markexpr", "-k", "-p", "-c", "-o", "--override-ini", "-W", "--pythonwarnings",
-    "--rootdir", "--confcutdir", "--basetemp", "--junitxml", "--junit-xml", "--junitprefix",
-    "--junit-prefix", "--durations", "--durations-min", "--maxfail", "--ignore", "--ignore-glob",
-    "--deselect", "--import-mode", "--assert", "--capture", "--tb", "--show-capture", "--color",
-    "--code-highlight", "--verbosity", "--log-level", "--log-format", "--log-date-format",
-    "--log-cli-level", "--log-cli-format", "--log-cli-date-format", "--log-file",
-    "--log-file-mode", "--log-file-level", "--log-file-format", "--log-file-date-format",
-    "--log-auto-indent", "--log-disable", "--debug", "--pastebin",
-    "--lfnf", "--last-failed-no-failures", "--pdbcls", "--doctest-report",
-    "--doctest-glob", "--doctest-resolution", "--doctest-optionflags", "--cache-show", "-r",
-})
+_PYTEST_VALUES = frozenset(
+    {
+        "-m",
+        "--markexpr",
+        "-k",
+        "-p",
+        "-c",
+        "-o",
+        "--override-ini",
+        "-W",
+        "--pythonwarnings",
+        "--rootdir",
+        "--confcutdir",
+        "--basetemp",
+        "--junitxml",
+        "--junit-xml",
+        "--junitprefix",
+        "--junit-prefix",
+        "--durations",
+        "--durations-min",
+        "--maxfail",
+        "--ignore",
+        "--ignore-glob",
+        "--deselect",
+        "--import-mode",
+        "--assert",
+        "--capture",
+        "--tb",
+        "--show-capture",
+        "--color",
+        "--code-highlight",
+        "--verbosity",
+        "--log-level",
+        "--log-format",
+        "--log-date-format",
+        "--log-cli-level",
+        "--log-cli-format",
+        "--log-cli-date-format",
+        "--log-file",
+        "--log-file-mode",
+        "--log-file-level",
+        "--log-file-format",
+        "--log-file-date-format",
+        "--log-auto-indent",
+        "--log-disable",
+        "--debug",
+        "--pastebin",
+        "--lfnf",
+        "--last-failed-no-failures",
+        "--pdbcls",
+        "--doctest-report",
+        "--doctest-glob",
+        "--doctest-resolution",
+        "--doctest-optionflags",
+        "--cache-show",
+        "-r",
+    }
+)
 _PYTEST_OPTIONAL_VALUES = frozenset({"--debug", "--cache-show", "-r"})
-_PYTEST_FLAGS = frozenset({
-    "-v", "--verbose", "-q", "--quiet", "-x", "--exitfirst", "-s", "--runxfail", "--lf",
-    "--last-failed", "--ff", "--failed-first", "--nf", "--new-first",
-    "--cache-clear", "--stepwise", "--sw", "--stepwise-skip", "--sw-skip", "--stepwise-reset",
-    "--sw-reset", "--fixtures", "--funcargs", "--fixtures-per-test", "--pdb", "--trace",
-    "--disable-warnings", "--disable-pytest-warnings", "-l", "--showlocals", "--no-showlocals",
-    "--full-trace", "--collect-only", "--co", "--pyargs", "--noconftest", "--keep-duplicates",
-    "--continue-on-collection-errors", "--strict-config", "--strict-markers", "--strict",
-    "--doctest-modules", "--doctest-ignore-import-errors", "--doctest-continue-on-failure",
-    "--help", "-h", "--version", "-V", "--markers", "--trace-config", "--setup-only",
-    "--setup-show", "--setup-plan", "--no-header", "--no-summary", "--force-short-summary",
-    "--no-fold-skipped", "--disable-plugin-autoload",
-})
+_PYTEST_FLAGS = frozenset(
+    {
+        "-v",
+        "--verbose",
+        "-q",
+        "--quiet",
+        "-x",
+        "--exitfirst",
+        "-s",
+        "--runxfail",
+        "--lf",
+        "--last-failed",
+        "--ff",
+        "--failed-first",
+        "--nf",
+        "--new-first",
+        "--cache-clear",
+        "--stepwise",
+        "--sw",
+        "--stepwise-skip",
+        "--sw-skip",
+        "--stepwise-reset",
+        "--sw-reset",
+        "--fixtures",
+        "--funcargs",
+        "--fixtures-per-test",
+        "--pdb",
+        "--trace",
+        "--disable-warnings",
+        "--disable-pytest-warnings",
+        "-l",
+        "--showlocals",
+        "--no-showlocals",
+        "--full-trace",
+        "--collect-only",
+        "--co",
+        "--pyargs",
+        "--noconftest",
+        "--keep-duplicates",
+        "--continue-on-collection-errors",
+        "--strict-config",
+        "--strict-markers",
+        "--strict",
+        "--doctest-modules",
+        "--doctest-ignore-import-errors",
+        "--doctest-continue-on-failure",
+        "--help",
+        "-h",
+        "--version",
+        "-V",
+        "--markers",
+        "--trace-config",
+        "--setup-only",
+        "--setup-show",
+        "--setup-plan",
+        "--no-header",
+        "--no-summary",
+        "--force-short-summary",
+        "--no-fold-skipped",
+        "--disable-plugin-autoload",
+    }
+)
 
 
 def _relative_path(value: str) -> Path:
@@ -87,8 +182,10 @@ def _positional_positions(args: tuple[str, ...], *, strict: bool) -> list[int]:
                 raise _ambiguous(f"option {arg!r} lacks an unambiguous separate value")
         elif arg in _PYTEST_FLAGS or re.fullmatch(r"-[vq]+", arg):
             pass
-        elif any(arg.startswith(option) and len(arg) > len(option)
-                 for option in ("-m", "-k", "-p", "-c", "-o", "-W", "-r")):
+        elif any(
+            arg.startswith(option) and len(arg) > len(option)
+            for option in ("-m", "-k", "-p", "-c", "-o", "-W", "-r")
+        ):
             pass
         elif strict:
             raise _ambiguous(f"unknown option {arg!r}")
@@ -124,7 +221,9 @@ class PytestSelection:
                     raise _ambiguous(f"collection root {entry!r} is an option value")
                 positions.append(position)
             positions.sort()
-            unlisted = [args[index] for index in _positional_positions(args, strict=False) if index not in positions]
+            unlisted = [
+                args[index] for index in _positional_positions(args, strict=False) if index not in positions
+            ]
             if unlisted:
                 raise _ambiguous(f"collection_roots must list every positional root; missing {unlisted!r}")
         else:

@@ -87,7 +87,15 @@ def cancel_card(
     if (prior or {}).get("kind") == WAIT_CANCELLED or (prior is None and _waiting(current)):
         return _cancel_wait(writer, admitted, actor, reference, reason, request_id)
     return _bounded(
-        writer, admitted, actor, reference, reason, request_id, runtime, replay=prior is not None, successor=""
+        writer,
+        admitted,
+        actor,
+        reference,
+        reason,
+        request_id,
+        runtime,
+        replay=prior is not None,
+        successor="",
     )
 
 
@@ -122,8 +130,15 @@ def supersede_card(
                 3,
             )
     result = _bounded(
-        writer, admitted, actor, reference, reason, request_id, runtime,
-        replay=prior is not None, successor=successor,
+        writer,
+        admitted,
+        actor,
+        reference,
+        reason,
+        request_id,
+        runtime,
+        replay=prior is not None,
+        successor=successor,
     )
     event = writer.audit.committed_event(request_id)
     return {**result, "successor": successor, "repointed": sorted(event["payload"]["repointed"])}
@@ -183,8 +198,18 @@ def _bounded(
             held.enter_context(_path_lock(state.tick_lock))
             held.enter_context(reference_lock(writer.data_dir, reference))
             result = _cancel_held(
-                writer, state, role, actor, reference, reason, request_id, runtime,
-                replay=replay, allowance=allowance, progress=progress, successor=successor,
+                writer,
+                state,
+                role,
+                actor,
+                reference,
+                reason,
+                request_id,
+                runtime,
+                replay=replay,
+                allowance=allowance,
+                progress=progress,
+                successor=successor,
             )
     except Deferred:
         raise _busy(reference, allowance, progress) from None
@@ -232,8 +257,12 @@ def _cancel_held(
             _stop_heads(runtime, task, record, reference, state, payload, records, progress)
         if task["state"] in {"ci", "review"}:
             writer.move(
-                role=role.value, actor=actor, reference=reference, target="blocked",
-                reason=reason, request_id=f"{request_id}-withdrawal",
+                role=role.value,
+                actor=actor,
+                reference=reference,
+                target="blocked",
+                reason=reason,
+                request_id=f"{request_id}-withdrawal",
                 sprint_override=role is Role.PO,
                 sprint_override_reason=reason if role is Role.PO else "",
                 terminal_taxonomy=normalize_terminal_taxonomy(disposition="operator_stop").to_record(),
@@ -264,9 +293,13 @@ def _cancel_held(
         number = _task_number(task)
         try:
             for card, blocked in moves:
-                writer.client.call("saveTaskMetadata", task_id=_task_number(card), values={"blocked_by": blocked})
+                writer.client.call(
+                    "saveTaskMetadata", task_id=_task_number(card), values={"blocked_by": blocked}
+                )
             for new in successors:
-                writer.client.call("saveTaskMetadata", task_id=_task_number(new), values={"supersedes": reference})
+                writer.client.call(
+                    "saveTaskMetadata", task_id=_task_number(new), values={"supersedes": reference}
+                )
             if task["claim"]["worker"] is not None:
                 writer.client.call("saveTaskMetadata", task_id=number, values={"claim": ""})
             writer.client.call(
@@ -280,8 +313,15 @@ def _cancel_held(
     identity = {"reason_sha256": _digest(reason), **({"successor": successor} if successor else {})}
     progress.writing = True
     result = writer._write(
-        SUPERSEDED if successor else CANCELLED, role.value, actor, reference, request_id, event_payload,
-        mutation, identity=identity, retry_payload={"reason": reason},
+        SUPERSEDED if successor else CANCELLED,
+        role.value,
+        actor,
+        reference,
+        request_id,
+        event_payload,
+        mutation,
+        identity=identity,
+        retry_payload={"reason": reason},
     )
     progress.archived = result["event_id"]
     try:
@@ -334,11 +374,15 @@ def _successor(writer: Any, reference: str, successor: str) -> dict[str, Any]:
     if new.get("closed"):
         raise TaskError("validation", f"the successor {successor} is archived", 2)
     if new["state"] == CardState.DONE.value:
-        raise TaskError("validation", f"the successor {successor} is Done; it can no longer hold a dependent", 2)
+        raise TaskError(
+            "validation", f"the successor {successor} is Done; it can no longer hold a dependent", 2
+        )
     held = new["workspace"]["supersedes"]
     if held and held != reference:
         raise TaskError(
-            "validation", f"the successor {successor} already supersedes {held}; a card supersedes one card", 2
+            "validation",
+            f"the successor {successor} already supersedes {held}; a card supersedes one card",
+            2,
         )
     return new
 
@@ -356,7 +400,9 @@ def _succession(
     for card in cards:
         blockers = graph[card["ref"]]
         if reference in blockers and card["state"] != CardState.DONE.value:
-            graph[card["ref"]] = list(dict.fromkeys(successor if ref == reference else ref for ref in blockers))
+            graph[card["ref"]] = list(
+                dict.fromkeys(successor if ref == reference else ref for ref in blockers)
+            )
             moves.append((card, ",".join(graph[card["ref"]])))
     cycle = _cycle(graph, successor)
     if cycle:
@@ -458,9 +504,7 @@ def _named_runs(record: DispatcherRecord) -> list[str]:
     return names
 
 
-_PENDING = (
-    "removing its dispatcher record, requesting its workspace disposal and closing its pull request are still pending"
-)
+_PENDING = "removing its dispatcher record, requesting its workspace disposal and closing its pull request are still pending"
 _FINISH = "repeat the same request id to finish them"
 
 
@@ -532,7 +576,9 @@ def _cancel_wait(
             )
         if task["state"] not in _WAITING:
             raise TaskError(
-                "transition_forbidden", f"a wait card is cancelled while it waits; {reference} is {task['state']}", 3
+                "transition_forbidden",
+                f"a wait card is cancelled while it waits; {reference} is {task['state']}",
+                3,
             )
         if (held := wait_card.wait_cancel(task)) is not None:
             raise TaskError(
@@ -548,8 +594,12 @@ def _cancel_wait(
                 f"to {_returns(task)} is pending",
                 3,
             )
-        return {"marker": role.value, "reason_sha256": _digest(reason), "sprint": task.get("sprint"),
-                "wait_cancel": at}
+        return {
+            "marker": role.value,
+            "reason_sha256": _digest(reason),
+            "sprint": task.get("sprint"),
+            "wait_cancel": at,
+        }
 
     def mutation(task: dict[str, Any]) -> None:
         number = _task_number(task)
@@ -563,7 +613,13 @@ def _cancel_wait(
         )
 
     return writer._write(
-        WAIT_CANCELLED, role, actor, reference, request_id, payload, mutation,
+        WAIT_CANCELLED,
+        role,
+        actor,
+        reference,
+        request_id,
+        payload,
+        mutation,
         identity={"reason_sha256": _digest(reason)},
     )
 
@@ -597,17 +653,23 @@ def finish_pending_cancel(writer: Any, event: dict[str, Any], retry_payload: dic
     if successor:
         for dependent, blocked in payload["repointed"].items():
             writer.client.call(
-                "saveTaskMetadata", task_id=_task_number(writer.reader.show(dependent)), values={"blocked_by": blocked}
+                "saveTaskMetadata",
+                task_id=_task_number(writer.reader.show(dependent)),
+                values={"blocked_by": blocked},
             )
         writer.client.call(
-            "saveTaskMetadata", task_id=_task_number(writer.reader.show(successor)), values={"supersedes": task["ref"]}
+            "saveTaskMetadata",
+            task_id=_task_number(writer.reader.show(successor)),
+            values={"supersedes": task["ref"]},
         )
     if task["claim"]["worker"] is not None:
         writer.client.call("saveTaskMetadata", task_id=number, values={"claim": ""})
     if not _has_cancel_reason(writer, raw, _marker(successor), expected):
         if not reason:
             raise TaskError("backend_error", "pending cancel reason comment is missing", 1)
-        writer.client.call("createComment", task_id=number, user_id=0, content=f"{_marker(successor)}\n{reason}")
+        writer.client.call(
+            "createComment", task_id=number, user_id=0, content=f"{_marker(successor)}\n{reason}"
+        )
     if not writer.client.call("closeTask", task_id=number):
         raise TaskError("backend_error", "pending cancel remains incomplete", 1)
 

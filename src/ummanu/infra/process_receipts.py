@@ -44,18 +44,25 @@ COMMON_FIELDS = (
     ("dependency_sha256", SHA256, False),
 )
 MEMORY = ProcessReceiptSpec(
-    "memory process receipt", True,
-    (*COMMON_FIELDS, ("memory_model", r"[\x21-\x7e]{1,256}", False),
-     ("memory_pack_sha256", SHA256, True)),
+    "memory process receipt",
+    True,
+    (*COMMON_FIELDS, ("memory_model", r"[\x21-\x7e]{1,256}", False), ("memory_pack_sha256", SHA256, True)),
 )
 WEB = ProcessReceiptSpec(
-    "web process receipt", True,
-    (*COMMON_FIELDS, ("schemas_sha256", SHA256, False), ("web_units_sha256", SHA256, False),
-     ("head_registry_sha256", SHA256, False)),
+    "web process receipt",
+    True,
+    (
+        *COMMON_FIELDS,
+        ("schemas_sha256", SHA256, False),
+        ("web_units_sha256", SHA256, False),
+        ("head_registry_sha256", SHA256, False),
+    ),
     input_mismatch="the web process receipt inputs do not match the materialized state",
 )
 PO = ProcessReceiptSpec(
-    "PO process receipt", False, (*COMMON_FIELDS, ("schemas_sha256", SHA256, False)),
+    "PO process receipt",
+    False,
+    (*COMMON_FIELDS, ("schemas_sha256", SHA256, False)),
     stale_prefix="the PO process receipt is stale: ",
 )
 
@@ -110,8 +117,14 @@ def process_identity(value: object) -> UnitProcessIdentity | None:
     pid = value["pid"]
     ticks = value["start_ticks"]
     invocation = value["invocation_id"]
-    if (type(pid) is not int or pid <= 0 or type(ticks) is not int or ticks <= 0
-            or not isinstance(invocation, str) or not invocation):
+    if (
+        type(pid) is not int
+        or pid <= 0
+        or type(ticks) is not int
+        or ticks <= 0
+        or not isinstance(invocation, str)
+        or not invocation
+    ):
         return None
     return UnitProcessIdentity(pid, ticks, invocation)
 
@@ -132,7 +145,9 @@ def valid_inputs(spec: ProcessReceiptSpec, value: object) -> dict[str, Any] | No
 
 
 def read_process_receipt(
-    path: Path, spec: ProcessReceiptSpec, unit: str | None = None,
+    path: Path,
+    spec: ProcessReceiptSpec,
+    unit: str | None = None,
 ) -> tuple[ProcessReceipt | None, str]:
     payload, reason = load_receipt(path, spec.label)
     if payload is None:
@@ -158,8 +173,11 @@ def short(value: str | None) -> str:
 
 
 def mismatch(
-    spec: ProcessReceiptSpec, recorded_identity: UnitProcessIdentity, recorded: dict[str, Any],
-    identity: UnitProcessIdentity, inputs: dict[str, Any],
+    spec: ProcessReceiptSpec,
+    recorded_identity: UnitProcessIdentity,
+    recorded: dict[str, Any],
+    identity: UnitProcessIdentity,
+    inputs: dict[str, Any],
 ) -> str:
     """Identity precedes input comparison; adapters retain their success summaries."""
     if recorded_identity != identity:
@@ -175,13 +193,21 @@ def mismatch(
 
 
 def write_process_receipt(
-    path: Path, spec: ProcessReceiptSpec, identity: UnitProcessIdentity, inputs: dict[str, Any],
-    runtime_user: str | None, error: type[ReceiptError], unit: str | None = None,
+    path: Path,
+    spec: ProcessReceiptSpec,
+    identity: UnitProcessIdentity,
+    inputs: dict[str, Any],
+    runtime_user: str | None,
+    error: type[ReceiptError],
+    unit: str | None = None,
 ) -> None:
     payload = {
         "version": 1,
-        "process": {"pid": identity.pid, "start_ticks": identity.start_ticks,
-                    "invocation_id": identity.invocation_id},
+        "process": {
+            "pid": identity.pid,
+            "start_ticks": identity.start_ticks,
+            "invocation_id": identity.invocation_id,
+        },
         "inputs": inputs,
     }
     if spec.has_unit:
@@ -200,8 +226,11 @@ def _receipt_owner(runtime_user: str | None, error: type[ReceiptError]) -> tuple
 
 
 def write_private_receipt(
-    path: Path, payload: dict[str, Any], runtime_user: str | None,
-    error: type[ReceiptError], label: str,
+    path: Path,
+    payload: dict[str, Any],
+    runtime_user: str | None,
+    error: type[ReceiptError],
+    label: str,
 ) -> None:
     """Write one receipt as a private (0600, runtime-owned) atomic replacement."""
     temporary: Path | None = None

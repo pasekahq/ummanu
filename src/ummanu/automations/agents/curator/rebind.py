@@ -56,12 +56,15 @@ class RebindPlan:
 
     def digest(self, st) -> str:
         """`state_digest` of the files after this plan: planned text, or the current bytes it keeps."""
+
         def after(text: str | None, path: Path) -> bytes | None:
             if text is not None:
                 return text.encode("utf-8")
             return path.read_bytes() if path.exists() else None
 
-        return state_digest(after(self.pending_text, st.pending_file), after(self.watermark_text, st.watermark_file))
+        return state_digest(
+            after(self.pending_text, st.pending_file), after(self.watermark_text, st.watermark_file)
+        )
 
     @property
     def changed(self) -> bool:
@@ -142,7 +145,8 @@ def plan_rebind(st, *, home: Path, projects: Path, current: dict[str, str]) -> R
     """What a rebind of `st` would change, with the Claude projects root `projects` under `home`."""
     moves = move_paths.claude_move_paths(home, MOVE_SPRINT)
     prefixes = [
-        (str(projects / move_paths.claude_key(old)), str(projects / move_paths.claude_key(new))) for old, new in moves
+        (str(projects / move_paths.claude_key(old)), str(projects / move_paths.claude_key(new)))
+        for old, new in moves
     ]
 
     def moved(key: str) -> tuple[str | None, str | None]:
@@ -227,7 +231,9 @@ def plan_rebind(st, *, home: Path, projects: Path, current: dict[str, str]) -> R
             key_map[key] = new
     for old_key, new_key in key_map.items():
         if new_key in base or new_key in batch["pending"]:
-            raise RebindRefused("pending-key-collision", f"curator pending record names both {old_key} and {new_key}")
+            raise RebindRefused(
+                "pending-key-collision", f"curator pending record names both {old_key} and {new_key}"
+            )
         if result.get(new_key) != base.get(old_key):
             raise RebindRefused(
                 "pending-base-diverged",
@@ -236,7 +242,10 @@ def plan_rebind(st, *, home: Path, projects: Path, current: dict[str, str]) -> R
     plan.pending_keys = sorted(key_map.items())
     if plan.identity == "rebound" or key_map:
         new_base = {key_map.get(key, key): value for key, value in base.items()}
-        new_batch = {**batch, "pending": {key_map.get(key, key): value for key, value in batch["pending"].items()}}
+        new_batch = {
+            **batch,
+            "pending": {key_map.get(key, key): value for key, value in batch["pending"].items()},
+        }
         rebound = {
             **record,
             "identity": new_identity,
@@ -259,7 +268,9 @@ def render(plan: RebindPlan, *, dry_run: bool) -> list[str]:
     lines += [f"  pending key {old} -> {new}" for old, new in plan.pending_keys]
     counts = plan.counts()
     skipped = ", ".join(f"{reason}={count}" for reason, count in counts["skipped"].items())
-    verdict = "plan (dry run, nothing written)" if dry_run else ("rebound" if plan.changed else "nothing to rebind")
+    verdict = (
+        "plan (dry run, nothing written)" if dry_run else ("rebound" if plan.changed else "nothing to rebind")
+    )
     lines.append(
         f"curator rebind: {verdict}; rebound={counts['rebound']} carried={counts['carried']} "
         f"superseded={counts['superseded']} pending_keys={counts['pending_keys']}; skipped: {skipped}"

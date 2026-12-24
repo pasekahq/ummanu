@@ -141,7 +141,9 @@ class HandoffBudget:
     def charge(self, seconds: float) -> None:
         self.spent += max(0.0, float(seconds))
 
-    def note(self, subject: str, stage: str, ms: float, outcome: str, *, allowed_ms: float | None = None) -> None:
+    def note(
+        self, subject: str, stage: str, ms: float, outcome: str, *, allowed_ms: float | None = None
+    ) -> None:
         if len(self.stages) >= HANDOFF_STAGES_KEPT:
             self.dropped += 1
             return

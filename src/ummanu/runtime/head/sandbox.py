@@ -106,19 +106,58 @@ _ARCHES = {
 }
 X32_SYSCALL_BIT = 0x40000000
 
-SYSTEM_READ = ("/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/etc", "/opt",
-               "/run/systemd/resolve", "/sys")
-HOME_READ = (".local/bin", ".local/share/claude", ".rustup", ".cargo/bin", ".cargo/env",
-             ".cargo/config.toml", ".local/state/ummanu/head-config", ".bashrc", ".profile")
+SYSTEM_READ = (
+    "/usr",
+    "/bin",
+    "/sbin",
+    "/lib",
+    "/lib32",
+    "/lib64",
+    "/libx32",
+    "/etc",
+    "/opt",
+    "/run/systemd/resolve",
+    "/sys",
+)
+HOME_READ = (
+    ".local/bin",
+    ".local/share/claude",
+    ".rustup",
+    ".cargo/bin",
+    ".cargo/env",
+    ".cargo/config.toml",
+    ".local/state/ummanu/head-config",
+    ".bashrc",
+    ".profile",
+)
 HOME_WRITE = (".cargo/registry", ".cargo/git")
-INSTANCE_READ = ("instance.yaml", "board-store.env", "heads", "projects", "skills", "adapters",
-                 "CONTEXT.md", "README.md")
+INSTANCE_READ = (
+    "instance.yaml",
+    "board-store.env",
+    "heads",
+    "projects",
+    "skills",
+    "adapters",
+    "CONTEXT.md",
+    "README.md",
+)
 # The board CLI's lock files and journals beneath the data directory (made before the ruleset),
 # and the host's heavy-check slot a worker's `ummanu check broad` takes (`runtime.heavy_check`).
-DATA_WRITE_FILES = ("board/.create.lock", "board/.audit.lock", "dispatcher/board-bulk.lock",
-                    "dispatcher/cleanup.lock", "dispatcher/heavy-check.lock")
-DATA_WRITE_DIRS = ("board/assessment-decisions", "board/sql-sprint-locks", "board/product-issue-transactions",
-                   "dispatcher/effects", "dispatcher/admission", "dispatcher/lifecycle")
+DATA_WRITE_FILES = (
+    "board/.create.lock",
+    "board/.audit.lock",
+    "dispatcher/board-bulk.lock",
+    "dispatcher/cleanup.lock",
+    "dispatcher/heavy-check.lock",
+)
+DATA_WRITE_DIRS = (
+    "board/assessment-decisions",
+    "board/sql-sprint-locks",
+    "board/product-issue-transactions",
+    "dispatcher/effects",
+    "dispatcher/admission",
+    "dispatcher/lifecycle",
+)
 # Per role, from the role env the trusted launch command bound (`BOARD_ROLE`, `UMMANU_HEAD_CARD`): a
 # worker or reviewer writes its own card's report/verdict bodies, and a reviewer reads its own card's
 # review documents (`dispatch.host_runtime.packets`), never another card's; a worker's task document is
@@ -147,10 +186,20 @@ DNS_PORT = 53
 # Addresses that are this host's or its neighbours' (containers, LAN): reachable only on allowed ports.
 SHARED_ADDRESS_SPACE = ipaddress.IPv4Network("100.64.0.0/10")
 # Variables that would point a head at the owner's account, agent or bus.
-STRIPPED_ENV = ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "SSH_AUTH_SOCK",
-                "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "GPG_AGENT_INFO")
-CLAUDE_SETTINGS = {"skipDangerousModePermissionPrompt": True, "theme": "dark",
-                   "env": {"DISABLE_AUTOUPDATER": "1"}}
+STRIPPED_ENV = (
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "SSH_AUTH_SOCK",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "XDG_RUNTIME_DIR",
+    "GPG_AGENT_INFO",
+)
+CLAUDE_SETTINGS = {
+    "skipDangerousModePermissionPrompt": True,
+    "theme": "dark",
+    "env": {"DISABLE_AUTOUPDATER": "1"},
+}
 # Marks the confined child; must equal `ummanu.runtime.redact.HEAD_SANDBOX_ENV` (this launcher runs
 # with `-I` and imports nothing from the product).
 HEAD_SANDBOX_ENV = "UMMANU_HEAD_SANDBOX"
@@ -233,9 +282,7 @@ def board_port(instance: Path) -> int | None:
     path = instance / "board-store.env"
     if not path.is_file():
         return None
-    values = dict(
-        line.split("=", 1) for line in path.read_text(encoding="utf-8").splitlines() if "=" in line
-    )
+    values = dict(line.split("=", 1) for line in path.read_text(encoding="utf-8").splitlines() if "=" in line)
     host = values.get("UMMANU_DB_HOST", "").strip()
     port = values.get("UMMANU_DB_PORT", "").strip()
     if not port.isdigit() or not _loopback_host(host):
@@ -311,7 +358,9 @@ def prepare_data_locks(data_dir: Path) -> None:
         path = data_dir / name
         path.parent.mkdir(parents=True, exist_ok=True)
         with contextlib.suppress(FileExistsError):
-            os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644))
+            os.close(
+                os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644)
+            )
 
 
 def card_token(reference: str) -> str:
@@ -412,9 +461,7 @@ def role_skills(product_root: Path, instance: str) -> set[str]:
     return names
 
 
-def prepare_claude_home(
-    claude_home: Path, workspace: Path, *, home: Path, skills: Sequence[Path]
-) -> None:
+def prepare_claude_home(claude_home: Path, workspace: Path, *, home: Path, skills: Sequence[Path]) -> None:
     """A Claude config dir holding only this workspace's state: settings, trust, global rules, skills.
 
     One per workspace, so heads never share history or plant settings for each other. The head may
@@ -427,8 +474,13 @@ def prepare_claude_home(
     _private_dir(claude_home)
     _write_private(claude_home, "settings.json", _json(CLAUDE_SETTINGS))
     state = _read_json(claude_home / ".claude.json")
-    state.update({"hasCompletedOnboarding": True, "theme": state.get("theme") or "dark",
-                  "bypassPermissionsModeAccepted": True})
+    state.update(
+        {
+            "hasCompletedOnboarding": True,
+            "theme": state.get("theme") or "dark",
+            "bypassPermissionsModeAccepted": True,
+        }
+    )
     projects = state.get("projects") if isinstance(state.get("projects"), dict) else {}
     projects.setdefault(str(workspace), {})["hasTrustDialogAccepted"] = True
     state["projects"] = projects
@@ -536,7 +588,9 @@ def _syscall(number: int, *args: object) -> int:
 def landlock_abi() -> int:
     """The running kernel's Landlock ABI version, 0 when Landlock is unavailable."""
     try:
-        return _syscall(_arch().landlock_create_ruleset, None, ctypes.c_size_t(0), ctypes.c_uint32(CREATE_RULESET_VERSION))
+        return _syscall(
+            _arch().landlock_create_ruleset, None, ctypes.c_size_t(0), ctypes.c_uint32(CREATE_RULESET_VERSION)
+        )
     except OSError:
         return 0
 
@@ -561,8 +615,12 @@ def apply_landlock(policy: Policy) -> None:
     buffer = ctypes.create_string_buffer(attr, len(attr))
     ruleset = _syscall(create, buffer, ctypes.c_size_t(len(attr)), ctypes.c_uint32(0))
     try:
-        for paths, rights in ((policy.read, READ_RIGHTS), (policy.write, handled),
-                              (policy.devices, DEVICE_RIGHTS), (policy.proc, PROC_RIGHTS)):
+        for paths, rights in (
+            (policy.read, READ_RIGHTS),
+            (policy.write, handled),
+            (policy.devices, DEVICE_RIGHTS),
+            (policy.proc, PROC_RIGHTS),
+        ):
             for path in paths:
                 _add_rule(create + 1, ruleset, path, rights & handled)
         _syscall(create + 2, ctypes.c_int(ruleset), ctypes.c_uint32(0))
@@ -583,7 +641,12 @@ def _add_rule(add_rule: int, ruleset: int, path: Path, rights: int) -> None:
 
 
 class _Filter(ctypes.Structure):
-    _fields_ = [("code", ctypes.c_ushort), ("jt", ctypes.c_ubyte), ("jf", ctypes.c_ubyte), ("k", ctypes.c_uint32)]
+    _fields_ = [
+        ("code", ctypes.c_ushort),
+        ("jt", ctypes.c_ubyte),
+        ("jf", ctypes.c_ubyte),
+        ("k", ctypes.c_uint32),
+    ]
 
 
 class _Program(ctypes.Structure):
@@ -628,7 +691,9 @@ def _connect_filter() -> list[tuple[int, int, int, int]]:
     return _assemble(program)
 
 
-def _assemble(program: Sequence[tuple[str, int, str] | tuple[str, int] | str]) -> list[tuple[int, int, int, int]]:
+def _assemble(
+    program: Sequence[tuple[str, int, str] | tuple[str, int] | str],
+) -> list[tuple[int, int, int, int]]:
     """Labels to cBPF: `jeq`/`jge`/`jset` jump to the label when true, `jne` when false."""
     labels: dict[str, int] = {}
     for item in program:
@@ -654,8 +719,12 @@ def install_connect_filter() -> int:
     program = _connect_filter()
     filters = (_Filter * len(program))(*(_Filter(*item) for item in program))
     fprog = _Program(len(program), filters)
-    return _syscall(_arch().seccomp, ctypes.c_uint(SECCOMP_SET_MODE_FILTER),
-                    ctypes.c_uint(SECCOMP_FILTER_FLAG_NEW_LISTENER), ctypes.byref(fprog))
+    return _syscall(
+        _arch().seccomp,
+        ctypes.c_uint(SECCOMP_SET_MODE_FILTER),
+        ctypes.c_uint(SECCOMP_FILTER_FLAG_NEW_LISTENER),
+        ctypes.byref(fprog),
+    )
 
 
 def _notif_sizes() -> tuple[int, int]:
@@ -776,8 +845,12 @@ class Broker:
             host = host.ipv4_mapped
         if isinstance(host, ipaddress.IPv4Address) and host in SHARED_ADDRESS_SPACE:
             return True
-        return host.is_loopback or host.is_unspecified or host.is_private or host.is_link_local or (
-            host in self.local
+        return (
+            host.is_loopback
+            or host.is_unspecified
+            or host.is_private
+            or host.is_link_local
+            or (host in self.local)
         )
 
     def loopback_allowed(self, port: int) -> bool:
@@ -940,7 +1013,10 @@ def _wait(pid: int) -> int:
 
 
 def _prctl(option: int, value: int) -> None:
-    if _libc.prctl(option, ctypes.c_ulong(value), ctypes.c_ulong(0), ctypes.c_ulong(0), ctypes.c_ulong(0)) != 0:
+    if (
+        _libc.prctl(option, ctypes.c_ulong(value), ctypes.c_ulong(0), ctypes.c_ulong(0), ctypes.c_ulong(0))
+        != 0
+    ):
         code = ctypes.get_errno()
         raise OSError(code, os.strerror(code))
 
@@ -999,9 +1075,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.read += role_read
             private += role_write
         policy = build_policy(
-            workspace, home=home, environ=os.environ, product_root=product_root, private=private,
-            data_dir=data_dir, git_store=trusted_git_store(workspace, data_dir=data_dir, instance=instance),
-            extra_read=args.read, loopback_ports=args.loopback_port,
+            workspace,
+            home=home,
+            environ=os.environ,
+            product_root=product_root,
+            private=private,
+            data_dir=data_dir,
+            git_store=trusted_git_store(workspace, data_dir=data_dir, instance=instance),
+            extra_read=args.read,
+            loopback_ports=args.loopback_port,
         )
         env = child_environment(os.environ, claude_home=claude_home, tmp=tmp)
         return run(args.command, policy, env)

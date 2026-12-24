@@ -204,7 +204,14 @@ def format_probe_failure(resource_id: str, result: ProbeResult) -> str:
         f"status={reason['status']}",
     ]
     for key in (
-        "provider_error", "command", "exit_code", "timeout_s", "http_status", "stderr", "stdout", "exception"
+        "provider_error",
+        "command",
+        "exit_code",
+        "timeout_s",
+        "http_status",
+        "stderr",
+        "stdout",
+        "exception",
     ):
         if key in reason:
             parts.append(f"{key}={reason[key]}")
@@ -262,7 +269,9 @@ def probe_claude_sub(settings: str | None = None) -> ProbeResult:
         "builtin:claude-sub",
         timeout_s=probe_timeout_s("claude-sub"),
     )
-    if result.status == "non-zero-exit" and _quota_spent(_as_text(result.stdout) + "\n" + _as_text(result.stderr)):
+    if result.status == "non-zero-exit" and _quota_spent(
+        _as_text(result.stdout) + "\n" + _as_text(result.stderr)
+    ):
         return replace(result, status=STATUS_EXHAUSTED)
     return result
 

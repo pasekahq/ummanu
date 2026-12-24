@@ -44,22 +44,37 @@ class RuntimeScopeInventory:
                 current is None or current["identity"] != scope["identity"]
             ):
                 errors[unit] = "runtime scope identity changed since inventory; retry inspection"
-        return RuntimeScopeInventory(fresh.data_dir, fresh.observed, fresh.scopes,
-                                     fresh.disappeared, errors, fresh.degraded)
+        return RuntimeScopeInventory(
+            fresh.data_dir, fresh.observed, fresh.scopes, fresh.disappeared, errors, fresh.degraded
+        )
 
 
 def _identity(info: os.stat_result) -> tuple[int, int]:
     return info.st_dev, info.st_ino
 
 
-def _open(stack: ExitStack, name: str | Path, *, parent: int | None = None,
-          directory: bool = False, uid: int | None = None) -> int:
-    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK |
-                 (os.O_DIRECTORY if directory else 0), dir_fd=parent)
+def _open(
+    stack: ExitStack,
+    name: str | Path,
+    *,
+    parent: int | None = None,
+    directory: bool = False,
+    uid: int | None = None,
+) -> int:
+    fd = os.open(
+        name,
+        os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | (os.O_DIRECTORY if directory else 0),
+        dir_fd=parent,
+    )
     stack.callback(os.close, fd)
     info = os.fstat(fd)
-    if (not directory and (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1)
-            or uid is not None and info.st_uid != uid or info.st_mode & 0o022):
+    if (
+        not directory
+        and (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1)
+        or uid is not None
+        and info.st_uid != uid
+        or info.st_mode & 0o022
+    ):
         raise MemoryScopeError("runtime ownership path is not private to the installation owner")
     return fd
 
@@ -112,17 +127,20 @@ def _names(root: int, remaining: Callable[[], float] | None) -> Iterator[str]:
 
 def _unit_state_within(remaining: Callable[[], float]) -> Callable[[str], dict[str, str]]:
     """`_unit_state` with each `systemctl show` cut to what is left of a caller's deadline."""
+
     def state(unit: str) -> dict[str, str]:
         left = remaining()
         if left <= 0:
             raise MemoryScopeError("the caller's deadline passed before native scope observation")
         return native_scope_state(unit, timeout=min(10.0, left))
+
     return state
 
 
 def _absent(state: dict[str, str]) -> bool:
-    return (state["LoadState"] == "not-found" and state["ActiveState"] == "inactive"
-            and not state["ControlGroup"])
+    return (
+        state["LoadState"] == "not-found" and state["ActiveState"] == "inactive" and not state["ControlGroup"]
+    )
 
 
 def _membership(group: Path) -> tuple[tuple[int, int], bool]:
@@ -135,52 +153,74 @@ def _membership(group: Path) -> tuple[tuple[int, int], bool]:
     return _identity(info), fields["populated"] == "1"
 
 
-def _journal_proof(stack: ExitStack, fd: int, uid: int, record: dict[str, Any],
-                   state: dict[str, str], directory: Path, native: tuple[int, int]) -> None:
+def _journal_proof(
+    stack: ExitStack,
+    fd: int,
+    uid: int,
+    record: dict[str, Any],
+    state: dict[str, str],
+    directory: Path,
+    native: tuple[int, int],
+) -> None:
     """One launch-time attestation, independent of the mutable owner or live PIDs."""
     journal = _open(stack, protocol.JOURNAL_NAME, parent=fd, uid=uid)
     with os.fdopen(os.dup(journal), "r", encoding="utf-8") as stream:
         for line in stream:
             if line.strip():
                 raw = json.loads(line, object_pairs_hook=_unique)
-                if (not isinstance(raw, dict) or type(raw.get("schema_version")) is not int
-                        or type(raw.get("seq")) is not int):
+                if (
+                    not isinstance(raw, dict)
+                    or type(raw.get("schema_version")) is not int
+                    or type(raw.get("seq")) is not int
+                ):
                     raise MemoryScopeError("runtime journal ownership evidence has invalid field types")
     events = read_events(Path(f"/proc/self/fd/{journal}"))
     if events.malformed or not events.ordered or events.truncated_tail:
         raise MemoryScopeError("runtime journal ownership evidence is damaged")
     bindings = events.of_kind(SCOPE_BOUND)
     if not bindings:
-        raise MemoryScopeError("runtime scope lacks launch-time generation/workspace attestation; "
-                               "retry after normal lifecycle settlement or supported handoff; do not adopt or backfill")
+        raise MemoryScopeError(
+            "runtime scope lacks launch-time generation/workspace attestation; "
+            "retry after normal lifecycle settlement or supported handoff; do not adopt or backfill"
+        )
     current = bindings[-1]
     proof = current.get("binding")
     admitted = launch_binding(record, directory)
-    if (current.get("run_id") != record["run_id"] or not isinstance(proof, dict)
-            or set(proof) != {"admitted", "invocation_id", "activation", "cgroup"}
-            or not isinstance(proof.get("admitted"), dict)
-            or proof.get("admitted") != admitted
-            or proof.get("invocation_id") != state["InvocationID"]
-            or proof.get("activation") != state["ActiveEnterTimestampMonotonic"]
-            or proof.get("cgroup") != list(native)
-            or not all(type(value) is int for value in proof["cgroup"])
-            or state.get("Description") != binding_description(admitted)
-            or state.get("Description") != binding_description(proof["admitted"])
-            or sum(event.get("binding", {}).get("invocation_id") == state["InvocationID"]
-                   for event in bindings if isinstance(event.get("binding"), dict)) != 1):
-        raise MemoryScopeError("runtime launch attestation does not match canonical ownership or native incarnation")
+    if (
+        current.get("run_id") != record["run_id"]
+        or not isinstance(proof, dict)
+        or set(proof) != {"admitted", "invocation_id", "activation", "cgroup"}
+        or not isinstance(proof.get("admitted"), dict)
+        or proof.get("admitted") != admitted
+        or proof.get("invocation_id") != state["InvocationID"]
+        or proof.get("activation") != state["ActiveEnterTimestampMonotonic"]
+        or proof.get("cgroup") != list(native)
+        or not all(type(value) is int for value in proof["cgroup"])
+        or state.get("Description") != binding_description(admitted)
+        or state.get("Description") != binding_description(proof["admitted"])
+        or sum(
+            event.get("binding", {}).get("invocation_id") == state["InvocationID"]
+            for event in bindings
+            if isinstance(event.get("binding"), dict)
+        )
+        != 1
+    ):
+        raise MemoryScopeError(
+            "runtime launch attestation does not match canonical ownership or native incarnation"
+        )
     boot, ticks = record["launch_identity"].rsplit(":", 1)
     hz = os.sysconf("SC_CLK_TCK")
     activation = int(state["ActiveEnterTimestampMonotonic"])
     launch_time = int(ticks) * 1_000_000 // hz
-    if (boot != Path("/proc/sys/kernel/random/boot_id").read_text().strip()
-            or activation < launch_time):
+    if boot != Path("/proc/sys/kernel/random/boot_id").read_text().strip() or activation < launch_time:
         raise MemoryScopeError("runtime launch attestation belongs to a different boot or activation")
     starts = tuple(event for event in events.of_kind(RUN_STARTED) if event["seq"] > current["seq"])
     if not starts:
         return  # The fsynced pre-head binding also covers crash before run.started.
     if len(starts) != 1:
-        raise MemoryScopeError("multiple starts borrow one scope launch attestation; retry lifecycle recovery")
+        raise MemoryScopeError(
+            "multiple starts borrow one scope launch attestation; retry lifecycle recovery"
+        )
     started = starts[-1]
     if started.get("socket_path") != str(directory / protocol.SOCKET_NAME):
         raise MemoryScopeError("runtime journal belongs to a different canonical data root")
@@ -198,10 +238,15 @@ def _journal_proof(stack: ExitStack, fd: int, uid: int, record: dict[str, Any],
         if heartbeat.get(key) != record[key]:
             raise MemoryScopeError("runtime heartbeat does not match canonical ownership")
     current_boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
-    if (type(heartbeat.get("version")) is not int or heartbeat.get("version") != 1
-            or type(heartbeat.get("pid")) is not int or heartbeat["pid"] <= 0
-            or heartbeat.get("pid") != started.get("head_pid")
-            or boot != current_boot or heartbeat.get("boot_id") != boot):
+    if (
+        type(heartbeat.get("version")) is not int
+        or heartbeat.get("version") != 1
+        or type(heartbeat.get("pid")) is not int
+        or heartbeat["pid"] <= 0
+        or heartbeat.get("pid") != started.get("head_pid")
+        or boot != current_boot
+        or heartbeat.get("boot_id") != boot
+    ):
         raise MemoryScopeError("runtime launch belongs to a different native identity or boot")
     head_time = int(heartbeat["proc_starttime_ticks"]) * 1_000_000 // hz
     # /proc birth time is rounded down to a kernel tick. The exact native
@@ -210,8 +255,9 @@ def _journal_proof(stack: ExitStack, fd: int, uid: int, record: dict[str, Any],
         raise MemoryScopeError("native scope incarnation is outside the recorded launch; possible unit reuse")
 
 
-def read_runtime_scopes(data_dir: Path, observed: set[str], *,
-                        remaining: Callable[[], float] | None = None) -> RuntimeScopeInventory:
+def read_runtime_scopes(
+    data_dir: Path, observed: set[str], *, remaining: Callable[[], float] | None = None
+) -> RuntimeScopeInventory:
     """Project all runtime roots for this installation, without following PO pointers."""
     unit_state = _unit_state if remaining is None else _unit_state_within(remaining)
     original = frozenset(observed)
@@ -253,7 +299,9 @@ def read_runtime_scopes(data_dir: Path, observed: set[str], *,
                                 continue  # genuinely deployed unscoped records are not scope owners
                             record = ScopedHeadLifecycle.validate_owner(_json(owner_fd))
                             if protocol.run_dir_for(directory.parent, record["run_id"]) != directory:
-                                raise MemoryScopeError("canonical owner directory does not match its run identity")
+                                raise MemoryScopeError(
+                                    "canonical owner directory does not match its run identity"
+                                )
                         except (OSError, ValueError, MemoryScopeError) as exc:
                             # A unit whose owner is unreadable stays unclaimed; other run dirs still count.
                             degraded[str(directory)] = str(exc)
@@ -273,23 +321,38 @@ def read_runtime_scopes(data_dir: Path, observed: set[str], *,
                             raise MemoryScopeError("runtime owner changed before its observation lock")
                         state = unit_state(unit)
                         if _absent(state):
-                            if unit_state(unit) != state or ScopedHeadLifecycle.read_owner(directory) != record:
-                                raise MemoryScopeError("runtime scope changed during disappearance observation; retry inspection")
+                            if (
+                                unit_state(unit) != state
+                                or ScopedHeadLifecycle.read_owner(directory) != record
+                            ):
+                                raise MemoryScopeError(
+                                    "runtime scope changed during disappearance observation; retry inspection"
+                                )
                             disappeared.add(unit)
                             continue
-                        if (state["Id"] != unit or state["LoadState"] != "loaded"
-                                or state["Transient"] != "yes" or not state["InvocationID"]
-                                or state["ControlGroup"] != f"/system.slice/{unit}"):
+                        if (
+                            state["Id"] != unit
+                            or state["LoadState"] != "loaded"
+                            or state["Transient"] != "yes"
+                            or not state["InvocationID"]
+                            or state["ControlGroup"] != f"/system.slice/{unit}"
+                        ):
                             raise MemoryScopeError("unit is not the canonical native transient scope")
-                        if any(not isinstance(record.get(key), str) or not record[key]
-                               for key in ("role", "task", "workspace")):
-                            raise MemoryScopeError("runtime owner has incomplete role/task/workspace identity")
+                        if any(
+                            not isinstance(record.get(key), str) or not record[key]
+                            for key in ("role", "task", "workspace")
+                        ):
+                            raise MemoryScopeError(
+                                "runtime owner has incomplete role/task/workspace identity"
+                            )
                         if not Path(record["workspace"]).is_absolute() or "launch_pid" not in record:
                             raise MemoryScopeError("runtime owner has no native generation launch proof")
                         group = CGROUP_ROOT / "system.slice" / unit
                         native, populated = _membership(group)
                         if record["cleanup_complete"] and populated:
-                            raise MemoryScopeError("a populated runtime scope falsely claims completed cleanup")
+                            raise MemoryScopeError(
+                                "a populated runtime scope falsely claims completed cleanup"
+                            )
                         _journal_proof(owner_stack, fd, uid, record, state, directory, native)
                         after = unit_state(unit)
                         if _absent(after):
@@ -297,24 +360,49 @@ def read_runtime_scopes(data_dir: Path, observed: set[str], *,
                             continue
                         native_after, populated = _membership(group)
                         if record["cleanup_complete"] and populated:
-                            raise MemoryScopeError("a completed runtime scope gained members during inspection")
+                            raise MemoryScopeError(
+                                "a completed runtime scope gained members during inspection"
+                            )
                         _journal_proof(owner_stack, fd, uid, record, after, directory, native_after)
-                        if (after != state or native_after != native
-                                or ScopedHeadLifecycle.read_owner(directory) != record
-                                or _identity(os.fstat(_directory(owner_stack, directory))) != _identity(os.fstat(fd))
-                                or _identity((directory / "scope-owner.json").lstat()) != _identity(os.fstat(owner_fd))
-                                or _identity(os.fstat(_directory(owner_stack, data_dir))) != _identity(os.fstat(data_fd))):
-                            raise MemoryScopeError("runtime ownership or native scope changed during inspection")
+                        if (
+                            after != state
+                            or native_after != native
+                            or ScopedHeadLifecycle.read_owner(directory) != record
+                            or _identity(os.fstat(_directory(owner_stack, directory)))
+                            != _identity(os.fstat(fd))
+                            or _identity((directory / "scope-owner.json").lstat())
+                            != _identity(os.fstat(owner_fd))
+                            or _identity(os.fstat(_directory(owner_stack, data_dir)))
+                            != _identity(os.fstat(data_fd))
+                        ):
+                            raise MemoryScopeError(
+                                "runtime ownership or native scope changed during inspection"
+                            )
                         scopes[unit] = {
-                            "run_id": record["run_id"], "generation": record["generation"],
-                            "role": record["role"], "task": record["task"], "workspace": record["workspace"],
-                            "launch_allowed": record["launch_allowed"], "cleanup_complete": record["cleanup_complete"],
-                            "populated": populated, "binds_to": state.get("BindsTo", "").split(),
-                            "active": state["ActiveState"], "owner": str(directory / "scope-owner.json"),
-                        "identity": (record["run_id"], record["generation"], record["role"], record["task"],
-                                         record["workspace"], record["launch_pid"], record["launch_identity"],
-                                         _identity(os.fstat(fd)), native, state["InvocationID"],
-                                         tuple(state.get("BindsTo", "").split())),
+                            "run_id": record["run_id"],
+                            "generation": record["generation"],
+                            "role": record["role"],
+                            "task": record["task"],
+                            "workspace": record["workspace"],
+                            "launch_allowed": record["launch_allowed"],
+                            "cleanup_complete": record["cleanup_complete"],
+                            "populated": populated,
+                            "binds_to": state.get("BindsTo", "").split(),
+                            "active": state["ActiveState"],
+                            "owner": str(directory / "scope-owner.json"),
+                            "identity": (
+                                record["run_id"],
+                                record["generation"],
+                                record["role"],
+                                record["task"],
+                                record["workspace"],
+                                record["launch_pid"],
+                                record["launch_identity"],
+                                _identity(os.fstat(fd)),
+                                native,
+                                state["InvocationID"],
+                                tuple(state.get("BindsTo", "").split()),
+                            ),
                         }
             # Missing ownership cannot establish absence. Refresh every observed
             # ownerless name too, including a name omitted by an earlier snapshot.
@@ -322,14 +410,29 @@ def read_runtime_scopes(data_dir: Path, observed: set[str], *,
                 state = unit_state(unit)
                 after = unit_state(unit)
                 if after != state:
-                    raise MemoryScopeError("ownerless runtime unit changed during inspection; retry observation")
+                    raise MemoryScopeError(
+                        "ownerless runtime unit changed during inspection; retry observation"
+                    )
                 if _absent(after):
                     disappeared.add(unit)
-    except (OSError, ValueError, KeyError, IndexError, TypeError, RuntimeError, subprocess.SubprocessError) as exc:
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        IndexError,
+        TypeError,
+        RuntimeError,
+        subprocess.SubprocessError,
+    ) as exc:
         # No partial success from an ambiguous ownership inventory. Diagnostics
         # never include command lines, environment, journal payloads or outcomes.
         scopes.clear()
-        errors["runtime_scopes"] = str(exc) if isinstance(exc, MemoryScopeError) else (
-            f"{type(exc).__name__} reading canonical runtime ownership or native membership; "
-            "check selected data-root permissions and systemd access, then retry inspection")
+        errors["runtime_scopes"] = (
+            str(exc)
+            if isinstance(exc, MemoryScopeError)
+            else (
+                f"{type(exc).__name__} reading canonical runtime ownership or native membership; "
+                "check selected data-root permissions and systemd access, then retry inspection"
+            )
+        )
     return RuntimeScopeInventory(data_dir, original, scopes, frozenset(disappeared), errors, degraded)

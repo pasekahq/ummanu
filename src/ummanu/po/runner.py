@@ -351,7 +351,9 @@ class ScopedPoProcess:
             # An in-progress append is pending while the exact supervisor still runs. Even an
             # older complete exit cannot answer through that torn current record.
             if not still_running(self.handle.supervisor_pid, self._supervisor_identity):
-                raise RunnerError(f"PO head supervisor {self.handle.supervisor_pid} exited without a run.exited record")
+                raise RunnerError(
+                    f"PO head supervisor {self.handle.supervisor_pid} exited without a run.exited record"
+                )
             left = None if deadline is None else deadline - time.monotonic()
             if left is not None and left <= 0:
                 raise subprocess.TimeoutExpired("PO head", timeout)
@@ -429,8 +431,13 @@ class PoRunner:
         )
 
     def _scoped_launch(
-        self, session: Session, seq: int, argv: list[str], files: TurnFiles,
-        environment: Mapping[str, str], spec: HeadSpec,
+        self,
+        session: Session,
+        seq: int,
+        argv: list[str],
+        files: TurnFiles,
+        environment: Mapping[str, str],
+        spec: HeadSpec,
     ) -> ScopedPoProcess:
         # A shell exec keeps the heartbeat PID equal to the CLI PID. Redirection preserves the
         # PO feed's structured stdout and the existing stderr/last-message files.
@@ -446,8 +453,9 @@ class PoRunner:
                 if self._owner_outcome(record) is not None:
                     raise RunnerError("the turn's retained terminal intent must settle before any relaunch")
                 previous.stop_owned(record)
-            lifecycle = ScopedHeadLifecycle(uuid.uuid4().hex[:24], spec.memory_limit_mib,
-                                            self.scope_owner_unit)
+            lifecycle = ScopedHeadLifecycle(
+                uuid.uuid4().hex[:24], spec.memory_limit_mib, self.scope_owner_unit
+            )
             # Keep the old owner serialized through pointer replacement. Its resolved
             # canonical directory stays fixed for concurrent callers holding that owner.
             run_dir = protocol.run_dir_for(self.data_dir / "po-heads", lifecycle.run_id)
@@ -457,9 +465,14 @@ class PoRunner:
             scope_dir.symlink_to(run_dir, target_is_directory=True)
             fsync_directory(scope_dir.parent)
             handle = spawn_head(
-                root=self.data_dir / "po-heads", run_id=lifecycle.run_id, role="po",
-                task=f"po:{spec.profile_id}:{session.session_id}:{seq}", command=command, cwd=session.cwd,
-                env=environment, memory_limit_mib=spec.memory_limit_mib,
+                root=self.data_dir / "po-heads",
+                run_id=lifecycle.run_id,
+                role="po",
+                task=f"po:{spec.profile_id}:{session.session_id}:{seq}",
+                command=command,
+                cwd=session.cwd,
+                env=environment,
+                memory_limit_mib=spec.memory_limit_mib,
                 owner_unit=self.scope_owner_unit,
             )
             return ScopedPoProcess(handle)
@@ -499,7 +512,12 @@ class PoRunner:
         return dict(outcome)
 
     def _terminal(
-        self, session_id: str, seq: int, proposed: dict[str, Any] | None, *, settle: bool = True,
+        self,
+        session_id: str,
+        seq: int,
+        proposed: dict[str, Any] | None,
+        *,
+        settle: bool = True,
     ) -> bool:
         """Select intent, prove empty and commit under the owner lock.
 
@@ -545,7 +563,9 @@ class PoRunner:
     # --- sessions ---------------------------------------------------------------------------
 
     def prepare_restored_context(
-        self, records: dict[str, list[dict[str, Any]]], plan: PoRestorePlan,
+        self,
+        records: dict[str, list[dict[str, Any]]],
+        plan: PoRestorePlan,
     ) -> None:
         """Prepare imported sessions against their persisted frozen plan; never import or launch."""
         with self.admission.locked(), self._lock:
@@ -767,8 +787,15 @@ class PoRunner:
         try:
             thread = threading.Thread(
                 target=self._wait,
-                args=(prepared.session, seq, process, prepared.argv, prepared.files, prepared.account,
-                      prepared.passed),
+                args=(
+                    prepared.session,
+                    seq,
+                    process,
+                    prepared.argv,
+                    prepared.files,
+                    prepared.account,
+                    prepared.passed,
+                ),
                 name=f"po-turn-{session_id}-{seq}",
                 daemon=True,
             )
@@ -784,9 +811,7 @@ class PoRunner:
             )
             raise
 
-    def _launch(
-        self, session: Session, seq: int, argv: list[str], files: TurnFiles
-    ) -> Any:
+    def _launch(self, session: Session, seq: int, argv: list[str], files: TurnFiles) -> Any:
         """Start one CLI process for a turn and record it, or leave no live process group behind.
 
         Output is appended, so a turn relaunched by `_resume_instead` keeps both attempts' raw output.
@@ -794,7 +819,11 @@ class PoRunner:
         try:
             self.restored_contexts.launching(session, seq)
             process = self._turn_launcher(
-                session, seq, argv, files, self.session_environment(session, seq),
+                session,
+                seq,
+                argv,
+                files,
+                self.session_environment(session, seq),
                 self._head_spec(session),
             )
         except (OSError, RuntimeError) as exc:
@@ -852,11 +881,11 @@ class PoRunner:
         self, session_id: str, seq: int, state: str, reason: str, *, resolved_model: str | None = None
     ) -> bool:
         """Settle failed/interrupted turns through PoStore.finish_turn."""
-        return self._terminal(session_id, seq, {"state": state, "reason": reason, "resolved_model": resolved_model})
+        return self._terminal(
+            session_id, seq, {"state": state, "reason": reason, "resolved_model": resolved_model}
+        )
 
-    def _abandon(
-        self, session_id: str, seq: int, process: Any | None, reason: str
-    ) -> None:
+    def _abandon(self, session_id: str, seq: int, process: Any | None, reason: str) -> None:
         """Kill/reap the process group, then settle failed if the store answers.
 
         Otherwise recovery handles the running row without a recorded process on the next start.
@@ -870,7 +899,8 @@ class PoRunner:
         except Exception as exc:  # noqa: BLE001 - the unsettled row is recover()'s to settle
             print(
                 f"ummanu po: turn {session_id}/{seq} left running for recovery: {reason}; "
-                f"settling it failed: {type(exc).__name__}: {exc}", file=sys.stderr,
+                f"settling it failed: {type(exc).__name__}: {exc}",
+                file=sys.stderr,
             )
         if process is not None:
             try:
@@ -900,7 +930,12 @@ class PoRunner:
             scoped = ScopedHeadLifecycle.from_run_dir(self._scope_dir(session_id, turn.seq)) is not None
             if not scoped and live is not None:
                 _kill_group(live.process.pid)
-            elif not scoped and turn.pid and turn.process_identity and process_identity(turn.pid) == turn.process_identity:
+            elif (
+                not scoped
+                and turn.pid
+                and turn.process_identity
+                and process_identity(turn.pid) == turn.process_identity
+            ):
                 _kill_group(turn.pid)
             self._capture_thread_id(session, Path(turn.stdout_path))
             self._finish(session_id, turn.seq, INTERRUPTED, STOPPED_REASON)
@@ -954,8 +989,11 @@ class PoRunner:
         if restored is not None:
             if alive and not scoped:
                 _kill_group(int(turn.pid))
-            reason = ("completion and external effects are unknown; no automatic retry"
-                      if restored["phase"] == "established" else UNCERTAIN)
+            reason = (
+                "completion and external effects are unknown; no automatic retry"
+                if restored["phase"] == "established"
+                else UNCERTAIN
+            )
             return self._finish(turn.session_id, turn.seq, INTERRUPTED, f"{RECOVERED_REASON}; {reason}")
         if not rerun or turn.reason is not None:
             failed = self._rerun_failures.get(key)
@@ -1011,8 +1049,12 @@ class PoRunner:
         """`running` rows with no waiter of this runner: what recovery has not settled or re-run yet."""
         running = self.store.running_turns()
         with self._lock:
-            return [turn for turn in running if (turn.session_id, turn.seq) not in self._live
-                    or self._pending_outcome(turn.session_id, turn.seq) is not None]
+            return [
+                turn
+                for turn in running
+                if (turn.session_id, turn.seq) not in self._live
+                or self._pending_outcome(turn.session_id, turn.seq) is not None
+            ]
 
     def _owner_text(self, session_id: str, seq: int) -> str:
         """The owner's message that started turn `seq`, from the feed the claim wrote it to."""
@@ -1044,10 +1086,19 @@ class PoRunner:
         """Settle a launched turn; `passed` is the red verdict of the CLI's own account it skipped."""
         try:
             if passed is not None:
-                self._moved(TurnMove(
-                    session, session, seq, passed.resource, account.resource,
-                    f"is held {passed.status}: {passed.reason}", None, passed.until, fresh=False,
-                ))
+                self._moved(
+                    TurnMove(
+                        session,
+                        session,
+                        seq,
+                        passed.resource,
+                        account.resource,
+                        f"is held {passed.status}: {passed.reason}",
+                        None,
+                        passed.until,
+                        fresh=False,
+                    )
+                )
             code = process.wait()
             relaunched = self._resume_instead(session, account, seq, code, argv, files)
             if relaunched is not None:
@@ -1065,8 +1116,12 @@ class PoRunner:
                 tried.add(account.resource)
                 code = final_process.wait()
             self._settle(
-                session, seq, code, files,
-                head_loss_reason=getattr(final_process, "head_loss_reason", None), start=start,
+                session,
+                seq,
+                code,
+                files,
+                head_loss_reason=getattr(final_process, "head_loss_reason", None),
+                start=start,
             )
         except Exception as exc:  # noqa: BLE001 - a waiter must never leave a turn running without a word
             try:
@@ -1125,13 +1180,19 @@ class PoRunner:
         return process
 
     def _settle(
-        self, session: Session, seq: int, code: int, files: TurnFiles,
-        *, head_loss_reason: str | None = None, start: OutputStart,
+        self,
+        session: Session,
+        seq: int,
+        code: int,
+        files: TurnFiles,
+        *,
+        head_loss_reason: str | None = None,
+        start: OutputStart,
     ) -> None:
         with self.admission.locked(), self._lock:
             if self.store.turn(session.session_id, seq).state != RUNNING:
                 return
-            stdout = files.stdout.read_bytes()[start.stdout:].decode("utf-8", errors="replace")
+            stdout = files.stdout.read_bytes()[start.stdout :].decode("utf-8", errors="replace")
             self._capture_thread_id(session, files.stdout, stdout)
             if session.cli == "claude":
                 answer, missing = claude_final_answer(stdout)
@@ -1142,7 +1203,11 @@ class PoRunner:
                     self.codex_home(), session.cli_session_id or codex_thread_id(stdout)
                 )
             if code != 0:
-                reason = f"{head_loss_reason}: {session.cli} exited with status {code}" if head_loss_reason else f"{session.cli} exited with status {code}"
+                reason = (
+                    f"{head_loss_reason}: {session.cli} exited with status {code}"
+                    if head_loss_reason
+                    else f"{session.cli} exited with status {code}"
+                )
                 tail = self._stderr_tail(files, start.stderr)
                 if tail:
                     reason += f": {tail}"
@@ -1155,13 +1220,24 @@ class PoRunner:
                 outcome: dict[str, Any] = {"state": COMPLETED, "answer": answer, "resolved_model": resolved}
                 restored = self.restored_contexts.context(session.session_id)
                 if restored is not None and restored["phase"] == "launching":
-                    native = codex_thread_id(stdout) if session.cli == "codex" else next((
-                        document.get("session_id") for document in _json_documents(stdout)
-                        if isinstance(document, dict) and document.get("type") == "result"
-                    ), None)
-                    if (not isinstance(native, str) or not native
-                            or (session.cli == "claude" and native != session.cli_session_id)
-                            or native != self.store.session(session.session_id).cli_session_id):
+                    native = (
+                        codex_thread_id(stdout)
+                        if session.cli == "codex"
+                        else next(
+                            (
+                                document.get("session_id")
+                                for document in _json_documents(stdout)
+                                if isinstance(document, dict) and document.get("type") == "result"
+                            ),
+                            None,
+                        )
+                    )
+                    if (
+                        not isinstance(native, str)
+                        or not native
+                        or (session.cli == "claude" and native != session.cli_session_id)
+                        or native != self.store.session(session.session_id).cli_session_id
+                    ):
                         self._finish(session.session_id, seq, INTERRUPTED, UNCERTAIN)
                         return
                     outcome["restore_native_id"] = native
@@ -1205,7 +1281,7 @@ class PoRunner:
         A refusal marks `account`'s resource red until its reset or bounded backoff.
         """
         try:
-            stdout = files.stdout.read_bytes()[start.stdout:].decode("utf-8", errors="replace")
+            stdout = files.stdout.read_bytes()[start.stdout :].decode("utf-8", errors="replace")
         except OSError:
             stdout = ""
         if session.cli == "claude":
@@ -1227,12 +1303,22 @@ class PoRunner:
                     until=failure_until(failure.kind, failure.reset_at, now),
                 )
             except Exception as exc:  # noqa: BLE001 - the fallback below does not depend on it
-                print(f"ummanu po: could not record {resource} red: {type(exc).__name__}: {exc}", file=sys.stderr)
+                print(
+                    f"ummanu po: could not record {resource} red: {type(exc).__name__}: {exc}",
+                    file=sys.stderr,
+                )
         return failure
 
     def _fall_over(
-        self, session: Session, account: PoAccount, seq: int, code: int, files: TurnFiles, start: OutputStart,
-        tried: set[str], prompt: str | None,
+        self,
+        session: Session,
+        account: PoAccount,
+        seq: int,
+        code: int,
+        files: TurnFiles,
+        start: OutputStart,
+        tried: set[str],
+        prompt: str | None,
     ) -> tuple[Session, PoAccount, Any, OutputStart, str] | None:
         """Retry a provider-refused turn in a fresh conversation prefixed with the session's recent feed.
 
@@ -1251,9 +1337,7 @@ class PoRunner:
             return None
         choice = self.fallback_choice(session)
         other = choice if choice is not None and choice[0] != session.cli else None
-        refused = (
-            f"turn {session.session_id}/{seq} refused by {session.cli} on {account.resource} ({failure.summary})"
-        )
+        refused = f"turn {session.session_id}/{seq} refused by {session.cli} on {account.resource} ({failure.summary})"
         target: tuple[str, str, str, PoAccount] | None = None
         if failure.kind in ACCOUNT_FAILURE_KINDS or account.resource in already:
             same = self._ready_account(session.cli, tried)
@@ -1295,11 +1379,19 @@ class PoRunner:
             file=sys.stderr,
         )
         held = HeadHealth(None, self.data_dir).red_resources().get(account.resource)
-        self._moved(TurnMove(
-            session, moved, seq, account.resource, joined.resource,
-            f"refused it ({failure.kind}): {failure.summary}", failure,
-            held.until if held is not None else 0.0, fresh=True,
-        ))
+        self._moved(
+            TurnMove(
+                session,
+                moved,
+                seq,
+                account.resource,
+                joined.resource,
+                f"refused it ({failure.kind}): {failure.summary}",
+                failure,
+                held.until if held is not None else 0.0,
+                fresh=True,
+            )
+        )
         return moved, joined, process, start, prompt
 
     def _other_cli(
@@ -1312,17 +1404,23 @@ class PoRunner:
             red = HeadHealth(None, self.data_dir).red_resources()
             states = ", ".join(
                 f"{account.resource} {red[account.resource].status} until {until_text(red[account.resource].until)}"
-                if account.resource in red else f"{account.resource} already tried"
+                if account.resource in red
+                else f"{account.resource} already tried"
                 for account in self.accounts(cli)
             )
-            print(f"ummanu po: {refused}; no {cli} account is ready ({states}), so the turn fails", file=sys.stderr)
+            print(
+                f"ummanu po: {refused}; no {cli} account is ready ({states}), so the turn fails",
+                file=sys.stderr,
+            )
             return None
         if cli == "codex":
             # Before the switch commits: a codex launch with no login would fail the turn on codex.
             try:
                 self.codex_home()
             except CodexHomeLoginMissing as exc:
-                print(f"ummanu po: {refused}; codex cannot run it ({exc}), so the turn fails", file=sys.stderr)
+                print(
+                    f"ummanu po: {refused}; codex cannot run it ({exc}), so the turn fails", file=sys.stderr
+                )
                 return None
         return cli, model, effort, ready
 
@@ -1337,8 +1435,10 @@ class PoRunner:
         try:
             self.on_no_account(session, seq, {resource: red[resource] for resource in resources})
         except Exception as exc:  # noqa: BLE001 - a listener never unsettles a turn
-            print(f"ummanu po: after turn {session.session_id}/{seq} found no account: {type(exc).__name__}: {exc}",
-                  file=sys.stderr)
+            print(
+                f"ummanu po: after turn {session.session_id}/{seq} found no account: {type(exc).__name__}: {exc}",
+                file=sys.stderr,
+            )
 
     def _moved(self, move: TurnMove) -> None:
         if self.on_move is None:
@@ -1346,12 +1446,20 @@ class PoRunner:
         try:
             self.on_move(move)
         except Exception as exc:  # noqa: BLE001 - a listener never fails the turn it is told about
-            print(f"ummanu po: after moving turn {move.picked.session_id}/{move.seq}: {type(exc).__name__}: {exc}",
-                  file=sys.stderr)
+            print(
+                f"ummanu po: after moving turn {move.picked.session_id}/{move.seq}: {type(exc).__name__}: {exc}",
+                file=sys.stderr,
+            )
 
     def _fallback_prompt(
-        self, previous: Session, left: PoAccount, moved: Session, joined: PoAccount, seq: int,
-        failure: ProviderError, prompt: str,
+        self,
+        previous: Session,
+        left: PoAccount,
+        moved: Session,
+        joined: PoAccount,
+        seq: int,
+        failure: ProviderError,
+        prompt: str,
     ) -> str:
         """The rerun turn's prompt: why the CLI or account changed, the session's recent feed, then the input."""
         try:
@@ -1432,7 +1540,9 @@ def po_provider_error(cli: str, stdout: str, stderr: str) -> ProviderError | Non
             info = error.get("codex_error_info") if isinstance(error, dict) else None
             if str(info or "") in CODEX_QUOTA_ERROR_INFOS:
                 text = str(message or info)
-                found = ProviderError(KIND_QUOTA, None, summarize_provider_error(text), reset_at=reset_time(text))
+                found = ProviderError(
+                    KIND_QUOTA, None, summarize_provider_error(text), reset_at=reset_time(text)
+                )
                 continue
             text = str(message or "")
         classified = classify_provider_error(text) if text.strip() else None

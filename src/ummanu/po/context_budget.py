@@ -35,4 +35,4 @@ def byte_excerpt(text: str, limit: int) -> str:
     if len(text.encode("utf-8")) <= limit:
         return text
     marker = "\n[Excerpt; read the full native source above.]"
-    return text.encode("utf-8")[:max(0, limit - len(marker))].decode("utf-8", errors="ignore") + marker
+    return text.encode("utf-8")[: max(0, limit - len(marker))].decode("utf-8", errors="ignore") + marker

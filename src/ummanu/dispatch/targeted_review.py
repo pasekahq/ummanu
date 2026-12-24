@@ -31,7 +31,12 @@ def open_targeted_review(
     pinned = record.review_commit
     if record.owns_head("review"):
         unconfirmed = runtime._end_review_pane_confirmed(
-            record, records, payload, ref, step=step, attempt_id=attempt_id,
+            record,
+            records,
+            payload,
+            ref,
+            step=step,
+            attempt_id=attempt_id,
             initiator=STOPPED_BY_REVIEW_VERDICT,
         )
         if unconfirmed is not None:
@@ -48,7 +53,10 @@ def open_targeted_review(
         "diff, with no worker round."
     )
     runtime.writer.comment(
-        role="dispatcher", actor=runtime.owner, reference=ref, body=body,
+        role="dispatcher",
+        actor=runtime.owner,
+        reference=ref,
+        body=body,
         request_id=_attempt_request_id(record.attempt_id or attempt_id, "targeted-review", ref, reviewed),
     )
     current = runtime.reader.show(ref)
@@ -63,7 +71,10 @@ def open_targeted_review(
     if current["state"] == "assessment":
         # The board posts a move's reason as a comment of its own; the round's comment is the one above.
         runtime.writer.move(
-            role="dispatcher", actor=runtime.owner, reference=ref, target="review",
+            role="dispatcher",
+            actor=runtime.owner,
+            reference=ref,
+            target="review",
             reason="Back to Review for the targeted review round above; no decision is performed.",
             request_id=_attempt_request_id(
                 record.attempt_id or attempt_id, "targeted-review-move", ref, reviewed

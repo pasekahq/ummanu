@@ -236,7 +236,8 @@ def complete_red_transition(
         # A transition performing a decision is the second half of a round whose verdict was
         # already recorded at the park; recording it again would overwrite that outcome.
         runtime._record_verdict_routing(ref, record, continuation.verdict_outcome)
-    attempt_accounting.terminal_effect(runtime, 
+    attempt_accounting.terminal_effect(
+        runtime,
         task,
         record,
         target="in_progress",
@@ -271,7 +272,9 @@ def complete_red_transition(
         successor = getattr(runtime.host, "retained_local_run_snapshot_successor", None)
         if callable(successor):
             record.worker_local_run_snapshot = successor(
-                moved, previous_generation, record.report_generation,
+                moved,
+                previous_generation,
+                record.report_generation,
                 record.worker_local_run_snapshot,
             )
     # And the instruction that round is opened on, from the same transition. Always assigned,
@@ -435,9 +438,7 @@ def _deliver_red_continuation(
         try:
             # A restarted dispatcher has no process-local ingress. Install from the durable run
             # with the runtime's usual persist/stop/block callbacks before this delivery.
-            runtime.bind_codex_provider_ingress(
-                record, records, payload, role="worker", reference=ref
-            )
+            runtime.bind_codex_provider_ingress(record, records, payload, role="worker", reference=ref)
             runtime.host.resume_worker(task, record)
         except HostError as exc:
             if _delivery_readiness_state(exc) == READINESS_BUSY:
@@ -598,7 +599,9 @@ def _production_continuation(
         persist()
         started = HANDOFF_NOT_STARTED
     else:
-        outcome = _production_liveness_step(runtime, task, record, records, payload, attempt_id, phase=phase, persist=persist)
+        outcome = _production_liveness_step(
+            runtime, task, record, records, payload, attempt_id, phase=phase, persist=persist
+        )
         if outcome is not None:
             return outcome
         if not continuation.busy_retry_due(time.time()):
@@ -614,7 +617,11 @@ def _production_continuation(
         if started == HANDOFF_DEFERRED:
             persist()
             return _production_pending(
-                record, ref, attempt_id, phase, HANDOFF_SETTLE,
+                record,
+                ref,
+                attempt_id,
+                phase,
+                HANDOFF_SETTLE,
                 "the worker's supervisor did not answer within this pass's allowance",
             )
         liveness = record.worker_continuation_liveness
@@ -641,7 +648,11 @@ def _production_continuation(
     if continuation.handoff is None:
         persist()
         return _production_pending(
-            record, ref, attempt_id, phase, HANDOFF_SETTLE,
+            record,
+            ref,
+            attempt_id,
+            phase,
+            HANDOFF_SETTLE,
             "the worker's supervisor gave no journal floor this pass; nothing was woken or typed",
         )
     persist()
@@ -659,12 +670,20 @@ def _production_continuation(
             persist()
             return _production_pending(record, ref, attempt_id, phase, stage, scrub_host_output(str(exc)))
         if _delivery_readiness_state(exc) == READINESS_BUSY:
-            return _production_busy(runtime, task, record, records, payload, attempt_id, phase=phase, exc=exc, persist=persist)
+            return _production_busy(
+                runtime, task, record, records, payload, attempt_id, phase=phase, exc=exc, persist=persist
+            )
         _record_worker_delivery_evidence(record, exc, failure=True)
         persist()
         return _restart_red_worker(
-            runtime, task, record, records, payload, attempt_id,
-            continuation_reason=scrub_host_output(str(exc)), phase=phase,
+            runtime,
+            task,
+            record,
+            records,
+            payload,
+            attempt_id,
+            continuation_reason=scrub_host_output(str(exc)),
+            phase=phase,
         )
     continuation.confirm_delivery()
     records[ref] = record
@@ -703,7 +722,9 @@ def _production_liveness_step(
 
     None means the durable state permits the ordinary handoff to go on.
     """
-    owed = _recorded_recovery_debt(runtime, task, record, records, payload, attempt_id, phase=phase, persist=persist)
+    owed = _recorded_recovery_debt(
+        runtime, task, record, records, payload, attempt_id, phase=phase, persist=persist
+    )
     if owed is not None:
         return owed
     now = time.time()
@@ -741,7 +762,9 @@ def _production_liveness_step(
         ContinuationRecoveryRung.NONE,
         ContinuationRecoveryRung.SAFE_RECOVERY_RESUME_ONCE,
     }:
-        return _advance_no_progress_continuation(runtime, task, record, records, payload, attempt_id, phase=phase)
+        return _advance_no_progress_continuation(
+            runtime, task, record, records, payload, attempt_id, phase=phase
+        )
     return None
 
 
@@ -771,7 +794,9 @@ def _recorded_recovery_debt(
     liveness = record.worker_continuation_liveness
     rung = liveness.recovery_rung
     if rung == ContinuationRecoveryRung.SAFE_RECOVERY_PENDING and not liveness.terminal:
-        liveness.terminalize("replacement", "safe recovery response was unconfirmed after dispatcher recovery")
+        liveness.terminalize(
+            "replacement", "safe recovery response was unconfirmed after dispatcher recovery"
+        )
     elif rung == ContinuationRecoveryRung.SAFE_RECOVERY_UNAVAILABLE and not liveness.terminal:
         liveness.terminalize("replacement", liveness.reason or "safe recovery was unavailable")
     if not liveness.terminal:
@@ -808,7 +833,8 @@ def _production_busy(
     _record_worker_delivery_evidence(record, exc)
     continuation = record.worker_continuation
     continuation.busy_next_at = time.time() + min(
-        BUSY_RETRY_INITIAL_SECONDS * 2 ** min(max(record.worker_continuation_liveness.busy_attempts - 1, 0), 4),
+        BUSY_RETRY_INITIAL_SECONDS
+        * 2 ** min(max(record.worker_continuation_liveness.busy_attempts - 1, 0), 4),
         BUSY_RETRY_MAX_SECONDS,
     )
     persist()
@@ -835,8 +861,15 @@ def _stop_and_restart(
     if unconfirmed is not None:
         return unconfirmed
     return _restart_red_worker(
-        runtime, task, record, records, payload, attempt_id,
-        continuation_reason=reason, phase=phase, worker_stopped=True,
+        runtime,
+        task,
+        record,
+        records,
+        payload,
+        attempt_id,
+        continuation_reason=reason,
+        phase=phase,
+        worker_stopped=True,
     )
 
 
@@ -926,7 +959,8 @@ def _block_unadmitted_continuation_liveness(
         )
     ref = task["ref"]
     reason = record.worker_continuation_liveness.reason or "provider source was not admitted"
-    attempt_accounting.terminal_effect(runtime, 
+    attempt_accounting.terminal_effect(
+        runtime,
         task,
         record,
         target="blocked",
@@ -1193,7 +1227,13 @@ def _restart_red_worker(
     held_transition = replace(record.worker_continuation)
     record.worker_continuation.clear()
     failure = _write_worker_relaunch_intent(
-        runtime, payload, records, ref, record, action=f"{phase}-red-rework", round_number=rework_round,
+        runtime,
+        payload,
+        records,
+        ref,
+        record,
+        action=f"{phase}-red-rework",
+        round_number=rework_round,
         task=task,
     )
     if failure is not None:

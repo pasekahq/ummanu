@@ -192,8 +192,16 @@ def write_private_text_atomic_privileged(
     try:
         run(
             [
-                "install", "-T", "-m", "0600", "-o", str(owner[0]), "-g", str(owner[1]),
-                "/dev/stdin", str(staged),
+                "install",
+                "-T",
+                "-m",
+                "0600",
+                "-o",
+                str(owner[0]),
+                "-g",
+                str(owner[1]),
+                "/dev/stdin",
+                str(staged),
             ],
             "stage private file",
             input_text=payload,

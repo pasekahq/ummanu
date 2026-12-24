@@ -21,7 +21,8 @@ def add_owner_inbox_subcommands(subparsers: Any) -> None:
     command = add_command_parser(subparsers, "owner-inbox")
     verbs = command.add_subparsers(dest="owner_inbox_command", required=True)
     probe = verbs.add_parser(
-        "test", help="send one task_result test event through owner_inbox.transport and print the relay's answer"
+        "test",
+        help="send one task_result test event through owner_inbox.transport and print the relay's answer",
     )
     add_instance_argument(probe, help="path to an instance dir or instance.yaml")
     probe.set_defaults(handler=run_owner_inbox_test)

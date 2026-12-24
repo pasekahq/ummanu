@@ -145,9 +145,7 @@ def create_backups(
                 temp_paths.append(dump_staging)
                 postgres_dump_path = dump_staging / "postgres.dump"
                 try:
-                    postgres_metadata = create_dump(
-                        postgres_config, postgres_dump_path, postgres_metadata
-                    )
+                    postgres_metadata = create_dump(postgres_config, postgres_dump_path, postgres_metadata)
                 except PostgresRecoveryError as exc:
                     raise RuntimeError(str(exc)) from None
 

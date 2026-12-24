@@ -47,6 +47,7 @@ def _same_repo(first: Path, second: Path) -> bool:
     except OSError:
         return first.expanduser().absolute() == second.expanduser().absolute()
 
+
 def live_root_project_refusal(catalog: Any, project: str) -> str:
     """Why `project` may not run a card because its repository is the live root, or "" when it may."""
     instance_dir = getattr(catalog, "instance_dir", None)
@@ -63,6 +64,7 @@ def live_root_project_refusal(catalog: Any, project: str) -> str:
         "the live root is configuration, not a code project, and no card lands in it. Change it "
         "through an operation card and `ummanu config check`"
     )
+
 
 class InstanceCatalog:
     instance_dir: Path | None = None
@@ -198,21 +200,13 @@ class InstanceCatalog:
 
     def worker_head(self, task: dict[str, Any]) -> str:
         requested = task.get("routing", {}).get("head_override")
-        head = self._resolved_head(
-            str(requested)
-            if requested
-            else self._role_default("new_card")
-        )
+        head = self._resolved_head(str(requested) if requested else self._role_default("new_card"))
         self._head_profile(head)
         return head
 
     def review_head(self, task: dict[str, Any]) -> str:
         requested = task.get("routing", {}).get("review_head_override")
-        head = self._resolved_head(
-            str(requested)
-            if requested
-            else self._role_default("reviewer")
-        )
+        head = self._resolved_head(str(requested) if requested else self._role_default("reviewer"))
         self._head_profile(head)
         return head
 
@@ -280,18 +274,10 @@ class InstanceCatalog:
         routing = task.get("routing") or {}
         if role == "worker":
             override = routing.get("head_override")
-            asked = self._resolved_head(
-                str(override)
-                if override
-                else self._role_default("new_card")
-            )
+            asked = self._resolved_head(str(override) if override else self._role_default("new_card"))
         else:
             override = routing.get("review_head_override")
-            asked = self._resolved_head(
-                str(override)
-                if override
-                else self._role_default("reviewer")
-            )
+            asked = self._resolved_head(str(override) if override else self._role_default("reviewer"))
         launched = str(head) if head else asked
         if launched != asked:
             head_source = HEAD_FROM_FALLBACK if failover else HEAD_FROM_RECORD

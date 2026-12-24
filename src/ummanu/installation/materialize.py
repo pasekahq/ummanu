@@ -71,17 +71,13 @@ CHECKPOINT_BOARD = (
 )
 
 
-
 CHECKPOINT_RUNS = ("runs.ndjson", "claims.json", "watermarks.json", "export.json")
-
 
 
 WEB_FRONT_COMPONENT = "web-front"
 
 
-
 CADDY_BINARY = Path("/usr/bin/caddy")
-
 
 
 def _instance_host(instance_dir: Path) -> dict[str, Any] | None:
@@ -92,7 +88,6 @@ def _instance_host(instance_dir: Path) -> dict[str, Any] | None:
         return None
     host = instance.get("host") if isinstance(instance, dict) else None
     return host if isinstance(host, dict) else None
-
 
 
 def web_front_wanted(instance_dir: Path) -> bool:
@@ -113,11 +108,9 @@ def web_front_wanted(instance_dir: Path) -> bool:
     )
 
 
-
 def caddy_installed() -> bool:
     """Whether the binary `ummanu-web-front.service` executes is on this host."""
     return os.access(CADDY_BINARY, os.X_OK)
-
 
 
 def check_prerequisites(instance_dir: Path) -> None:
@@ -136,7 +129,6 @@ def check_prerequisites(instance_dir: Path) -> None:
     # instance config (`upgrade.step_web_front_config`), so without sites there the front cannot start.
     if web_front_wanted(instance_dir) and not configured_sites(_instance_host(instance_dir)):
         raise InstallError(f"web-front prerequisite failed: {missing_sites_message(instance_dir)}")
-
 
 
 def materialize_checkpoint(
@@ -173,8 +165,13 @@ def materialize_checkpoint(
         read_checkpoint_queue(board_source)
         read_checkpoint_attachments(board_source)
     except (
-        OriginCheckpointError, OwnerCheckpointError, PoCheckpointError, CloseCheckpointError, PoNotesError,
-        PoQueueCheckpointError, PoAttachmentsCheckpointError,
+        OriginCheckpointError,
+        OwnerCheckpointError,
+        PoCheckpointError,
+        CloseCheckpointError,
+        PoNotesError,
+        PoQueueCheckpointError,
+        PoAttachmentsCheckpointError,
     ) as exc:
         raise InstallError(str(exc)) from None
     for name in CHECKPOINT_RUNS:
@@ -254,7 +251,11 @@ def materialize_checkpoint(
                     "sprints.json",
                     *[n for n in CHECKPOINT_BOARD if (staging / n).is_file()],
                     # A selected point without images still replaces the payload an earlier point left.
-                    *([] if (staging / ATTACHMENTS_CHECKPOINT_FILE).is_file() else [ATTACHMENTS_CHECKPOINT_FILE]),
+                    *(
+                        []
+                        if (staging / ATTACHMENTS_CHECKPOINT_FILE).is_file()
+                        else [ATTACHMENTS_CHECKPOINT_FILE]
+                    ),
                 ],
                 "checkpoint board materialization",
             )
@@ -271,7 +272,6 @@ def materialize_checkpoint(
     except (OSError, RuntimeError, CheckpointLayoutError) as exc:
         raise InstallError(f"could not materialize checkpoint: {exc}") from None
     return len(cards), run_count
-
 
 
 def _restored_run_journals(runs_source: Path) -> dict[Path, list[tuple[int, str]]]:
@@ -311,7 +311,6 @@ def _restored_run_journals(runs_source: Path) -> dict[Path, list[tuple[int, str]
     return journals
 
 
-
 def _render_restored_journal(records: list[tuple[int, str]]) -> str:
     """Keep original physical line numbers; blank source lines are meaningful offsets."""
     rendered: list[str] = []
@@ -321,7 +320,6 @@ def _render_restored_journal(records: list[tuple[int, str]]) -> str:
         rendered.append(record)
         previous = number
     return "".join(rendered)
-
 
 
 def _live_run_journals(state_dir: Path) -> dict[Path, list[str]]:
@@ -342,7 +340,6 @@ def _live_run_journals(state_dir: Path) -> dict[Path, list[str]]:
     except (OSError, UnicodeError, ValueError, TypeError) as exc:
         raise InstallError(f"could not read live pipeline state at {state_dir}: {exc}") from None
     return journals
-
 
 
 def materialize_pipeline_state(
@@ -394,11 +391,9 @@ def materialize_pipeline_state(
     return PipelineStateMaterialization(records=records, changed=created or bool(writes))
 
 
-
 def pipeline_state_path(runtime_home: Path) -> Path:
     """The dispatcher-owned state source below the installation user's worktree."""
     return resolve_pipeline_state_dir(workspaces_root(runtime_home))
-
 
 
 class MaterializeError(InstallError):
@@ -459,7 +454,6 @@ def materialize_host(
     return result
 
 
-
 def check_product_runtime(product_root: Path) -> None:
     """Refuse an unusable checkout runtime before the materializer changes the host."""
     product_root = product_root.expanduser().resolve()
@@ -490,7 +484,6 @@ def check_product_runtime(product_root: Path) -> None:
         raise InstallError(f"product runtime is not an editable install; {remedy}")
 
 
-
 def materialize_head_registry(
     instance: Path, product_root: Path, report: Any, installation_user: str | None
 ) -> tuple[str, str]:
@@ -518,7 +511,6 @@ def materialize_head_registry(
     return step.status, step.detail
 
 
-
 def _publish_recovered_memory_export(data_dir: Path, instance: Path, installation_user: str | None) -> None:
     """Publish `<data>/memory/export.ndjson` from the recovered facts and hand it to the user.
 
@@ -532,7 +524,6 @@ def _publish_recovered_memory_export(data_dir: Path, instance: Path, installatio
     _set_installation_owner(data_dir / "memory", installation_user)
 
 
-
 def _unchanged_memory_step(data_dir: Path, instance: Path, installation_user: str | None) -> tuple[str, str]:
     """A retry past the rebuild: the index stays, and a missing export is still published."""
     if (data_dir / "memory" / "export.ndjson").is_file():
@@ -541,13 +532,11 @@ def _unchanged_memory_step(data_dir: Path, instance: Path, installation_user: st
     return "changed", "checkpoint index already rebuilt; published the memory export"
 
 
-
 def _recovery_identity_entry(digest: Any, *, path: bytes, entry_type: bytes, content: bytes) -> None:
     """Hash one typed recovery input without allowing adjacent components to alias."""
     for component in (path, entry_type, content):
         digest.update(len(component).to_bytes(8, "big"))
         digest.update(component)
-
 
 
 def _recovery_identity(
@@ -634,7 +623,6 @@ def _recovery_identity(
     return digest.hexdigest()
 
 
-
 def _read_recovery_progress(path: Path, identity: str) -> dict[str, object]:
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
@@ -643,7 +631,6 @@ def _read_recovery_progress(path: Path, identity: str) -> dict[str, object]:
     if not isinstance(payload, dict) or payload.get("identity") != identity:
         return {"version": 1, "identity": identity}
     return payload
-
 
 
 def _write_recovery_progress(path: Path, identity: str, **changes: object) -> None:

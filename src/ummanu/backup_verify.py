@@ -195,9 +195,7 @@ def _verify_manifest_components(
     return findings
 
 
-def _verify_postgres_dump_member(
-    members: list[tarfile.TarInfo], archive_name: str
-) -> list[str]:
+def _verify_postgres_dump_member(members: list[tarfile.TarInfo], archive_name: str) -> list[str]:
     member = next((item for item in members if item.name == archive_name), None)
     if member is None or not member.isfile() or member.size < 5:
         return ["PostgreSQL dump component is not a regular custom-format dump"]
@@ -218,9 +216,7 @@ def _verify_postgres_archive_signature(path: Path) -> list[str]:
     return []
 
 
-def _verify_postgres_manifest(
-    manifest: dict[str, Any], components: dict[str, Any]
-) -> list[str]:
+def _verify_postgres_manifest(manifest: dict[str, Any], components: dict[str, Any]) -> list[str]:
     findings: list[str] = []
     dump = components.get("postgres_dump")
     if manifest.get("board_backend") != "postgres":
@@ -246,7 +242,9 @@ def _verify_postgres_manifest(
     if (
         not isinstance(counts, dict)
         or any(not isinstance(name, str) or not name for name in counts)
-        or any(not isinstance(count, int) or isinstance(count, bool) or count < 0 for count in counts.values())
+        or any(
+            not isinstance(count, int) or isinstance(count, bool) or count < 0 for count in counts.values()
+        )
     ):
         findings.append("PostgreSQL dump has no table counts")
     return findings

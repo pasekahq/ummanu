@@ -174,7 +174,13 @@ WAITING_ON_OWNER = "owner"
 WAITING_ON_PO = "po"
 WAITING_ON_DEPENDENCY = "dependency"
 WAITING_ON_OBSERVER = "observer"
-WAITING_ON_KINDS = (WAITING_ON_RUN, WAITING_ON_OWNER, WAITING_ON_PO, WAITING_ON_DEPENDENCY, WAITING_ON_OBSERVER)
+WAITING_ON_KINDS = (
+    WAITING_ON_RUN,
+    WAITING_ON_OWNER,
+    WAITING_ON_PO,
+    WAITING_ON_DEPENDENCY,
+    WAITING_ON_OBSERVER,
+)
 
 #: The e2e run states (`E2eRun.status`) in which the run has not answered yet.
 E2E_IN_FLIGHT = frozenset({"dispatching", "identifying", "wait_card_pending", "waiting"})
@@ -246,6 +252,7 @@ CLOSE_ABSENT = "absent"
 CLOSE_UNKNOWN = "unknown"
 
 CLOSE_STATES = (CLOSE_RECORDED, CLOSE_ABSENT, CLOSE_UNKNOWN)
+
 
 @dataclass(frozen=True, slots=True)
 class _Production:
@@ -320,7 +327,11 @@ class SprintSections(SectionSet):
             reference, status, current = _subject(sprint)
             terminal = status in SPRINT_TERMINAL_STATUSES
             if status == "closed":
-                return {"ref": None, "live": False, "reason": f"{reference} is closed; it has no current card"}
+                return {
+                    "ref": None,
+                    "live": False,
+                    "reason": f"{reference} is closed; it has no current card",
+                }
             if current is None:
                 return {
                     "ref": None,
@@ -482,9 +493,7 @@ class SprintSections(SectionSet):
             rule(
                 SOURCE_SPRINTS,
                 lambda sprint: (
-                    None
-                    if sprint[1] is None
-                    else {"entry": sprint[1].get("resume"), "freshness": freshness}
+                    None if sprint[1] is None else {"entry": sprint[1].get("resume"), "freshness": freshness}
                 ),
             ),
             blank={"entry": None, "freshness": freshness},
@@ -615,8 +624,7 @@ class SprintSections(SectionSet):
                     "gate": gate,
                     "state": CHECKS_GREEN,
                     "reason": (
-                        "the mechanical gate is green for "
-                        f"{gate['attested_sha'] or 'the recorded candidate'}"
+                        f"the mechanical gate is green for {gate['attested_sha'] or 'the recorded candidate'}"
                     ),
                 }
             return {
@@ -669,7 +677,11 @@ class SprintSections(SectionSet):
                 }
             if status == "stopped":
                 stopped = sprint[1].get("stop_reason") or "no reason recorded"
-                return {"state": WAITING_BLOCKED, "reason": f"{reference} was stopped: {stopped}", "card": current}
+                return {
+                    "state": WAITING_BLOCKED,
+                    "reason": f"{reference} was stopped: {stopped}",
+                    "card": current,
+                }
             if current is None:
                 return {
                     "state": WAITING_WAITING,
@@ -845,9 +857,7 @@ class SprintSections(SectionSet):
                     "state": COMMENT_ABSENT,
                     "occurred_at": None,
                     "role": None,
-                    "reason": (
-                        f"the committed audit holds no comment {comment_id} on {reference}"
-                    ),
+                    "reason": (f"the committed audit holds no comment {comment_id} on {reference}"),
                 }
             actor = event.get("actor") if isinstance(event.get("actor"), dict) else {}
             return {
@@ -898,9 +908,7 @@ class SprintSections(SectionSet):
                 "batch": None,
             }
 
-        def sprint_has_ended(
-            sprint: _Sprint, events: list[dict[str, Any]]
-        ) -> dict[str, Any] | None:
+        def sprint_has_ended(sprint: _Sprint, events: list[dict[str, Any]]) -> dict[str, Any] | None:
             _ref, status, _current = _subject(sprint)
             if sprint[0] is None or status not in SPRINT_TERMINAL_STATUSES:
                 return None
@@ -915,14 +923,10 @@ class SprintSections(SectionSet):
                 "batch": None,
             }
 
-        def from_dispatcher(
-            events: list[dict[str, Any]], production: _Production
-        ) -> dict[str, Any] | None:
+        def from_dispatcher(events: list[dict[str, Any]], production: _Production) -> dict[str, Any] | None:
             row = production.observers.get(reference)
             carried = (row or {}).get("delivery")
-            delivery = (
-                ObserverDelivery.from_json(carried) if isinstance(carried, dict) else None
-            )
+            delivery = ObserverDelivery.from_json(carried) if isinstance(carried, dict) else None
             state, reason = _delivery_state(
                 events, _event_position(events, comment_id), delivery, reference=reference
             )
@@ -1352,7 +1356,11 @@ class SprintReadLayer(ProtocolBoundary):
 
     def _attention(self, sprint: SourceSet, waits: Callable[[], dict[str, Any]]) -> dict[str, Any]:
         """Only this sprint's open human-wait events, from the bell's same board reading (`waits`)."""
-        if self.owner_events is None or not sprint.answered(SOURCE_SPRINTS) or not sprint.answered(SOURCE_CARDS):
+        if (
+            self.owner_events is None
+            or not sprint.answered(SOURCE_SPRINTS)
+            or not sprint.answered(SOURCE_CARDS)
+        ):
             return {"state": "unknown", "event_ids": [], "reason": "human wait source is unavailable"}
         row, _view = sprint.value(SOURCE_SPRINTS)
         if not row or row.get("status") != "open":
@@ -1360,7 +1368,9 @@ class SprintReadLayer(ProtocolBoundary):
         snapshot = waits()
         if snapshot["state"] != "available":
             return {"state": "unknown", "event_ids": [], "reason": snapshot["reason"]}
-        identifiers = [wait["event_id"] for wait in snapshot["human_waits"] if wait["sprint_ref"] == row["ref"]]
+        identifiers = [
+            wait["event_id"] for wait in snapshot["human_waits"] if wait["sprint_ref"] == row["ref"]
+        ]
         return {"state": "waiting" if identifiers else "none", "event_ids": identifiers, "reason": None}
 
     def _observer(self, sprint: SourceSet) -> dict[str, Any]:
@@ -1398,7 +1408,8 @@ class SprintReadLayer(ProtocolBoundary):
             SOURCE_CLOSED_CARDS,
             cards.source,
             {ref: [card for card in items if card.get("closed")] for ref, items in linked.items()}
-            if cards.answered else None,
+            if cards.answered
+            else None,
         )
         production: _Production | None = liveness.value if liveness.answered else None
         rows: list[dict[str, Any]] | None = None
@@ -1415,23 +1426,27 @@ class SprintReadLayer(ProtocolBoundary):
             now=now,
             # With no rows the slice is empty; the journal's mark then comes from the store's probe.
             references=(
-                None
-                if listing is None and sprint is None
-                else _journal_references(rows or [], linked)
+                None if listing is None and sprint is None else _journal_references(rows or [], linked)
             ),
         )
         try:
             if rows is None:
                 raise refused or LookupError("the sprint board answered nothing")
             reader.project_dod(
-                rows, linked if cards.answered else None,
+                rows,
+                linked if cards.answered else None,
                 audit=audit_traversal(journal.value if journal.answered else []),
                 unavailable=(
-                    cards.source.reason if not cards.answered
-                    else journal.source.reason if not journal.answered else None
+                    cards.source.reason
+                    if not cards.answered
+                    else journal.source.reason
+                    if not journal.answered
+                    else None
                 ),
             )
-            linked = {ref: [card for card in items if not card.get("closed")] for ref, items in linked.items()}
+            linked = {
+                ref: [card for card in items if not card.get("closed")] for ref, items in linked.items()
+            }
             if cards.answered:
                 cards = Reading(SOURCE_CARDS, cards.source, linked)
             # Status-view rules stay in `SprintReader`; it gets the journal handed in, so it cannot
@@ -1686,9 +1701,7 @@ class SprintReadLayer(ProtocolBoundary):
     def _client(self) -> Any:
         """One client for both boards this layer reads: sprints and Product/Issue."""
         try:
-            return self._board_client or board_client(
-                self._instance_dir(), serves=(SPRINT, PRODUCT_ISSUE)
-            )
+            return self._board_client or board_client(self._instance_dir(), serves=(SPRINT, PRODUCT_ISSUE))
         except TaskError as exc:
             raise RuntimeUnavailable(f"the sprint board is not usable: {exc.message}") from exc
 
@@ -1778,9 +1791,7 @@ def _said(settled: tuple[str, str], card: str | None) -> dict[str, Any]:
     return {"state": settled[0], "reason": settled[1], "card": card}
 
 
-def _journal_references(
-    rows: list[dict[str, Any]], linked: dict[str, list[dict[str, Any]]]
-) -> set[str]:
+def _journal_references(rows: list[dict[str, Any]], linked: dict[str, list[dict[str, Any]]]) -> set[str]:
     """Scope audit to current work and structured DoD facts, including archived linked cards."""
     references: set[str] = set()
     for row in rows:
@@ -1790,9 +1801,7 @@ def _journal_references(
         references.add(reference)
         references.update(str(card) for card in row["current_tasks"])
         references.update(
-            str(card.get("ref") or "")
-            for card in linked.get(reference) or []
-            if isinstance(card, dict)
+            str(card.get("ref") or "") for card in linked.get(reference) or [] if isinstance(card, dict)
         )
     references.discard("")
     return references
@@ -1901,7 +1910,10 @@ def _board_wait(reference: str, card: dict[str, Any] | None) -> tuple[str, str] 
             f"{reference} is done: the sprint is waiting for its observer to cut the next card",
         )
     if state == "post_merge_ci":
-        return WAITING_WAITING, f"{reference} stands in Post-merge CI: waiting for exact green merge CI completion"
+        return (
+            WAITING_WAITING,
+            f"{reference} stands in Post-merge CI: waiting for exact green merge CI completion",
+        )
     return None
 
 
@@ -1917,7 +1929,10 @@ def _po_card_wait(reference: str | None, card: dict[str, Any] | None) -> tuple[s
     if mark is not None:
         return WAITING_WAITING, f"{reference} ({kind}) is handed to the owner: {mark['reason']}"
     if escalation := attention_record(card, OWNER_ESCALATION):
-        return WAITING_WAITING, f"{reference} ({kind}) has an unresolved owner escalation: {escalation['reason']}"
+        return (
+            WAITING_WAITING,
+            f"{reference} ({kind}) has an unresolved owner escalation: {escalation['reason']}",
+        )
     return WAITING_WAITING, f"{reference} ({kind}) is with the PO"
 
 
@@ -1938,7 +1953,9 @@ def _waiting_on(read: SourceSet) -> list[dict[str, Any]] | None:
     linked = read.value(SOURCE_CARDS)
     found: list[dict[str, Any]] = []
     cards = (linked.get(reference) if isinstance(linked, dict) else None) or []
-    superseded = {str((card.get("workspace") or {}).get("supersedes") or "") for card in cards if isinstance(card, dict)}
+    superseded = {
+        str((card.get("workspace") or {}).get("supersedes") or "") for card in cards if isinstance(card, dict)
+    }
     for card in cards:
         if isinstance(card, dict) and card.get("ref") not in superseded:
             found.extend(card_waits(card))
@@ -2155,9 +2172,7 @@ _CLOSE_BLANK: dict[str, Any] = {
 }
 
 
-def _close_event(
-    events: list[dict[str, Any]], reference: str, event_id: str
-) -> dict[str, Any] | None:
+def _close_event(events: list[dict[str, Any]], reference: str, event_id: str) -> dict[str, Any] | None:
     """The committed close event of this sprint under this identifier, or nothing.
 
     Event id, ref and kind must all match, so one sprint is never answered with another's write.
@@ -2185,9 +2200,7 @@ def _closeout_of(plan: Any) -> dict[str, Any] | None:
     }
 
 
-def _comment_event(
-    events: list[dict[str, Any]], reference: str, comment_id: str
-) -> dict[str, Any] | None:
+def _comment_event(events: list[dict[str, Any]], reference: str, comment_id: str) -> dict[str, Any] | None:
     """The committed `commented` event of this sprint under this identifier, or nothing.
 
     Event id, ref and kind must all match, so one sprint is never answered with another's write.
@@ -2348,9 +2361,7 @@ def _declared_observer(sprint: dict[str, Any] | None) -> dict[str, Any]:
     }
 
 
-def _launch_state(
-    declared: dict[str, Any], row: dict[str, Any] | None, status: str
-) -> tuple[str, str]:
+def _launch_state(declared: dict[str, Any], row: dict[str, Any] | None, status: str) -> tuple[str, str]:
     """The observer's launch state, from the declaration, the sprint's status and the record.
 
     With no record, an ended sprint is `ended` (the tick stopped and dropped it), not `not_started`.

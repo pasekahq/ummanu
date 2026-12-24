@@ -29,9 +29,13 @@ def main(argv: list[str] | None = None) -> int:
             command = args[3:]
             # Validate the actual caller argv, including the released scope emitter,
             # before privileged execution. An owner alone never supplies these fields.
-            for option, key in (("--unit", "unit"), ("--run-id", "run_id"),
-                                ("--role", "role"), ("--task", "task"),
-                                ("--run-dir", "directory")):
+            for option, key in (
+                ("--unit", "unit"),
+                ("--run-id", "run_id"),
+                ("--role", "role"),
+                ("--task", "task"),
+                ("--run-dir", "directory"),
+            ):
                 if command.count(option) != 1 or command[command.index(option) + 1] != admitted[key]:
                     raise ValueError("launch identity mismatch")
             cwd = command[command.index("--cwd") + 1] if "--cwd" in command else os.getcwd()

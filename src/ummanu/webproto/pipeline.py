@@ -23,7 +23,9 @@ def records_from(payload: Any) -> dict[str, DispatcherRecord]:
 
 
 def pipeline_summary(
-    card: dict[str, Any] | None, record: DispatcherRecord | None, source: sources.Source,
+    card: dict[str, Any] | None,
+    record: DispatcherRecord | None,
+    source: sources.Source,
 ) -> dict[str, Any]:
     """Display recorded facts; a receipt describes its SHA and grants no admission authority."""
     card = card or {}
@@ -31,8 +33,12 @@ def pipeline_summary(
     label = STAGE_LABELS.get(stage, "Stage unknown")
     ci = {"status": "unknown", "sha": None, "reason": None}
     result = {
-        "stage": stage, "label": label, "tone": "", "ci": ci,
-        "previous": None, "source": source.to_json(),
+        "stage": stage,
+        "label": label,
+        "tone": "",
+        "ci": ci,
+        "previous": None,
+        "source": source.to_json(),
     }
     if card.get("type") and card["type"] != "code":
         ci["status"] = "not_applicable"
@@ -50,7 +56,9 @@ def pipeline_summary(
         if transport or record.gate_transport_failures or record.gate_rerun_transport_failures:
             ci["reason"] = transport or "The gate backend did not answer"
         elif (
-            previous and stage == "ci" and record.worker_continuation.red_transition_pending
+            previous
+            and stage == "ci"
+            and record.worker_continuation.red_transition_pending
             and record.worker_continuation.verdict_outcome == "gate_red"
         ):
             ci.update({key: previous[key] for key in ci})
@@ -60,7 +68,8 @@ def pipeline_summary(
         elif stage in {"review", "assessment", "done", "post_merge_ci"}:
             receipt = record.gate_attestation.receipt
             if (
-                record.gate_state == "green" and receipt is not None
+                record.gate_state == "green"
+                and receipt is not None
                 and (not record.review_commit or record.review_commit == receipt.validated_sha)
             ):
                 ci.update(status="green", sha=receipt.validated_sha)
@@ -72,7 +81,9 @@ def pipeline_summary(
     status = ci["status"]
     if stage == "ci":
         result["label"] = {
-            "waiting": "CI waiting", "pending": "CI pending", "red": "CI red; returning to worker",
+            "waiting": "CI waiting",
+            "pending": "CI pending",
+            "red": "CI red; returning to worker",
             "not_run": "Publication failed; CI did not run",
         }.get(status, "CI status unknown")
         result["tone"] = "bad" if status in {"red", "not_run"} else "warn"

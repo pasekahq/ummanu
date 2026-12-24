@@ -32,9 +32,9 @@ class ObserverWakeLiveness(WorkerContinuationLiveness):
 class QuietStopJudgement:
     """Evidence for a conditional observer stop at the tick's decision point.
 
-Capture both the head's activity epoch and pid-heartbeat liveness together.
-A later read could miss intervening activity; a pane's busy state cannot
-distinguish a working head from a dead head's leftover shell.
+    Capture both the head's activity epoch and pid-heartbeat liveness together.
+    A later read could miss intervening activity; a pane's busy state cannot
+    distinguish a working head from a dead head's leftover shell.
     """
 
     activity_epoch: int
@@ -312,6 +312,7 @@ def load_observers(payload: dict[str, Any]) -> dict[str, ObserverRecord]:
 def put_observers(payload: dict[str, Any], observers: dict[str, ObserverRecord]) -> None:
     payload["observers"] = {ref: record.to_json() for ref, record in sorted(observers.items())}
 
+
 def delivery_evidence_summary(delivery: Any) -> str:
     """One line of delivery evidence for the head that has to report it, or an empty string.
 
@@ -336,6 +337,7 @@ def delivery_evidence_summary(delivery: Any) -> str:
         method = str(getattr(delivery, "last_failure_method", "") or "observer-wake")
         line += f"; last failure ({method}): {reason}"
     return line
+
 
 def _int(value: Any) -> int:
     try:

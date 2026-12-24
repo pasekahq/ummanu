@@ -60,9 +60,7 @@ def _cursor_refs(audit: Any, event_ids: set[str]) -> set[str]:
 def _linked_refs(sprint: dict[str, Any]) -> set[str]:
     cards = sprint.get("cards") if isinstance(sprint.get("cards"), list) else []
     return {
-        str(card.get("ref") or "")
-        for card in cards
-        if isinstance(card, dict) and str(card.get("ref") or "")
+        str(card.get("ref") or "") for card in cards if isinstance(card, dict) and str(card.get("ref") or "")
     }
 
 
@@ -73,6 +71,7 @@ def _event_index(events: list[dict[str, Any]], event_id: str) -> int:
         if _event_id(event) == event_id:
             return index
     return -1
+
 
 def observer_request_id(action: str, reference: str, generation: str, launches: int) -> str:
     """One id per (record, action, launch counter): the same tick retried is the same request."""
@@ -112,6 +111,7 @@ def stage_event(
     }
     audit.stage(request_id, event)
     return event
+
 
 def commit_staged_event(runtime: Any, request_id: str) -> bool:
     """Append an event that was staged by a tick which did not live to commit it.

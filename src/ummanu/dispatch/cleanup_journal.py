@@ -24,9 +24,22 @@ from ummanu.dispatch.tick_telemetry import tick_count
 from ummanu.dispatch.types import HostError
 
 # Any of these naming a value means a head may have run for the attempt.
-_HEAD_FIELDS = ("head", "review_head", "handle", "review_handle", "leaf", "worker_leaf", "review_leaf",
-                "pid_file", "worker_pid_file", "review_pid_file",
-                "head_run", "worker_head_run", "review_head_run")
+_HEAD_FIELDS = (
+    "head",
+    "review_head",
+    "handle",
+    "review_handle",
+    "leaf",
+    "worker_leaf",
+    "review_leaf",
+    "pid_file",
+    "worker_pid_file",
+    "review_pid_file",
+    "head_run",
+    "worker_head_run",
+    "review_head_run",
+)
+
 
 def _merge_head(heads: list[dict[str, Any]], raw: dict[str, Any]) -> None:
     """Keep one entry per (run_id, scope_generation): the latest view replaces it.
@@ -48,19 +61,28 @@ def _compact_heads(heads: list[dict[str, Any]]) -> list[dict[str, Any]]:
         _merge_head(compact, raw)
     return compact
 
+
 #: An open obligation (pending, or preserved without a terminal outcome) is attempted at most once
 #: per this many seconds, by every entrypoint, across restarts and concurrent owners.
 RETRY_COOLDOWN = 3600.0
 #: Final outcomes decided from current facts: dead ends or a proved transfer of the old obligation.
-TERMINAL_KINDS = ("workspace-disappeared", "registration-without-directory", "project-unregistered", "follows",
-                  "attempt-replaced")
+TERMINAL_KINDS = (
+    "workspace-disappeared",
+    "registration-without-directory",
+    "project-unregistered",
+    "follows",
+    "attempt-replaced",
+)
 
 
 def _terminal(intent: dict[str, Any]) -> dict[str, Any] | None:
     """The intent's terminal outcome, if it has a well-formed one; anything else is no outcome."""
     terminal = intent["progress"].get("terminal")
-    if (intent["status"] == "preserved" and isinstance(terminal, dict)
-            and terminal.get("kind") in TERMINAL_KINDS):
+    if (
+        intent["status"] == "preserved"
+        and isinstance(terminal, dict)
+        and terminal.get("kind") in TERMINAL_KINDS
+    ):
         return terminal
     return None
 
@@ -108,9 +130,15 @@ def _attempt_due(intent: dict[str, Any], now: float) -> bool:
 def _never_launched(intent: dict[str, Any]) -> bool:
     """An observer record stating that no launch was attempted; a missing field is no such proof."""
     record = intent["record"]
-    return (intent["task"].get("kind") == "observer" and not intent["heads"]
-            and record.get("launches") == 0 and record.get("head_possible") is False
-            and not any(record.get(field) for field in ("handle", "leaf", "pid_file", "head_run", "launch_intent")))
+    return (
+        intent["task"].get("kind") == "observer"
+        and not intent["heads"]
+        and record.get("launches") == 0
+        and record.get("head_possible") is False
+        and not any(
+            record.get(field) for field in ("handle", "leaf", "pid_file", "head_run", "launch_intent")
+        )
+    )
 
 
 def _begin_attempt(intent: dict[str, Any]) -> None:
@@ -130,6 +158,7 @@ def _begin_attempt(intent: dict[str, Any]) -> None:
     intent["progress"].pop("awaits_cards", None)
     intent["progress"].pop("terminal", None)
 
+
 def _json_names(directory: Path, what: str) -> list[str]:
     """The stems of `directory`'s `*.json` files, sorted, read entry by entry from the native
     iterator with the current allowance checked before each. A scan cut short raises `Deferred`:
@@ -143,8 +172,9 @@ def _json_names(directory: Path, what: str) -> list[str]:
         for entry in scan:
             _check(what)
             if entry.name.endswith(".json"):
-                names.append(entry.name[:-len(".json")])
+                names.append(entry.name[: -len(".json")])
     return sorted(names)
+
 
 #: Every active file of the journal (intents, generated buckets, meta) stays under this bound,
 #: checked at the one publication seam; the archived v1 document does not.
@@ -155,8 +185,21 @@ _MAX_GENERATED_DEPTH = 64
 # The fan-out attestation a cleanup head keeps: its verdict, the binding a HeadRun read checks,
 # and the first events. The provider source (with its session baseline), progress source and
 # prompt identity are launch telemetry that no stop, fence or settlement reads.
-_FANOUT_KEPT = ("version", "state", "terminal_state", "reason", "run_id", "role", "model", "binary_path",
-                "binary_digest", "cli_version", "tool_schema_digest", "provider_schema_verdict", "event_count")
+_FANOUT_KEPT = (
+    "version",
+    "state",
+    "terminal_state",
+    "reason",
+    "run_id",
+    "role",
+    "model",
+    "binary_path",
+    "binary_digest",
+    "cli_version",
+    "tool_schema_digest",
+    "provider_schema_verdict",
+    "event_count",
+)
 _FANOUT_EVENTS_KEPT = 8
 _HEAD_RUN_FIELDS = ("head_run", "worker_head_run", "review_head_run")
 # The dispatcher record fields CleanupOwner, admission, stop and settlement read: attempt and
@@ -164,8 +207,20 @@ _HEAD_RUN_FIELDS = ("head_run", "worker_head_run", "review_head_run")
 # and the observer generation/launch order. `gate_pr_authorship` names the card's pull request to a
 # cancel that comes after the record is gone; `gate_published_ref` proves to a later attempt which
 # commit of the card's remote branch is the gate's own. Everything else in a record is its own telemetry.
-_RECORD_KEPT = ("attempt_id", "worker", "workspace", "sprint", "generation", "launches", "launched_at",
-                "head_possible", "launch_intent", "gate_pr_authorship", "gate_published_ref", *_HEAD_FIELDS)
+_RECORD_KEPT = (
+    "attempt_id",
+    "worker",
+    "workspace",
+    "sprint",
+    "generation",
+    "launches",
+    "launched_at",
+    "head_possible",
+    "launch_intent",
+    "gate_pr_authorship",
+    "gate_published_ref",
+    *_HEAD_FIELDS,
+)
 
 
 def _compact_run(raw: Any) -> Any:
@@ -173,6 +228,7 @@ def _compact_run(raw: Any) -> Any:
     if not isinstance(raw, dict) or not isinstance(raw.get("fanout_policy"), dict):
         return raw
     from ummanu.runtime.head import HeadRun, HeadRunError, TaskRefError
+
     try:
         # The verdict as a HeadRun read sees it, so dropping the source can never upgrade it.
         policy = HeadRun.from_json(raw).fanout_policy
@@ -242,8 +298,10 @@ def _generated_layout(generated: dict[str, str], depth: int) -> tuple[int, dict[
         if all(len(body) <= INTENT_FILE_LIMIT for body in buckets.values()):
             return depth, buckets
         depth += 1
-    raise HostError("cleanup generated digests cannot be stored under the "
-                    f"{INTENT_FILE_LIMIT}-byte file bound; nothing was published")
+    raise HostError(
+        "cleanup generated digests cannot be stored under the "
+        f"{INTENT_FILE_LIMIT}-byte file bound; nothing was published"
+    )
 
 
 def _replace_file(path: Path, body: bytes) -> None:
@@ -271,10 +329,15 @@ def _fsync_directory(path: Path) -> None:
 
 
 def _valid_intent(value: Any) -> bool:
-    return (isinstance(value, dict) and isinstance(value.get("task"), dict)
-            and isinstance(value.get("record"), dict) and isinstance(value.get("heads"), list)
-            and isinstance(value.get("progress"), dict) and isinstance(value.get("status"), str)
-            and isinstance(value.get("disposition"), str))
+    return (
+        isinstance(value, dict)
+        and isinstance(value.get("task"), dict)
+        and isinstance(value.get("record"), dict)
+        and isinstance(value.get("heads"), list)
+        and isinstance(value.get("progress"), dict)
+        and isinstance(value.get("status"), str)
+        and isinstance(value.get("disposition"), str)
+    )
 
 
 class CleanupJournal:
@@ -298,7 +361,8 @@ class CleanupJournal:
         self.archive = root / "cleanup.v1-archive.json"
         self._staging = root / ".cleanup-migrating"
         self._targets: contextvars.ContextVar[set[str] | None] = contextvars.ContextVar(
-            "cleanup_targets", default=None)
+            "cleanup_targets", default=None
+        )
         # Successful replacements made through this instance, by file class, and the bytes they wrote.
         self.writes: dict[str, int] = {"intent": 0, "meta": 0, "generated": 0, "bytes": 0}
         # What `due_keys` last read of each intent file, by the file's stat identity, and how many
@@ -340,9 +404,12 @@ class CleanupJournal:
             return None
         except (OSError, ValueError) as exc:
             raise HostError(f"cleanup evidence unreadable: {exc}") from exc
-        if (not isinstance(value, dict) or value.get("version") != 1
-                or not isinstance(value.get("intents"), dict)
-                or not isinstance(value.get("generated"), dict)):
+        if (
+            not isinstance(value, dict)
+            or value.get("version") != 1
+            or not isinstance(value.get("intents"), dict)
+            or not isinstance(value.get("generated"), dict)
+        ):
             raise HostError("cleanup evidence has an unsupported shape")
         return value
 
@@ -372,8 +439,12 @@ class CleanupJournal:
             if not _valid_intent(intent):
                 raise HostError("cleanup evidence has an unsupported shape: " + file.name)
             intents[file.stem] = intent
-        return {"version": _LAYOUT_VERSION, "intents": intents, "generated": self.generated_digests(),
-                "replay_cursor": str(meta.get("replay_cursor") or "")}
+        return {
+            "version": _LAYOUT_VERSION,
+            "intents": intents,
+            "generated": self.generated_digests(),
+            "replay_cursor": str(meta.get("replay_cursor") or ""),
+        }
 
     def load_intent(self, key: str) -> dict[str, Any] | None:
         """One intent, reading only its own file (or the unmigrated v1 document)."""
@@ -430,9 +501,15 @@ class CleanupJournal:
                 intent = self._load(self.path / "intents" / (key + ".json"))
                 if not _valid_intent(intent):
                     raise HostError("cleanup evidence has an unsupported shape: " + key + ".json")
-                cached = (state, {"status": intent["status"], "retry": intent.get("retry"),
-                                  "reason": intent.get("reason"),
-                                  "progress": {"terminal": intent["progress"].get("terminal")}})
+                cached = (
+                    state,
+                    {
+                        "status": intent["status"],
+                        "retry": intent.get("retry"),
+                        "reason": intent.get("reason"),
+                        "progress": {"terminal": intent["progress"].get("terminal")},
+                    },
+                )
                 self._due[key] = cached
             read.append(key)
             if _attempt_due(cached[1], now):
@@ -487,11 +564,14 @@ class CleanupJournal:
         what the file is: an intent written by a migration is an intent write.
         """
         if len(body) > INTENT_FILE_LIMIT:
-            raise HostError(f"cleanup journal file {path.name} would be {len(body)} bytes, over the "
-                            f"{INTENT_FILE_LIMIT}-byte bound; nothing was published")
+            raise HostError(
+                f"cleanup journal file {path.name} would be {len(body)} bytes, over the "
+                f"{INTENT_FILE_LIMIT}-byte bound; nothing was published"
+            )
         _replace_file(path, body)
-        kind = ("intent" if path.parent.name == "intents" else "meta" if path.name == "meta.json"
-                else "generated")
+        kind = (
+            "intent" if path.parent.name == "intents" else "meta" if path.name == "meta.json" else "generated"
+        )
         self.writes[kind] += 1
         self.writes["bytes"] += len(body)
         if kind == "intent":
@@ -506,8 +586,10 @@ class CleanupJournal:
             intent["record"] = cleanup_record(intent["record"])
             body = json.dumps(intent, sort_keys=True).encode()
         if len(body) > INTENT_FILE_LIMIT:
-            raise HostError(f"cleanup intent {key} needs {len(body)} bytes after compaction, over the "
-                            f"{INTENT_FILE_LIMIT}-byte bound; its stored obligation is unchanged")
+            raise HostError(
+                f"cleanup intent {key} needs {len(body)} bytes after compaction, over the "
+                f"{INTENT_FILE_LIMIT}-byte bound; its stored obligation is unchanged"
+            )
         return body
 
     def _write_intent(self, key: str, intent: dict[str, Any]) -> None:
@@ -555,8 +637,11 @@ class CleanupJournal:
         depth, buckets = _generated_layout(value["generated"], 1)
         generated = _generated_directory(root, depth)
         files += [(generated / (prefix + ".json"), body) for prefix, body in sorted(buckets.items())]
-        meta = {"version": _LAYOUT_VERSION, "replay_cursor": str(value.get("replay_cursor") or ""),
-                "generated_depth": depth}
+        meta = {
+            "version": _LAYOUT_VERSION,
+            "replay_cursor": str(value.get("replay_cursor") or ""),
+            "generated_depth": depth,
+        }
         files.append((root / "meta.json", json.dumps(meta, sort_keys=True).encode()))
         (root / "intents").mkdir(parents=True)
         generated.mkdir()
@@ -613,12 +698,18 @@ class CleanupJournal:
         """
         self._ensure()
         targets = self._targets.get()
-        selected = [key for key in (value["intents"] if targets is None else sorted(targets))
-                    if key in value["intents"]]
+        selected = [
+            key
+            for key in (value["intents"] if targets is None else sorted(targets))
+            if key in value["intents"]
+        ]
         for key in selected:
             self._write_intent(key, value["intents"][key])
-        if targets is None and "replay_cursor" in value and \
-                str(value["replay_cursor"] or "") != str(self._meta().get("replay_cursor") or ""):
+        if (
+            targets is None
+            and "replay_cursor" in value
+            and str(value["replay_cursor"] or "") != str(self._meta().get("replay_cursor") or "")
+        ):
             self._write_meta(replay_cursor=str(value["replay_cursor"] or ""))
         if generated:
             for name, digest in value["generated"].items():
@@ -673,8 +764,14 @@ class CleanupJournal:
         return {"intents": {} if intent is None else {key: intent}}
 
     @journal_mutation
-    def remember(self, task: dict[str, Any], record: dict[str, Any], *,
-                 identity: dict[str, Any] | None = None, disposition: str = "owned") -> str:
+    def remember(
+        self,
+        task: dict[str, Any],
+        record: dict[str, Any],
+        *,
+        identity: dict[str, Any] | None = None,
+        disposition: str = "owned",
+    ) -> str:
         key = _intent_key(str(task["ref"]), str(record.get("attempt_id") or ""))
         value = self._single(key)
         key, changed = self.remember_into(value, task, record, identity=identity, disposition=disposition)
@@ -683,9 +780,14 @@ class CleanupJournal:
         return key
 
     @staticmethod
-    def remember_into(value: dict[str, Any], task: dict[str, Any], record: dict[str, Any], *,
-                      identity: dict[str, Any] | None = None,
-                      disposition: str = "owned") -> tuple[str, bool]:
+    def remember_into(
+        value: dict[str, Any],
+        task: dict[str, Any],
+        record: dict[str, Any],
+        *,
+        identity: dict[str, Any] | None = None,
+        disposition: str = "owned",
+    ) -> tuple[str, bool]:
         """Stage the obligation in `value` only; the effect manifest plans against this same copy."""
         key = _intent_key(str(task["ref"]), str(record.get("attempt_id") or ""))
         # Only what cleanup reads is retained, so record telemetry (cursors, timestamps, evidence of
@@ -694,12 +796,22 @@ class CleanupJournal:
         previous = value["intents"].get(key)
         if previous and previous.get("disposition") != "owned":
             run = record.get("head_run")
-            if (task.get("kind") == "observer" and isinstance(run, dict) and run.get("run_id")
-                    and all(run["run_id"] != head.get("run_id") for head in previous["heads"])):
+            if (
+                task.get("kind") == "observer"
+                and isinstance(run, dict)
+                and run.get("run_id")
+                and all(run["run_id"] != head.get("run_id") for head in previous["heads"])
+            ):
                 # An aborted bring-up keeps its launch count, so its head can arrive under a settled key.
                 _merge_head(previous["heads"], run)
-                previous.update(record=copy.deepcopy(record), identity=identity, disposition=disposition,
-                                status="pending", reason="", progress={})
+                previous.update(
+                    record=copy.deepcopy(record),
+                    identity=identity,
+                    disposition=disposition,
+                    status="pending",
+                    reason="",
+                    progress={},
+                )
                 previous.pop("retry", None)
                 previous.pop("commit_proof", None)
                 return key, True
@@ -713,21 +825,42 @@ class CleanupJournal:
             record["gate_published_ref"] = copy.deepcopy(published)
         # Each save fsyncs this intent's file: report a change only when this intent differs.
         before = copy.deepcopy(previous)
-        intent = previous or {"task": copy.deepcopy(task), "record": copy.deepcopy(record),
-                              "identity": identity, "heads": [], "progress": {},
-                              "status": "owned", "reason": "", "disposition": "owned"}
+        intent = previous or {
+            "task": copy.deepcopy(task),
+            "record": copy.deepcopy(record),
+            "identity": identity,
+            "heads": [],
+            "progress": {},
+            "status": "owned",
+            "reason": "",
+            "disposition": "owned",
+        }
         if identity is not None:
             if intent.get("identity"):
                 old = intent["identity"]
-                for field in ("repo", "common", "workspace", "device", "inode", "admin", "gitfile", "branch",
-                              "admin_device", "admin_inode", "admin_gitdir", "admin_commondir"):
+                for field in (
+                    "repo",
+                    "common",
+                    "workspace",
+                    "device",
+                    "inode",
+                    "admin",
+                    "gitfile",
+                    "branch",
+                    "admin_device",
+                    "admin_inode",
+                    "admin_gitdir",
+                    "admin_commondir",
+                ):
                     if old.get(field) != identity.get(field):
                         raise HostError("cleanup ownership changed within the recorded attempt")
             intent["identity"] = identity
         intent["record"] = record
         launch = record.get("launch_intent") or {}
-        for head in (*(record.get(field) for field in ("worker_head_run", "review_head_run", "head_run")),
-                     launch.get("head_run")):
+        for head in (
+            *(record.get(field) for field in ("worker_head_run", "review_head_run", "head_run")),
+            launch.get("head_run"),
+        ):
             if isinstance(head, dict) and head.get("run_id"):
                 # Keep all generations, including heads replaced during this attempt.
                 _merge_head(intent["heads"], head)
@@ -748,9 +881,12 @@ class CleanupJournal:
         previous = value["intents"].get(key)
         # A direct exact-run stop can checkpoint a receipt without a cleanup
         # obligation. Never resurrect a missing admitted cleanup obligation.
-        if (previous is None and "disposition" in intent) or (previous is not None and any(
-                previous.get(field) != intent.get(field)
-                for field in ("identity", "record", "disposition"))):
+        if (previous is None and "disposition" in intent) or (
+            previous is not None
+            and any(
+                previous.get(field) != intent.get(field) for field in ("identity", "record", "disposition")
+            )
+        ):
             raise HostError("cleanup intent ownership changed while work was unlocked")
         merged = copy.deepcopy(intent)
         for head in (previous or {}).get("heads", []):
@@ -766,8 +902,7 @@ class CleanupJournal:
         current = value["intents"].get(key)
         if current is None:
             raise HostError("cleanup intent disappeared while recording replay refusal")
-        if all(current.get(field) == attempted.get(field)
-               for field in ("identity", "record", "disposition")):
+        if all(current.get(field) == attempted.get(field) for field in ("identity", "record", "disposition")):
             pending = copy.deepcopy(attempted)
             for head in current["heads"]:
                 _merge_head(pending["heads"], head)
@@ -777,8 +912,10 @@ class CleanupJournal:
             # obligation. Never carry destructive progress to a changed owner.
             for head in attempted["heads"]:
                 if head.get("lifecycle") == "exited" and any(
-                    all(head.get(field) == old.get(field) for field in
-                        ("run_id", "scope_generation", "spec", "workspace", "task_ref", "role"))
+                    all(
+                        head.get(field) == old.get(field)
+                        for field in ("run_id", "scope_generation", "spec", "workspace", "task_ref", "role")
+                    )
                     for old in pending["heads"]
                 ):
                     _merge_head(pending["heads"], head)
@@ -806,15 +943,16 @@ class CleanupJournal:
             return None
         # A spent allowance reserves nothing: the intent keeps its due time (`Deferred`).
         _check("attempt reservation")
-        intent["retry"] = {"last_attempt_at": now,
-                           "next_attempt_at": now + RETRY_COOLDOWN if due else _next_attempt(intent)}
+        intent["retry"] = {
+            "last_attempt_at": now,
+            "next_attempt_at": now + RETRY_COOLDOWN if due else _next_attempt(intent),
+        }
         _begin_attempt(intent)
         self._write_intent(key, intent)
         return intent
 
     @journal_mutation
-    def request(self, task: dict[str, Any], disposition: str,
-                record: dict[str, Any] | None = None) -> str:
+    def request(self, task: dict[str, Any], disposition: str, record: dict[str, Any] | None = None) -> str:
         if record is None:
             state = self.data_dir / "dispatcher" / "production-state.json"
             try:
@@ -831,8 +969,11 @@ class CleanupJournal:
             # Attach to the retained obligation whatever its disposition: a completed or
             # preserved intent keeps its settlement; only a live owned one is requested.
             value = self.read()
-            matches = [key for key, intent in value["intents"].items()
-                       if intent["task"]["id"] == task["id"] and intent["task"].get("kind") != "observer"]
+            matches = [
+                key
+                for key, intent in value["intents"].items()
+                if intent["task"]["id"] == task["id"] and intent["task"].get("kind") != "observer"
+            ]
             owned = [key for key in matches if value["intents"][key]["disposition"] == "owned"]
             for key in owned:
                 value["intents"][key]["disposition"] = disposition
@@ -859,10 +1000,18 @@ class CleanupJournal:
         if not record:
             return None
         raw = copy.deepcopy(record)
-        raw.update(attempt_id=str(record.get("generation", "")) + ":" + str(record.get("launches", 0)),
-                   worker=record.get("generation", ""))
-        task = {"id": sprint["id"], "ref": sprint["ref"], "sprint": sprint["ref"],
-                "project": "observers", "kind": "observer", "claim": {}}
+        raw.update(
+            attempt_id=str(record.get("generation", "")) + ":" + str(record.get("launches", 0)),
+            worker=record.get("generation", ""),
+        )
+        task = {
+            "id": sprint["id"],
+            "ref": sprint["ref"],
+            "sprint": sprint["ref"],
+            "project": "observers",
+            "kind": "observer",
+            "claim": {},
+        }
         return self.remember(task, raw, disposition="observer-close")
 
     @journal_mutation
@@ -876,31 +1025,45 @@ class CleanupJournal:
             self._write_intent(key, intent)
 
     def summary(self, *, sprint: str = "", project: str = "") -> list[dict[str, Any]]:
-        return [_summary_row(key, intent)
-                for key, intent in sorted(self.read()["intents"].items())
-                if (not sprint or intent["task"].get("sprint") == sprint)
-                and (not project or _project_intent(intent, project))]
+        return [
+            _summary_row(key, intent)
+            for key, intent in sorted(self.read()["intents"].items())
+            if (not sprint or intent["task"].get("sprint") == sprint)
+            and (not project or _project_intent(intent, project))
+        ]
 
     def admission_refusal(self, reference: str) -> str:
         """Why no head may start for `reference`: an open obligation whose heads may still be alive."""
         for intent in self.read()["intents"].values():
-            if (intent["task"]["ref"] == reference and intent["status"] in {"pending", "preserved"}
-                    and not intent["progress"].get("heads_stopped") and not _never_launched(intent)):
+            if (
+                intent["task"]["ref"] == reference
+                and intent["status"] in {"pending", "preserved"}
+                and not intent["progress"].get("heads_stopped")
+                and not _never_launched(intent)
+            ):
                 return "previous cleanup has not verified head settlement for " + reference
         return ""
+
 
 def _intent_key(ref: str, attempt: str) -> str:
     return hashlib.sha256((ref + ":" + attempt).encode()).hexdigest()
 
+
 def _summary_row(key: str, intent: dict[str, Any]) -> dict[str, Any]:
-    return {"id": key, "ref": intent["task"]["ref"], "status": intent["status"],
-            "disposition": intent["disposition"], "reason": intent["reason"],
-            "identity": intent.get("identity"), "commit_proof": intent.get("commit_proof"),
-            "progress": intent["progress"],
-            # A terminal outcome is retained residue no replay will act on, named as such.
-            "terminal": (_terminal(intent) or {}).get("kind", ""),
-            "next_attempt_at": _next_attempt(intent) if _attempt_open(intent) else None}
+    return {
+        "id": key,
+        "ref": intent["task"]["ref"],
+        "status": intent["status"],
+        "disposition": intent["disposition"],
+        "reason": intent["reason"],
+        "identity": intent.get("identity"),
+        "commit_proof": intent.get("commit_proof"),
+        "progress": intent["progress"],
+        # A terminal outcome is retained residue no replay will act on, named as such.
+        "terminal": (_terminal(intent) or {}).get("kind", ""),
+        "next_attempt_at": _next_attempt(intent) if _attempt_open(intent) else None,
+    }
+
 
 def _project_intent(intent: dict[str, Any], project: str) -> bool:
     return intent["task"].get("project") == project and intent["task"].get("kind") != "observer"
-

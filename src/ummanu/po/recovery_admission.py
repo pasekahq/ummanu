@@ -85,11 +85,14 @@ class PoRecoveryAdmission:
             if not self.data_dir.is_absolute() or self.data_dir.resolve(strict=True) != self.data_dir:
                 raise _invalid()
             state = self.contexts._read(self.path)
-            if (type(state) is not dict or set(state) != {
-                "version", "source_sha256", "data_dir", "phase", "plan_sha256"
-            } or type(state["version"]) is not int or state["version"] != 1
-                    or state["data_dir"] != str(self.data_dir)
-                    or state["phase"] not in ("holding", "finished")):
+            if (
+                type(state) is not dict
+                or set(state) != {"version", "source_sha256", "data_dir", "phase", "plan_sha256"}
+                or type(state["version"]) is not int
+                or state["version"] != 1
+                or state["data_dir"] != str(self.data_dir)
+                or state["phase"] not in ("holding", "finished")
+            ):
                 raise _invalid()
             digests = [state["source_sha256"]]
             if state["phase"] == "holding":
@@ -97,8 +100,12 @@ class PoRecoveryAdmission:
                     raise _invalid()
             else:
                 digests.append(state["plan_sha256"])
-            if any(type(value) is not str or len(value) != 64
-                   or any(char not in "0123456789abcdef" for char in value) for value in digests):
+            if any(
+                type(value) is not str
+                or len(value) != 64
+                or any(char not in "0123456789abcdef" for char in value)
+                for value in digests
+            ):
                 raise _invalid()
             if state["phase"] == "finished":
                 self.contexts.authority(state["plan_sha256"], state["source_sha256"])
@@ -145,8 +152,15 @@ class PoRecoveryAdmission:
             if state is not None:
                 fsync_directory(self.data_dir)
                 return state["phase"]
-            self._publish({"version": 1, "source_sha256": _digest(records),
-                           "data_dir": str(self.data_dir), "phase": "holding", "plan_sha256": None})
+            self._publish(
+                {
+                    "version": 1,
+                    "source_sha256": _digest(records),
+                    "data_dir": str(self.data_dir),
+                    "phase": "holding",
+                    "plan_sha256": None,
+                }
+            )
             return "holding"
 
     def status(self) -> dict[str, Any] | None:
@@ -157,20 +171,32 @@ class PoRecoveryAdmission:
         except RecoveryAdmissionError as exc:
             return {"reason": exc.code, "detail": str(exc), "retryable": exc.retryable}
 
-    def finish(self, records: dict[str, list[dict[str, Any]]], plan: PoRestorePlan,
-               *, import_committed: bool, parity_verified: bool) -> None:
+    def finish(
+        self,
+        records: dict[str, list[dict[str, Any]]],
+        plan: PoRestorePlan,
+        *,
+        import_committed: bool,
+        parity_verified: bool,
+    ) -> None:
         """Open only after caller commit/parity confirmation and full live cohort preparation proof."""
         from ummanu.board.po_restore import _digest, normalized_po_records
 
         with self.locked():
             state = self._state()
-            if (state is None or state["source_sha256"] != _digest(records)
-                    or plan.data_dir != str(self.data_dir) or plan.source_sha256 != state["source_sha256"]):
+            if (
+                state is None
+                or state["source_sha256"] != _digest(records)
+                or plan.data_dir != str(self.data_dir)
+                or plan.source_sha256 != state["source_sha256"]
+            ):
                 raise _invalid()
             normalized_po_records(records, plan)
             plan_sha256 = _digest({"version": 1, **asdict(plan)})
             if import_committed is not True or parity_verified is not True:
-                raise RecoveryAdmissionError("PO recovery finish requires caller-confirmed SQL import commit and parity")
+                raise RecoveryAdmissionError(
+                    "PO recovery finish requires caller-confirmed SQL import commit and parity"
+                )
             if state["phase"] == "finished":
                 if state["plan_sha256"] != plan_sha256:
                     raise _invalid()

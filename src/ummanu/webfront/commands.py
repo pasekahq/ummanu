@@ -285,7 +285,7 @@ def missing_sites_message(instance_dir: Path) -> str:
     return (
         f"the web-front component is enabled and {SITES_SETTING} is not set in "
         f"{instance_dir / 'instance.yaml'}; list the https addresses the front answers on there "
-        "(docs/OPERATIONS.md, \"Web front sites\"), or render one by hand with `ummanu web-front render "
+        '(docs/OPERATIONS.md, "Web front sites"), or render one by hand with `ummanu web-front render '
         "--instance ... --site https://...`, or disable the component"
     )
 

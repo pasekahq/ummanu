@@ -52,7 +52,9 @@ def completion_check(project: str, root: Path, instance: Path) -> dict[str, obje
     No unregistered CLI default or discovery can supply completion evidence.
     """
     candidates = {project, project.replace("_", "-")}
-    bindings = [binding for binding in _load_bindings(instance / "projects") if binding.get("id") in candidates]
+    bindings = [
+        binding for binding in _load_bindings(instance / "projects") if binding.get("id") in candidates
+    ]
     if not bindings:
         # Do not let a corrupt canonical registration look like an unregistered card.
         for candidate in candidates:
@@ -70,13 +72,36 @@ def completion_check(project: str, root: Path, instance: Path) -> dict[str, obje
     if isinstance(adapter, dict) and "broad_check" not in adapter:
         return None
     default = str(Path(WORKSPACE_ENV_DIR) / "bin/python3")
-    command = pythonpath_prefix() + " " + shlex.join([sys.executable, "-P", "-m", "ummanu", "check", "broad", "--reuse",
-                          "--default-interpreter", default])
+    command = (
+        pythonpath_prefix()
+        + " "
+        + shlex.join(
+            [
+                sys.executable,
+                "-P",
+                "-m",
+                "ummanu",
+                "check",
+                "broad",
+                "--reuse",
+                "--default-interpreter",
+                default,
+            ]
+        )
+    )
     try:
-        contract = module_contract(binding, instance=instance, project_root=root,
-                                   default_interpreter=default)
-        arguments = [sys.executable, "-P", "-m", "ummanu", "check", "broad", "--reuse",
-                     "--module", contract.module]
+        contract = module_contract(binding, instance=instance, project_root=root, default_interpreter=default)
+        arguments = [
+            sys.executable,
+            "-P",
+            "-m",
+            "ummanu",
+            "check",
+            "broad",
+            "--reuse",
+            "--module",
+            contract.module,
+        ]
         arguments.extend(f"--module-arg={arg}" for arg in contract.args)
         if not contract.interpreter_declared:
             arguments.extend(("--default-interpreter", default))
@@ -84,12 +109,23 @@ def completion_check(project: str, root: Path, instance: Path) -> dict[str, obje
         command = pythonpath_prefix() + " " + shlex.join(arguments)
         repo = binding.get("repo")
         if not isinstance(repo, str) or not _same_repository(root, Path(repo).expanduser()):
-            raise BroadCheckError("done_receipt_required", "workspace is not this registered project's checkout")
+            raise BroadCheckError(
+                "done_receipt_required", "workspace is not this registered project's checkout"
+            )
         if not contract.module:
-            raise BroadCheckError("done_receipt_required", "broad_check.module is missing; declare the full check set")
-        args = argparse.Namespace(root=str(root), instance=str(instance), default_interpreter=default,
-                                  check_command="broad", selectors=[], module=None, command=None,
-                                  module_arg=[])
+            raise BroadCheckError(
+                "done_receipt_required", "broad_check.module is missing; declare the full check set"
+            )
+        args = argparse.Namespace(
+            root=str(root),
+            instance=str(instance),
+            default_interpreter=default,
+            check_command="broad",
+            selectors=[],
+            module=None,
+            command=None,
+            module_arg=[],
+        )
         resolved = _spec(args, contract=contract)
         lookup = usable_receipt(root, resolved.spec)
         receipt = lookup.authorized()
@@ -98,8 +134,13 @@ def completion_check(project: str, root: Path, instance: Path) -> dict[str, obje
             raise BroadCheckError("done_receipt_required", lookup.reason)
         if result.exit_code != 0:
             raise BroadCheckError("done_receipt_required", "full declared receipt is RED")
-        head = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD", "HEAD^{tree}"],
-                              capture_output=True, text=True, check=False, timeout=_GIT_TIMEOUT)
+        head = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "HEAD", "HEAD^{tree}"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=_GIT_TIMEOUT,
+        )
         lines = head.stdout.splitlines()
         if head.returncode or len(lines) != 2:
             raise BroadCheckError("done_receipt_required", "committed HEAD/tree is unavailable")
@@ -110,7 +151,10 @@ def completion_check(project: str, root: Path, instance: Path) -> dict[str, obje
         message = exc.message
         raise BroadCheckError("done_receipt_required", f"{message}; worker wrapper: {command}") from exc
     except (OSError, subprocess.SubprocessError) as exc:
-        raise BroadCheckError("done_receipt_required", f"receipt/HEAD unavailable: {exc}; worker wrapper: {command}") from exc
+        raise BroadCheckError(
+            "done_receipt_required", f"receipt/HEAD unavailable: {exc}; worker wrapper: {command}"
+        ) from exc
+
 
 # The import package this command falls back to for a checkout that matches NO registered project.
 # This is the CLI's own default, not a project contract, and it lives here rather than in
@@ -266,14 +310,12 @@ def _spec(args: argparse.Namespace, *, contract: ModuleContract | None = None) -
             elif profile is not None:
                 supplied = tuple(args.module_arg)
                 prefix = contract.args + profile.selector_args
-                if len(supplied) > len(prefix) and supplied[:len(prefix)] == prefix:
-                    selectors = supplied[len(prefix):]
+                if len(supplied) > len(prefix) and supplied[: len(prefix)] == prefix:
+                    selectors = supplied[len(prefix) :]
                 else:
                     selectors = supplied
                 if len(selectors) != 1 and contract.module != "pytest":
-                    raise BroadCheckError(
-                        "local_check_override", "subset arguments must name one selector"
-                    )
+                    raise BroadCheckError("local_check_override", "subset arguments must name one selector")
                 selector = selectors[0]
             else:
                 raise BroadCheckError(
@@ -516,7 +558,9 @@ def _host_slot(args: argparse.Namespace, resolved: ResolvedCheck) -> contextlib.
         raise BroadCheckError("instance_data_dir", str(exc)) from None
 
     def announce(holder: str) -> None:
-        print(f"ummanu check broad: waiting for the host's heavy-check slot, held by {holder}", file=sys.stderr)
+        print(
+            f"ummanu check broad: waiting for the host's heavy-check slot, held by {holder}", file=sys.stderr
+        )
 
     return host_slot(path, f"ummanu check broad in {Path(args.root).resolve()}", on_busy=announce)
 

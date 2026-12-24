@@ -98,7 +98,9 @@ def resolve_bind(host: str) -> tuple[int, str]:
         try:
             address = ipaddress.ip_address(found)
         except ValueError:
-            raise LoopbackOnly(f"{host!r} resolves to {found!r}, which is not an address: {LOOPBACK_ONLY}") from None
+            raise LoopbackOnly(
+                f"{host!r} resolves to {found!r}, which is not an address: {LOOPBACK_ONLY}"
+            ) from None
         if not address.is_loopback:
             raise LoopbackOnly(
                 f"{host!r} resolves to {found}, which is not a loopback address: {LOOPBACK_ONLY}"
@@ -290,9 +292,7 @@ class WebServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
-    def __init__(
-        self, address: tuple[str, int], app: WebApp, *, family: int = socket.AF_INET
-    ) -> None:
+    def __init__(self, address: tuple[str, int], app: WebApp, *, family: int = socket.AF_INET) -> None:
         self.app = app
         self.address_family = family
         super().__init__(address, _Handler)
@@ -312,7 +312,9 @@ def serve(app: WebApp, *, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT) ->
     server = build_server(app, host=host, port=port)
     stop = threading.Event()
     if isinstance(app.doctor, DoctorLayer):
-        threading.Thread(target=app.doctor.keep_fresh, args=(stop,), name="doctor-refresh", daemon=True).start()
+        threading.Thread(
+            target=app.doctor.keep_fresh, args=(stop,), name="doctor-refresh", daemon=True
+        ).start()
     bound_host, bound_port = server.server_address[0], server.server_address[1]
     shown = f"[{bound_host}]" if ":" in str(bound_host) else bound_host
     print(f"ummanu web on http://{shown}:{bound_port} — {LOOPBACK_ONLY}", file=sys.stderr)

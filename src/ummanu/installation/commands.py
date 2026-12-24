@@ -88,9 +88,7 @@ def _validated_instance(instance_dir: Path):
     return report
 
 
-
 PRODUCT_MARKERS = (Path("packaging") / "codex-home", Path("skills") / "manifest.toml")
-
 
 
 def _product_root(args: argparse.Namespace) -> Path:
@@ -114,7 +112,6 @@ def _product_root(args: argparse.Namespace) -> Path:
     return root
 
 
-
 def _restore_board_and_po(
     args: argparse.Namespace,
     target: Path,
@@ -131,7 +128,9 @@ def _restore_board_and_po(
     data_dir = report.data_dir
     progress_path = data_dir / RECOVERY_PROGRESS_FILE
     # Before the board: the import checks open sprints' observer heads against this pair.
-    result.add("head-registry", *materialize_head_registry(target, product_root, report, args.installation_user))
+    result.add(
+        "head-registry", *materialize_head_registry(target, product_root, report, args.installation_user)
+    )
     recovered_board_completion = (
         progress.get("board") == "started" and restore_state(data_dir).get("board_parity") == "complete"
     )
@@ -149,14 +148,18 @@ def _restore_board_and_po(
 
     # Board progress never skips the PO phase: admission authority decides. The source is the
     # selected checkpoint, not `<data>/board`, which a running installation's export rewrites.
-    changed = restore_po(data_dir, source=checkpoint_root / "state" / "board", instance=target,
-                         runtime_user=args.installation_user, board=restore_board)
+    changed = restore_po(
+        data_dir,
+        source=checkpoint_root / "state" / "board",
+        instance=target,
+        runtime_user=args.installation_user,
+        board=restore_board,
+    )
     state = restore_state(data_dir)
     result.add("po-sql", "changed" if changed else "unchanged", state["po_sql_diagnostic"])
     result.add("po-notes", "unchanged", state["po_notes_diagnostic"])
     result.add("po-queue", "unchanged", state["po_queue_diagnostic"])
     result.add("po-attachments", "unchanged", state["po_attachments_diagnostic"])
-
 
 
 def _restore_without_credentials(
@@ -239,7 +242,6 @@ def _restore_without_credentials(
         f"{cloned} project checkout(s) cloned, {failed} unavailable, {seeded} CODEX_HOME file(s) seeded",
     )
     result.add("host", "skipped", "requires the locked runtime secrets before host activation")
-
 
 
 def install(args: argparse.Namespace) -> InstallResult:
@@ -439,7 +441,10 @@ def install(args: argparse.Namespace) -> InstallResult:
 
             close_facts = read_checkpoint_close_facts(checkpoint_root / "state" / "board")
             result.add(
-                "sprint-close", "unchanged", LEGACY_CLOSE_COVERAGE if close_facts is None
+                "sprint-close",
+                "unchanged",
+                LEGACY_CLOSE_COVERAGE
+                if close_facts is None
                 else f"complete checkpoint coverage: {len(close_facts)} sprint close aggregate(s)",
             )
             result.add(
@@ -451,8 +456,11 @@ def install(args: argparse.Namespace) -> InstallResult:
             )
             outbox = read_checkpoint_outbox(checkpoint_root / "state" / "board")
             result.add(
-                "origin-outbox", "unchanged",
-                LEGACY_COVERAGE if outbox is None else f"complete checkpoint coverage: {len(outbox)} obligation(s)",
+                "origin-outbox",
+                "unchanged",
+                LEGACY_COVERAGE
+                if outbox is None
+                else f"complete checkpoint coverage: {len(outbox)} obligation(s)",
             )
             if args.dry_run:
                 from ummanu.board.po_checkpoint import LEGACY_PO_COVERAGE, read_checkpoint_po
@@ -467,7 +475,8 @@ def install(args: argparse.Namespace) -> InstallResult:
                     result.add("po-sql", "unchanged", LEGACY_PO_COVERAGE)
                 else:
                     result.add(
-                        "po-sql", "would-change",
+                        "po-sql",
+                        "would-change",
                         "would import captured PO SQL at parity, prepare restored contexts and finish admission",
                     )
                 from ummanu.board.po_notes_checkpoint import (
@@ -478,25 +487,36 @@ def install(args: argparse.Namespace) -> InstallResult:
 
                 notes = read_checkpoint_notes(checkpoint_root / "state" / "board")
                 if notes is None or notes.content is None:
-                    result.add("po-notes", "unchanged", LEGACY_NOTES_COVERAGE if notes is None else ABSENT_NOTES_COVERAGE)
+                    result.add(
+                        "po-notes",
+                        "unchanged",
+                        LEGACY_NOTES_COVERAGE if notes is None else ABSENT_NOTES_COVERAGE,
+                    )
                 else:
                     result.add(
-                        "po-notes", "would-change",
+                        "po-notes",
+                        "would-change",
                         f"would create the PO notes file from {len(notes.content)} captured byte(s) before admission",
                     )
                 from ummanu.board.po_queue_checkpoint import LEGACY_QUEUE_COVERAGE, read_checkpoint_queue
 
                 queue = read_checkpoint_queue(checkpoint_root / "state" / "board")
-                result.add("po-queue", "unchanged", LEGACY_QUEUE_COVERAGE if queue is None else queue.describe())
+                result.add(
+                    "po-queue", "unchanged", LEGACY_QUEUE_COVERAGE if queue is None else queue.describe()
+                )
                 from ummanu.board.po_attachments_checkpoint import (
                     LEGACY_ATTACHMENTS_COVERAGE,
                     read_checkpoint_attachments,
                 )
 
                 attachments = read_checkpoint_attachments(checkpoint_root / "state" / "board")
-                result.add("po-attachments", "unchanged" if attachments is None or not attachments.files else "would-change",
-                           LEGACY_ATTACHMENTS_COVERAGE if attachments is None else
-                           attachments.describe() + "; would verify and publish native images before admission")
+                result.add(
+                    "po-attachments",
+                    "unchanged" if attachments is None or not attachments.files else "would-change",
+                    LEGACY_ATTACHMENTS_COVERAGE
+                    if attachments is None
+                    else attachments.describe() + "; would verify and publish native images before admission",
+                )
                 result.add("memory", "would-change", "would rebuild the index from checkpoint facts")
                 result.add("host", "would-change", "would run the host materializer")
                 result.add("status", "skipped", "preview made no recovery changes")
@@ -647,7 +667,6 @@ def install(args: argparse.Namespace) -> InstallResult:
     return result
 
 
-
 def run_install(args: argparse.Namespace) -> int:
     if args.bootstrap_credential_stdin and args.recovery_phrase_stdin:
         print_error(
@@ -674,7 +693,6 @@ def run_install(args: argparse.Namespace) -> int:
     else:
         print(result.render())
     return 0 if result.ok else 1
-
 
 
 def add_install_commands(subparsers) -> None:

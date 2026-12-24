@@ -539,7 +539,6 @@ class PauseReadLayer(ProtocolBoundary):
         return self.instance.parent if self.instance.is_file() else self.instance
 
 
-
 def extent() -> dict[str, Any]:
     """Property 1 as a field, read from no source, so it is present even when every source refused."""
     return {"scope": "pipeline", "per_sprint": False, "statement": PIPELINE_WIDE}

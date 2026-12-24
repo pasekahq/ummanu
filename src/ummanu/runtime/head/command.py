@@ -48,7 +48,10 @@ SANDBOX_READ_KEY = "sandbox_read"
 SANDBOX_SCRIPT = Path("src") / "ummanu" / "runtime" / "head" / "sandbox.py"
 # The dispatcher's overrides of a card's document roots (`dispatch.host_runtime.packets`). They travel
 # as launcher arguments: the role env drops a name runtime.env sets outside the role's allowlist.
-SANDBOX_DIR_FLAGS = (("--prompt-dir", "UMMANU_DISPATCHER_PROMPT_DIR"), ("--body-dir", "UMMANU_DISPATCHER_BODY_DIR"))
+SANDBOX_DIR_FLAGS = (
+    ("--prompt-dir", "UMMANU_DISPATCHER_PROMPT_DIR"),
+    ("--body-dir", "UMMANU_DISPATCHER_BODY_DIR"),
+)
 
 # Interactive adapters receive prompts through their live pane.
 PROMPT_AFTER_START_ADAPTERS = {"codex"}
@@ -167,7 +170,9 @@ def sandbox_reads(profile: Mapping[str, Any], profile_id: str = "head") -> tuple
     if not isinstance(enabled, bool):
         raise HeadCommandError(f"profile {profile_id!r} {SANDBOX_KEY} must be true or false")
     reads = profile.get(SANDBOX_READ_KEY, [])
-    if not isinstance(reads, list) or not all(isinstance(path, str) and os.path.isabs(path) for path in reads):
+    if not isinstance(reads, list) or not all(
+        isinstance(path, str) and os.path.isabs(path) for path in reads
+    ):
         raise HeadCommandError(f"profile {profile_id!r} {SANDBOX_READ_KEY} must be a list of absolute paths")
     if reads and not enabled:
         raise HeadCommandError(f"profile {profile_id!r} sets {SANDBOX_READ_KEY} without {SANDBOX_KEY} = true")
@@ -298,7 +303,10 @@ def wrap_role_command(
 
 
 def with_pid_heartbeat(
-    command: str, pid_file: str, *, identity: Mapping[str, str] | None = None,
+    command: str,
+    pid_file: str,
+    *,
+    identity: Mapping[str, str] | None = None,
     in_process: bool = False,
 ) -> str:
     """Prefix a head command with an atomic versioned launch-identity heartbeat.
@@ -309,7 +317,9 @@ def with_pid_heartbeat(
     NAME=value prog` treats the assignment as the program.
     """
     # Keeps the terminal process group for TTY semantics and safe group signalling.
-    writer_args = "path, pid, identity, command = sys.argv[1:]" if in_process else "path, pid, identity = sys.argv[1:]"
+    writer_args = (
+        "path, pid, identity, command = sys.argv[1:]" if in_process else "path, pid, identity = sys.argv[1:]"
+    )
     writer = """import json
 import os
 import sys

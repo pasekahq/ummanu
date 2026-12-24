@@ -61,7 +61,11 @@ def validate_project(project: str | None) -> str | None:
 
 def _selected(sources: list[dict], project: str | None) -> list[dict]:
     """Filter before ordering and budget selection; all-backlog retains unknown and global."""
-    return [source for source in sources if project is None or source.get("route", discover.ROUTE_UNKNOWN) == project]
+    return [
+        source
+        for source in sources
+        if project is None or source.get("route", discover.ROUTE_UNKNOWN) == project
+    ]
 
 
 @dataclass(frozen=True)
@@ -174,7 +178,12 @@ def parse_codex_lines(lines) -> list[dict]:
             continue
         role = payload.get("role")
         text = _text_from_codex_content(payload.get("content")).strip()
-        if role in ("user", "assistant") and text and not _SCAFFOLD.search(text) and not text.startswith(_CODEX_CONTEXT_PREFIXES):
+        if (
+            role in ("user", "assistant")
+            and text
+            and not _SCAFFOLD.search(text)
+            and not text.startswith(_CODEX_CONTEXT_PREFIXES)
+        ):
             turns.append({"role": role, "text": text, "ts": row.get("timestamp")})
     return turns
 
@@ -264,7 +273,11 @@ def _jsonl_source(sess, mark, parser: Callable[[list[str]], list[dict]], budget)
                 continue
             size = len(data)
             if not budget.accepts(len(parsed), size, not turns):
-                cursor = {"offset": last, "mtime": stat.st_mtime, "size": stat.st_size} if last is not None else None
+                cursor = (
+                    {"offset": last, "mtime": stat.st_mtime, "size": stat.st_size}
+                    if last is not None
+                    else None
+                )
                 return ({**sess, "turns": turns} if turns else None), cursor, True, False
             for turn in parsed:
                 turn["text"] = redact(turn["text"])
@@ -286,7 +299,9 @@ def _jsonl_sessions(mark, sessions, parser, budget):
         if incomplete:
             # An EOF tail belongs only to this source.  Its cursor remains at the
             # last complete record while later sessions may still safely settle.
-            partial_sources.append({"head": sess["head"], "path": sess["path"], "session_id": sess["session_id"]})
+            partial_sources.append(
+                {"head": sess["head"], "path": sess["path"], "session_id": sess["session_id"]}
+            )
         if stopped:
             return output, pending, True, partial_sources
     return output, pending, False, partial_sources
@@ -294,10 +309,15 @@ def _jsonl_sessions(mark, sessions, parser, budget):
 
 def _hermes_sessions(mark, budget, sessions=None):
     output, pending = [], {}
-    for sess in sorted(sessions if sessions is not None else discover.hermes_sessions(), key=lambda s: (s["head"], s["path"], s["session_id"])):
+    for sess in sorted(
+        sessions if sessions is not None else discover.hermes_sessions(),
+        key=lambda s: (s["head"], s["path"], s["session_id"]),
+    ):
         key = f"hermes:{sess['session_id']}"
         rows = discover.hermes_messages(
-            sess["session_id"], mark.get(key, {}).get("last_id", 0), budget.limits.max_rows_per_source,
+            sess["session_id"],
+            mark.get(key, {}).get("last_id", 0),
+            budget.limits.max_rows_per_source,
             budget.limits.max_record_bytes,
         )
         turns, last = [], None
@@ -328,7 +348,9 @@ def _hermes_sessions(mark, budget, sessions=None):
 
 def harvest_memory_files(mark, budget, files=None):
     entries, pending, rejected = [], {}, []
-    for mem in sorted(files if files is not None else discover.all_memory_files(), key=lambda m: (m["head"], m["path"])):
+    for mem in sorted(
+        files if files is not None else discover.all_memory_files(), key=lambda m: (m["head"], m["path"])
+    ):
         path = Path(mem["path"])
         try:
             stat = path.stat()
@@ -404,7 +426,9 @@ def read_pending(st, identity=None, project=None):
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise PendingError("curator pending record is unreadable") from exc
     if not isinstance(record, dict) or record.get("version") != PENDING_VERSION:
-        raise LegacyPendingError("curator pending record is legacy or unsupported; preserve it and resolve it manually")
+        raise LegacyPendingError(
+            "curator pending record is legacy or unsupported; preserve it and resolve it manually"
+        )
     if record.get("identity") != identity:
         raise PendingError(_FOREIGN_IDENTITY)
     batch, base = record.get("batch"), record.get("base")
@@ -480,7 +504,11 @@ def advance(st, record, identity=None, project=None):
     if record.get("identity") != identity:
         raise PendingError(_FOREIGN_IDENTITY)
     batch, base = record.get("batch"), record.get("base")
-    if not isinstance(batch, dict) or not isinstance(base, dict) or not isinstance(batch.get("pending"), dict):
+    if (
+        not isinstance(batch, dict)
+        or not isinstance(base, dict)
+        or not isinstance(batch.get("pending"), dict)
+    ):
         raise PendingError("curator pending record has an invalid batch")
     if record.get("selector") != selector(project):
         raise PendingError("curator pending record belongs to a different project selector")
@@ -752,7 +780,12 @@ def baseline_pending(st, identity: dict, project: str, batch_id: str) -> dict:
     for entry in [*record["batch"].get("sessions", []), *record["batch"].get("memory", [])]:
         if not isinstance(entry, dict) or entry.get("route") != project:
             raise PendingError("curator baseline pending batch has a project mismatch")
-    return {"project": project, "base": copy.deepcopy(base), "pending": copy.deepcopy(pending), "batch_id": batch_id}
+    return {
+        "project": project,
+        "base": copy.deepcopy(base),
+        "pending": copy.deepcopy(pending),
+        "batch_id": batch_id,
+    }
 
 
 def _timestamp(value) -> str | None:
@@ -801,7 +834,14 @@ def _jsonl_backlog(path: Path, previous: dict, parser, limits: Limits) -> tuple[
 def _add_backlog_group(groups: dict, route: str, head: str, *, sessions=0, turns=0, memory=0, timestamps=()):
     group = groups.setdefault(
         (route, head),
-        {"project": route, "head": head, "session_count": 0, "signal_turn_count": 0, "memory_file_count": 0, "timestamps": []},
+        {
+            "project": route,
+            "head": head,
+            "session_count": 0,
+            "signal_turn_count": 0,
+            "memory_file_count": 0,
+            "timestamps": [],
+        },
     )
     group["session_count"] += sessions
     group["signal_turn_count"] += turns
@@ -821,20 +861,34 @@ def backlog(st, project: str | None = None, limits: Limits | None = None) -> dic
         *((source, parse_claude_lines) for source in _selected(discover.claude_sessions(), project)),
         *((source, parse_codex_lines) for source in _selected(discover.codex_sessions(), project)),
     ):
-        records, turns, timestamps = _jsonl_backlog(Path(sess["path"]), mark.get(sess["path"], {}), parser, limits)
+        records, turns, timestamps = _jsonl_backlog(
+            Path(sess["path"]), mark.get(sess["path"], {}), parser, limits
+        )
         if records:
             _add_backlog_group(
-                groups, sess.get("route", discover.ROUTE_UNKNOWN), sess["head"], sessions=1, turns=turns, timestamps=timestamps
+                groups,
+                sess.get("route", discover.ROUTE_UNKNOWN),
+                sess["head"],
+                sessions=1,
+                turns=turns,
+                timestamps=timestamps,
             )
     for sess in _selected(discover.hermes_sessions(), project):
         key = f"hermes:{sess['session_id']}"
-        rows = discover.hermes_messages(sess["session_id"], mark.get(key, {}).get("last_id", 0), 2**31 - 1, limits.max_record_bytes)
+        rows = discover.hermes_messages(
+            sess["session_id"], mark.get(key, {}).get("last_id", 0), 2**31 - 1, limits.max_record_bytes
+        )
         if not rows:
             continue
         turns = parse_hermes_rows(rows)
         timestamps = [_timestamp(turn.get("ts")) for turn in turns]
         _add_backlog_group(
-            groups, sess.get("route", discover.ROUTE_UNKNOWN), sess["head"], sessions=1, turns=len(turns), timestamps=timestamps
+            groups,
+            sess.get("route", discover.ROUTE_UNKNOWN),
+            sess["head"],
+            sessions=1,
+            turns=len(turns),
+            timestamps=timestamps,
         )
     for mem in _selected(discover.all_memory_files(), project):
         try:
@@ -857,7 +911,10 @@ def backlog(st, project: str | None = None, limits: Limits | None = None) -> dic
         group["oldest"] = timestamps[0] if timestamps else None
         group["newest"] = timestamps[-1] if timestamps else None
         result.append(group)
-    return {"project": selector(project), "groups": sorted(result, key=lambda group: (group["project"], group["head"]))}
+    return {
+        "project": selector(project),
+        "groups": sorted(result, key=lambda group: (group["project"], group["head"])),
+    }
 
 
 def render_markdown(batch):
@@ -865,7 +922,12 @@ def render_markdown(batch):
     partial_sources = batch.get("partial_sources", [])
     if not sessions and not memory:
         if partial_sources:
-            lines = ["# No new complete turns since the previous run.", "", "## Source-local partial JSONL tails", ""]
+            lines = [
+                "# No new complete turns since the previous run.",
+                "",
+                "## Source-local partial JSONL tails",
+                "",
+            ]
             lines.extend(
                 f"- {source['head']} session {source['session_id'][:8]}: {source['path']}"
                 for source in partial_sources
@@ -875,7 +937,10 @@ def render_markdown(batch):
     lines = ["# Transcript batch for the curator", ""]
     for sess in sessions:
         lines.extend(
-            [f"## {sess['head']} · {sess.get('route', discover.ROUTE_UNKNOWN)} · {sess['cwd']} · session {sess['session_id'][:8]}", ""]
+            [
+                f"## {sess['head']} · {sess.get('route', discover.ROUTE_UNKNOWN)} · {sess['cwd']} · session {sess['session_id'][:8]}",
+                "",
+            ]
         )
         for turn in sess["turns"]:
             who = "**User**" if turn["role"] == "user" else "**Agent**"
@@ -885,7 +950,12 @@ def render_markdown(batch):
         lines.extend(["# Personal memory of the heads (new or changed)", ""])
         for mem in memory:
             lines.extend(
-                [f"## {mem['head']} · {mem.get('route', discover.ROUTE_UNKNOWN)} · {mem['cwd']} · {Path(mem['path']).name}", "", mem["text"], ""]
+                [
+                    f"## {mem['head']} · {mem.get('route', discover.ROUTE_UNKNOWN)} · {mem['cwd']} · {Path(mem['path']).name}",
+                    "",
+                    mem["text"],
+                    "",
+                ]
             )
     if partial_sources:
         lines.extend(["## Source-local partial JSONL tails", ""])

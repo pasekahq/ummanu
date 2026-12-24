@@ -258,7 +258,9 @@ def run_reconcile_apply(args) -> int:
     if result.conflicts:
         print("ummanu reconcile apply: refusing to write while the host holds unowned names")
         if any(change.name.endswith(".scope") for change in result.conflicts):
-            print("  inspect canonical runtime ownership and native scope identity; retain uncertain scopes for their lifecycle")
+            print(
+                "  inspect canonical runtime ownership and native scope identity; retain uncertain scopes for their lifecycle"
+            )
         else:
             print("  adopt them with `ummanu reconcile adopt`, or declare them in host.foreign_units")
         return 1

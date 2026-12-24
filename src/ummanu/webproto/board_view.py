@@ -95,7 +95,12 @@ def board_document(
         sprint=sprint,
         skips=skips,
         columns=[
-            {"state": state, "title": title, "count": len(placed[state]), "cards": sorted(placed[state], key=_oldest_first)}
+            {
+                "state": state,
+                "title": title,
+                "count": len(placed[state]),
+                "cards": sorted(placed[state], key=_oldest_first),
+            }
             for state, title in COLUMNS
         ],
     )
@@ -106,7 +111,11 @@ def unreadable(
 ) -> dict[str, Any]:
     """The board that could not be read: its reason, and no columns rather than empty ones."""
     return _document(
-        now, source=sources.unavailable(reason, now=now), project=project, sprint=sprint, skips=skips,
+        now,
+        source=sources.unavailable(reason, now=now),
+        project=project,
+        sprint=sprint,
+        skips=skips,
         columns=None,
     )
 
@@ -220,7 +229,7 @@ def _saying(line: str) -> str | None:
     """A reason line without the marks and labels it may start with; None when nothing is left or
     it is a heading that is only a label."""
     heading = _HEADING.match(line)
-    text = line[heading.end():] if heading else line
+    text = line[heading.end() :] if heading else line
     if heading and re.fullmatch(r"\w+:?", text):
         return None
     text = _BLOCKER_LABEL.sub("", text, count=1)

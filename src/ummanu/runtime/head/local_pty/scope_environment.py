@@ -31,8 +31,12 @@ class EnvironmentTransferError(RuntimeError):
 
 def _valid(environment: object) -> bool:
     return isinstance(environment, dict) and all(
-        isinstance(key, str) and key and "=" not in key and "\0" not in key
-        and isinstance(value, str) and "\0" not in value
+        isinstance(key, str)
+        and key
+        and "=" not in key
+        and "\0" not in key
+        and isinstance(value, str)
+        and "\0" not in value
         for key, value in environment.items()
     )
 
@@ -63,7 +67,8 @@ def read_environment(fd: int = 0) -> dict[str, str]:
     try:
         info = os.fstat(fd)
         if (
-            not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+            not stat.S_ISREG(info.st_mode)
+            or info.st_uid != os.getuid()
             or stat.S_IMODE(info.st_mode) != 0o600
             or not 0 < info.st_size <= MAX_ENVIRONMENT_BYTES
             or fcntl.fcntl(fd, fcntl.F_GET_SEALS) != _SEALS
@@ -98,7 +103,7 @@ def privileged_argv(arguments: list[str]) -> list[str]:
         raise EnvironmentTransferError()
     try:
         divider = args.index("--")
-        payload = args[divider + 1:]
+        payload = args[divider + 1 :]
         if payload[:1] == ["env"]:
             if len(payload) < 2 or not payload[1].startswith("PYTHONPATH="):
                 raise EnvironmentTransferError()
@@ -110,12 +115,24 @@ def privileged_argv(arguments: list[str]) -> list[str]:
         else:
             raise EnvironmentTransferError()
         groups = os.getgroups()
-        identity = [f"--reuid={os.getuid()}", f"--regid={os.getgid()}",
-                    f"--groups={','.join(map(str, groups))}" if groups else "--clear-groups"]
+        identity = [
+            f"--reuid={os.getuid()}",
+            f"--regid={os.getgid()}",
+            f"--groups={','.join(map(str, groups))}" if groups else "--clear-groups",
+        ]
         if payload[:4] != [*identity, "--"] or not payload[4:]:
             raise EnvironmentTransferError()
-        return ["/usr/bin/sudo", "-n", "/usr/bin/systemd-run", *args[3:divider], "--",
-                sys.executable, "-I", str(BOOTSTRAP), *payload]
+        return [
+            "/usr/bin/sudo",
+            "-n",
+            "/usr/bin/systemd-run",
+            *args[3:divider],
+            "--",
+            sys.executable,
+            "-I",
+            str(BOOTSTRAP),
+            *payload,
+        ]
     except (ValueError, IndexError):
         raise EnvironmentTransferError() from None
 

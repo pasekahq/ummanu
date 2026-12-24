@@ -420,8 +420,15 @@ def _analytics_checkpoint_id(entries: list[dict[str, Any]]) -> str:
 def _verify_analytics_directory_files(root: Path, board: CheckpointBoard, files: tuple[str, ...]) -> None:
     if board.layout == FLAT:
         allowed = {
-            *files, OUTBOX_FILE, OWNER_FILE, PO_FILE, NOTES_CHECKPOINT_FILE, QUEUE_CHECKPOINT_FILE,
-            ATTACHMENTS_CHECKPOINT_FILE, ANALYTICS_MANIFEST, ".gitignore",
+            *files,
+            OUTBOX_FILE,
+            OWNER_FILE,
+            PO_FILE,
+            NOTES_CHECKPOINT_FILE,
+            QUEUE_CHECKPOINT_FILE,
+            ATTACHMENTS_CHECKPOINT_FILE,
+            ANALYTICS_MANIFEST,
+            ".gitignore",
         }
     else:
         allowed = {*board.physical_entries(), ANALYTICS_MANIFEST, ".gitignore"}
@@ -446,8 +453,13 @@ def _verify_analytics_export_summary(board: CheckpointBoard) -> None:
         read_checkpoint_queue(board.directory)
         read_checkpoint_attachments(board.directory)
     except (
-        OriginCheckpointError, OwnerCheckpointError, PoCheckpointError, CloseCheckpointError, PoNotesError,
-        PoQueueCheckpointError, PoAttachmentsCheckpointError,
+        OriginCheckpointError,
+        OwnerCheckpointError,
+        PoCheckpointError,
+        CloseCheckpointError,
+        PoNotesError,
+        PoQueueCheckpointError,
+        PoAttachmentsCheckpointError,
     ) as exc:
         raise AnalyticsManifestError(str(exc)) from None
     export_path = board.path("export.json")
@@ -569,8 +581,8 @@ class CheckpointWriter:
         report a clean board that was never read.
         """
         try:
-            client = self._client if self._client is not None else board_client(
-                self.instance_dir, serves=(CARD,)
+            client = (
+                self._client if self._client is not None else board_client(self.instance_dir, serves=(CARD,))
             )
             return client, task_audit_for(client, self.data_dir)
         except TaskError as exc:
@@ -634,9 +646,7 @@ class CheckpointWriter:
             self._settle_stale_staged(audit_owner)
             audit = audit_owner.status()
         except TaskError as exc:
-            raise CheckpointBlocked(
-                f"the postgres task audit could not be read: {exc.message}"
-            ) from None
+            raise CheckpointBlocked(f"the postgres task audit could not be read: {exc.message}") from None
         if not audit["ok"]:
             raise CheckpointBlocked(
                 f"the postgres task audit has {audit['pending']} unresolved pending record(s)"
@@ -649,7 +659,9 @@ class CheckpointWriter:
         try:
             self._prevent_emptied_state(published())
         except (OSError, RuntimeError, ValueError) as exc:
-            raise CheckpointBlocked(f"could not compare the live state with the published one: {exc}") from None
+            raise CheckpointBlocked(
+                f"could not compare the live state with the published one: {exc}"
+            ) from None
         from ummanu.secret_store import SecretStoreError, redaction_values
 
         try:
@@ -733,7 +745,9 @@ class CheckpointWriter:
         """What the live root's own last commit holds; nothing before its first commit."""
         try:
             head = state_repo.run_git(
-                self.instance_dir, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], label="checkpoint tip"
+                self.instance_dir,
+                ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+                label="checkpoint tip",
             )
         except state_repo.StateRepoError as exc:
             raise CheckpointBlocked(str(exc)) from None
@@ -959,7 +973,9 @@ class CheckpointWriter:
         before; one whose files were all removed still stages the removal.
         """
         specs = [spec for spec, _pattern in LEGACY_LIVE_PATHS]
-        tracked = self._git(["ls-files", "-z", "--", *specs], "checkpoint live paths tracked").stdout.split("\0")
+        tracked = self._git(["ls-files", "-z", "--", *specs], "checkpoint live paths tracked").stdout.split(
+            "\0"
+        )
         present = [*self._live_files(), *(name for name in tracked if name)]
         staged = tuple(
             spec for spec, pattern in LEGACY_LIVE_PATHS if any(matches(pattern, name) for name in present)
@@ -1113,7 +1129,10 @@ class SnapshotExporter(CheckpointWriter):
             self._scan_cut(cut, sorted(modes), secret_values)
             self._hand_to_git_child(work, repo)
             tree = self._build_tree(repo, cut, modes, work / "index")
-            if tip and tree == self._repo_git(repo, ["rev-parse", f"{tip}^{{tree}}"], "snapshot tree").strip():
+            if (
+                tip
+                and tree == self._repo_git(repo, ["rev-parse", f"{tip}^{{tree}}"], "snapshot tree").strip()
+            ):
                 return CheckpointResult(status="unchanged", board_cards=board, run_records=runs)
             commit = self._commit_cut(repo, tree, tip, board_cards=board, run_records=runs)
         except (OSError, RuntimeError) as exc:
@@ -1201,7 +1220,9 @@ class SnapshotExporter(CheckpointWriter):
         updates = [f"update {SNAPSHOT_REF} {commit} {expected}\n"]
         base = self._takeover_base(repo, tip)
         if base:
-            marker = self._repo_git(repo, ["hash-object", "-w", "--stdin"], "snapshot base", input=f"{base}\n")
+            marker = self._repo_git(
+                repo, ["hash-object", "-w", "--stdin"], "snapshot base", input=f"{base}\n"
+            )
             # `create` refuses an existing marker, so it is written once, with the commit it
             # describes or not at all.
             updates.append(f"create {SNAPSHOT_BASE_REF} {marker.strip()}\n")
@@ -1317,7 +1338,9 @@ class SnapshotExporter(CheckpointWriter):
         # `git_env` strips an inherited GIT_INDEX_FILE, so the temporary one is named explicitly.
         index_env = {"GIT_INDEX_FILE": str(index)}
         records = "".join(f"{modes[path]} {oid}\t{path}\0" for path, oid in zip(paths, hashed, strict=True))
-        self._repo_git(repo, ["update-index", "-z", "--index-info"], "snapshot index", input=records, extra_env=index_env)
+        self._repo_git(
+            repo, ["update-index", "-z", "--index-info"], "snapshot index", input=records, extra_env=index_env
+        )
         return self._repo_git(repo, ["write-tree"], "snapshot tree", extra_env=index_env).strip()
 
     def _repo_run(
@@ -1347,7 +1370,11 @@ class SnapshotExporter(CheckpointWriter):
         extra_env: dict[str, str] | None = None,
     ) -> str:
         return state_repo.run_git_checked(
-            repo, ["--git-dir", str(repo), *args], label=label, error=CheckpointBlocked, input=input,
+            repo,
+            ["--git-dir", str(repo), *args],
+            label=label,
+            error=CheckpointBlocked,
+            input=input,
             extra_env=extra_env,
         ).stdout
 
@@ -1366,7 +1393,9 @@ class SnapshotExporter(CheckpointWriter):
                 for name in (root, *(os.path.join(root, entry) for entry in (*directories, *files))):
                     os.chown(name, child.uid, child.gid, follow_symlinks=False)
         except OSError as exc:
-            raise CheckpointBlocked(f"could not hand {path} to the snapshot repository owner: {exc}") from None
+            raise CheckpointBlocked(
+                f"could not hand {path} to the snapshot repository owner: {exc}"
+            ) from None
 
     def _collect_abandoned_staging(self) -> None:
         """Remove cut staging an earlier run left beside the snapshot repository (under the lock)."""
@@ -1397,7 +1426,9 @@ class SnapshotExporter(CheckpointWriter):
             publish_split_board(flat, board)
         except CheckpointLayoutError as exc:
             raise CheckpointBlocked(f"could not stage snapshot board: {exc}") from None
-        _write_text_atomic(board / ANALYTICS_MANIFEST, _read_text(flat / ANALYTICS_MANIFEST, ANALYTICS_MANIFEST))
+        _write_text_atomic(
+            board / ANALYTICS_MANIFEST, _read_text(flat / ANALYTICS_MANIFEST, ANALYTICS_MANIFEST)
+        )
         _write_text_atomic(board / ".gitignore", _ignore_text(BOARD_IGNORE))
 
         runs_flat = work / "runs"
@@ -1443,7 +1474,10 @@ class SnapshotExporter(CheckpointWriter):
         for name, (directory, suffix) in SEGMENT_FILES.items():
             entries = sorted(parts.get(directory, []))
             payload = (flat / name).read_bytes()
-            expected = [f"state/board/{directory}/{part_name(index, suffix).as_posix()}" for index in range(len(entries))]
+            expected = [
+                f"state/board/{directory}/{part_name(index, suffix).as_posix()}"
+                for index in range(len(entries))
+            ]
             if [path for path, _, _ in entries] != expected:
                 continue
             offset = 0
@@ -1538,7 +1572,12 @@ class SnapshotExporter(CheckpointWriter):
                     board.read_text(ATTACHMENTS_CHECKPOINT_FILE),
                     _secret_scanner(runtime_env, secret_values),
                 )
-        except (CloseCheckpointError, CheckpointLayoutError, PoQueueCheckpointError, PoAttachmentsCheckpointError) as exc:
+        except (
+            CloseCheckpointError,
+            CheckpointLayoutError,
+            PoQueueCheckpointError,
+            PoAttachmentsCheckpointError,
+        ) as exc:
             raise CheckpointBlocked(str(exc)) from None
         for path in paths:
             text = (cut / path).read_bytes().decode("utf-8", errors="replace")
@@ -1557,9 +1596,7 @@ class SnapshotExporter(CheckpointWriter):
                     raise CheckpointBlocked(str(exc)) from None
             if path == f"state/board/{NOTES_CHECKPOINT_FILE}":
                 try:
-                    scan_notes_secrets(
-                        text, _secret_scanner(runtime_env, secret_values)
-                    )
+                    scan_notes_secrets(text, _secret_scanner(runtime_env, secret_values))
                 except PoNotesError as exc:
                     raise CheckpointBlocked(str(exc)) from None
             if _scan_redact(text, runtime_env=runtime_env, secret_values=secret_values) != text:
@@ -2409,7 +2446,9 @@ class _SnapshotAudit:
         for index, fields in enumerate(records):
             # Only the oldest commit of a history the exporter began from nothing may be a root.
             root_allowed = base == SNAPSHOT_BASE_ROOT and index == len(records) - 1
-            reasons = self._commit_reasons(fields, root_allowed=root_allowed, has_manifest=fields[0] in manifests)
+            reasons = self._commit_reasons(
+                fields, root_allowed=root_allowed, has_manifest=fields[0] in manifests
+            )
             if fields[0] == tip:
                 reasons += self._tip_reasons(tip, manifests.get(tip, ""))
             if reasons:
@@ -2467,7 +2506,9 @@ class _SnapshotAudit:
             changed = sorted(set(files) ^ set(tree))
             return [f"manifest and tree list different files: {', '.join(changed[:3])}"]
         blobs = self._blobs(sorted(set(tree.values())))
-        changed = sorted(path for path, oid in tree.items() if hashlib.sha256(blobs[oid]).hexdigest() != files[path])
+        changed = sorted(
+            path for path, oid in tree.items() if hashlib.sha256(blobs[oid]).hexdigest() != files[path]
+        )
         if changed:
             return [f"manifest digest does not match {', '.join(changed[:3])}"]
         return []
@@ -2650,9 +2691,7 @@ def _scan_for_secrets(
                 raise CheckpointBlocked(str(exc)) from None
         if component == "board" and entry == OWNER_FILE:
             try:
-                scan_owner_secrets(
-                    text, _secret_scanner(runtime_env, secret_values)
-                )
+                scan_owner_secrets(text, _secret_scanner(runtime_env, secret_values))
             except OwnerCheckpointError as exc:
                 raise CheckpointBlocked(str(exc)) from None
         if component == "board" and entry == PO_FILE:
@@ -2662,23 +2701,17 @@ def _scan_for_secrets(
                 raise CheckpointBlocked(str(exc)) from None
         if component == "board" and entry == NOTES_CHECKPOINT_FILE:
             try:
-                scan_notes_secrets(
-                    text, _secret_scanner(runtime_env, secret_values)
-                )
+                scan_notes_secrets(text, _secret_scanner(runtime_env, secret_values))
             except PoNotesError as exc:
                 raise CheckpointBlocked(str(exc)) from None
         if component == "board" and entry == QUEUE_CHECKPOINT_FILE:
             try:
-                scan_queue_secrets(
-                    text, _secret_scanner(runtime_env, secret_values)
-                )
+                scan_queue_secrets(text, _secret_scanner(runtime_env, secret_values))
             except PoQueueCheckpointError as exc:
                 raise CheckpointBlocked(str(exc)) from None
         if component == "board" and entry == ATTACHMENTS_CHECKPOINT_FILE:
             try:
-                scan_attachment_secrets(
-                    text, _secret_scanner(runtime_env, secret_values)
-                )
+                scan_attachment_secrets(text, _secret_scanner(runtime_env, secret_values))
             except PoAttachmentsCheckpointError as exc:
                 raise CheckpointBlocked(str(exc)) from None
         # Scan against this installation rather than the process home default:
@@ -2706,8 +2739,13 @@ def _validate_board(
         read_checkpoint_queue(staging)
         read_checkpoint_attachments(staging)
     except (
-        OriginCheckpointError, OwnerCheckpointError, PoCheckpointError, CloseCheckpointError, PoNotesError,
-        PoQueueCheckpointError, PoAttachmentsCheckpointError,
+        OriginCheckpointError,
+        OwnerCheckpointError,
+        PoCheckpointError,
+        CloseCheckpointError,
+        PoNotesError,
+        PoQueueCheckpointError,
+        PoAttachmentsCheckpointError,
     ) as exc:
         raise CheckpointBlocked(str(exc)) from None
     summary = _read_json(staging / "export.json", "board export.json")

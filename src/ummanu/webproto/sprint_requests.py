@@ -80,7 +80,9 @@ class SprintRequestStore:
         try:
             self.root.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
-            raise RunStoreError(f"the sprint request store at {self.root} could not be opened: {exc}") from None
+            raise RunStoreError(
+                f"the sprint request store at {self.root} could not be opened: {exc}"
+            ) from None
 
     # -- reads -----------------------------------------------------------------------------
 
@@ -96,8 +98,12 @@ class SprintRequestStore:
             return None
         record = SprintRequest.from_json(document[1])
         self.index.match(
-            request_id, record.operation, record.fingerprint,
-            operation=operation, fingerprint=fingerprint, noun="request",
+            request_id,
+            record.operation,
+            record.fingerprint,
+            operation=operation,
+            fingerprint=fingerprint,
+            noun="request",
         )
         return record
 

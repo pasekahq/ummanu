@@ -74,11 +74,9 @@ def _bootstrap_credential(args: argparse.Namespace, target: Path) -> tuple[Path 
     return path, path
 
 
-
 def _runtime_env_file(instance_dir: Path, override: str | None) -> Path:
     """The env file this installation runs on, override included."""
     return instance_runtime_env_path(instance_dir, override)
-
 
 
 def _recovery_phrase(args: argparse.Namespace, instance_dir: Path) -> str | None:
@@ -105,13 +103,11 @@ def _recovery_phrase(args: argparse.Namespace, instance_dir: Path) -> str | None
     return None
 
 
-
 def _clean_phrase(raw: str, empty: str) -> str:
     try:
         return normalize_phrase(raw)
     except SecretStoreError:
         raise InstallError(empty) from None
-
 
 
 def _open_secret_store(
@@ -128,7 +124,6 @@ def _open_secret_store(
             return recover_secrets(instance_dir, phrase=phrase, dry_run=dry_run)
     except (SecretStoreError, StateRepoError) as exc:
         raise InstallError(f"secret store: {exc}") from None
-
 
 
 def _checked_file_targets(instance_dir: Path) -> frozenset[Path]:
@@ -167,14 +162,12 @@ def _checked_file_targets(instance_dir: Path) -> frozenset[Path]:
     return frozenset(inside - set(present))
 
 
-
 def _secret_store_step(recovery: SecretRecovery) -> tuple[str, str]:
     if not recovery.store_present:
         return "skipped", "no secret store in the instance repo"
     if not recovery.unlocked:
         return "unchanged", recovery.summary()
     return "changed" if recovery.changed else "unchanged", recovery.summary()
-
 
 
 def _add_secret_steps(result: InstallResult, recovery: SecretRecovery) -> None:
@@ -187,7 +180,6 @@ def _add_secret_steps(result: InstallResult, recovery: SecretRecovery) -> None:
         result.add(f"secret-file:{path}", "withheld", "a secret this file needs is not readable")
 
 
-
 def _blocked_by_secrets(cause: InstallError, recovery: SecretRecovery, runtime_env: Path) -> InstallError:
     """Say what is still closed instead of asking for a hand-written file."""
     reason = (
@@ -196,7 +188,6 @@ def _blocked_by_secrets(cause: InstallError, recovery: SecretRecovery, runtime_e
     lines = [f"recovery is incomplete: {recovery.summary()}", f"  cause: {reason}"]
     lines.extend(recovery.render())
     return InstallError("\n".join(lines))
-
 
 
 @contextmanager
@@ -211,7 +202,6 @@ def _runtime_environment(values: dict[str, str]) -> Iterator[None]:
                 os.environ.pop(key, None)
             else:
                 os.environ[key] = value
-
 
 
 def add_bootstrap_credential_arguments(parser) -> None:

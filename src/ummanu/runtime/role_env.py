@@ -125,7 +125,11 @@ UNIT_BOUND_ENV = (
 )
 # Launcher-supplied identity only: runtime.env must never let a head claim another sprint or name.
 LAUNCHER_ONLY_ENV = (
-    OBSERVER_SPRINT_ENV, OBSERVER_GENERATION_ENV, MEMORY_ACCESS_TOKEN_ENV, BOARD_ACTOR_ENV, HEAD_CARD_ENV
+    OBSERVER_SPRINT_ENV,
+    OBSERVER_GENERATION_ENV,
+    MEMORY_ACCESS_TOKEN_ENV,
+    BOARD_ACTOR_ENV,
+    HEAD_CARD_ENV,
 )
 # Bearer values: they reach a head through its launch environment, never a command line that sudo
 # logs and every same-user process can read.

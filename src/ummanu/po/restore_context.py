@@ -24,7 +24,9 @@ NOTICE = (
     "not current instructions. Captured interrupted turns have unknown completion and external "
     "effects; do not automatically repeat them. Continue as the same PO and answer only the current input."
 )
-UNCERTAIN = "restored native context establishment is unconfirmed; external effects are unknown; no automatic retry"
+UNCERTAIN = (
+    "restored native context establishment is unconfirmed; external effects are unknown; no automatic retry"
+)
 INLINE_BYTES = 24_000
 
 
@@ -38,8 +40,10 @@ def _encoded(value: Any) -> bytes:
 
 def _row(value: Any, columns: tuple[str, ...]) -> dict[str, Any]:
     fields = asdict(value)
-    return {key: rfc3339(fields[key], microseconds=True) if isinstance(fields[key], datetime)
-            else fields[key] for key in columns}
+    return {
+        key: rfc3339(fields[key], microseconds=True) if isinstance(fields[key], datetime) else fields[key]
+        for key in columns
+    }
 
 
 class RestoredContexts:
@@ -63,8 +67,11 @@ class RestoredContexts:
     def _read(self, path: Path) -> Any:
         from ummanu.board.po_restore import _plan_constant, _plan_object
 
-        return json.loads(self._read_bytes(path).decode("utf-8"), object_pairs_hook=_plan_object,
-                          parse_constant=_plan_constant)
+        return json.loads(
+            self._read_bytes(path).decode("utf-8"),
+            object_pairs_hook=_plan_object,
+            parse_constant=_plan_constant,
+        )
 
     @contextmanager
     def _locked(self):
@@ -95,30 +102,43 @@ class RestoredContexts:
         except (OSError, ValueError, RuntimeError, RecursionError) as exc:
             if isinstance(exc, RestoreContextError):
                 raise
-            raise RestoreContextError(f"restored context storage or history failed ({type(exc).__name__})") from None
+            raise RestoreContextError(
+                f"restored context storage or history failed ({type(exc).__name__})"
+            ) from None
 
     @staticmethod
     def _validate(state: Any, plan: dict[str, Any]) -> None:
         from ummanu.board.po_checkpoint import PO_COLUMNS
         from ummanu.board.po_restore import _digest
 
-        if (type(state) is not dict or set(state) != {"version", "plan_sha256", "sessions"}
-                or type(state["version"]) is not int or state["version"] != 1
-                or state["plan_sha256"] != _digest(plan) or type(state["sessions"]) is not dict
-                or set(state["sessions"]) != set(dict(plan["native_bindings"]))):
+        if (
+            type(state) is not dict
+            or set(state) != {"version", "plan_sha256", "sessions"}
+            or type(state["version"]) is not int
+            or state["version"] != 1
+            or state["plan_sha256"] != _digest(plan)
+            or type(state["sessions"]) is not dict
+            or set(state["sessions"]) != set(dict(plan["native_bindings"]))
+        ):
             raise RestoreContextError("restored context state differs from frozen plan")
         for identity, initial in plan["native_bindings"]:
             entry = state["sessions"][identity]
-            if (type(entry) is not dict or set(entry) != {
-                "session", "boundary", "history_sha256", "phase", "attempt", "native_id", "reason"
-            } or type(entry["session"]) is not dict or entry["session"].get("session_id") != identity
-                    or set(entry["session"]) != set(PO_COLUMNS["po_sessions"])
-                    or entry["session"]["cli"] not in ("claude", "codex")
-                    or entry["session"].get("cli_session_id") != initial
-                    or type(entry["boundary"]) is not int or entry["boundary"] < 0
-                    or type(entry["history_sha256"]) is not str or len(entry["history_sha256"]) != 64
-                    or any(character not in "0123456789abcdef" for character in entry["history_sha256"])
-                    or entry["phase"] not in ("prepared", "launching", "established", "blocked")):
+            if (
+                type(entry) is not dict
+                or set(entry)
+                != {"session", "boundary", "history_sha256", "phase", "attempt", "native_id", "reason"}
+                or type(entry["session"]) is not dict
+                or entry["session"].get("session_id") != identity
+                or set(entry["session"]) != set(PO_COLUMNS["po_sessions"])
+                or entry["session"]["cli"] not in ("claude", "codex")
+                or entry["session"].get("cli_session_id") != initial
+                or type(entry["boundary"]) is not int
+                or entry["boundary"] < 0
+                or type(entry["history_sha256"]) is not str
+                or len(entry["history_sha256"]) != 64
+                or any(character not in "0123456789abcdef" for character in entry["history_sha256"])
+                or entry["phase"] not in ("prepared", "launching", "established", "blocked")
+            ):
                 raise RestoreContextError("restored context session state is invalid")
             if entry["phase"] == "prepared":
                 valid = entry["attempt"] is None and entry["native_id"] == initial
@@ -130,8 +150,11 @@ class RestoredContexts:
                         valid = valid and entry["native_id"] == initial
                 else:
                     valid = valid and entry["native_id"] == initial
-            valid = valid and (isinstance(entry["reason"], str) and bool(entry["reason"])
-                              if entry["phase"] == "blocked" else entry["reason"] is None)
+            valid = valid and (
+                isinstance(entry["reason"], str) and bool(entry["reason"])
+                if entry["phase"] == "blocked"
+                else entry["reason"] is None
+            )
             if not valid:
                 raise RestoreContextError("restored context establishment state is invalid")
 
@@ -143,10 +166,16 @@ class RestoredContexts:
         from ummanu.board.po_checkpoint import PO_COLUMNS
 
         return {
-            "turns": [_row(turn, PO_COLUMNS["po_turns"]) for turn in self.store.turns(identity)
-                      if turn.seq <= boundary],
-            "feed": [_row(entry, PO_COLUMNS["po_feed"]) for entry in self.store.feed(identity)
-                     if entry.turn_seq <= boundary],
+            "turns": [
+                _row(turn, PO_COLUMNS["po_turns"])
+                for turn in self.store.turns(identity)
+                if turn.seq <= boundary
+            ],
+            "feed": [
+                _row(entry, PO_COLUMNS["po_feed"])
+                for entry in self.store.feed(identity)
+                if entry.turn_seq <= boundary
+            ],
         }
 
     @staticmethod
@@ -159,18 +188,27 @@ class RestoredContexts:
 
     def _binding(self, entry: dict[str, Any], session: Session) -> None:
         saved = entry["session"]
-        if any(saved[key] != getattr(session, key) for key in ("session_id", "cli", "model", "effort", "cwd")):
+        if any(
+            saved[key] != getattr(session, key) for key in ("session_id", "cli", "model", "effort", "cwd")
+        ):
             raise RestoreContextError("restored context live session binding differs")
         if session.cli_session_id != entry["native_id"]:
             raise RestoreContextError("restored context live native binding differs")
         if saved["created_at"] != rfc3339(session.created_at, microseconds=True):
             raise RestoreContextError("restored context live session identity differs")
-        if (entry["phase"] == "established"
-                and self.store.turn(session.session_id, entry["attempt"]).state != COMPLETED):
+        if (
+            entry["phase"] == "established"
+            and self.store.turn(session.session_id, entry["attempt"]).state != COMPLETED
+        ):
             raise RestoreContextError("restored context establishment turn is not completed")
 
-    def prepare(self, records: dict[str, list[dict[str, Any]]], frozen: PoRestorePlan,
-                *, require_prepared: bool = False) -> None:
+    def prepare(
+        self,
+        records: dict[str, list[dict[str, Any]]],
+        frozen: PoRestorePlan,
+        *,
+        require_prepared: bool = False,
+    ) -> None:
         """Bind committed imported rows to an already persisted plan without importing or launching."""
         from ummanu.board.po_checkpoint import PO_COLUMNS
         from ummanu.board.po_restore import _digest, _load_plan, normalized_po_records
@@ -179,13 +217,16 @@ class RestoredContexts:
         with self._locked() as (plan, state):
             if plan is None or _load_plan(_encoded(plan), records, self.data_dir) != frozen:
                 raise RestoreContextError("restored context requires the matching persisted frozen plan")
-            if require_prepared and (state is None or any(
-                entry["phase"] != "prepared" for entry in state["sessions"].values()
-            )):
+            if require_prepared and (
+                state is None or any(entry["phase"] != "prepared" for entry in state["sessions"].values())
+            ):
                 raise RestoreContextError("recovery finish requires the full prepared context cohort")
             if require_prepared:
-                live_ids = {session.session_id for status in ("open", "closed")
-                            for session in self.store.sessions(status)}
+                live_ids = {
+                    session.session_id
+                    for status in ("open", "closed")
+                    for session in self.store.sessions(status)
+                }
                 if live_ids != {saved["session_id"] for saved in expected["po_sessions"]}:
                     raise RestoreContextError("recovery finish live session cohort differs")
             entries = {}
@@ -194,10 +235,15 @@ class RestoredContexts:
                 turns = [row for row in expected["po_turns"] if row["session_id"] == identity]
                 feed = [row for row in expected["po_feed"] if row["session_id"] == identity]
                 boundary = max((row["seq"] for row in turns), default=0)
-                entry = {"session": saved, "boundary": boundary,
-                         "history_sha256": _digest({"turns": turns, "feed": feed}),
-                         "phase": "prepared", "attempt": None,
-                         "native_id": saved["cli_session_id"], "reason": None}
+                entry = {
+                    "session": saved,
+                    "boundary": boundary,
+                    "history_sha256": _digest({"turns": turns, "feed": feed}),
+                    "phase": "prepared",
+                    "attempt": None,
+                    "native_id": saved["cli_session_id"],
+                    "reason": None,
+                }
                 live = self.store.session(identity)
                 if (state is None or require_prepared) and (
                     _row(live, PO_COLUMNS["po_sessions"]) != saved
@@ -230,8 +276,12 @@ class RestoredContexts:
         from ummanu.board.po_restore import _digest
 
         with self._locked() as (plan, state):
-            if (plan is None or state is None or _digest(plan) != plan_sha256
-                    or plan["source_sha256"] != source_sha256):
+            if (
+                plan is None
+                or state is None
+                or _digest(plan) != plan_sha256
+                or plan["source_sha256"] != source_sha256
+            ):
                 raise RestoreContextError("recovery authority requires its finished plan and full contexts")
 
     def admit(self, identity: str) -> None:
@@ -269,13 +319,22 @@ class RestoredContexts:
             if _digest(self._history(session.session_id, entry["boundary"])) != entry["history_sha256"]:
                 raise RestoreContextError("restored context required source history differs")
             history = self._history(session.session_id, seq - 1)
-            lines = [NOTICE, "\nHistorical turn outcomes:", *(
-                json.dumps({key: turn[key] for key in ("seq", "state", "reason")}, ensure_ascii=False)
-                for turn in history["turns"]
-            ), "\nHistorical dialogue (JSON records):", *(
-                json.dumps({key: row[key] for key in ("entry_id", "turn_seq", "role", "text")},
-                           ensure_ascii=False) for row in history["feed"]
-            )]
+            lines = [
+                NOTICE,
+                "\nHistorical turn outcomes:",
+                *(
+                    json.dumps({key: turn[key] for key in ("seq", "state", "reason")}, ensure_ascii=False)
+                    for turn in history["turns"]
+                ),
+                "\nHistorical dialogue (JSON records):",
+                *(
+                    json.dumps(
+                        {key: row[key] for key in ("entry_id", "turn_seq", "role", "text")},
+                        ensure_ascii=False,
+                    )
+                    for row in history["feed"]
+                ),
+            ]
             transcript = "\n".join(lines)
             workspace = workspace_dir(self.data_dir)
             if workspace.resolve(strict=True) != workspace:
@@ -321,10 +380,16 @@ class RestoredContexts:
                 return
             native = outcome.get("restore_native_id")
             session = self.store.session(identity)
-            if (outcome["state"] == COMPLETED and isinstance(native, str) and native
-                    and native == session.cli_session_id
-                    and (session.cli == "codex" or native == entry["native_id"])):
+            if (
+                outcome["state"] == COMPLETED
+                and isinstance(native, str)
+                and native
+                and native == session.cli_session_id
+                and (session.cli == "codex" or native == entry["native_id"])
+            ):
                 entry.update(phase="established", native_id=native)
             else:
-                entry.update(phase="blocked", reason=f"{UNCERTAIN}: {outcome.get('reason', 'missing native evidence')}")
+                entry.update(
+                    phase="blocked", reason=f"{UNCERTAIN}: {outcome.get('reason', 'missing native evidence')}"
+                )
             self._publish(state)

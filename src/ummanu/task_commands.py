@@ -122,9 +122,7 @@ def add_task_subcommands(subparsers) -> None:
     repair_reason.add_argument("--reason-file")
     repair_apply.set_defaults(handler=run_task_repair_references_apply)
     task_create = task_subcommands.add_parser("create")
-    task_create.add_argument(
-        "--role", required=True, choices=_role_choices(CREATE_ROLES)
-    )
+    task_create.add_argument("--role", required=True, choices=_role_choices(CREATE_ROLES))
     task_create.add_argument("--actor", default=os.environ.get("BOARD_ACTOR"))
     _add_data_dir_args(task_create)
     task_create.add_argument("--request-id")
@@ -134,7 +132,9 @@ def add_task_subcommands(subparsers) -> None:
     task_create.add_argument("--description", default="")
     task_create.add_argument("--body-file")
     task_create.add_argument("--ref", default="")
-    task_create.add_argument("--state", choices=(CardState.ISSUES.value, CardState.READY.value), default=CardState.READY.value)
+    task_create.add_argument(
+        "--state", choices=(CardState.ISSUES.value, CardState.READY.value), default=CardState.READY.value
+    )
     task_create.add_argument("--blocked-by", default="")
     task_create.add_argument("--head", default="")
     task_create.add_argument("--review-head", default="")
@@ -189,16 +189,24 @@ def add_task_subcommands(subparsers) -> None:
         "--supersedes", default="", help="reference of the predecessor card a --seed-ref inherits from"
     )
     task_create.add_argument(
-        "--complexity", choices=tuple(value.value for value in TaskComplexity), default=TaskComplexity.STANDARD.value
+        "--complexity",
+        choices=tuple(value.value for value in TaskComplexity),
+        default=TaskComplexity.STANDARD.value,
     )
-    task_create.add_argument("--family-preference", choices=tuple(value.value for value in FamilyPreference), default=FamilyPreference.AUTO.value)
+    task_create.add_argument(
+        "--family-preference",
+        choices=tuple(value.value for value in FamilyPreference),
+        default=FamilyPreference.AUTO.value,
+    )
     # No `choices`: `--codex-mode exec` names a launch shape the product removed, and it is
     # answered with that sentence in `_validate_codex_mode_for_create` rather than with argparse's
     # "invalid choice" over a flag whose only remaining value is the default anyway.
     task_create.add_argument("--codex-mode", "--codex-launch-mode", dest="codex_mode", default="")
     task_create.add_argument("--sprint", default="", help="link the card to an open sprint reference")
     task_create.add_argument(
-        "--dod-item", action="append", metavar="dN",
+        "--dod-item",
+        action="append",
+        metavar="dN",
         help="exactly one in-scope DoD item; required for every fresh card of a structured --sprint",
     )
     task_create.add_argument("--priority", default="", help="rejected: tasks do not carry product priority")
@@ -211,12 +219,18 @@ def add_task_subcommands(subparsers) -> None:
     _add_sprint_override_args(task_create)
     task_create.set_defaults(handler=run_task_create)
     task_bind = task_subcommands.add_parser(
-        "bind-dod", help="observer/PO: bind an existing unlinked card of an open structured sprint once",
+        "bind-dod",
+        help="observer/PO: bind an existing unlinked card of an open structured sprint once",
     )
     task_bind.add_argument("--ref", required=True)
     task_bind.add_argument("--sprint", required=True, help="the sprint already stored on the card")
-    task_bind.add_argument("--dod-item", action="append", required=True, metavar="dN",
-                           help="exactly one existing, non-descoped DoD item; reassignment is refused")
+    task_bind.add_argument(
+        "--dod-item",
+        action="append",
+        required=True,
+        metavar="dN",
+        help="exactly one existing, non-descoped DoD item; reassignment is refused",
+    )
     task_bind.add_argument("--role", required=True, choices=("observer", "po"))
     task_bind.add_argument("--actor", default=os.environ.get("BOARD_ACTOR"))
     task_bind.add_argument("--request-id")
@@ -253,11 +267,15 @@ def add_task_subcommands(subparsers) -> None:
             command.add_argument("--kind", required=True, choices=("done", "blocked", "partial"))
             # Required with `--kind blocked`, refused otherwise; the writer holds both
             # rules so the protocol is the same from a script as from the CLI.
-            command.add_argument("--classification", default="", choices=("", *(value.value for value in BlockClassification)))
+            command.add_argument(
+                "--classification", default="", choices=("", *(value.value for value in BlockClassification))
+            )
         if name == "verdict":
             command.add_argument("--kind", required=True, choices=("green", "red"))
         if name == "decide":
-            command.add_argument("--kind", required=True, choices=tuple(value.value for value in TaskDecision))
+            command.add_argument(
+                "--kind", required=True, choices=tuple(value.value for value in TaskDecision)
+            )
             command.add_argument(
                 "--protocol-prerequisite",
                 action="append",
@@ -276,7 +294,9 @@ def add_task_subcommands(subparsers) -> None:
             )
             # A card leaves Assessment on a decision somebody recorded with `task decide`, and
             # the move has to name it: the writer checks it against the card's audit.
-            command.add_argument("--decision", default="", choices=("", *(value.value for value in TaskDecision)))
+            command.add_argument(
+                "--decision", default="", choices=("", *(value.value for value in TaskDecision))
+            )
             _add_sprint_override_args(command)
         command.set_defaults(handler=handler)
     task_complete = task_subcommands.add_parser(
@@ -312,14 +332,23 @@ def add_task_subcommands(subparsers) -> None:
     reason.add_argument("--reason", help="what the owner has to decide or do")
     reason.add_argument("--reason-file")
     task_handover.set_defaults(handler=run_task_handover)
-    answer = task_subcommands.add_parser("record-owner-answer", help="PO only: record a verbatim owner conversation answer to a current handover; settles attention before completion")
+    answer = task_subcommands.add_parser(
+        "record-owner-answer",
+        help="PO only: record a verbatim owner conversation answer to a current handover; settles attention before completion",
+    )
     answer.add_argument("--ref", required=True)
     answer.add_argument("--role", required=True, choices=(Role.PO.value,))
     answer.add_argument("--actor", default=os.environ.get("BOARD_ACTOR"))
     _add_data_dir_args(answer)
     answer.add_argument("--request-id")
-    answer.add_argument("--handover-event", required=True, help="event_id returned by task handover; another epoch cannot be answered")
-    answer.add_argument("--body-file", required=True, help="verbatim non-empty owner quotation; records no new standing grant")
+    answer.add_argument(
+        "--handover-event",
+        required=True,
+        help="event_id returned by task handover; another epoch cannot be answered",
+    )
+    answer.add_argument(
+        "--body-file", required=True, help="verbatim non-empty owner quotation; records no new standing grant"
+    )
     answer.set_defaults(handler=run_task_owner_answer)
     task_cancel = task_subcommands.add_parser(
         "cancel",
@@ -385,10 +414,16 @@ def add_task_subcommands(subparsers) -> None:
     dispose.add_argument("--actor", default=os.environ.get("BOARD_ACTOR"))
     _add_data_dir_args(dispose)
     dispose.add_argument("--request-id", required=True, help="repeat it unchanged after a lost reply")
-    dispose.add_argument("--result-event", required=True, help="event id of the card's committed post-merge CI result")
+    dispose.add_argument(
+        "--result-event", required=True, help="event id of the card's committed post-merge CI result"
+    )
     dispose.add_argument("--action", required=True, choices=POST_MERGE_DISPOSITIONS)
-    dispose.add_argument("--follow-up", default="", metavar="REF",
-                         help="issue: an open issue of the card's product; hotfix: an open code card of its project")
+    dispose.add_argument(
+        "--follow-up",
+        default="",
+        metavar="REF",
+        help="issue: an open issue of the card's product; hotfix: an open code card of its project",
+    )
     dispose_reason = dispose.add_mutually_exclusive_group(required=True)
     dispose_reason.add_argument("--reason", help="literal reason, never a filename")
     dispose_reason.add_argument("--reason-file", help="UTF-8 reason file")
@@ -441,9 +476,14 @@ def _add_wait_create_args(parser) -> None:
     group.add_argument("--wait-run-id", default="", help="the run id when --wait-run names owner/repo")
     group.add_argument("--wait-card", default="", metavar="REF", help="target: another card reaching a state")
     group.add_argument(
-        "--wait-states", default="", metavar="STATE[,STATE]", help="the states --wait-card waits for, e.g. done,blocked"
+        "--wait-states",
+        default="",
+        metavar="STATE[,STATE]",
+        help="the states --wait-card waits for, e.g. done,blocked",
     )
-    group.add_argument("--wait-until", default="", metavar="UTC", help="target: a point in time, ISO-8601 with its zone")
+    group.add_argument(
+        "--wait-until", default="", metavar="UTC", help="target: a point in time, ISO-8601 with its zone"
+    )
     group.add_argument(
         "--wait-deadline",
         default="",
@@ -503,7 +543,9 @@ def run_task_show(args: argparse.Namespace) -> int:
     return _run_task_read(args, lambda reader: _show_with_head_changes(reader, args.ref, args=args))
 
 
-def _show_with_head_changes(reader: TaskReader, reference: str, *, args: argparse.Namespace) -> dict[str, object]:
+def _show_with_head_changes(
+    reader: TaskReader, reference: str, *, args: argparse.Namespace
+) -> dict[str, object]:
     """The card, its committed head changes and the dispatcher's read-only stage summary."""
     import time
 
@@ -515,15 +557,23 @@ def _show_with_head_changes(reader: TaskReader, reference: str, *, args: argpars
     events = task_audit_for(reader.client).events(reference, kind=HEAD_CHANGED_KIND)
     records = read_source(
         "records",
-        lambda: records_from(json.loads(
-            (Path(resolve_data_dir(args)) / "dispatcher" / "production-state.json").read_text(encoding="utf-8")
-        )),
+        lambda: records_from(
+            json.loads(
+                (Path(resolve_data_dir(args)) / "dispatcher" / "production-state.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+        ),
         refusal=lambda exc: f"the dispatcher production state could not be read: {exc}",
-        now=time.time(), evidence=None,
+        now=time.time(),
+        evidence=None,
     )
     record = records.value.get(reference) if records.answered else None
-    return {**card, "head_changes": head_changes(events),
-            "pipeline": pipeline_summary(card, record, records.source)}
+    return {
+        **card,
+        "head_changes": head_changes(events),
+        "pipeline": pipeline_summary(card, record, records.source),
+    }
 
 
 def run_task_repair_references_preview(args: argparse.Namespace) -> int:
@@ -603,7 +653,9 @@ def _read_handoff_body(path: str) -> str:
         if not S_ISREG(info.st_mode):
             raise TaskError("unsafe_body_file", f"body file {path} is not a regular file", 2)
         if info.st_uid != os.geteuid():
-            raise TaskError("unsafe_body_file", f"body file {path} belongs to another user (uid {info.st_uid})", 2)
+            raise TaskError(
+                "unsafe_body_file", f"body file {path} belongs to another user (uid {info.st_uid})", 2
+            )
         try:
             return handle.read().decode("utf-8")
         except (OSError, UnicodeError) as exc:
@@ -706,9 +758,14 @@ def run_task_bind_dod(args: argparse.Namespace) -> int:
     return _run_task_write(
         args,
         lambda writer, body, actor: writer.bind_dod(
-            role=args.role, actor=actor, reference=args.ref, sprint=args.sprint,
-            dod_item=_dod_item_arg(args), sprint_override=args.sprint_override,
-            sprint_override_reason=_read_body(args.sprint_override_reason_file), request_id=args.request_id,
+            role=args.role,
+            actor=actor,
+            reference=args.ref,
+            sprint=args.sprint,
+            dod_item=_dod_item_arg(args),
+            sprint_override=args.sprint_override,
+            sprint_override_reason=_read_body(args.sprint_override_reason_file),
+            request_id=args.request_id,
         ),
     )
 
@@ -723,7 +780,9 @@ def _refuse_unrunnable_project(instance: Path, project: str, task_type: str) -> 
 
     binding = registered_bindings(instance).get(project.strip())
     if binding is None:
-        raise TaskError("project_not_registered", f"project {project!r} is not in the instance project registry", 2)
+        raise TaskError(
+            "project_not_registered", f"project {project!r} is not in the instance project registry", 2
+        )
     if is_headless({"type": task_type.strip()}):
         return
     if binding.get("enabled") is not True:
@@ -872,9 +931,17 @@ def run_task_complete(args: argparse.Namespace) -> int:
 
 
 def run_task_owner_answer(args: argparse.Namespace) -> int:
-    return _run_task_write(args, lambda writer, body, actor: writer.record_owner_answer(
-        role=args.role, actor=actor, reference=args.ref, handover_event=args.handover_event,
-        quotation=body, request_id=args.request_id))
+    return _run_task_write(
+        args,
+        lambda writer, body, actor: writer.record_owner_answer(
+            role=args.role,
+            actor=actor,
+            reference=args.ref,
+            handover_event=args.handover_event,
+            quotation=body,
+            request_id=args.request_id,
+        ),
+    )
 
 
 def run_task_handover(args: argparse.Namespace) -> int:

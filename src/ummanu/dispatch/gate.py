@@ -45,8 +45,8 @@ def reset_infrastructure_reruns(record: DispatcherRecord) -> None:
 def gate_check(host, task: dict, record) -> GateResult:
     """Run the mechanical gate for this task in the worker checkout.
 
-Raise GateTransportError for unanswered backend calls; determinate red
-verdicts stay ordinary GateResult outcomes.
+    Raise GateTransportError for unanswered backend calls; determinate red
+    verdicts stay ordinary GateResult outcomes.
     """
     if getattr(host, "mode", "real") == "noop":
         # A noop proves no command ran.  It may preserve dispatcher control flow, but must never
@@ -82,8 +82,8 @@ verdicts stay ordinary GateResult outcomes.
 def _candidate_history_gate(host, workspace: str, base: str) -> GateResult | None:
     """Reject forbidden AI attribution in commit messages within base..HEAD.
 
-Check before publishing even for the none gate. Read commits individually
-to prevent untrusted message framing; unreadable history fails closed.
+    Check before publishing even for the none gate. Read commits individually
+    to prevent untrusted message framing; unreadable history fails closed.
     """
     try:
         listing = host.run_capture(
@@ -93,10 +93,7 @@ to prevent untrusted message framing; unreadable history fails closed.
     except UnicodeError as exc:
         raise HostError("gate candidate history could not be decoded") from exc
     if listing.returncode != 0:
-        raise HostError(
-            "gate candidate history could not be read: "
-            f"{_tail(github_ci._answer(listing))}"
-        )
+        raise HostError(f"gate candidate history could not be read: {_tail(github_ci._answer(listing))}")
     try:
         shas = parse_shas(listing.stdout or "")
     except ValueError as exc:
@@ -130,8 +127,8 @@ to prevent untrusted message framing; unreadable history fails closed.
 def _history_range(host, workspace: str, base: str) -> str:
     """Resolve the candidate's base..HEAD using a locally available base ref.
 
-Prefer the fetched remote-tracking ref when present; reject ranges with
-unresolvable provenance rather than silently checking a different base.
+    Prefer the fetched remote-tracking ref when present; reject ranges with
+    unresolvable provenance rather than silently checking a different base.
     """
     for ref in (f"origin/{base}", base):
         resolved = host.run_capture(
@@ -161,9 +158,7 @@ def _recover_base(host, workspace: str, base: str, project: str) -> str:
     if fetch.returncode != 0:
         # An answered refusal (a base branch the remote does not have, a rejected credential) is
         # a determinate gate failure, exactly as it was before this call moved here.
-        raise HostError(
-            f"gate base fetch (git fetch) refused: {_tail(github_ci._answer(fetch))}"
-        )
+        raise HostError(f"gate base fetch (git fetch) refused: {_tail(github_ci._answer(fetch))}")
     behind = host._run(
         ["git", "-C", workspace, "rev-list", "--count", f"HEAD..origin/{base}"],
         "gate base compare",
@@ -207,7 +202,11 @@ def _local_gate(host, task: dict, record, workspace: str) -> GateResult:
             )
         try:
             completed = host.run_capture(
-                ["bash", "-lc", command], "local gate", cwd=Path(workspace), extra_env=slot.env, timeout=timeout
+                ["bash", "-lc", command],
+                "local gate",
+                cwd=Path(workspace),
+                extra_env=slot.env,
+                timeout=timeout,
             )
         except HostCommandTimeout as exc:
             return _local_gate_timed_out(host, task, record, workspace, pre_run_sha, exc)
@@ -241,9 +240,7 @@ def _local_gate(host, task: dict, record, workspace: str) -> GateResult:
     )
     if completed.returncode == 0:
         return GateResult("green", "local validation passed", attestation=receipt)
-    tail = (
-        _tail(github_ci._answer(completed), github_ci.GATE_LOG_FRAGMENT_LINES) or "(no output)"
-    )
+    tail = _tail(github_ci._answer(completed), github_ci.GATE_LOG_FRAGMENT_LINES) or "(no output)"
     # Local output lacks Actions provenance and cannot classify infrastructure.
     return GateResult(
         "red", "local validation failed", tail, fingerprint=_fingerprint("local", tail), attestation=receipt
@@ -257,7 +254,9 @@ def _local_gate_timed_out(
     receipt names the candidate's tree; otherwise it stays a charged gate failure."""
     tree = _rev_parse(host, workspace, "HEAD^{tree}", "gate candidate tree")
     admission = (
-        host.worker_admission(task, record) if "broad_check" in host.catalog.adapter(task["project"]) else None
+        host.worker_admission(task, record)
+        if "broad_check" in host.catalog.adapter(task["project"])
+        else None
     )
     if admission is None or admission["tree_sha"] != tree:
         raise HostError(

@@ -70,7 +70,9 @@ def _checkout_git(checkout: Path, args: list[str], *, unset_ok: bool = False) ->
 
 def _worktrees(checkout: Path) -> list[Path]:
     listing = _checkout_git(checkout, ["worktree", "list", "--porcelain"])
-    return [Path(line.removeprefix("worktree ")) for line in listing.splitlines() if line.startswith("worktree ")]
+    return [
+        Path(line.removeprefix("worktree ")) for line in listing.splitlines() if line.startswith("worktree ")
+    ]
 
 
 def shadowed_hooks(checkouts: Iterable[Path | str]) -> list[str]:
@@ -89,7 +91,9 @@ def shadowed_hooks(checkouts: Iterable[Path | str]) -> list[str]:
             if _checkout_git(worktree, ["config", "--get", "core.hooksPath"], unset_ok=True).strip():
                 continue
             default = Path(
-                _checkout_git(worktree, ["rev-parse", "--path-format=absolute", "--git-path", "hooks"]).strip()
+                _checkout_git(
+                    worktree, ["rev-parse", "--path-format=absolute", "--git-path", "hooks"]
+                ).strip()
             )
             if not default.is_dir():
                 continue
@@ -133,7 +137,10 @@ def hooks_path_finding(home: Path | str, product_root: Path | str) -> dict[str, 
     target = hooks_dir(product_root)
     hook = target / PRE_PUSH
     if not os.access(hook, os.X_OK):
-        return {"code": HOOKS_PATH_FINDING, "message": f"the pre-push hook {hook} is missing or not executable"}
+        return {
+            "code": HOOKS_PATH_FINDING,
+            "message": f"the pre-push hook {hook} is missing or not executable",
+        }
     try:
         configured = configured_hooks_path(home)
     except GitHooksError as exc:

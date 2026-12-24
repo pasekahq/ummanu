@@ -876,7 +876,9 @@ def _transition_step(event: dict[str, Any], records: list[dict[str, Any]], now: 
     when = str(event.get("occurred_at") or "")
     reason = str(event.get("reason") or "")
     # A reason that is one of the records below is drawn once, as that record.
-    recorded = reason.strip() in {str((record.get("data") or {}).get("body") or "").strip() for record in records}
+    recorded = reason.strip() in {
+        str((record.get("data") or {}).get("body") or "").strip() for record in records
+    }
     line = "" if recorded else " ".join(reason.split()).lstrip("# ")
     short = line if len(line) <= 120 else line[:117].rstrip() + "…"
     if recorded:
@@ -900,7 +902,7 @@ def _transition_step(event: dict[str, Any], records: list[dict[str, Any]], now: 
     tone = STATE_TONES.get(str(transition.get("target")), "")
     return (
         f'<li class="ev{" ev-" + tone if tone else ""}"><span class="ev-dot" aria-hidden="true"></span>'
-        f'<details{" open" if records else ""}><summary>'
+        f"<details{' open' if records else ''}><summary>"
         f'<span class="move">{_state_chip(transition.get("source"))}<span class="arrow">→</span>{_state_chip(transition.get("target"))}</span>'
         f' <span class="why">{escape(short)}</span><span class="ev-time">{_when(when, now)}</span></summary>'
         f'<div class="detail">{"".join(part for part in detail if part)}</div></details></li>'
@@ -944,7 +946,7 @@ def _head_change_step(item: dict[str, Any], now: datetime) -> str:
         detail.append(f'<p class="why">requested profile {escape(requested)}</p>')
     return (
         '<li class="ev ev-warn"><span class="ev-dot" aria-hidden="true"></span><details><summary>'
-        f'<span class="move">{_chip(f"{role} {"replaced" if replaced else "stopped"}", "warn")}</span>'
+        f'<span class="move">{_chip(f"{role} {'replaced' if replaced else 'stopped'}", "warn")}</span>'
         f' <span class="why">{escape(HEAD_CHANGE_CAUSES.get(cause, cause))}: {escape(profiles)}</span>'
         f'<span class="ev-time">{_when(when, now)}</span></summary>'
         f'<div class="detail">{"".join(detail)}</div></details></li>'

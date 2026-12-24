@@ -150,7 +150,8 @@ def collect_status(
             "schedules": _schedules(expected, collected, offline=offline),
             "inventory_errors": collected.errors,
             "runtime_scopes": list(collected.inventory.runtime_scopes.scopes.values())
-            if collected.inventory.runtime_scopes is not None else [],
+            if collected.inventory.runtime_scopes is not None
+            else [],
             "resources": _host_resources(data_dir),
             "processes": process_revisions(
                 report, expected.units, None if offline else collected, host_fixture=host_fixture
@@ -236,7 +237,9 @@ def _head_registry(instance_dir: Path, data_dir: Path | None = None) -> dict[str
     return record
 
 
-def _board(instance_dir: Path, client: SqlCardClient | None) -> tuple[SqlCardClient | TaskError, SqlCardClient | None]:
+def _board(
+    instance_dir: Path, client: SqlCardClient | None
+) -> tuple[SqlCardClient | TaskError, SqlCardClient | None]:
     """The board client the card total and the sprints read share, the refusal when none can be
     built, and the client this call owns and must close (None when the caller passed one)."""
     if client is not None:
@@ -556,7 +559,11 @@ def _host_resources(data_dir: Path) -> dict[str, Any]:
 
 
 def process_revisions(
-    report, expected_units, collected: CollectResult | None, *, host_fixture: str | None = None,
+    report,
+    expected_units,
+    collected: CollectResult | None,
+    *,
+    host_fixture: str | None = None,
 ) -> list[dict[str, Any]]:
     """Web, memory and PO: the revision each process receipt records against the checkout HEAD.
 
@@ -582,8 +589,10 @@ def process_revisions(
     checkout: tuple[str | None, str | None] = (None, unknown)
     if any(states.get(unit) == "active" for _, unit, _, _ in present):
         checkout = _checkout_revision(host_fixture)
-    return [_process_row(service, unit, spec, path, states.get(unit), checkout)
-            for service, unit, spec, path in present]
+    return [
+        _process_row(service, unit, spec, path, states.get(unit), checkout)
+        for service, unit, spec, path in present
+    ]
 
 
 def _checkout_revision(host_fixture: str | None) -> tuple[str | None, str | None]:

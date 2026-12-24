@@ -96,7 +96,9 @@ class UnprovenSchedule:
         return cls(since=max(0.0, since), attempts=max(0, attempts))
 
 
-def no_progress_exhausted(liveness: WorkerContinuationLiveness, unproven: UnprovenSchedule | None = None) -> bool:
+def no_progress_exhausted(
+    liveness: WorkerContinuationLiveness, unproven: UnprovenSchedule | None = None
+) -> bool:
     if unproven is not None and unproven.attempts >= CONTINUATION_NO_PROGRESS_BUSY_ATTEMPTS:
         return True
     return liveness.busy_attempts >= CONTINUATION_NO_PROGRESS_BUSY_ATTEMPTS

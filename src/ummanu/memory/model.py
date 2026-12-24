@@ -33,7 +33,9 @@ def _verify_file(path: Path, expected: str) -> None:
     except OSError as error:
         raise ModelPreparationError(f"model file unavailable: {path}: {error}") from error
     if actual != expected:
-        raise ModelPreparationError(f"model file checksum mismatch: {path}: expected {expected}, got {actual}")
+        raise ModelPreparationError(
+            f"model file checksum mismatch: {path}: expected {expected}, got {actual}"
+        )
 
 
 def prepare_model(cache_dir: str | Path) -> Path:

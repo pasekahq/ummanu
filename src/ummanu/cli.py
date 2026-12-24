@@ -373,18 +373,35 @@ def build_parser(argv: list[str] | None = None) -> argparse.ArgumentParser:
     )
     _add_instance(maintenance, help="path to an instance dir or instance.yaml")
     residue = maintenance.add_mutually_exclusive_group()
-    residue.add_argument("--residue-inventory", action="store_true",
-                         help="read owned and preserved Git residue without effects")
-    residue.add_argument("--residue-replay", action="store_true",
-                         help="replay only the named --target cleanups of one --project at their read --manifest")
-    residue.add_argument("--settle-cleanup", metavar="ID",
-                         help="replay one cleanup intent now, before its retry is due; the ids are under "
-                              "`intents` of --residue-inventory")
+    residue.add_argument(
+        "--residue-inventory",
+        action="store_true",
+        help="read owned and preserved Git residue without effects",
+    )
+    residue.add_argument(
+        "--residue-replay",
+        action="store_true",
+        help="replay only the named --target cleanups of one --project at their read --manifest",
+    )
+    residue.add_argument(
+        "--settle-cleanup",
+        metavar="ID",
+        help="replay one cleanup intent now, before its retry is due; the ids are under "
+        "`intents` of --residue-inventory",
+    )
     maintenance.add_argument("--project", help="read or replay only this registered project's residue")
-    maintenance.add_argument("--target", action="append", default=[],
-                             help="a manifest target id (intent key or ref@tip); repeat, at most 20")
-    maintenance.add_argument("--manifest", action="append", default=[],
-                             help="the manifest digest read for the --target at the same position")
+    maintenance.add_argument(
+        "--target",
+        action="append",
+        default=[],
+        help="a manifest target id (intent key or ref@tip); repeat, at most 20",
+    )
+    maintenance.add_argument(
+        "--manifest",
+        action="append",
+        default=[],
+        help="the manifest digest read for the --target at the same position",
+    )
     maintenance.set_defaults(handler=run_instance_maintenance)
 
     project = subparsers.add_parser("project")
@@ -466,7 +483,9 @@ def build_parser(argv: list[str] | None = None) -> argparse.ArgumentParser:
         "revoke", help="revoke one launch-bound memory access grant by its id"
     )
     _add_instance(memory_revoke, data_dir=True)
-    memory_revoke.add_argument("--grant", required=True, help="the grant id, the part of the bearer before '.'")
+    memory_revoke.add_argument(
+        "--grant", required=True, help="the grant id, the part of the bearer before '.'"
+    )
     memory_revoke.set_defaults(handler=run_memory_revoke)
 
     memory_reindex = memory_subcommands.add_parser(
@@ -680,8 +699,9 @@ def run_doctor(args: argparse.Namespace) -> int:
         }:
             print(f"{finding['code']}: {finding['message']}")
         if accepted(finding):
-            raw = {key: value for key, value in finding.items()
-                   if key not in {"accepted", "acceptance_reason"}}
+            raw = {
+                key: value for key, value in finding.items() if key not in {"accepted", "acceptance_reason"}
+            }
             print(f"accepted finding: {json.dumps(raw, sort_keys=True)}")
             print(f"  reason: {finding['acceptance_reason']}")
 
@@ -827,7 +847,9 @@ def run_status(args: argparse.Namespace) -> int:
     print(f"active attempts: {len(snapshot['dispatcher']['active_attempts'])}")
     capacity = snapshot["installation"]["capacity"]
     code = ", ".join(f"{project} {cap}" for project, cap in sorted(capacity["code_concurrency"].items()))
-    print(f"capacity: {capacity['head_capacity']} cards with a head at once; code cards per project: {code or 'none'}")
+    print(
+        f"capacity: {capacity['head_capacity']} cards with a head at once; code cards per project: {code or 'none'}"
+    )
     canon = snapshot["installation"]["head_registry"]
     if canon["error"]:
         print(f"head registry: {canon['error']}")
@@ -897,13 +919,17 @@ def _print_tick_measurements(dispatcher: dict[str, Any]) -> None:
         print("last tick writes: " + ", ".join(f"{name} {value}" for name, value in counters.items()))
     for card in (last.get("cards") or []) if last else []:
         records = "unknown" if card.get("records") is None else card["records"]
-        print(f"last tick card {card['ref']}: {_duration_text(card.get('ms'))}, records {records}, "
-              f"flushes {card.get('save_records', 0)}, cleanup intents {card.get('cleanup_intent_writes', 0)} "
-              f"({card.get('cleanup_bytes_written', 0)} bytes), state saves {card.get('production_state_saves', 0)}")
+        print(
+            f"last tick card {card['ref']}: {_duration_text(card.get('ms'))}, records {records}, "
+            f"flushes {card.get('save_records', 0)}, cleanup intents {card.get('cleanup_intent_writes', 0)} "
+            f"({card.get('cleanup_bytes_written', 0)} bytes), state saves {card.get('production_state_saves', 0)}"
+        )
         if card.get("stages"):
             # Exclusive, so they add up to the card's time; a card recorded before stages has none.
-            print(f"last tick card {card['ref']} stages: "
-                  + ", ".join(f"{name} {_duration_text(ms)}" for name, ms in card["stages"].items()))
+            print(
+                f"last tick card {card['ref']} stages: "
+                + ", ".join(f"{name} {_duration_text(ms)}" for name, ms in card["stages"].items())
+            )
 
 
 def _duration_text(value: float | None) -> str:
@@ -943,7 +969,9 @@ def run_doctor_json(args: argparse.Namespace, report) -> int:
     return 1 if active_findings(inspection.findings) else 0
 
 
-def _doctor_status_sections(args: argparse.Namespace, report, inspection: DoctorInspection) -> dict[str, object]:
+def _doctor_status_sections(
+    args: argparse.Namespace, report, inspection: DoctorInspection
+) -> dict[str, object]:
     from ummanu.status import collect_status
 
     snapshot = collect_status(
@@ -1044,15 +1072,16 @@ def collect_doctor_inspection(report, args: argparse.Namespace) -> DoctorInspect
         findings.extend(checkpoint_unit_findings(expected, collected))
         findings.extend(process_revision_findings(report, expected, collected, args.host_fixture))
     provenance = production_runtime_provenance_finding(report, inspect_runtime=not args.offline)
-    dispatcher = dispatcher_findings(
-        report, collected, inspect_live=not args.offline, provenance=provenance
-    )
+    dispatcher = dispatcher_findings(report, collected, inspect_live=not args.offline, provenance=provenance)
     checkpoint_rpo = (
-        checkpoint_rpo_findings(report) + checkpoint_cut_lag_findings(report)
+        checkpoint_rpo_findings(report)
+        + checkpoint_cut_lag_findings(report)
         + snapshot_foreign_commit_findings(report)
     )
     checkpoint_plain = checkpoint_findings(report)
-    checkpoint = [f"{finding['severity']}: {finding['message']}" for finding in checkpoint_rpo] + checkpoint_plain
+    checkpoint = [
+        f"{finding['severity']}: {finding['message']}" for finding in checkpoint_rpo
+    ] + checkpoint_plain
     secret_store = secret_store_findings(report)
     production = _load_dispatcher_state(report.data_dir / "dispatcher" / "production-state.json")
     checkpoint_state = load_checkpoint_state(report.data_dir)
@@ -1125,7 +1154,9 @@ def collect_doctor_inspection(report, args: argparse.Namespace) -> DoctorInspect
     )
 
 
-def doctor_live_root_findings(report, args: argparse.Namespace, *, inspect_host: bool) -> list[dict[str, object]]:
+def doctor_live_root_findings(
+    report, args: argparse.Namespace, *, inspect_host: bool
+) -> list[dict[str, object]]:
     """`live_root.git_work_tree` and `live_root.old_path` (`infra.live_root_findings`).
 
     The installed unit files are host state, read only when doctor inspects the host: the live
@@ -1191,13 +1222,18 @@ OWNER_INBOX_FINDINGS = ("owner_inbox_retry_pending", "owner_inbox_held")
 PROCESS_REVISION_FINDINGS = {"stale": "process_stale", "no_receipt": "process_receipt_unreadable"}
 
 
-def process_revision_findings(report, expected, collected, host_fixture: str | None) -> list[dict[str, object]]:
+def process_revision_findings(
+    report, expected, collected, host_fixture: str | None
+) -> list[dict[str, object]]:
     """One finding per running web, memory or PO process that is stale or has no readable receipt."""
     from ummanu.status import process_revisions
 
     return [
-        {"code": PROCESS_REVISION_FINDINGS[row["state"]], "service": row["service"],
-         "message": f"{row['line']}; run `ummanu upgrade`"}
+        {
+            "code": PROCESS_REVISION_FINDINGS[row["state"]],
+            "service": row["service"],
+            "message": f"{row['line']}; run `ummanu upgrade`",
+        }
         for row in process_revisions(report, expected.units, collected, host_fixture=host_fixture)
         if row["state"] in PROCESS_REVISION_FINDINGS
     ]
@@ -1210,12 +1246,18 @@ def root_disk_finding(data_dir: Path) -> dict[str, object] | None:
 
     free = disk_free_bytes(data_dir)
     if free is None:
-        return {"code": "root_disk_unavailable", "threshold_bytes": ROOT_FREE_MIN_BYTES,
-                "message": "free space probe unavailable"}
+        return {
+            "code": "root_disk_unavailable",
+            "threshold_bytes": ROOT_FREE_MIN_BYTES,
+            "message": "free space probe unavailable",
+        }
     if free < ROOT_FREE_MIN_BYTES:
-        return {"code": "root_disk_low", "free_bytes": free,
-                "threshold_bytes": ROOT_FREE_MIN_BYTES,
-                "message": f"{free} bytes free, below {ROOT_FREE_MIN_BYTES} byte threshold"}
+        return {
+            "code": "root_disk_low",
+            "free_bytes": free,
+            "threshold_bytes": ROOT_FREE_MIN_BYTES,
+            "message": f"{free} bytes free, below {ROOT_FREE_MIN_BYTES} byte threshold",
+        }
     return None
 
 
@@ -1792,12 +1834,19 @@ def checkpoint_unit_findings(expected, collected: CollectResult) -> list[dict[st
         if not name.endswith(("checkpoint.service", "checkpoint.timer")):
             continue
         state = collected.inventory.unit_states.get(name)
-        reason = "missing" if name not in collected.inventory.units else (
-            "failed" if state and state[1] == "failed" else ""
+        reason = (
+            "missing"
+            if name not in collected.inventory.units
+            else ("failed" if state and state[1] == "failed" else "")
         )
         if reason:
-            findings.append({"code": "checkpoint.unit_unhealthy", "severity": "red",
-                             "message": f"checkpoint unit {name} is {reason}"})
+            findings.append(
+                {
+                    "code": "checkpoint.unit_unhealthy",
+                    "severity": "red",
+                    "message": f"checkpoint unit {name} is {reason}",
+                }
+            )
     return findings
 
 
@@ -1809,16 +1858,23 @@ def checkpoint_cut_lag_findings(report) -> list[dict[str, object]]:
         return []
     state = load_checkpoint_state(report.data_dir)
     snapshot = checkpoint_snapshot(
-        report.instance_path.parent, write_state=state.get("checkpoint"),
-        push_state=state.get("checkpoint_push"), data_dir=report.data_dir,
+        report.instance_path.parent,
+        write_state=state.get("checkpoint"),
+        push_state=state.get("checkpoint_push"),
+        data_dir=report.data_dir,
     )
     epoch = snapshot.get("last_checkpoint_prepared_epoch") or 0.0
     age = snapshot.get("last_checkpoint_prepared_age_minutes")
     stale = time.time() - epoch > 15 * 60 if epoch > 0 else age is not None and age > 15
     if not stale:
         return []
-    return [{"code": "checkpoint.cut_lag_exceeded", "severity": "red",
-             "message": f"last successful checkpoint cut is {age} min old (limit 15 min)"}]
+    return [
+        {
+            "code": "checkpoint.cut_lag_exceeded",
+            "severity": "red",
+            "message": f"last successful checkpoint cut is {age} min old (limit 15 min)",
+        }
+    ]
 
 
 def checkpoint_rpo_findings(report) -> list[dict[str, object]]:
@@ -2484,8 +2540,16 @@ def run_instance_maintenance(args: argparse.Namespace) -> int:
     if getattr(args, "residue_inventory", False) or getattr(args, "residue_replay", False):
         return run_residue_maintenance(args)
     if getattr(args, "project", None) or getattr(args, "target", None) or getattr(args, "manifest", None):
-        print(json.dumps({"status": "refused", "error": "--project, --target and --manifest belong to "
-                          "--residue-inventory or --residue-replay"}, sort_keys=True))
+        print(
+            json.dumps(
+                {
+                    "status": "refused",
+                    "error": "--project, --target and --manifest belong to "
+                    "--residue-inventory or --residue-replay",
+                },
+                sort_keys=True,
+            )
+        )
         return 2
     if getattr(args, "settle_cleanup", None) is not None:
         return run_settle_cleanup(args)
@@ -2507,6 +2571,7 @@ def run_residue_maintenance(args: argparse.Namespace) -> int:
     from ummanu.dispatch.bootstrap import runtime_from_args
     from ummanu.dispatch.cleanup import UnknownProject
     from ummanu.dispatch.types import DispatcherError, HostError
+
     project = getattr(args, "project", None)
     targets = list(getattr(args, "target", None) or [])
     digests = list(getattr(args, "manifest", None) or [])
@@ -2527,8 +2592,9 @@ def run_residue_maintenance(args: argparse.Namespace) -> int:
         if args.residue_replay:
             result["replay"] = runtime.cleanup.replay_targets(project, list(zip(targets, digests)))
         result.update(runtime.cleanup.inventory(project=project))
-        failed = (any(row["status"] == "pending" for row in result["intents"] + result["residue"])
-                  or any(item["status"] in {"pending", "refused"} for item in result.get("replay", [])))
+        failed = any(row["status"] == "pending" for row in result["intents"] + result["residue"]) or any(
+            item["status"] in {"pending", "refused"} for item in result.get("replay", [])
+        )
         print(json.dumps({"status": "pending" if failed else "ok", **result}, sort_keys=True))
         return 1 if failed else 0
     except UnknownProject as exc:
@@ -2542,6 +2608,7 @@ def run_residue_maintenance(args: argparse.Namespace) -> int:
 def run_settle_cleanup(args: argparse.Namespace) -> int:
     from ummanu.dispatch.bootstrap import runtime_from_args
     from ummanu.dispatch.types import DispatcherError, HostError
+
     try:
         runtime = runtime_from_args(args.instance, None, host_mode="real", owner="instance-maintenance")
         cleanup = runtime.cleanup.settle_one(args.settle_cleanup)

@@ -60,7 +60,9 @@ def add_dispatcher_subcommands(subparsers) -> None:
             command.add_argument("--max-ticks", type=int)
         if name == "resource-reprobe":
             command.add_argument(
-                "--resource", required=True, help="probe this resource now; its answer replaces any held verdict"
+                "--resource",
+                required=True,
+                help="probe this resource now; its answer replaces any held verdict",
             )
 
     dispatcher.set_defaults(handler=usage_handler("dispatcher subcommand required"))
@@ -128,9 +130,7 @@ def add_common(parser: argparse.ArgumentParser) -> None:
     # and its readers together, or health and steward scan would report a file nobody writes
     # (secretary-833 review, round 3).
     parser.add_argument("--data-dir", default=os.environ.get("UMMANU_DATA_DIR"))
-    parser.add_argument(
-        "--owner", default=os.environ.get("UMMANU_DISPATCHER_OWNER", "ummanu-dispatcher")
-    )
+    parser.add_argument("--owner", default=os.environ.get("UMMANU_DISPATCHER_OWNER", "ummanu-dispatcher"))
     parser.add_argument("--actor", default=os.environ.get("BOARD_ACTOR", "operator"))
     parser.add_argument(
         "--host-mode",

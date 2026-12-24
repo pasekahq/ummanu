@@ -75,7 +75,9 @@ def entrypoint_refusal(git: GitProbe, target: str, *, package: str = PACKAGE) ->
         return EntrypointMoved(target=target, package=package, missing="pyproject.toml is unreadable")
     if not isinstance(scripts, dict) or package not in scripts:
         return EntrypointMoved(
-            target=target, package=package, missing=f"pyproject.toml [project.scripts] has no {package!r} script"
+            target=target,
+            package=package,
+            missing=f"pyproject.toml [project.scripts] has no {package!r} script",
         )
     return None
 

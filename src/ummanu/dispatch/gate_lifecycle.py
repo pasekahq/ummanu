@@ -54,9 +54,11 @@ def current_green_gate(runtime: Any, task: dict[str, Any], record: DispatcherRec
     if record.gate_state != "green":
         return AcceptedGreenGate(InvalidAttestation("no green gate is recorded"))
     return AcceptedGreenGate.accept(
-        record.gate_attestation.to_json(), current_sha=runtime.host.head_commit(record),
+        record.gate_attestation.to_json(),
+        current_sha=runtime.host.head_commit(record),
         reviewed_sha=record.review_commit,
-        gate_mode=_validation_ci(runtime.host, task), noop=runtime.host.mode == "noop",
+        gate_mode=_validation_ci(runtime.host, task),
+        noop=runtime.host.mode == "noop",
     )
 
 
@@ -80,7 +82,8 @@ def run_gate(
     try:
         result = runtime.host.gate_check(task, record)
     except GateTransportError as exc:
-        retry = gate_transport_retry(runtime, 
+        retry = gate_transport_retry(
+            runtime,
             task,
             record,
             records,
@@ -91,7 +94,8 @@ def run_gate(
         )
         if retry is not None:
             return retry
-        return block_gate_transport(runtime, 
+        return block_gate_transport(
+            runtime,
             task,
             record,
             records,
@@ -104,7 +108,8 @@ def run_gate(
         unconfirmed = stop_card_heads(runtime, record, ref, step="gate", attempt_id=attempt_id)
         if unconfirmed is not None:
             return unconfirmed
-        attempt_accounting.terminal_effect(runtime, 
+        attempt_accounting.terminal_effect(
+            runtime,
             task,
             record,
             target="blocked",
@@ -129,8 +134,8 @@ def run_gate(
     gate_answered(runtime, ref, record, records, payload)
     release_lifecycle.comment_pr_text_failure(runtime, task, record, result, attempt_id)
     if result.status == "green":
-        return accept_green_gate(runtime, 
-            task, record, records, payload, attempt_id, result, stage="initial", review_outcome=None
+        return accept_green_gate(
+            runtime, task, record, records, payload, attempt_id, result, stage="initial", review_outcome=None
         )
     if result.status == "pending":
         return gate_pending(runtime, task, record, records, payload, attempt_id, result)
@@ -168,7 +173,8 @@ def accept_green_gate(
         if stage == "initial":
             return _block_missing_gate_receipt(runtime, task, record, records, payload, attempt_id)
         step = "assessment" if stage == "release" else "review"
-        return release_lifecycle.block_merge_path(runtime,
+        return release_lifecycle.block_merge_path(
+            runtime,
             task,
             record,
             records,
@@ -188,21 +194,26 @@ def accept_green_gate(
     runtime.save_records(payload, records)
     if accepted.receipt is not None and stage in {"assessment", "release"}:
         context = gate_attestation.delivery_context(
-            record, ref=ref, owner=runtime.owner, attempt_id=attempt_id, stage=stage,
+            record,
+            ref=ref,
+            owner=runtime.owner,
+            attempt_id=attempt_id,
+            stage=stage,
             e2e_reconciliation=e2e_reconciliation,
         )
         try:
-            identity, effect = gate_attestation.select_effect(
-                runtime, record, accepted.receipt, context
-            )
+            identity, effect = gate_attestation.select_effect(runtime, record, accepted.receipt, context)
             record.gate_attestation_effects[identity] = effect
             # Write ahead of the strict comment effect, including legacy adoption. A crash
             # after commit can only replay these bytes; admission above remains mandatory.
             runtime.save_records(payload, records)
             try:
                 runtime.writer.comment(
-                    role="dispatcher", actor=runtime.owner, reference=ref,
-                    body=effect["body"], request_id=effect["request_id"],
+                    role="dispatcher",
+                    actor=runtime.owner,
+                    reference=ref,
+                    body=effect["body"],
+                    request_id=effect["request_id"],
                 )
             except TaskError as exc:
                 committed = gate_attestation.read_committed(runtime, effect["request_id"])
@@ -220,8 +231,13 @@ def accept_green_gate(
 
 
 def _attestation_failed(
-    runtime: Any, record: DispatcherRecord, records: dict[str, DispatcherRecord],
-    payload: dict[str, Any], attempt_id: str, ref: str, stage: str,
+    runtime: Any,
+    record: DispatcherRecord,
+    records: dict[str, DispatcherRecord],
+    payload: dict[str, Any],
+    attempt_id: str,
+    ref: str,
+    stage: str,
     refusal: gate_attestation.AttestationRefusal,
 ) -> dict[str, Any]:
     """The existing stuck-effect convention: persist, escalate once, keep heads and board.
@@ -229,33 +245,51 @@ def _attestation_failed(
     Three identical refusals across persisted ticks earn one idempotent operator comment.
     No blocked move, stop, resume or replacement is authorized by a payload conflict.
     """
-    detail = {"ref": ref, "stage": f"gate-attestation-{stage}",
-              "request_id": refusal.request_id, "committed": refusal.committed,
-              "operator_action": refusal.reason}
+    detail = {
+        "ref": ref,
+        "stage": f"gate-attestation-{stage}",
+        "request_id": refusal.request_id,
+        "committed": refusal.committed,
+        "operator_action": refusal.reason,
+    }
     token = gate_attestation.digest(json.dumps(detail, sort_keys=True))
     old = record.gate_attestation_failure
-    count = min(gate_attestation.ATTESTATION_FAILURE_LIMIT,
-                int(old.get("count", 0)) + 1 if old.get("identity") == token else 1)
+    count = min(
+        gate_attestation.ATTESTATION_FAILURE_LIMIT,
+        int(old.get("count", 0)) + 1 if old.get("identity") == token else 1,
+    )
     record.gate_attestation_failure = {"identity": token, "count": count, **detail}
     records[ref] = record
     runtime.save_records(payload, records)
     escalated = count >= gate_attestation.ATTESTATION_FAILURE_LIMIT
-    message = (f"ref {ref}; stage {detail['stage']}; request {refusal.request_id}; "
-               f"committed kind {refusal.committed['kind']}; ref {refusal.committed['ref']}; "
-               f"event {refusal.committed['event_id']}. Operator action: {refusal.reason}")
+    message = (
+        f"ref {ref}; stage {detail['stage']}; request {refusal.request_id}; "
+        f"committed kind {refusal.committed['kind']}; ref {refusal.committed['ref']}; "
+        f"event {refusal.committed['event_id']}. Operator action: {refusal.reason}"
+    )
     if escalated:
         runtime.writer.comment(
-            role="dispatcher", actor=runtime.owner, reference=ref,
-            body=(f"Attestation delivery stalled after {gate_attestation.ATTESTATION_FAILURE_LIMIT} "
-                  f"identical refusals: {message}. "
-                  "The card and retained heads await supported recovery."),
-            request_id=_attempt_request_id(record.attempt_id or attempt_id,
-                                           "gate-attestation-stuck", ref, token),
+            role="dispatcher",
+            actor=runtime.owner,
+            reference=ref,
+            body=(
+                f"Attestation delivery stalled after {gate_attestation.ATTESTATION_FAILURE_LIMIT} "
+                f"identical refusals: {message}. "
+                "The card and retained heads await supported recovery."
+            ),
+            request_id=_attempt_request_id(
+                record.attempt_id or attempt_id, "gate-attestation-stuck", ref, token
+            ),
         )
-    return {"status": "degraded", "step": "assessment" if stage == "release" else "review",
-            "pilot_ref": ref, "attempt_id": attempt_id,
-            "action": "gate-attestation-stalled" if escalated else "gate-attestation-refused",
-            "reason": message, "attestation_failure": record.gate_attestation_failure}
+    return {
+        "status": "degraded",
+        "step": "assessment" if stage == "release" else "review",
+        "pilot_ref": ref,
+        "attempt_id": attempt_id,
+        "action": "gate-attestation-stalled" if escalated else "gate-attestation-refused",
+        "reason": message,
+        "attestation_failure": record.gate_attestation_failure,
+    }
 
 
 def _block_missing_gate_receipt(
@@ -275,7 +309,8 @@ def _block_missing_gate_receipt(
     unconfirmed = stop_card_heads(runtime, record, ref, step="gate", attempt_id=attempt_id)
     if unconfirmed is not None:
         return unconfirmed
-    attempt_accounting.terminal_effect(runtime, 
+    attempt_accounting.terminal_effect(
+        runtime,
         task,
         record,
         target="blocked",
@@ -313,7 +348,8 @@ def gate_red_to_worker(
         # pull request's base or the project's triggers are what is wrong (secretary-1541).
         # Sending the worker back over its own code would spend a round on the wrong file, so
         # this goes to a human with the cause named instead.
-        return release_lifecycle.block_merge_path(runtime,
+        return release_lifecycle.block_merge_path(
+            runtime,
             task,
             record,
             records,
@@ -331,7 +367,8 @@ def gate_red_to_worker(
             outcome="gate ci topology",
         )
     if result.failure_class == "infrastructure":
-        return retry_infrastructure_gate(runtime, 
+        return retry_infrastructure_gate(
+            runtime,
             task,
             record,
             records,
@@ -343,9 +380,7 @@ def gate_red_to_worker(
     record.rejected_sha = runtime.host.head_commit(record)
     # `publication` is carried through instead of flattened to `substantive`: the candidate was
     # never offered to CI, and the record has to say so where a later tick reads the class.
-    record.rejected_failure_class = (
-        "publication" if result.failure_class == "publication" else "substantive"
-    )
+    record.rejected_failure_class = "publication" if result.failure_class == "publication" else "substantive"
     record.rejected_failure_reason = result.failure_reason
     record.rejected_gate_evidence = [dict(entry) for entry in result.suite_evidence]
     record.rejected_done_reports = 0
@@ -391,7 +426,8 @@ def gate_red_to_worker(
     if unconfirmed is not None:
         return unconfirmed
     # The round ends with no reviewer verdict: the outcome names the gate, not a reviewer.
-    return _begin_red_transition(runtime, 
+    return _begin_red_transition(
+        runtime,
         task,
         record,
         records,
@@ -429,7 +465,8 @@ def retry_infrastructure_gate(
         record.gate_infrastructure_reruns_sha = sha
     spent = record.gate_infrastructure_reruns
     if spent >= GATE_INFRASTRUCTURE_RERUN_MAX_ATTEMPTS:
-        return _block_infrastructure_reruns_exhausted(runtime, 
+        return _block_infrastructure_reruns_exhausted(
+            runtime,
             task,
             record,
             records,
@@ -443,7 +480,8 @@ def retry_infrastructure_gate(
         if not local:
             runtime.host.rerun_failed_ci(task, record, result)
     except GateTransportError as exc:
-        retry = _gate_rerun_transport_retry(runtime, 
+        retry = _gate_rerun_transport_retry(
+            runtime,
             task,
             record,
             records,
@@ -459,7 +497,8 @@ def retry_infrastructure_gate(
             f"{record.gate_rerun_transport_failures} consecutive attempts: "
             f"{record.gate_rerun_transport_error}"
         )
-        return _block_infrastructure_rerun_unavailable(runtime, 
+        return _block_infrastructure_rerun_unavailable(
+            runtime,
             task,
             record,
             records,
@@ -470,7 +509,8 @@ def retry_infrastructure_gate(
             phase=phase,
         )
     except HostError as exc:
-        return _block_infrastructure_rerun_unavailable(runtime, 
+        return _block_infrastructure_rerun_unavailable(
+            runtime,
             task,
             record,
             records,
@@ -499,9 +539,7 @@ def retry_infrastructure_gate(
     if local:
         rerun = f"The local gate runs again on a later tick ({record.gate_infrastructure_reruns}/"
     else:
-        rerun = (
-            f"Actions run {result.failed_run_id or 'unavailable'} was rerun ({record.gate_infrastructure_reruns}/"
-        )
+        rerun = f"Actions run {result.failed_run_id or 'unavailable'} was rerun ({record.gate_infrastructure_reruns}/"
     body = (
         "The mechanical validation gate is red from an infrastructure failure "
         f"({result.failure_reason or 'enumerated CI-service signature'}): {detail}. "
@@ -564,7 +602,8 @@ def _block_infrastructure_reruns_exhausted(
         f"{record.gate_infrastructure_reruns_sha or runtime.host.head_commit(record)}; "
         "the bounded automatic recovery is exhausted."
     )
-    attempt_accounting.terminal_effect(runtime, 
+    attempt_accounting.terminal_effect(
+        runtime,
         task,
         record,
         target="blocked",
@@ -615,7 +654,8 @@ def _block_infrastructure_rerun_unavailable(
         f"run could not be rerun: {scrub_host_output(str(exc))}. Blocked rather than rereading "
         "the same terminal result."
     )
-    attempt_accounting.terminal_effect(runtime, 
+    attempt_accounting.terminal_effect(
+        runtime,
         task,
         record,
         target="blocked",
@@ -803,7 +843,8 @@ def block_gate_transport(
         f"so it never returned a verdict; this is a transport failure, not a red gate. "
         f"Last transport error: {last}"
     )
-    return release_lifecycle.block_merge_path(runtime,
+    return release_lifecycle.block_merge_path(
+        runtime,
         task,
         record,
         records,
@@ -876,7 +917,8 @@ def gate_pending(
             # ceiling below is untouched: it bounds the CI rollup, not the head.
             pass
         elif episode.verdict is VitalityVerdict.SUSPENDED:
-            return _execute_recovery_intent(runtime, 
+            return _execute_recovery_intent(
+                runtime,
                 task,
                 record,
                 records,
@@ -889,7 +931,8 @@ def gate_pending(
         else:
             # Any other verdict still rides the policy once: a deterministic refusal on
             # file escalates fast even mid-gate, and a recovered suspension resets its rung.
-            outcome = _recovery_policy_outcome(runtime, 
+            outcome = _recovery_policy_outcome(
+                runtime,
                 task,
                 record,
                 records,
@@ -906,7 +949,8 @@ def gate_pending(
     unconfirmed = stop_card_heads(runtime, record, ref, step=step, attempt_id=attempt_id)
     if unconfirmed is not None:
         return unconfirmed
-    attempt_accounting.terminal_effect(runtime, 
+    attempt_accounting.terminal_effect(
+        runtime,
         task,
         record,
         target="blocked",
@@ -974,7 +1018,8 @@ def _worker_vitality_for_gate(
         # The persisted episode remains available to identity/destructive guards.
         return None
     try:
-        return _reduce_and_store_vitality_episode(runtime, 
+        return _reduce_and_store_vitality_episode(
+            runtime,
             task,
             record,
             records,

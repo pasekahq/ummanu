@@ -490,12 +490,16 @@ class SprintReader:
         sprint = self._normalize(
             raw,
             _sprint_metadata(self.client.call("getTaskMetadata", task_id=task_id)),
-            comments=comments, include_resume_freshness=False,
+            comments=comments,
+            include_resume_freshness=False,
         )
         if include_cards:
             reader = TaskReader(self.client)
-            cards = (reader.list(sprint=reference, include_archived=True) if include_delivery and sprint["dod"]["structured"]
-                     else select_cards(reader, sprint=reference))
+            cards = (
+                reader.list(sprint=reference, include_archived=True)
+                if include_delivery and sprint["dod"]["structured"]
+                else select_cards(reader, sprint=reference)
+            )
             sprint["cards"] = [card for card in cards if not card.get("closed")]
             with_live_current_tasks(sprint, sprint["cards"])
             if include_delivery:
@@ -543,7 +547,9 @@ class SprintReader:
             **_observer(meta),
             "executors": stored_executors(meta),  # both roles, each with a state, never a missing key
             "po_session": meta.get(PO_SESSION_FIELD) or None,  # never inferred for an older sprint
-            "allowed_productions": owner_decisions.productions(_json_list(meta.get(ALLOWED_PRODUCTIONS_FIELD)), decisions),
+            "allowed_productions": owner_decisions.productions(
+                _json_list(meta.get(ALLOWED_PRODUCTIONS_FIELD)), decisions
+            ),
             "local_run_exceptions": local_run_exceptions,
             "e2e": sprint_e2e.sprint_budget(meta),
             "status": read.state.value,
@@ -579,8 +585,12 @@ class SprintReader:
         return linked
 
     def project_dod(
-        self, sprints: list[dict[str, Any]], linked: dict[str, list[dict[str, Any]]] | None,
-        *, audit: _AuditOnce, unavailable: str | None = None,
+        self,
+        sprints: list[dict[str, Any]],
+        linked: dict[str, list[dict[str, Any]]] | None,
+        *,
+        audit: _AuditOnce,
+        unavailable: str | None = None,
     ) -> None:
         """Project delivery over one batch of complete card rows and committed audit facts."""
         structured = [sprint for sprint in sprints if sprint["dod"]["structured"]]
@@ -596,8 +606,10 @@ class SprintReader:
                 unavailable = f"committed audit unavailable: {exc}"
         for sprint in structured:
             sprint["dod"] = sprint_dod.section(
-                sprint_dod.items_of(sprint["dod"]), cards=None if linked is None else linked.get(sprint["ref"], []),
-                events=events, unavailable=unavailable,
+                sprint_dod.items_of(sprint["dod"]),
+                cards=None if linked is None else linked.get(sprint["ref"], []),
+                events=events,
+                unavailable=unavailable,
             )
 
     def status_views(
@@ -650,7 +662,9 @@ class SprintReader:
         headless: dict[str, dict[str, Any]] | None = None,
         audit: _AuditOnce | None = None,
     ) -> dict[str, Any]:
-        return self._status(self.show(reference, include_delivery=True, audit=audit), observer, headless or {})
+        return self._status(
+            self.show(reference, include_delivery=True, audit=audit), observer, headless or {}
+        )
 
     def _status(
         self,
@@ -882,9 +896,7 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
                     return self._create_under_admission(request_id, intent)
             except TaskError as exc:
                 if exc.code == "audit_pending":
-                    raise TaskError(
-                        "backend_error", "PostgreSQL Sprint transaction rolled back", 1
-                    ) from None
+                    raise TaskError("backend_error", "PostgreSQL Sprint transaction rolled back", 1) from None
                 raise
             except Exception as exc:  # noqa: BLE001 - rollback is the public fact.
                 raise TaskError(
@@ -1000,7 +1012,9 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
         if e2e_budget is None:
             e2e_budget = DEFAULT_E2E_BUDGET
         if isinstance(e2e_budget, bool) or not isinstance(e2e_budget, int) or e2e_budget < 0:
-            raise TaskError("validation", f"--e2e-budget is a whole number of runs, 0 or more; not {e2e_budget!r}", 2)
+            raise TaskError(
+                "validation", f"--e2e-budget is a whole number of runs, 0 or more; not {e2e_budget!r}", 2
+            )
         try:
             exceptions = parse_local_run_exceptions(
                 [] if local_run_exceptions is None else local_run_exceptions, projects=reservations
@@ -1010,7 +1024,10 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
         decisions = self._decision_inputs([] if standing_decisions is None else standing_decisions)
         if decisions and role != "po":
             raise TaskError("authorization_refused", "only the PO records quoted owner decisions", 3)
-        if e2e_budget + sum(entry["value"] for entry in decisions if entry["kind"] == "e2e_grant") > 2_147_483_647:
+        if (
+            e2e_budget + sum(entry["value"] for entry in decisions if entry["kind"] == "e2e_grant")
+            > 2_147_483_647
+        ):
             raise TaskError("validation", "e2e budget exceeds the supported finite counter", 2)
         if any(not str(text).strip() for text in dod_items or []):
             raise TaskError("validation", "a Definition of Done item needs its wording", 2)
@@ -1386,7 +1403,9 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
             raise TaskError("backend_error", "the created sprint row was not found", 1)
         return row
 
-    def _create_values(self, intent: SprintCreateIntent, *, event: dict[str, Any] | None = None) -> dict[str, str]:
+    def _create_values(
+        self, intent: SprintCreateIntent, *, event: dict[str, Any] | None = None
+    ) -> dict[str, str]:
         values = {
             "sprint_goal": intent.goal,
             "sprint_definition_of_done": intent.definition_of_done,
@@ -1413,24 +1432,27 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
             values[PO_SESSION_FIELD] = intent.po_session
         entries = list(intent.owner_decisions)
         productions = owner_decisions.productions(list(intent.allowed_productions), entries)
-        e2e_budget = intent.e2e_budget + sum(entry["value"] for entry in entries if entry["kind"] == "e2e_grant")
+        e2e_budget = intent.e2e_budget + sum(
+            entry["value"] for entry in entries if entry["kind"] == "e2e_grant"
+        )
         if productions:
-            values[ALLOWED_PRODUCTIONS_FIELD] = json.dumps(
-                productions, separators=(",", ":")
-            )
+            values[ALLOWED_PRODUCTIONS_FIELD] = json.dumps(productions, separators=(",", ":"))
         # Only a budget other than the column's default: the read names it only then.
         if e2e_budget != DEFAULT_E2E_BUDGET:
             values[sprint_e2e.SPRINT_E2E_BUDGET] = str(e2e_budget)
         if intent.local_run_exceptions:
             values[LOCAL_RUN_EXCEPTIONS_FIELD] = json.dumps(
                 [entry.to_document() for entry in intent.local_run_exceptions],
-                sort_keys=True, separators=(",", ":"),
+                sort_keys=True,
+                separators=(",", ":"),
             )
         if intent.dod_items:
             values[sprint_dod.FIELD] = sprint_dod.encode(sprint_dod.new_items(list(intent.dod_items)))
         if entries:
             assert event is not None
-            values[owner_decisions.FIELD] = json.dumps(owner_decisions.attributed(entries, event), sort_keys=True, separators=(",", ":"))
+            values[owner_decisions.FIELD] = json.dumps(
+                owner_decisions.attributed(entries, event), sort_keys=True, separators=(",", ":")
+            )
         # A restored legacy row gets no ownership keys at all; `restore` then writes
         # back exactly the fields its own export carried.
         if intent.product:
@@ -1623,7 +1645,9 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
         request = resume.po_request
         if request is None and not (requests_po(resume.next_safe_step) or requests_po(resume.selected_step)):
             return
-        if request is None or not names_po_card(request.card, resume.current_task, self.reader.show(reference, include_cards=False)):
+        if request is None or not names_po_card(
+            request.card, resume.current_task, self.reader.show(reference, include_cards=False)
+        ):
             raise TaskError("po_card_required", CREATE_CARD_HINT, 3)
         # Hold the actual card against completion/archive/type/sprint races until this
         # transaction commits the resume and its exact delivery acknowledgement.
@@ -1634,23 +1658,38 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
             if exc.code != "not_found":
                 raise
             raise TaskError("po_card_required", CREATE_CARD_HINT, 3) from None
-        if (card.get("record_type") != "task" or card.get("type") not in {"decision", "operation"}
-                or card.get("sprint") != reference or card.get("state") not in {"ready", "in_progress"}
-                or card.get("closed") or self.client._query(
-                    "SELECT 1 FROM task_supersessions WHERE supersedes=%s", (request.card,))):
+        if (
+            card.get("record_type") != "task"
+            or card.get("type") not in {"decision", "operation"}
+            or card.get("sprint") != reference
+            or card.get("state") not in {"ready", "in_progress"}
+            or card.get("closed")
+            or self.client._query("SELECT 1 FROM task_supersessions WHERE supersedes=%s", (request.card,))
+        ):
             raise TaskError("po_card_required", CREATE_CARD_HINT, 3)
 
-    def _channel_denial(self, exc: TaskError, role: str, actor: str, reference: str,
-                        request_id: str, content: str) -> None:
+    def _channel_denial(
+        self, exc: TaskError, role: str, actor: str, reference: str, request_id: str, content: str
+    ) -> None:
         """Audit after rollback on a separate key, leaving the successful retry key free."""
         if exc.code != "po_card_required":
             return
         denial_id = request_id + "-po-channel-denied-" + _digest(content)
         if self.audit.committed_event(denial_id) is not None:
             return
-        event = self._event("po_channel_denied", role, actor, reference, denial_id,
-            {"code": exc.code, "message": exc.message, "operation_request_id": request_id,
-             "content_sha256": _digest(content)})
+        event = self._event(
+            "po_channel_denied",
+            role,
+            actor,
+            reference,
+            denial_id,
+            {
+                "code": exc.code,
+                "message": exc.message,
+                "operation_request_id": request_id,
+                "content_sha256": _digest(content),
+            },
+        )
         event["outcome"] = "denied"
         event["backend"]["revision"] = "not_written"
         self.audit.stage(denial_id, event)
@@ -1665,7 +1704,9 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
                 raise TaskError("validation", "current task is not linked to this sprint", 2)
             stored = self.reader.show(reference, include_cards=False, include_resume_freshness=False)
             current = changed_current_tasks(stored["current_tasks"], task_reference, change, reference)
-            self.client.call("saveTaskMetadata", task_id=_sprint_number(sprint), values=current_task_values(current))
+            self.client.call(
+                "saveTaskMetadata", task_id=_sprint_number(sprint), values=current_task_values(current)
+            )
 
         payload = {"task": task_reference} if change == "set" else {"task": task_reference, "change": change}
         return self._write("current_task_set", role, actor, reference, request_id, payload, mutation)
@@ -1692,7 +1733,9 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
         if not reason:
             raise TaskError("validation", "allowing a production requires a non-empty --reason", 2)
         if self.instance is None:
-            raise TaskError("validation", "allowing a production needs the instance directory; pass --instance", 2)
+            raise TaskError(
+                "validation", "allowing a production needs the instance directory; pass --instance", 2
+            )
         from ummanu.product_issues import registered_projects
 
         if project not in registered_projects(self.instance):
@@ -1736,7 +1779,9 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
         if state is None:
             raise TaskError("validation", f"there is no PO session {session_id}", 2)
         if state != "open":
-            raise TaskError("validation", f"PO session {session_id} is {state}; a sprint answers to an open one", 2)
+            raise TaskError(
+                "validation", f"PO session {session_id} is {state}; a sprint answers to an open one", 2
+            )
         previous = sprint.get("po_session") or None
         if previous == session_id:
             return {"action": "already_set", "sprint": sprint, "event_id": None}
@@ -1770,8 +1815,12 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
         except ValueError as exc:
             raise TaskError("validation", str(exc), 2) from None
         if any(entry["id"].startswith("owner-comment:") for entry in parsed):
-            raise TaskError("validation", "owner-comment: IDs are reserved for the genuine owner-comment adapter", 2)
-        projects = {entry["scope"] for entry in parsed if entry["kind"] == "production" or entry["scope"] != "sprint"}
+            raise TaskError(
+                "validation", "owner-comment: IDs are reserved for the genuine owner-comment adapter", 2
+            )
+        projects = {
+            entry["scope"] for entry in parsed if entry["kind"] == "production" or entry["scope"] != "sprint"
+        }
         if projects:
             if self.instance is None:
                 raise TaskError("validation", "owner decision project scopes need --instance", 2)
@@ -1779,13 +1828,23 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
 
             unknown = projects - registered_projects(self.instance)
             if unknown:
-                raise TaskError("validation", "unknown owner decision project scopes: " + ", ".join(sorted(unknown)), 2)
+                raise TaskError(
+                    "validation", "unknown owner decision project scopes: " + ", ".join(sorted(unknown)), 2
+                )
         return parsed
 
     @_sql_atomic
     def _dod_write_atomic(
-        self, *, kind: str, role: str, actor: str, reference: str, request_id: str,
-        payload: dict[str, Any], change: _DodChange, recorded: _DodFacts | None,
+        self,
+        *,
+        kind: str,
+        role: str,
+        actor: str,
+        reference: str,
+        request_id: str,
+        payload: dict[str, Any],
+        change: _DodChange,
+        recorded: _DodFacts | None,
     ) -> dict[str, Any]:
         self.client._execute("SELECT ref FROM sprints WHERE ref = %s FOR UPDATE", (reference,))
         known = self.audit.committed_event(request_id) or self.audit.pending_event(request_id)
@@ -1801,7 +1860,9 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
         if kind == "dod_item_in_main":
             cards = TaskReader(self.client).list(sprint=reference, include_archived=True)
             if any(card.get("dod_item") == payload["item"] for card in cards):
-                raise TaskError("validation", "manual in-main evidence is forbidden for an item with linked cards", 2)
+                raise TaskError(
+                    "validation", "manual in-main evidence is forbidden for an item with linked cards", 2
+                )
         try:  # refuse a change the items cannot take before anything is staged
             change(items, {"role": role, "actor": actor, "at": _now()})
             if recorded is not None:
@@ -1824,8 +1885,15 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
 
     @_sql_atomic
     def _charge_manual_e2e_atomic(
-        self, *, role: str, actor: str, reference: str, run_id: str | None,
-        stand_intent: str | None, card: str, request_id: str,
+        self,
+        *,
+        role: str,
+        actor: str,
+        reference: str,
+        run_id: str | None,
+        stand_intent: str | None,
+        card: str,
+        request_id: str,
     ) -> dict[str, Any]:
         if stand_intent is not None:
             # Caller-owned transactions skip the decorator's cross-sprint admission lock.
@@ -1843,9 +1911,11 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
         known = self.audit.committed_event(request_id) or self.audit.pending_event(request_id)
         if known is not None:
             previous = known.get("payload") if isinstance(known.get("payload"), dict) else {}
-            same_identity = previous == payload if stand_intent is not None else (
-                previous.get("run"), previous.get("card")
-            ) == (run_id, card)
+            same_identity = (
+                previous == payload
+                if stand_intent is not None
+                else (previous.get("run"), previous.get("card")) == (run_id, card)
+            )
             if (known.get("kind"), known.get("ref"), same_identity) != (
                 "e2e_charged",
                 reference,
@@ -1879,7 +1949,11 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
 
         def mutation(snapshot: SprintWriteSnapshot) -> None:
             charge = self.client.call(
-                "chargeSprintE2e", sprint_ref=reference, task_ref=card, dispatch_id=dispatch_id, at=_charge_time()
+                "chargeSprintE2e",
+                sprint_ref=reference,
+                task_ref=card,
+                dispatch_id=dispatch_id,
+                at=_charge_time(),
             )
             if not charge.get("charged"):
                 raise TaskError(
@@ -1918,7 +1992,9 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
         if add is not None and (isinstance(add, bool) or not isinstance(add, int) or add < 1):
             raise TaskError("validation", f"--add is a whole number of runs, 1 or more; not {add!r}", 2)
         authorized_by = str(authorized_by or "").strip()
-        decision, runs = sprint_e2e.authorized_raise(self.audit, TaskReader(self.client), authorized_by, reference, add)
+        decision, runs = sprint_e2e.authorized_raise(
+            self.audit, TaskReader(self.client), authorized_by, reference, add
+        )
         return self._raise_e2e_budget_atomic(
             role=role,
             actor=actor,
@@ -1946,7 +2022,12 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
         known = self.audit.committed_event(request_id) or self.audit.pending_event(request_id)
         if known is not None:
             payload = known.get("payload") if isinstance(known.get("payload"), dict) else {}
-            if (known.get("kind"), known.get("ref"), payload.get("add"), payload.get("authorized_by")) != identity:
+            if (
+                known.get("kind"),
+                known.get("ref"),
+                payload.get("add"),
+                payload.get("authorized_by"),
+            ) != identity:
                 raise TaskError(
                     "validation",
                     f"request id {request_id!r} already belongs to another sprint write; a raise is repeated "
@@ -1954,8 +2035,15 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
                     2,
                 )
         else:
-            if any(entry["id"] == f"owner-comment:{authorized_by}" for entry in self.reader.show(reference).get("owner_decisions") or []):
-                raise TaskError("authorization_refused", f"the owner's comment {authorized_by} already has a grant entry; each answer raises once", 3)
+            if any(
+                entry["id"] == f"owner-comment:{authorized_by}"
+                for entry in self.reader.show(reference).get("owner_decisions") or []
+            ):
+                raise TaskError(
+                    "authorization_refused",
+                    f"the owner's comment {authorized_by} already has a grant entry; each answer raises once",
+                    3,
+                )
             for event in self.audit.events(reference, kind=sprint_e2e.SPRINT_BUDGET_RAISED):
                 payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
                 if payload.get("authorized_by") == authorized_by:
@@ -1971,16 +2059,32 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
             if int(current["e2e"]["budget"]) + add > 2_147_483_647:
                 raise TaskError("validation", "e2e budget exceeds the supported finite counter", 2)
             authorizing = self.audit.committed_event(self.audit.event_id_owner(authorized_by))
-            body = sprint_e2e._comment_body(TaskReader(self.client), decision, authorizing["payload"]["body_sha256"])
+            body = sprint_e2e._comment_body(
+                TaskReader(self.client), decision, authorizing["payload"]["body_sha256"]
+            )
             if body is None:
-                raise TaskError("authorization_refused", "the authorizing owner quotation is no longer readable", 3)
-            entry = {"id": f"owner-comment:{authorized_by}", "kind": "e2e_grant", "scope": "sprint", "value": add, "quotation": body}
+                raise TaskError(
+                    "authorization_refused", "the authorizing owner quotation is no longer readable", 3
+                )
+            entry = {
+                "id": f"owner-comment:{authorized_by}",
+                "kind": "e2e_grant",
+                "scope": "sprint",
+                "value": add,
+                "quotation": body,
+            }
             recorded = owner_decisions.attributed([entry], self.audit.pending_event(request_id))
             self.client.call(
                 "saveTaskMetadata",
                 task_id=_sprint_number(sprint),
-                values={sprint_e2e.SPRINT_E2E_BUDGET_ADD: str(add),
-                        owner_decisions.FIELD: json.dumps([*(current.get("owner_decisions") or []), *recorded], sort_keys=True, separators=(",", ":"))},
+                values={
+                    sprint_e2e.SPRINT_E2E_BUDGET_ADD: str(add),
+                    owner_decisions.FIELD: json.dumps(
+                        [*(current.get("owner_decisions") or []), *recorded],
+                        sort_keys=True,
+                        separators=(",", ":"),
+                    ),
+                },
             )
 
         return self._write(
@@ -2110,7 +2214,8 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
             "dod_item_met",
             "dod_item_in_main",
             "dod_item_reopened",
-            "dod_item_edited", "dod_item_descoped",
+            "dod_item_edited",
+            "dod_item_descoped",
         }:
             raise TaskError("closed", "sprint is closed", 3)
         event = self._event(kind, role, actor, reference, request_id, payload, sprint)
@@ -2290,5 +2395,3 @@ def _budget(
 ) -> dict[str, Any]:
     """Released private compatibility projection of :class:`SprintBudget`."""
     return SprintBudget.from_legacy(value, thresholds=thresholds, uncharged=uncharged).to_document()
-
-

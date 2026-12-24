@@ -64,7 +64,9 @@ def installation_refusal(report: Any) -> str:
     is a config that validates and still names no usable data directory.
     """
     if report.errors:
-        return "this instance config does not validate: " + "; ".join(str(error) for error in report.errors[:5])
+        return "this instance config does not validate: " + "; ".join(
+            str(error) for error in report.errors[:5]
+        )
     return (
         f"this instance config {report.instance_path} validates against the `instance` schema "
         "but names no data directory"

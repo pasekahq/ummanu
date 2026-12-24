@@ -334,9 +334,12 @@ class PoStore:
                 if known[0] != session_id:
                     raise RequestConflict("sprint resolve already names another session")
                 return
-            if connection.execute(
-                "SELECT session_id FROM po_sessions WHERE session_id = %s", (session_id,)
-            ).fetchone() is None:
+            if (
+                connection.execute(
+                    "SELECT session_id FROM po_sessions WHERE session_id = %s", (session_id,)
+                ).fetchone()
+                is None
+            ):
                 raise SessionNotFound(f"there is no PO session {session_id}")
             self._record_request(connection, request_id, SPRINT_SESSION, fingerprint, session_id, None)
 
@@ -608,8 +611,13 @@ class PoStore:
             connection.execute(
                 "INSERT INTO po_feed (session_id, turn_seq, role, text, created_at, metadata) "
                 "VALUES (%s, %s, %s, %s, now(), %s::jsonb)",
-                (session_id, seq, OWNER, text if prompt is None else prompt,
-                 json.dumps(dict(metadata)) if metadata is not None else None),
+                (
+                    session_id,
+                    seq,
+                    OWNER,
+                    text if prompt is None else prompt,
+                    json.dumps(dict(metadata)) if metadata is not None else None,
+                ),
             )
             if request_id is not None:
                 self._record_request(connection, request_id, SEND, fingerprint, session_id, seq)
@@ -745,4 +753,3 @@ __all__ = [
     "send_fingerprint",
     "session_fingerprint",
 ]
-

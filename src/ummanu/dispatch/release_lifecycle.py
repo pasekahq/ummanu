@@ -51,7 +51,11 @@ from ummanu.state_repo import StateRepoError
 
 def released_verdict(task: dict[str, Any], record: DispatcherRecord) -> str:
     """The verdict a decided release carries: the parked one, or `missing` when no reviewer ran."""
-    return "missing" if not review_required(task) or record.worker_continuation.verdict_outcome == "missing" else "green"
+    return (
+        "missing"
+        if not review_required(task) or record.worker_continuation.verdict_outcome == "missing"
+        else "green"
+    )
 
 
 BASE_ONLY_REFUSALS = ("paths_changed:", "merge_not_clean:")
@@ -80,8 +84,11 @@ def review_outcome(
     if not head:
         return rework("HEAD is unreadable")
     gate = AcceptedGreenGate.accept(
-        attestation, current_sha=head, reviewed_sha=reviewed,
-        gate_mode=validation_ci(host, task), noop=host.mode == "noop",
+        attestation,
+        current_sha=head,
+        reviewed_sha=reviewed,
+        gate_mode=validation_ci(host, task),
+        noop=host.mode == "noop",
     )
     if isinstance(gate.evidence, InvalidAttestation):
         return rework(f"InvalidAttestation: {gate.evidence.reason}")
@@ -198,7 +205,8 @@ def block_merge_path(
     if unconfirmed is not None:
         return unconfirmed
     with tick_stage("release_terminal"):
-        attempt_accounting.terminal_effect(runtime, 
+        attempt_accounting.terminal_effect(
+            runtime,
             task,
             record,
             target="blocked",
@@ -276,7 +284,8 @@ def _transfer_research_report(
         except (KnowledgeError, StateRepoError, OSError) as exc:
             refusal, message = "write_failed", str(exc)
     if refusal:
-        outcome = block_merge_path(runtime,
+        outcome = block_merge_path(
+            runtime,
             task,
             record,
             records,
@@ -356,8 +365,12 @@ def research_report_archived(instance_dir: Path, ref: str, workspace: Path) -> b
         try:
             if _stage_research_report(workspace / RESEARCH_REPORT_DIR, Path(staging)):
                 return False
-            return knowledge_directory_holds(instance_dir, directory=research_report_path(ref),
-                                             actor="dispatcher", source_dir=Path(staging))
+            return knowledge_directory_holds(
+                instance_dir,
+                directory=research_report_path(ref),
+                actor="dispatcher",
+                source_dir=Path(staging),
+            )
         except (KnowledgeError, OSError):
             return False
 
@@ -378,19 +391,24 @@ def release_parked(
         # Nothing to re-check or merge: the release goes to the completion evidence check. A
         # research card parked by a red verdict reaches here without a transfer, and one parked
         # green has already made it, which this repeats as a no-op.
-        refused = transfer_research_report(runtime,
-            task, record, records, payload, attempt_id, step="assessment"
+        refused = transfer_research_report(
+            runtime, task, record, records, payload, attempt_id, step="assessment"
         )
         if refused is not None:
             return refused
-        return release_effect(runtime,
+        return release_effect(
+            runtime,
             task,
             record,
             records,
             payload,
             attempt_id,
             step="assessment",
-            move_reason=("green code completion without observer" if automatic else decision_pointer(runtime, task, "accept")),
+            move_reason=(
+                "green code completion without observer"
+                if automatic
+                else decision_pointer(runtime, task, "accept")
+            ),
             decision="" if automatic else "accept",
             verdict=released_verdict(task, record),
         )
@@ -406,14 +424,19 @@ def release_parked(
         stopped = _admit_release_gate(runtime, task, record, records, payload, attempt_id)
         if stopped is not None:
             return stopped
-    return release_effect(runtime,
+    return release_effect(
+        runtime,
         task,
         record,
         records,
         payload,
         attempt_id,
         step="assessment",
-        move_reason=("green code completion without observer" if automatic else decision_pointer(runtime, task, "accept")),
+        move_reason=(
+            "green code completion without observer"
+            if automatic
+            else decision_pointer(runtime, task, "accept")
+        ),
         decision="" if automatic else "accept",
         verdict=released_verdict(task, record),
     )
@@ -459,8 +482,14 @@ def _admit_release_gate(
             )
         if post_review is not None and post_review.kind == "targeted_review":
             return open_targeted_review(
-                runtime, task, record, records, payload, attempt_id,
-                label=post_review.label(), step="assessment",
+                runtime,
+                task,
+                record,
+                records,
+                payload,
+                attempt_id,
+                label=post_review.label(),
+                step="assessment",
             )
         if post_review is not None and post_review.kind == "unanswered":
             return reconcile_retry(task, attempt_id, post_review.facts(), step="assessment")
@@ -496,8 +525,15 @@ def _release_gate_unanswered(
     if retry is not None:
         return retry
     return gate_lifecycle.block_gate_transport(
-        runtime, task, record, records, payload, attempt_id,
-        step="assessment", action="release-gate-transport-blocked", prefix="Observer decision: accept. ",
+        runtime,
+        task,
+        record,
+        records,
+        payload,
+        attempt_id,
+        step="assessment",
+        action="release-gate-transport-blocked",
+        prefix="Observer decision: accept. ",
     )
 
 
@@ -526,7 +562,8 @@ def read_release_gate(
         gate_lifecycle.gate_answered(runtime, ref, record, records, payload)
     if kind == "pending":
         if result is None:
-            return block_merge_path(runtime,
+            return block_merge_path(
+                runtime,
                 task,
                 record,
                 records,
@@ -538,7 +575,8 @@ def read_release_gate(
                 step="assessment",
                 outcome="merge gate result unavailable",
             ), None
-        return gate_lifecycle.gate_pending(runtime, 
+        return gate_lifecycle.gate_pending(
+            runtime,
             task,
             record,
             records,
@@ -562,10 +600,12 @@ def read_release_gate(
         ), None
     if kind != "green":
         summary = (
-            f"the merge gate could not be read: {detail}" if kind == "failed"
+            f"the merge gate could not be read: {detail}"
+            if kind == "failed"
             else "the mechanical gate is no longer green for the checkout this release was decided on"
         )
-        return block_merge_path(runtime,
+        return block_merge_path(
+            runtime,
             task,
             record,
             records,
@@ -578,7 +618,8 @@ def read_release_gate(
             outcome=f"release {kind}",
         ), None
     if result is None:
-        return block_merge_path(runtime,
+        return block_merge_path(
+            runtime,
             task,
             record,
             records,
@@ -603,7 +644,8 @@ def _block_release_drift(
     detail: str,
 ) -> dict[str, Any]:
     """Outcome `rework` at the release seam: no rework round is open there, so the card is Blocked."""
-    return block_merge_path(runtime,
+    return block_merge_path(
+        runtime,
         task,
         record,
         records,
@@ -646,19 +688,32 @@ def release_effect(
     if task.get("type") == "code" and not decision:
         automatic_release = current_green_gate(runtime, task, record)
     runtime.writer.admit_release(
-        role="dispatcher", actor=runtime.owner, reference=ref, decision=decision,
+        role="dispatcher",
+        actor=runtime.owner,
+        reference=ref,
+        decision=decision,
         automatic_release=automatic_release,
     )
     release_merge: dict[str, Any] | None = None
     watch = post_merge.watches(payload).get(ref)
-    release = {"attempt_id": record.attempt_id, "attempt_round": record.attempt_round,
-               "report_generation": record.report_generation}
+    release = {
+        "attempt_id": record.attempt_id,
+        "attempt_round": record.attempt_round,
+        "report_generation": record.report_generation,
+    }
     if watch is not None and (not record.attempt_id or watch.get("release") != release):
         return block_merge_path(
-            runtime, task, record, records, payload, attempt_id,
-            blocked_reason="implementation", action="post-merge-watch-release-mismatch",
+            runtime,
+            task,
+            record,
+            records,
+            payload,
+            attempt_id,
+            blocked_reason="implementation",
+            action="post-merge-watch-release-mismatch",
             reason="post-merge watch release identity does not match this candidate round; old merge cannot authorize release",
-            step=step, outcome="post-merge watch release identity mismatch",
+            step=step,
+            outcome="post-merge watch release identity mismatch",
         )
     if has_candidate(task) and watch is None:
         post_review = review_outcome(runtime, task, record, record.gate_attestation.to_json())
@@ -668,8 +723,14 @@ def release_effect(
             )
         if post_review is not None and post_review.kind == "targeted_review":
             return open_targeted_review(
-                runtime, task, record, records, payload, attempt_id,
-                label=post_review.label(), step=step,
+                runtime,
+                task,
+                record,
+                records,
+                payload,
+                attempt_id,
+                label=post_review.label(),
+                step=step,
             )
         if post_review is not None and post_review.kind == "unanswered":
             return reconcile_retry(task, attempt_id, post_review.facts(), step=step)
@@ -692,7 +753,10 @@ def release_effect(
             detail = scrub_host_output(str(exc))
             if attempts < GATE_TRANSPORT_MAX_ATTEMPTS:
                 return {
-                    "status": "degraded", "step": step, "pilot_ref": ref, "attempt_id": attempt_id,
+                    "status": "degraded",
+                    "step": step,
+                    "pilot_ref": ref,
+                    "attempt_id": attempt_id,
                     "action": "release-merge-unanswered",
                     "reason": (
                         f"GitHub did not answer the merge (attempt {attempts}/{GATE_TRANSPORT_MAX_ATTEMPTS}): "
@@ -700,15 +764,23 @@ def release_effect(
                     ),
                 }
             return block_merge_path(
-                runtime, task, record, records, payload, attempt_id,
-                blocked_reason="gate", action="merge-unanswered-blocked",
+                runtime,
+                task,
+                record,
+                records,
+                payload,
+                attempt_id,
+                blocked_reason="gate",
+                action="merge-unanswered-blocked",
                 reason=f"GitHub never said whether the merge landed, after {attempts} attempts: {detail}",
-                step=step, outcome="merge unanswered",
+                step=step,
+                outcome="merge unanswered",
             )
         except HostError as exc:
             # A rejected merge must land the card in Blocked rather than escape the tick: an
             # escaping error leaves the verdict standing and every later tick retries the merge.
-            return block_merge_path(runtime,
+            return block_merge_path(
+                runtime,
                 task,
                 record,
                 records,
@@ -722,11 +794,16 @@ def release_effect(
             )
         if isinstance(landing, MergeLanding):
             with tick_stage("release_landed"):
-                watch = post_merge.open_watch(task, payload, landing, workspace=record.workspace, release=release)
+                watch = post_merge.open_watch(
+                    task, payload, landing, workspace=record.workspace, release=release
+                )
                 runtime.save_records(payload, records)
         if landed_refusal:
             return {
-                "status": "degraded", "step": step, "pilot_ref": ref, "attempt_id": attempt_id,
+                "status": "degraded",
+                "step": step,
+                "pilot_ref": ref,
+                "attempt_id": attempt_id,
                 "action": "release-runtime-refused",
                 "reason": f"the merge landed and is watched; its release goes on next tick: {landed_refusal}",
             }
@@ -737,8 +814,12 @@ def release_effect(
                 )
                 runtime.save_records(payload, records)
             if not watch.get("merge_sha"):
-                return {"status": "pending", "step": step, "pilot_ref": ref,
-                        "reason": "landed merge commit is not readable yet"}
+                return {
+                    "status": "pending",
+                    "step": step,
+                    "pilot_ref": ref,
+                    "reason": "landed merge commit is not readable yet",
+                }
             release_merge = post_merge.release_merge_marker(watch)
     blocked = require_completion_evidence(runtime, task, record, records, payload, attempt_id, step=step)
     if blocked is not None:
@@ -751,7 +832,8 @@ def release_effect(
         # prevents Done so the next tick cannot repeatedly run an already-failed release path.
         # The move carries no decision: an accept decision moves a card to Done and nowhere else,
         # so the board refuses a Blocked move that names it, and the card would stay in Assessment.
-        return block_merge_path(runtime,
+        return block_merge_path(
+            runtime,
             task,
             record,
             records,
@@ -765,7 +847,8 @@ def release_effect(
         )
     with tick_stage("release_terminal"):
         target = "post_merge_ci" if release_merge is not None else "done"
-        attempt_accounting.terminal_effect(runtime,
+        attempt_accounting.terminal_effect(
+            runtime,
             task,
             record,
             target=target,
@@ -780,8 +863,14 @@ def release_effect(
         )
         records.pop(ref, None)
         runtime.save_records(payload, records)
-    return {"status": "ok", "step": step, "pilot_ref": ref, "attempt_id": attempt_id, "to": target,
-            **({"cleanup": cleanup_receipt} if isinstance(cleanup_receipt, dict) else {})}
+    return {
+        "status": "ok",
+        "step": step,
+        "pilot_ref": ref,
+        "attempt_id": attempt_id,
+        "to": target,
+        **({"cleanup": cleanup_receipt} if isinstance(cleanup_receipt, dict) else {}),
+    }
 
 
 def require_completion_evidence(
@@ -819,7 +908,8 @@ def _require_completion_evidence(
     missing = missing_completion_evidence(runtime.reader.show(task["ref"]))
     if not missing:
         return None
-    outcome = block_merge_path(runtime,
+    outcome = block_merge_path(
+        runtime,
         task,
         record,
         records,

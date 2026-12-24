@@ -78,10 +78,7 @@ def _remote_branch_sha(host, workspace: str, branch: str, project: str) -> str:
         project=project,
     )
     if listing.returncode != 0:
-        raise HostError(
-            "gate could not read the remote branch: "
-            f"{_tail(github_ci._answer(listing))}"
-        )
+        raise HostError(f"gate could not read the remote branch: {_tail(github_ci._answer(listing))}")
     first = (listing.stdout or "").strip().splitlines()
     sha = first[0].split()[0].strip() if first and first[0].split() else ""
     return sha if is_exact_sha(sha) else ""
@@ -127,11 +124,11 @@ def _push_leased(host, workspace: str, branch: str, expected: str, project: str)
 def _publish_branch(host, record, workspace: str, branch: str, sha: str, project: str) -> GateResult | None:
     """Publish a candidate branch under the last recorded object-id lease.
 
-A rebased worker may rewrite only history previously published by this
-dispatcher. A record without a lease takes the remote's object id when HEAD
-contains it or an attempt of this card published it. A remote already
-contained in HEAD may be re-leased once. Reject unrelated remote movement
-instead of overwriting another writer.
+    A rebased worker may rewrite only history previously published by this
+    dispatcher. A record without a lease takes the remote's object id when HEAD
+    contains it or an attempt of this card published it. A remote already
+    contained in HEAD may be re-leased once. Reject unrelated remote movement
+    instead of overwriting another writer.
     """
     published = _published_ref_entry(record, branch)
     expected = published.sha if published is not None else ""
@@ -164,7 +161,7 @@ instead of overwriting another writer.
 def _publication_refused(branch: str, sha: str, expected: str, observed: str) -> GateResult:
     """Return a typed red verdict for a remote branch that moved unexpectedly.
 
-This is a lease/publication refusal before CI, not a failed build.
+    This is a lease/publication refusal before CI, not a failed build.
     """
     return GateResult(
         "red",
@@ -255,8 +252,8 @@ def _cut_fixes_lines(report: object) -> list[str]:
 def _pr_digest(title: str, body: str) -> str:
     """Digest a PR title and body as exact bytes.
 
-Do not canonicalize either: authorship comparisons use the GitHub
-read-back identity and must detect human edits.
+    Do not canonicalize either: authorship comparisons use the GitHub
+    read-back identity and must detect human edits.
     """
     payload = f"{title}\n\n{body}"
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
@@ -291,13 +288,30 @@ def _pr_body(
     report = _last_marker_body(task, "report:done")
     what = _pr_section(report) or card_title or ref
     why = _pr_section(task.get("description")) or card_title or "(the card carries no statement)"
-    checks = ", ".join(f"`{safe_one_line(name, limit=120)}`" for name in required) or "every check of the `pull_request` workflow"
+    checks = (
+        ", ".join(f"`{safe_one_line(name, limit=120)}`" for name in required)
+        or "every check of the `pull_request` workflow"
+    )
     verified = f"CI runs {checks} on `{sha[:12]}`; the merge waits for them to pass."
     fixes = list(dict.fromkeys([*_fixes_lines(closes, repository), *_cut_fixes_lines(report)]))
-    return "\n".join([
-        "## What", "", what, "", "## Why", "", why, "", "## How verified", "", verified, "",
-        *([*fixes, ""] if fixes else []), f"Card: `{ref}`",
-    ])
+    return "\n".join(
+        [
+            "## What",
+            "",
+            what,
+            "",
+            "## Why",
+            "",
+            why,
+            "",
+            "## How verified",
+            "",
+            verified,
+            "",
+            *([*fixes, ""] if fixes else []),
+            f"Card: `{ref}`",
+        ]
+    )
 
 
 def _pr_authorship(record) -> GatePrAuthorship | None:
@@ -310,13 +324,15 @@ def _pr_authorship(record) -> GatePrAuthorship | None:
 def _remember_pr(host, workspace: str, record, number: int, title: str, body: str) -> None:
     """Persist ownership of a gate-authored PR after confirming its remote write.
 
-Ownership digest hashes GitHub's read-back title/body; sent digest hashes
-what the gate attempted to publish. A failed read-back raises and claims nothing.
+    Ownership digest hashes GitHub's read-back title/body; sent digest hashes
+    what the gate attempted to publish. A failed read-back raises and claims nothing.
     """
     try:
         stored = _pr_view(host, workspace, number)
     except _PrTextError as exc:
-        raise _PrTextError(f"{exc}; the gate cannot prove it wrote this text and will not rewrite it") from None
+        raise _PrTextError(
+            f"{exc}; the gate cannot prove it wrote this text and will not rewrite it"
+        ) from None
     host.commit_gate_pr_authorship(
         record,
         GatePrAuthorship(
@@ -330,8 +346,8 @@ what the gate attempted to publish. A failed read-back raises and claims nothing
 def _gate_owns_pr(record, number: int, title: str, body: str) -> bool:
     """Whether the gate may replace this PR's title and body.
 
-Require a matching durable authorship record for the same PR and exact remote
-text. Missing, different or stale ownership means leave human prose untouched.
+    Require a matching durable authorship record for the same PR and exact remote
+    text. Missing, different or stale ownership means leave human prose untouched.
     """
     entry = _pr_authorship(record)
     if entry is None or entry.number != int(number):
@@ -341,7 +357,9 @@ text. Missing, different or stale ownership means leave human prose untouched.
 
 def _pr_view(host, workspace: str, number: int) -> dict:
     """Current title and body of PR `number`; an unreadable text raises, so the gate leaves it alone."""
-    completed = _pr_text_call(host, workspace, ["gh", "pr", "view", str(number), "--json", "title,body"], "gate pr view")
+    completed = _pr_text_call(
+        host, workspace, ["gh", "pr", "view", str(number), "--json", "title,body"], "gate pr view"
+    )
     try:
         data = json.loads((completed.stdout or "").strip() or "{}")
     except ValueError:
@@ -364,10 +382,10 @@ def _pr_text_call(host, workspace: str, args: list[str], label: str):
 def _refresh_pr(host, workspace: str, record, number: int, title: str, body: str) -> None:
     """Update an open gate-authored PR's title and body when necessary.
 
-Rewrite an owned PR whose remote text still matches the recorded digest; use
-the sent digest to avoid duplicate updates. In any other PR change only AI
-attribution lines, which are removed. A failed read or edit raises and leaves
-the record as it is, so the next tick tries again.
+    Rewrite an owned PR whose remote text still matches the recorded digest; use
+    the sent digest to avoid duplicate updates. In any other PR change only AI
+    attribution lines, which are removed. A failed read or edit raises and leaves
+    the record as it is, so the next tick tries again.
     """
     entry = _pr_authorship(record)
     if entry is not None and entry.number == int(number) and _pr_digest(title, body) == entry.sent:
@@ -404,9 +422,9 @@ def _ensure_pr(
 ) -> str:
     """Ensure an open candidate PR into the project integration base.
 
-Its pull_request CI needs an open PR, not merely a feature-branch push.
-Never treat a failed creation as a successful validation launch. Returns why
-the PR text may not describe `sha`, or "": text is no condition on the code.
+    Its pull_request CI needs an open PR, not merely a feature-branch push.
+    Never treat a failed creation as a successful validation launch. Returns why
+    the PR text may not describe `sha`, or "": text is no condition on the code.
     """
     title = _pr_title(task, branch)
     body = _pr_body(task, branch, sha, required, closes, repository)
@@ -449,10 +467,10 @@ the PR text may not describe `sha`, or "": text is no condition on the code.
 def _retarget_pr(host, workspace: str, number: int, observed: str, base: str) -> None:
     """Repair a gate-owned pipeline PR's integration base and retrigger its CI.
 
-For a misbased pipeline/<ref> PR, change only the base then close/reopen to
-emit the reopened event; changing base alone does not rerun pull_request CI.
-This topology fix does not edit the candidate, re-run the worker or overwrite
-human PR prose. Determinate failures to edit/reopen are gate failures.
+    For a misbased pipeline/<ref> PR, change only the base then close/reopen to
+    emit the reopened event; changing base alone does not rerun pull_request CI.
+    This topology fix does not edit the candidate, re-run the worker or overwrite
+    human PR prose. Determinate failures to edit/reopen are gate failures.
     """
     if observed == base:
         return
@@ -472,28 +490,40 @@ human PR prose. Determinate failures to edit/reopen are gate failures.
 def _remember_created_pr(host, workspace: str, record, branch: str, title: str, body: str) -> None:
     """Record the PR number actually created by the gate.
 
-Read the result from the backend rather than assuming creation succeeded
-or deriving identity from the card.
+    Read the result from the backend rather than assuming creation succeeded
+    or deriving identity from the card.
     """
     try:
         number = _open_pr_number(host, workspace, branch)
     except HostError as exc:
         raise _PrTextError(f"its number is unknown, so the gate will not rewrite its text: {exc}") from None
     if number is None:
-        raise _PrTextError("its number is unknown, so the gate will not rewrite its text: no open PR is listed")
+        raise _PrTextError(
+            "its number is unknown, so the gate will not rewrite its text: no open PR is listed"
+        )
     _remember_pr(host, workspace, record, number, title, body)
 
 
 def _open_pr(host, workspace: str, branch: str) -> dict | None:
     """Find the repository's own open PR of the candidate branch; return its number and base.
 
-GitHub lists a fork's PR under the same branch name; that one is never the card's.
-Read all from one PR listing without inspecting its prose. Empty results
-mean no PR; a failed backend call must not be mistaken for an empty result.
+    GitHub lists a fork's PR under the same branch name; that one is never the card's.
+    Read all from one PR listing without inspecting its prose. Empty results
+    mean no PR; a failed backend call must not be mistaken for an empty result.
     """
     completed = github_ci._backend_call(
         host,
-        ["gh", "pr", "list", "--head", branch, "--state", "open", "--json", "number,baseRefName,isCrossRepository"],
+        [
+            "gh",
+            "pr",
+            "list",
+            "--head",
+            branch,
+            "--state",
+            "open",
+            "--json",
+            "number,baseRefName,isCrossRepository",
+        ],
         "gate pr list",
         cwd=Path(workspace),
     )
