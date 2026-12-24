@@ -1,0 +1,399 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "web-po.schema.json",
+  "title": "Transport-independent PO session reads and writes",
+  "description": "The documents ummanu.webproto's PO layer returns: the models and efforts a session may be opened with, the sessions, one session with its turns, feed and queue, and the answer to each write. A stored image's bytes (`po_attachment_bytes`) are not a JSON document and have no entry here. No failure is a status number.",
+  "oneOf": [
+    {"$ref": "#/$defs/models"},
+    {"$ref": "#/$defs/running"},
+    {"$ref": "#/$defs/overview"},
+    {"$ref": "#/$defs/session_page"},
+    {"$ref": "#/$defs/titles"},
+    {"$ref": "#/$defs/created"},
+    {"$ref": "#/$defs/attached"},
+    {"$ref": "#/$defs/turn_queued"},
+    {"$ref": "#/$defs/turn_started"},
+    {"$ref": "#/$defs/stopped"},
+    {"$ref": "#/$defs/closed"},
+    {"$ref": "#/$defs/renamed"}
+  ],
+  "$defs": {
+    "id": {"type": "string", "minLength": 1},
+    "seq": {"type": "integer", "minimum": 1},
+    "total": {"type": "integer", "minimum": 0},
+    "session_state": {"enum": ["open", "closed"]},
+    "turn_state": {"enum": ["running", "completed", "failed", "interrupted"]},
+    "offered_models": {
+      "type": "object",
+      "description": "The models offered per CLI; an empty list offers that CLI none.",
+      "required": ["claude", "codex"],
+      "additionalProperties": {"type": "array", "items": {"type": "string", "minLength": 1}},
+      "propertyNames": {"enum": ["claude", "codex"]}
+    },
+    "offered_efforts": {
+      "type": "object",
+      "description": "The efforts offered per CLI, the first one preselected. A value that names no effort is never offered.",
+      "required": ["claude", "codex"],
+      "additionalProperties": {"type": "array", "items": {"type": "string", "minLength": 1, "not": {"enum": ["default", "none"]}}},
+      "propertyNames": {"enum": ["claude", "codex"]}
+    },
+    "session_fields": {
+      "type": "object",
+      "required": ["session_id", "title", "cli", "model", "effort", "resolved_model", "created_at", "state", "closed_at", "closed_by", "running"],
+      "properties": {
+        "session_id": {"$ref": "#/$defs/id"},
+        "title": {"type": ["string", "null"], "minLength": 1, "description": "Set by the owner or the PO; null for an untitled session."},
+        "cli": {"enum": ["claude", "codex"]},
+        "model": {"type": "string"},
+        "effort": {"type": "string", "description": "`default` on a session opened before an effort had to be chosen."},
+        "resolved_model": {"type": ["string", "null"], "description": "What the latest turn that reported a model ran; null before any did."},
+        "created_at": {"type": "string"},
+        "state": {"$ref": "#/$defs/session_state"},
+        "closed_at": {"type": ["string", "null"]},
+        "closed_by": {"type": ["string", "null"]},
+        "running": {"type": "boolean"}
+      },
+      "if": {"properties": {"state": {"const": "closed"}}},
+      "then": {"properties": {"closed_at": {"type": "string"}, "closed_by": {"type": "string"}, "running": {"const": false}}},
+      "else": {"properties": {"closed_at": {"type": "null"}, "closed_by": {"type": "null"}}}
+    },
+    "session": {
+      "allOf": [{"$ref": "#/$defs/session_fields"}],
+      "unevaluatedProperties": false
+    },
+    "listed_session": {
+      "allOf": [{"$ref": "#/$defs/session_fields"}],
+      "required": ["first_message", "first_message_metadata", "last_activity_at"],
+      "properties": {
+        "first_message": {"type": ["string", "null"], "description": "The earliest owner input; null before any."},
+        "first_message_metadata": {"$ref": "#/$defs/input_metadata"},
+        "last_activity_at": {"type": "string"}
+      },
+      "unevaluatedProperties": false
+    },
+    "input_metadata": {
+      "type": ["object", "null"],
+      "description": "What the PO service recorded beside an input for its display, unchanged; null for an owner's plain message, an agent's answer and an input older than the field."
+    },
+    "turn": {
+      "type": "object",
+      "required": ["seq", "state", "started_at", "finished_at", "reason", "resolved_model"],
+      "properties": {
+        "seq": {"$ref": "#/$defs/seq"},
+        "state": {"$ref": "#/$defs/turn_state"},
+        "started_at": {"type": "string"},
+        "finished_at": {"type": ["string", "null"]},
+        "reason": {"type": ["string", "null"], "description": "Why the turn failed or was interrupted; on a running turn, why it is being run again."},
+        "resolved_model": {"type": ["string", "null"]}
+      },
+      "if": {"properties": {"state": {"const": "running"}}},
+      "then": {"properties": {"finished_at": {"type": "null"}}},
+      "else": {"properties": {"finished_at": {"type": "string"}}},
+      "additionalProperties": false
+    },
+    "entry": {
+      "type": "object",
+      "required": ["turn_seq", "role", "text", "created_at", "metadata"],
+      "properties": {
+        "turn_seq": {"$ref": "#/$defs/seq"},
+        "role": {"enum": ["owner", "agent"]},
+        "text": {"type": "string"},
+        "created_at": {"type": "string"},
+        "metadata": {"$ref": "#/$defs/input_metadata"}
+      },
+      "additionalProperties": false
+    },
+    "queued_input": {
+      "type": "object",
+      "description": "One message the PO service holds and has not started.",
+      "required": ["request_id", "text", "source", "queued_at", "metadata"],
+      "properties": {
+        "request_id": {"type": "string"},
+        "text": {"type": "string"},
+        "source": {"enum": ["web", "dispatcher", "po-service"]},
+        "queued_at": {"type": "string"},
+        "metadata": {"$ref": "#/$defs/input_metadata"}
+      },
+      "additionalProperties": false
+    },
+    "recovery_hold": {
+      "type": "object",
+      "description": "PO recovery holds every mutation; only an invalid recovery state does not clear by finishing the recovery.",
+      "required": ["reason", "detail", "retryable"],
+      "properties": {
+        "reason": {"enum": ["recovery_hold", "recovery_invalid"]},
+        "detail": {"type": "string", "minLength": 1},
+        "retryable": {"type": "boolean"}
+      },
+      "if": {"properties": {"reason": {"const": "recovery_invalid"}}},
+      "then": {"properties": {"retryable": {"const": false}}},
+      "else": {"properties": {"retryable": {"const": true}}},
+      "additionalProperties": false
+    },
+    "restart_hold": {
+      "type": "object",
+      "description": "The PO service restarts once no turn runs; `running` are the turns of any session it waits for.",
+      "required": ["reason", "detail", "since", "running"],
+      "properties": {
+        "reason": {"const": "restart_pending"},
+        "detail": {"type": "string"},
+        "since": {"type": "string"},
+        "running": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["session_id", "seq", "started_at"],
+            "properties": {
+              "session_id": {"$ref": "#/$defs/id"},
+              "seq": {"$ref": "#/$defs/seq"},
+              "started_at": {"type": "string"}
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "delegated": {
+      "type": "object",
+      "description": "The cards this session delegated, was assigned or inherited. `items` is null, never empty, when the board did not answer; a refusal before the board was asked dates nothing, so its source carries no times.",
+      "required": ["kind", "session", "source", "items"],
+      "properties": {
+        "kind": {"const": "po_delegated"},
+        "session": {"$ref": "#/$defs/id"},
+        "source": {
+          "type": "object",
+          "required": ["state", "reason"],
+          "properties": {
+            "state": {"enum": ["available", "unavailable"]},
+            "reason": {"type": ["string", "null"]},
+            "observed_at": {"type": ["string", "null"]},
+            "data_age_seconds": {"type": ["number", "null"]}
+          },
+          "dependentRequired": {"observed_at": ["data_age_seconds"], "data_age_seconds": ["observed_at"]},
+          "if": {"properties": {"state": {"const": "available"}}},
+          "then": {"required": ["observed_at"], "properties": {"reason": {"type": "null"}, "observed_at": {"type": "string"}}},
+          "else": {"properties": {"reason": {"type": "string"}}},
+          "additionalProperties": false
+        },
+        "items": {
+          "type": ["array", "null"],
+          "items": {
+            "type": "object",
+            "required": ["ref", "title", "type", "state", "relation", "last_return"],
+            "properties": {
+              "ref": {"type": "string"},
+              "title": {"type": "string"},
+              "type": {"type": ["string", "null"]},
+              "state": {"type": ["string", "null"]},
+              "relation": {"enum": ["assigned", "delegated", "inherited"]},
+              "last_return": {"type": ["object", "null"], "description": "The card's latest recorded return, unchanged."}
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "if": {"properties": {"source": {"properties": {"state": {"const": "available"}}}}},
+      "then": {"properties": {"items": {"type": "array"}}},
+      "else": {"properties": {"items": {"type": "null"}}},
+      "additionalProperties": false
+    },
+    "models": {
+      "type": "object",
+      "required": ["kind", "models", "efforts"],
+      "properties": {
+        "kind": {"const": "po_models"},
+        "models": {"$ref": "#/$defs/offered_models"},
+        "efforts": {"$ref": "#/$defs/offered_efforts"}
+      },
+      "additionalProperties": false
+    },
+    "running": {
+      "type": "object",
+      "required": ["kind", "running"],
+      "properties": {
+        "kind": {"const": "po_running"},
+        "running": {"$ref": "#/$defs/total"}
+      },
+      "additionalProperties": false
+    },
+    "overview": {
+      "type": "object",
+      "description": "The open sessions, or with `closed` the closed ones. `closed_count` and `running` count the whole installation either way.",
+      "required": ["kind", "closed", "closed_count", "sessions", "running", "models", "efforts"],
+      "properties": {
+        "kind": {"const": "po_overview"},
+        "closed": {"type": "boolean"},
+        "closed_count": {"$ref": "#/$defs/total"},
+        "sessions": {"type": "array", "items": {"$ref": "#/$defs/listed_session"}},
+        "running": {"$ref": "#/$defs/total"},
+        "models": {"$ref": "#/$defs/offered_models"},
+        "efforts": {"$ref": "#/$defs/offered_efforts"}
+      },
+      "if": {"properties": {"closed": {"const": true}}},
+      "then": {"properties": {"sessions": {"items": {"properties": {"state": {"const": "closed"}}}}}},
+      "else": {"properties": {"sessions": {"items": {"properties": {"state": {"const": "open"}}}}}},
+      "additionalProperties": false
+    },
+    "session_page": {
+      "type": "object",
+      "description": "One session. `delegated` is the transport's addition to the layer's document: null when the caller asked for no cards, absent when the layer is read directly.",
+      "required": ["kind", "session", "turns", "feed", "running", "running_seq", "last_turn", "queued", "queue_hold", "efforts", "context_budget"],
+      "properties": {
+        "kind": {"const": "po_session"},
+        "session": {"$ref": "#/$defs/session"},
+        "turns": {"type": "array", "items": {"$ref": "#/$defs/turn"}},
+        "feed": {"type": "array", "items": {"$ref": "#/$defs/entry"}},
+        "running": {"type": "boolean"},
+        "running_seq": {"type": ["integer", "null"], "minimum": 1},
+        "last_turn": {"oneOf": [{"$ref": "#/$defs/turn"}, {"type": "null"}]},
+        "queued": {"type": "array", "items": {"$ref": "#/$defs/queued_input"}},
+        "queue_hold": {
+          "description": "Why queued messages wait beyond this session's own turn; null when nothing holds them or none is queued.",
+          "oneOf": [{"$ref": "#/$defs/recovery_hold"}, {"$ref": "#/$defs/restart_hold"}, {"type": "null"}]
+        },
+        "efforts": {
+          "description": "The offered efforts, or an empty object when the instance config could not be read.",
+          "oneOf": [{"$ref": "#/$defs/offered_efforts"}, {"type": "object", "maxProperties": 0}]
+        },
+        "context_budget": {
+          "type": "object",
+          "required": ["measured_bytes", "threshold_bytes", "metric"],
+          "properties": {
+            "measured_bytes": {"$ref": "#/$defs/total"},
+            "threshold_bytes": {"type": "integer", "minimum": 1},
+            "metric": {"const": "UTF-8 bytes of stored conversation"}
+          },
+          "additionalProperties": false
+        },
+        "delegated": {"oneOf": [{"$ref": "#/$defs/delegated"}, {"type": "null"}]}
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"running": {"const": true}}},
+          "then": {"properties": {"running_seq": {"type": "integer"}}},
+          "else": {"properties": {"running_seq": {"type": "null"}}}
+        },
+        {
+          "if": {"properties": {"turns": {"maxItems": 0}}},
+          "then": {"properties": {"last_turn": {"type": "null"}}},
+          "else": {"properties": {"last_turn": {"type": "object"}}}
+        },
+        {
+          "if": {"properties": {"queued": {"maxItems": 0}}},
+          "then": {"properties": {"queue_hold": {"type": "null"}}}
+        }
+      ],
+      "additionalProperties": false
+    },
+    "titles": {
+      "type": "object",
+      "description": "The title and state of each named session, by session id. A session the store no longer holds is left out.",
+      "required": ["kind", "sessions"],
+      "properties": {
+        "kind": {"const": "po_session_titles"},
+        "sessions": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["title", "state"],
+            "properties": {
+              "title": {"type": ["string", "null"]},
+              "state": {"$ref": "#/$defs/session_state"}
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "created": {
+      "type": "object",
+      "required": ["kind", "request_id", "session_id", "effort", "repeated"],
+      "properties": {
+        "kind": {"const": "po_session_created"},
+        "request_id": {"$ref": "#/$defs/id"},
+        "session_id": {"$ref": "#/$defs/id"},
+        "effort": {"type": "string", "minLength": 1},
+        "repeated": {"type": "boolean"}
+      },
+      "additionalProperties": false
+    },
+    "attached": {
+      "type": "object",
+      "required": ["kind", "session_id", "name", "path"],
+      "properties": {
+        "kind": {"const": "po_attachment"},
+        "session_id": {"$ref": "#/$defs/id"},
+        "name": {"type": "string", "pattern": "^[0-9a-f]{64}\\.(png|jpg|webp)$"},
+        "path": {"type": "string", "pattern": "^/"}
+      },
+      "additionalProperties": false
+    },
+    "turn_queued": {
+      "type": "object",
+      "description": "The message waits in the PO service's queue, so it has no turn yet.",
+      "required": ["kind", "request_id", "session_id", "queued", "seq", "state", "repeated"],
+      "properties": {
+        "kind": {"const": "po_turn_queued"},
+        "request_id": {"$ref": "#/$defs/id"},
+        "session_id": {"$ref": "#/$defs/id"},
+        "queued": {"const": true},
+        "seq": {"type": "null"},
+        "state": {"type": "null"},
+        "repeated": {"type": "boolean"}
+      },
+      "additionalProperties": false
+    },
+    "turn_started": {
+      "type": "object",
+      "description": "The turn the message became, in its current state. `state` is null when the service accepted a repeat and could not read the turn again.",
+      "required": ["kind", "request_id", "session_id", "queued", "seq", "state", "repeated"],
+      "properties": {
+        "kind": {"const": "po_turn_started"},
+        "request_id": {"$ref": "#/$defs/id"},
+        "session_id": {"$ref": "#/$defs/id"},
+        "queued": {"const": false},
+        "seq": {"$ref": "#/$defs/seq"},
+        "state": {"oneOf": [{"$ref": "#/$defs/turn_state"}, {"type": "null"}]},
+        "repeated": {"type": "boolean"}
+      },
+      "additionalProperties": false
+    },
+    "stopped": {
+      "type": "object",
+      "description": "What stopping turn `seq` did. `turn` is null when that turn was not the one running, so nothing was stopped.",
+      "required": ["kind", "session_id", "seq", "stopped", "turn"],
+      "properties": {
+        "kind": {"const": "po_stop"},
+        "session_id": {"$ref": "#/$defs/id"},
+        "seq": {"type": "integer"},
+        "stopped": {"type": "boolean"},
+        "turn": {"oneOf": [{"$ref": "#/$defs/turn"}, {"type": "null"}]}
+      },
+      "if": {"properties": {"stopped": {"const": true}}},
+      "then": {"properties": {"turn": {"type": "object"}}},
+      "else": {"properties": {"turn": {"type": "null"}}},
+      "additionalProperties": false
+    },
+    "closed": {
+      "type": "object",
+      "required": ["kind", "session"],
+      "properties": {
+        "kind": {"const": "po_session_closed"},
+        "session": {"$ref": "#/$defs/session", "properties": {"state": {"const": "closed"}}}
+      },
+      "additionalProperties": false
+    },
+    "renamed": {
+      "type": "object",
+      "required": ["kind", "session_id", "title"],
+      "properties": {
+        "kind": {"const": "po_session_renamed"},
+        "session_id": {"$ref": "#/$defs/id"},
+        "title": {"type": ["string", "null"], "minLength": 1}
+      },
+      "additionalProperties": false
+    }
+  }
+}

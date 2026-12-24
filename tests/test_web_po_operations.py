@@ -23,6 +23,7 @@ from urllib.parse import urlencode
 from tests.po_cli_fakes import FAKE_CLAUDE, FAKE_CODEX, eventually, unscoped_test_launch
 from tests.sql_backend_fixtures import PostgresBoard
 from tests.web_fakes import Recording
+from ummanu.config import validate
 from ummanu.po import store as po_store
 from ummanu.po.models import DEFAULT_EFFORTS, DEFAULT_MODELS
 from ummanu.po.queue import PoQueue
@@ -124,7 +125,10 @@ class PoWebOperationTests(unittest.TestCase):
     def document(self, session_id: str) -> dict:
         response = self.get(f"/po/api/sessions/{session_id}")
         self.assertEqual(response.status, 200)
-        return json.loads(response.body)
+        document = json.loads(response.body)
+        # The reads layer is a recording here, so `delegated` is not its real document.
+        self.assertEqual(validate({**document, "delegated": None}, "web-po", "po_session"), [])
+        return document
 
     def page(self, session_id: str) -> str:
         response = self.get(f"/po/sessions/{session_id}")
@@ -797,6 +801,7 @@ class PoWebOperationTests(unittest.TestCase):
         )
 
         document = self.layer.po_overview()
+        self.assertEqual(validate(document, "web-po", "po_overview"), [])
         self.assertEqual([item["session_id"] for item in document["sessions"]], ["a", "c", "d", "b"])
         first = document["sessions"][0]
         self.assertEqual(first["first_message"], "the owner's first")

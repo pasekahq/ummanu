@@ -5622,9 +5622,9 @@ unrouted method on a routed path is 405; neither reaches a handler.
 
 A JSON answer validates against the packaged schema of its layer: `web-read` (system, task, events),
 `web-run` (a run, its start or review, a card's runs), `web-sprint`, `web-pause`, `web-command`,
-`web-card` (`card_commented`, `card_moved`) and `web-provider` (`codex_reset_limit`). The head view
-and the `/po` session document have none yet: both still change with the head and PO surfaces they
-show.
+`web-card` (`card_commented`, `card_moved`), `web-provider` (`codex_reset_limit`), `web-head` (a card's
+or a sprint's head view) and `web-po` (every document of the PO layer except an image's bytes, and the
+session route's `delegated`). `web-head` and `web-po` name every field, so a new one changes the schema.
 
 The dashboard (`GET /`) reads four documents — system snapshot, pause state, open sprints, last commands
 — and a refusing one marks only its own section; only the snapshot's refusal fails the page. Card and
