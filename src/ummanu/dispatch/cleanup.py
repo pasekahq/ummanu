@@ -56,6 +56,7 @@ from ummanu.dispatch.cleanup_journal import (
     _next_attempt as _next_attempt,
     _project_intent as _project_intent,
     _replace_file as _replace_file,
+    _summary_row,
     _terminal as _terminal,
     _valid_intent as _valid_intent,
     cleanup_record as cleanup_record,
@@ -1501,16 +1502,41 @@ class CleanupOwner:
                 self.journal.commit_intent(key, value["intents"][key])
 
     @owner_operation
-    def replay_one(self, key: str) -> dict[str, Any]:
+    def replay_one(self, key: str, *, force: bool = False) -> dict[str, Any]:
         """Attempt one intent when the eligibility policy says it is due; else return it untouched.
 
         Every entrypoint (automatic replay, targeted replay, close, archive and teardown) reaches its
-        effects only through here, so none can bypass the cooldown.
+        effects only through here. Only the operator's `settle_one` passes `force`, which skips the
+        cooldown and nothing else.
         """
-        intent, self._local.attempted = self._attempt(key)
+        intent, self._local.attempted = self._attempt(key, force=force)
         return intent
 
-    def _attempt(self, key: str) -> tuple[dict[str, Any], bool]:
+    @owner_operation
+    def settle_one(self, key: str) -> dict[str, Any]:
+        """Replay one open obligation now, by its journal id, whatever its retry delay.
+
+        The replay keeps every fence and proof, so an unproven head stop leaves the intent pending.
+        `replayed` says whether an attempt ran, `settled` whether the stored outcome is final for its
+        heads; a `refused` answer wrote nothing.
+        """
+        refused = {"id": key, "status": "refused", "replayed": False, "settled": False}
+        try:
+            self.journal._intent_path(key)
+        except HostError as exc:
+            return {**refused, "reason": str(exc)}
+        intent = self.journal.load_intent(key)
+        if intent is None:
+            return {**refused, "reason": "no cleanup intent has this id"}
+        if intent["status"] == "owned":
+            return {**refused, "ref": intent["task"]["ref"],
+                    "reason": "the attempt still owns its heads and workspace; no settlement was requested"}
+        intent = self.replay_one(key, force=True)
+        return {**_summary_row(key, intent), "replayed": self._local.attempted,
+                "settled": (intent["status"] in {"completed", "preserved"}
+                            and bool(intent["progress"].get("heads_stopped")))}
+
+    def _attempt(self, key: str, *, force: bool = False) -> tuple[dict[str, Any], bool]:
         """The intent after this call, and whether an attempt was reserved and run."""
         # Replay plans against the stored (migrated) form, which its checkpoints compare with.
         self.journal.migrate()
@@ -1521,7 +1547,7 @@ class CleanupOwner:
                 self.journal.targeted({key}):
             self._admitted = None
             # Reserved before any Git, host or board effect; not due means nothing is read or written.
-            reserved = self.journal.reserve_attempt(key, self.clock())
+            reserved = self.journal.reserve_attempt(key, self.clock(), force=force)
             if reserved is None:
                 return self.journal.intent(key), False
             # Only this intent: whole-journal proofs (owners, shared removal, observer order) read

@@ -85,6 +85,11 @@ def _next_attempt(intent: dict[str, Any]) -> float | None:
     return value if math.isfinite(value) else None
 
 
+def _attempt_open(intent: dict[str, Any]) -> bool:
+    """Whether a replay may act on this obligation at all, whenever its next attempt is due."""
+    return intent["status"] in {"pending", "preserved"} and _terminal(intent) is None
+
+
 def _attempt_due(intent: dict[str, Any], now: float) -> bool:
     """The one replay eligibility policy, for automatic replay, replay_one and targeted replay.
 
@@ -94,7 +99,7 @@ def _attempt_due(intent: dict[str, Any], now: float) -> bool:
     the value is hostile): it is distrusted and the obligation is due, so one early attempt
     re-anchors it and nothing is hidden forever.
     """
-    if intent["status"] not in {"pending", "preserved"} or _terminal(intent) is not None:
+    if not _attempt_open(intent):
         return False
     due = _next_attempt(intent)
     return due is None or due <= now or due > now + RETRY_COOLDOWN
@@ -785,19 +790,24 @@ class CleanupJournal:
         return pending
 
     @journal_mutation
-    def reserve_attempt(self, key: str, now: float) -> dict[str, Any] | None:
+    def reserve_attempt(self, key: str, now: float, *, force: bool = False) -> dict[str, Any] | None:
         """Reserve this intent's next attempt, or None when it is not due (nothing is written then).
 
         Under the ownership lock, so of concurrent owners only one reserves a due attempt. The due
         time is durable before any effect: a crash after it waits out the cooldown like a refusal.
         The same write begins the attempt, so no extra publication precedes the effects.
+        `force` admits an open obligation before its due time and leaves that time as it is.
         """
         intent = self.load_intent(key)
-        if intent is None or not _attempt_due(intent, now):
+        if intent is None:
+            return None
+        due = _attempt_due(intent, now)
+        if not due and not (force and _attempt_open(intent)):
             return None
         # A spent allowance reserves nothing: the intent keeps its due time (`Deferred`).
         _check("attempt reservation")
-        intent["retry"] = {"last_attempt_at": now, "next_attempt_at": now + RETRY_COOLDOWN}
+        intent["retry"] = {"last_attempt_at": now,
+                           "next_attempt_at": now + RETRY_COOLDOWN if due else _next_attempt(intent)}
         _begin_attempt(intent)
         self._write_intent(key, intent)
         return intent
@@ -866,14 +876,7 @@ class CleanupJournal:
             self._write_intent(key, intent)
 
     def summary(self, *, sprint: str = "", project: str = "") -> list[dict[str, Any]]:
-        return [{"id": key, "ref": intent["task"]["ref"], "status": intent["status"],
-                 "disposition": intent["disposition"], "reason": intent["reason"],
-                 "identity": intent.get("identity"), "commit_proof": intent.get("commit_proof"),
-                 "progress": intent["progress"],
-                 # A terminal outcome is retained residue no replay will act on, named as such.
-                 "terminal": (_terminal(intent) or {}).get("kind", ""),
-                 "next_attempt_at": (_next_attempt(intent) if intent["status"] in {"pending", "preserved"}
-                                     and _terminal(intent) is None else None)}
+        return [_summary_row(key, intent)
                 for key, intent in sorted(self.read()["intents"].items())
                 if (not sprint or intent["task"].get("sprint") == sprint)
                 and (not project or _project_intent(intent, project))]
@@ -888,6 +891,15 @@ class CleanupJournal:
 
 def _intent_key(ref: str, attempt: str) -> str:
     return hashlib.sha256((ref + ":" + attempt).encode()).hexdigest()
+
+def _summary_row(key: str, intent: dict[str, Any]) -> dict[str, Any]:
+    return {"id": key, "ref": intent["task"]["ref"], "status": intent["status"],
+            "disposition": intent["disposition"], "reason": intent["reason"],
+            "identity": intent.get("identity"), "commit_proof": intent.get("commit_proof"),
+            "progress": intent["progress"],
+            # A terminal outcome is retained residue no replay will act on, named as such.
+            "terminal": (_terminal(intent) or {}).get("kind", ""),
+            "next_attempt_at": _next_attempt(intent) if _attempt_open(intent) else None}
 
 def _project_intent(intent: dict[str, Any], project: str) -> bool:
     return intent["task"].get("project") == project and intent["task"].get("kind") != "observer"

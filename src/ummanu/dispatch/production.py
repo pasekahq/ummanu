@@ -879,7 +879,7 @@ class _ProbeCleanup:
 
     def __getattr__(self, name: str) -> Any:
         if name in {"cleanup", "cleanup_observer", "remember", "remember_record", "replay", "replay_one",
-                    "replay_targets"}:
+                    "replay_targets", "settle_one"}:
             def effect(*args: Any, **kwargs: Any) -> Any:
                 raise ProbeAbort("owned-cleanup", {})
             return effect
