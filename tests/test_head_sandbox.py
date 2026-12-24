@@ -133,18 +133,19 @@ class PolicyTests(Layout):
         self.assertFalse(any(path.is_relative_to(self.data / "artifacts") for path in (*policy.read, *policy.write)))
         self.assertFalse(any(path.is_relative_to(self.data / "sprints") for path in policy.write))
 
-    def test_a_card_head_gets_its_own_card_s_prompts_and_bodies_and_nothing_else(self) -> None:
-        for role in sandbox.CARD_ROLES:
+    def test_a_card_head_gets_its_own_bodies_and_only_a_reviewer_its_prompts(self) -> None:
+        prompts = self.data / "artifacts" / "prompts" / "app-7"
+        bodies = self.data / "artifacts" / "bodies" / "app-7"
+        for role, documents in (("worker", []), ("reviewer", [prompts])):
             with self.subTest(role=role):
                 read, write = sandbox.role_paths(self.data, {"BOARD_ROLE": role, "UMMANU_HEAD_CARD": "app-7"})
-                prompts = self.data / "artifacts" / "prompts" / "app-7"
-                bodies = self.data / "artifacts" / "bodies" / "app-7"
-                self.assertEqual((read, write), ([prompts, self.data / "sprints"], [bodies, *self.locks]))
-                for path in (prompts, prompts.parent, bodies, bodies.parent):
+                self.assertEqual((read, write), ([*documents, self.data / "sprints"], [bodies, *self.locks]))
+                for path in (*documents, bodies):
                     self.assertEqual(path.stat().st_mode & 0o777, 0o700, path)
+                    self.assertEqual(path.parent.stat().st_mode & 0o777, 0o700, path)
                 policy = self.policy(data_dir=self.data, private=write, extra_read=read)
                 self.assertIn(bodies, policy.write)
-                self.assertIn(prompts, policy.read)
+                self.assertEqual([path for path in policy.read if path == prompts], documents)
                 self.assertNotIn(bodies.parent, (*policy.read, *policy.write))
                 self.assertNotIn(prompts.parent, (*policy.read, *policy.write))
 

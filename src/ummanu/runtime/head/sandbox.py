@@ -12,8 +12,8 @@ What a head reads: the system, its toolchain, the product checkout, its workspac
 the workspace belongs to, the installation's configuration, and the roots its profile names. What
 it writes: the workspace, its own Claude config dir and temp dir, the cargo caches, its transcript
 directory, the board's lock files and what its role needs (a worker or reviewer: its own card's
-report/verdict bodies; every sprint role: the two sprint locks). A worker or reviewer also reads its own
-card's task documents, and every sprint role the sprint reservation index. The rest of the home (other
+report/verdict bodies; every sprint role: the two sprint locks). A reviewer also reads its own card's
+review documents, and every sprint role the sprint reservation index. The rest of the home (other
 projects, agent profiles, other transcripts, installation state) is refused by the kernel.
 """
 
@@ -120,14 +120,16 @@ DATA_WRITE_FILES = ("board/.create.lock", "board/.audit.lock", "dispatcher/board
 DATA_WRITE_DIRS = ("board/assessment-decisions", "board/sql-sprint-locks", "board/product-issue-transactions",
                    "dispatcher/effects", "dispatcher/admission", "dispatcher/lifecycle")
 # Per role, from the role env the trusted launch command bound (`BOARD_ROLE`, `UMMANU_HEAD_CARD`): a
-# worker or reviewer reads its own card's task documents and writes its own card's report/verdict
-# bodies (`dispatch.host_runtime.packets`), never another card's. Every sprint role reads the sprint
-# reservation index and takes its locks (the sprint guard of `task move`/`comment` and `sprint resume`);
+# worker or reviewer writes its own card's report/verdict bodies, and a reviewer reads its own card's
+# review documents (`dispatch.host_runtime.packets`), never another card's; a worker's task document is
+# TASK.md in its workspace. Every sprint role reads the sprint reservation index and takes its locks
+# (the sprint guard of `task move`/`comment` and `sprint resume`);
 # `sprints/` itself stays read-only, so a head cannot plant a link there that an unconfined writer of
 # the index would follow, and its own index refresh is skipped (`board.sprint_protocol.reservations`).
 ROLE_ENV = "BOARD_ROLE"
 CARD_ENV = "UMMANU_HEAD_CARD"
 CARD_ROLES = ("worker", "reviewer")
+REVIEW_ROLE = "reviewer"
 CARD_READ = "artifacts/prompts"
 CARD_WRITE = "artifacts/bodies"
 SPRINT_ROLES = ("worker", "reviewer", "observer")
@@ -336,12 +338,13 @@ def role_paths(
         token = card_token(card)
         if token in (".", ".."):
             raise SandboxError(f"card {card!r} names no directory of its own")
-        prompts = (prompt_root or data_dir / CARD_READ) / token
-        bodies = (body_root or data_dir / CARD_WRITE) / token
-        for path in (prompts.parent, prompts, bodies.parent, bodies):
+        granted = [(write, (body_root or data_dir / CARD_WRITE) / token)]
+        if role == REVIEW_ROLE:
+            granted.append((read, (prompt_root or data_dir / CARD_READ) / token))
+        for roots, path in granted:
+            _owned_private_dir(path.parent)
             _owned_private_dir(path)
-        read.append(prompts)
-        write.append(bodies)
+            roots.append(path)
     if role in SPRINT_ROLES:
         (data_dir / SPRINT_READ).mkdir(parents=True, exist_ok=True)
         read.append(data_dir / SPRINT_READ)
