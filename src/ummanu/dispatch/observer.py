@@ -32,6 +32,7 @@ from ummanu.dispatch.observer_audit import (
     commit_staged_event as commit_staged_event,
     discard_event as discard_event,
     observer_request_id as observer_request_id,
+    reconcile_outcome,
     record_event as record_event,
     stage_event as stage_event,
 )
@@ -236,12 +237,9 @@ def reconcile_observers(
         # The board could not be asked. A record is never dropped on that evidence: an unreachable
         # sprint board must not read as a closed sprint and take a live head down with it.
         return [
-            {
-                "status": "degraded",
-                "step": "observer-reconcile",
-                "action": "sprint-board-unavailable",
-                "reason": getattr(exc, "message", str(exc)),
-            }
+            reconcile_outcome(
+                "degraded", None, "sprint-board-unavailable", reason=getattr(exc, "message", str(exc))
+            )
         ]
     if not open_sprints and not observers:
         return []
@@ -288,27 +286,16 @@ def _reconcile_open_sprint(
         # The fence has already stopped this sprint's cards and said so durably.  Nothing is
         # launched, nothing is probed and no live head is taken down on the strength of a value
         # nobody can read: a corrupt declaration is repaired by an operator, not guessed at here.
-        return {
-            "status": "degraded",
-            "step": "observer-reconcile",
-            "sprint": ref,
-            "action": "observer-declaration-invalid",
-            "reason": exc.message,
-            "observer_reason": exc.reason,
-        }
+        return reconcile_outcome(
+            "degraded", ref, "observer-declaration-invalid", reason=exc.message, observer_reason=exc.reason
+        )
     if decision["kind"] == KIND_NONE:
         # A sprint that declares no observer gets no head and no probe.  A record left from an
         # earlier declaration is stopped, or the sprint would keep paying for a head it no longer
         # declares.
         if record is not None:
             return _stop_observer(runtime, payload, observers, ref, reason="sprint declares no observer")
-        return {
-            "status": "ok",
-            "step": "observer-reconcile",
-            "sprint": ref,
-            "action": "observer-none",
-            "reason": "sprint declares no observer",
-        }
+        return reconcile_outcome("ok", ref, "observer-none", reason="sprint declares no observer")
     declared = str(decision["head"])
     if record is not None and record.head != declared and record.state != "launching":
         # The declaration moved to another profile while this record was kept (a `sprint reopen
@@ -329,15 +316,14 @@ def _reconcile_open_sprint(
         # A provider-policy refusal has no retry condition inside the dispatcher.  Keep this
         # sprint-visible record and typed evidence until an independently attested launch replaces
         # it; treating it as a normal deferred launch would quietly keep probing forbidden panes.
-        return {
-            "status": "blocked",
-            "step": "observer-reconcile",
-            "sprint": ref,
-            "action": "codex-fanout-policy-blocked",
-            "head": record.head,
-            "policy_evidence": {"kind": "codex_provider_fanout", "state": "unknown"},
-            "reason": record.deferred_reason,
-        }
+        return reconcile_outcome(
+            "blocked",
+            ref,
+            "codex-fanout-policy-blocked",
+            head=record.head,
+            policy_evidence={"kind": "codex_provider_fanout", "state": "unknown"},
+            reason=record.deferred_reason,
+        )
     if record is not None and _head_may_be_running(record):
         # Recovery has to re-install the exact launch binding before it looks at any new provider
         # event.  The source verifier rejects a missing/mismatched cursor rather than attributing
@@ -399,15 +385,7 @@ def _reconcile_open_sprint(
     ):
         event_state = _observer_event_state(runtime, ref, record)
         if not event_state.get("known", True):
-            _set_observer_state(record, "degraded", reason=event_state["reason"])
-            return {
-                "status": "degraded",
-                "step": "observer-reconcile",
-                "sprint": ref,
-                "action": "observer-cursor-unavailable",
-                "head": record.head,
-                "reason": event_state["reason"],
-            }
+            return _cursor_unavailable(ref, record, event_state["reason"])
     # Whether a head of this record may still be up, and whether it is the live observer of this
     # sprint. The two are separated because the answer to the second is the tick's judgement that
     # this head is finished, and everything a rotation further down hands to the conditional stop
@@ -449,15 +427,7 @@ def _reconcile_open_sprint(
             record.deferred_reason = ""
         event = event_state or _observer_event_state(runtime, ref, record)
         if not event.get("known", True):
-            _set_observer_state(record, "degraded", reason=event["reason"])
-            return {
-                "status": "degraded",
-                "step": "observer-reconcile",
-                "sprint": ref,
-                "action": "observer-cursor-unavailable",
-                "head": record.head,
-                "reason": event["reason"],
-            }
+            return _cursor_unavailable(ref, record, event["reason"])
         if event["pending"]:
             return _wake_for_event(runtime, payload, observers, ref, record, event)
         # A first launch carries no batch, so a head refused from its start (held on its login
@@ -470,46 +440,32 @@ def _reconcile_open_sprint(
         work = _observer_work_state(runtime, ref, record)
         if work["state"] == "idle" and not head_liveness["pid_known"]:
             # The fence holds this sprint until the head writes its launch identity: not idle yet.
-            return {
-                "status": "skipped",
-                "step": "observer-reconcile",
-                "sprint": ref,
-                "action": "observer-launch-pending",
-                "head": record.head,
-                "launches": record.launches,
-                "reason": "the head is within its launch grace and has written no launch identity yet",
-            }
+            return reconcile_outcome(
+                "skipped",
+                ref,
+                "observer-launch-pending",
+                head=record.head,
+                launches=record.launches,
+                reason="the head is within its launch grace and has written no launch identity yet",
+            )
         if work["state"] == "idle":
             _mark_idle_grace(record, since=work["since"], reason=work["reason"])
-            return {
-                "status": "ok",
-                "step": "observer-reconcile",
-                "sprint": ref,
-                "action": "observer-idle",
-                "head": record.head,
-                "launches": record.launches,
-                "reason": _idle_reason_at(record, time.time()),
-            }
+            return reconcile_outcome(
+                "ok",
+                ref,
+                "observer-idle",
+                head=record.head,
+                launches=record.launches,
+                reason=_idle_reason_at(record, time.time()),
+            )
         if work["state"] == "waiting":
             _set_observer_state(record, "waiting", reason=work["reason"])
-            return {
-                "status": "ok",
-                "step": "observer-reconcile",
-                "sprint": ref,
-                "action": "observer-waiting",
-                "head": record.head,
-                "launches": record.launches,
-            }
+            return reconcile_outcome(
+                "ok", ref, "observer-waiting", head=record.head, launches=record.launches
+            )
         if record.state in {"waiting", "idle-grace"}:
             _set_observer_state(record, "running")
-        return {
-            "status": "ok",
-            "step": "observer-reconcile",
-            "sprint": ref,
-            "action": "observer-live",
-            "head": record.head,
-            "launches": record.launches,
-        }
+        return reconcile_outcome("ok", ref, "observer-live", head=record.head, launches=record.launches)
     # A process recovery happens for work an observer has not durably acknowledged, and — since
     # secretary-1478 — for a head whose own launch identity says it is dead, queue or no queue.
     # A quiet queue is a reason not to *wake* a head that is there; it is not a reason to leave an
@@ -525,15 +481,7 @@ def _reconcile_open_sprint(
     ):
         event = event_state or _observer_event_state(runtime, ref, record)
         if not event.get("known", True):
-            _set_observer_state(record, "degraded", reason=event["reason"])
-            return {
-                "status": "degraded",
-                "step": "observer-reconcile",
-                "sprint": ref,
-                "action": "observer-cursor-unavailable",
-                "head": record.head,
-                "reason": event["reason"],
-            }
+            return _cursor_unavailable(ref, record, event["reason"])
         if event["pending"]:
             pending_event = event
         elif record.state == "deferred":
@@ -551,39 +499,31 @@ def _reconcile_open_sprint(
                 f"({head_liveness['reason']}), so it is neither confirmed nor provably dead"
             )
             _set_observer_state(record, "unconfirmed", reason=reason)
-            return {
-                "status": "degraded",
-                "step": "observer-reconcile",
-                "sprint": ref,
-                "action": "observer-unconfirmed",
-                "head": record.head,
-                "launches": record.launches,
-                "reason": reason,
-            }
+            return reconcile_outcome(
+                "degraded",
+                ref,
+                "observer-unconfirmed",
+                head=record.head,
+                launches=record.launches,
+                reason=reason,
+            )
         elif not head_is_dead:
             _set_observer_state(record, "idle", reason="no unacknowledged significant card event")
-            return {
-                "status": "ok",
-                "step": "observer-reconcile",
-                "sprint": ref,
-                "action": "observer-idle",
-                "head": record.head,
-                "launches": record.launches,
-                "reason": event["reason"],
-            }
+            return reconcile_outcome(
+                "ok", ref, "observer-idle", head=record.head, launches=record.launches, reason=event["reason"]
+            )
         elif time.time() < record.launch_next_at:
             # A dead head with nothing owed to it, replaced recently enough that the cooldown that
             # replacement left has not run out. It is what keeps a head that dies the moment it
             # comes up to one attempt per backoff window instead of one per tick.
-            return {
-                "status": "degraded",
-                "step": "observer-reconcile",
-                "sprint": ref,
-                "action": "observer-launch-deferred",
-                "head": record.head,
-                "reason": record.deferred_reason
+            return reconcile_outcome(
+                "degraded",
+                ref,
+                "observer-launch-deferred",
+                head=record.head,
+                reason=record.deferred_reason
                 or "the replacement of this dead observer head is waiting out its backoff",
-            }
+            )
         else:
             # The bring-up over a dead head with nothing owed to it. It carries no batch: there is
             # no unacknowledged event to hand the replacement, and inventing one would replay work
@@ -617,14 +557,9 @@ def _reconcile_open_sprint(
         and not record.abandoned_handle
         and time.time() < record.launch_next_at
     ):
-        return {
-            "status": "degraded",
-            "step": "observer-reconcile",
-            "sprint": ref,
-            "action": "observer-launch-deferred",
-            "head": record.head,
-            "reason": record.deferred_reason,
-        }
+        return reconcile_outcome(
+            "degraded", ref, "observer-launch-deferred", head=record.head, reason=record.deferred_reason
+        )
     if record is None:
         # The first observer launch renders the current sprint board. Card history from before
         # that head existed is therefore its baseline, not a second turn immediately after its
@@ -671,6 +606,12 @@ def _reconcile_open_sprint(
         observers[ref] = record
         _persist_quietly(runtime, payload, observers)
     return outcome
+
+
+def _cursor_unavailable(ref: str, record: ObserverRecord, reason: str) -> dict[str, Any]:
+    """Hold an observer whose event cursor cannot be placed in the audit: no wake and no launch."""
+    _set_observer_state(record, "degraded", reason=reason)
+    return reconcile_outcome("degraded", ref, "observer-cursor-unavailable", head=record.head, reason=reason)
 
 
 def _observer_event_state(runtime: Any, ref: str, record: ObserverRecord) -> dict[str, Any]:
@@ -835,14 +776,13 @@ def _replace_observer_for_no_progress(
     record.wake_liveness.terminalize("replacement", reason)
     observers[ref] = record
     if not _persist_quietly(runtime, payload, observers):
-        return {
-            "status": "degraded",
-            "step": "observer-reconcile",
-            "sprint": ref,
-            "action": "observer-wake-liveness-persist-failed",
-            "head": record.head,
-            "reason": "observer provider-progress terminal outcome could not be persisted",
-        }
+        return reconcile_outcome(
+            "degraded",
+            ref,
+            "observer-wake-liveness-persist-failed",
+            head=record.head,
+            reason="observer provider-progress terminal outcome could not be persisted",
+        )
     # An emergency replacement too: the head is up and showing no provider progress, so it is
     # being taken down for being stuck rather than for being finished.
     replaced = _launch_observer(
@@ -891,14 +831,13 @@ def _replace_observer_for_provider_failure(
                 until=until,
             )
         except Exception as exc:  # noqa: BLE001 - the cache writer has no narrower contract
-            return {
-                "status": "degraded",
-                "step": "observer-reconcile",
-                "sprint": ref,
-                "action": "observer-provider-failure-unrecorded",
-                "head": record.head,
-                "reason": f"resource health could not be written ({type(exc).__name__}); retried next tick",
-            }
+            return reconcile_outcome(
+                "degraded",
+                ref,
+                "observer-provider-failure-unrecorded",
+                head=record.head,
+                reason=f"resource health could not be written ({type(exc).__name__}); retried next tick",
+            )
     replaced = _replace_observer_for_no_progress(
         runtime,
         payload,
@@ -988,24 +927,22 @@ def _wake_for_event(
         # idle screen and means this exact observer is already making progress on the same batch.
         observers[ref] = record
         if not _persist_quietly(runtime, payload, observers):
-            return {
-                "status": "degraded",
-                "step": "observer-reconcile",
-                "sprint": ref,
-                "action": "observer-wake-liveness-persist-failed",
-                "head": record.head,
-                "reason": "observer provider-progress evidence could not be persisted",
-            }
+            return reconcile_outcome(
+                "degraded",
+                ref,
+                "observer-wake-liveness-persist-failed",
+                head=record.head,
+                reason="observer provider-progress evidence could not be persisted",
+            )
         if provider_observation == "progressed":
-            return {
-                "status": "ok",
-                "step": "observer-reconcile",
-                "sprint": ref,
-                "action": "observer-wake-progressing",
-                "head": record.head,
-                "event_id": delivery.through_event or event_id,
-                "reason": "an admitted exact-HeadRun provider cursor advanced",
-            }
+            return reconcile_outcome(
+                "ok",
+                ref,
+                "observer-wake-progressing",
+                head=record.head,
+                event_id=delivery.through_event or event_id,
+                reason="an admitted exact-HeadRun provider cursor advanced",
+            )
         # Every other observation — a baseline, a stall, an unbound, rejected or unreadable
         # source — carries on to the pane read.  An observation which cannot prove progress is
         # not a verdict about the head: it decides which of the two bounded no-progress ladders
@@ -1019,16 +956,15 @@ def _wake_for_event(
             runtime, payload, observers, ref, record, event, refused
         )
     if delivery.stage == DeliveryStage.RETRY_DEFERRED and now < delivery.next_at:
-        return {
-            "status": "degraded",
-            "step": "observer-reconcile",
-            "sprint": ref,
-            "action": "observer-wake-deferred",
-            "head": record.head,
-            "delivery_id": delivery.delivery_id,
-            "event_id": delivery.through_event,
-            "reason": delivery.reason,
-        }
+        return reconcile_outcome(
+            "degraded",
+            ref,
+            "observer-wake-deferred",
+            head=record.head,
+            delivery_id=delivery.delivery_id,
+            event_id=delivery.through_event,
+            reason=delivery.reason,
+        )
     active = delivery.stage in {DeliveryStage.DELIVERY_INTENT, DeliveryStage.AWAITING_ACK}
     try:
         status = getattr(runtime.host, "observer_status", lambda _record: {})(record)
@@ -1081,16 +1017,15 @@ def _wake_for_event(
                     f"({attempts}/{CONTINUATION_NO_PROGRESS_BUSY_ATTEMPTS})"
                 ),
             )
-            return {
-                "status": "ok",
-                "step": "observer-reconcile",
-                "sprint": ref,
-                "action": "observer-wake-no-progress",
-                "head": record.head,
-                "event_id": delivery.through_event or event_id,
-                "attempts": attempts,
-                "reason": delivery.reason,
-            }
+            return reconcile_outcome(
+                "ok",
+                ref,
+                "observer-wake-no-progress",
+                head=record.head,
+                event_id=delivery.through_event or event_id,
+                attempts=attempts,
+                reason=delivery.reason,
+            )
         ceiling = _observer_wake_ceiling_seconds(record)
         if ceiling:
             overrun = _turn_ceiling_overrun(delivery, ceiling, now=now)
@@ -1108,18 +1043,17 @@ def _wake_for_event(
                 "for a prompt"
             )
         _set_observer_state(record, "waiting", reason=delivery.reason)
-        return {
-            "status": "ok",
-            "step": "observer-reconcile",
-            "sprint": ref,
-            "action": "observer-wake-waiting",
-            "head": record.head,
-            "event_id": delivery.through_event or event_id,
+        return reconcile_outcome(
+            "ok",
+            ref,
+            "observer-wake-waiting",
+            head=record.head,
+            event_id=delivery.through_event or event_id,
             # What the provider source answered for this wait, so a head held by unprovable
             # telemetry is not read back as an ordinary busy observer.
-            "admission": provider_observation,
-            "reason": delivery.reason,
-        }
+            admission=provider_observation,
+            reason=delivery.reason,
+        )
     redelivery = _redelivery_reason(status, delivery, now=now) if active else ""
     if active and not redelivery:
         return _wake_pending(ref, record)
@@ -1133,16 +1067,9 @@ def _wake_for_event(
             resume_cursor=str(event.get("latest_resume_id") or ""),
             now=now,
         )
-    elif delivery.stage == DeliveryStage.RETRY_DEFERRED:
-        _new_delivery_intent(
-            delivery,
-            method="nudge",
-            through_event=delivery.through_event or event_id,
-            resume_cursor=str(event.get("latest_resume_id") or ""),
-            now=now,
-            delivery_id=delivery.delivery_id,
-        )
-    elif delivery.stage == DeliveryStage.WAITING_FOR_IDLE and delivery.delivery_id:
+    elif delivery.stage == DeliveryStage.RETRY_DEFERRED or (
+        delivery.stage == DeliveryStage.WAITING_FOR_IDLE and delivery.delivery_id
+    ):
         # A direct delivery wait saw this same live pane busy before any send. Keep its marker and
         # high-water mark when it eventually becomes idle; a fresh id would make a later resume
         # unable to acknowledge the intent that was already written before that busy observation.
@@ -1207,15 +1134,14 @@ def _wake_for_event(
     delivery.next_at = delivery.deadline
     delivery.reason = redelivery or "observer was nudged for an unacknowledged card event"
     _set_observer_state(record, "running")
-    outcome = {
-        "status": "ok",
-        "step": "observer-reconcile",
-        "sprint": ref,
-        "action": "observer-redelivered" if redelivery else "observer-nudged",
-        "head": record.head,
-        "delivery_id": delivery.delivery_id,
-        "event_id": delivery.through_event,
-    }
+    outcome = reconcile_outcome(
+        "ok",
+        ref,
+        "observer-redelivered" if redelivery else "observer-nudged",
+        head=record.head,
+        delivery_id=delivery.delivery_id,
+        event_id=delivery.through_event,
+    )
     if redelivery:
         outcome["reason"] = redelivery
     return outcome
@@ -1276,28 +1202,26 @@ def _adopt_launch_intent(
     status = observer_head_status(record)
     liveness = observer_alive(record, end=observer_head_end(runtime, record, status), status=status)
     if liveness.get("identity_mismatch"):
-        return {
-            "status": "degraded",
-            "step": "observer-reconcile",
-            "sprint": ref,
-            "action": "observer-heartbeat-identity-mismatch",
-            "head": record.head,
-            "reason": "observer heartbeat names a live process with a mismatching launch identity",
-        }
+        return reconcile_outcome(
+            "degraded",
+            ref,
+            "observer-heartbeat-identity-mismatch",
+            head=record.head,
+            reason="observer heartbeat names a live process with a mismatching launch identity",
+        )
     if not liveness["alive"]:
         return None
     if not liveness["pid_known"]:
         # Left exactly as it is, intent and all: the next tick resolves it once the grace window
         # has either produced a pid or run out.
-        return {
-            "status": "skipped",
-            "step": "observer-reconcile",
-            "sprint": ref,
-            "action": "observer-launch-pending",
-            "head": record.head,
-            "reason": "a launch intent is still within its grace window and has written no pid yet",
-            "launches": record.launches,
-        }
+        return reconcile_outcome(
+            "skipped",
+            ref,
+            "observer-launch-pending",
+            head=record.head,
+            reason="a launch intent is still within its grace window and has written no pid yet",
+            launches=record.launches,
+        )
     attempt = record.pending_launch or record.launches or 1
     now = time.time()
     record.launches = max(record.launches, attempt)
@@ -1313,15 +1237,14 @@ def _adopt_launch_intent(
     audited = commit_staged_event(runtime, _bring_up_request_id(ref, record.generation, attempt))
     _persist_quietly(runtime, payload, observers)
     return _with_audit(
-        {
-            "status": "ok",
-            "step": "observer-reconcile",
-            "sprint": ref,
-            "action": "observer-adopted",
-            "reason": "a launch intent was left by a tick that did not finish; its head is alive",
-            "head": record.head,
-            "launches": record.launches,
-        },
+        reconcile_outcome(
+            "ok",
+            ref,
+            "observer-adopted",
+            reason="a launch intent was left by a tick that did not finish; its head is alive",
+            head=record.head,
+            launches=record.launches,
+        ),
         audited,
     )
 
@@ -1403,14 +1326,13 @@ def _launch_observer(
         )
         observers[ref] = record
         if not _persist_quietly(runtime, payload, observers):
-            return {
-                "status": "degraded",
-                "step": "observer-reconcile",
-                "sprint": ref,
-                "action": "observer-wake-liveness-persist-failed",
-                "head": record.head,
-                "reason": "retiring observer wake-liveness outcome could not be persisted",
-            }
+            return reconcile_outcome(
+                "degraded",
+                ref,
+                "observer-wake-liveness-persist-failed",
+                head=record.head,
+                reason="retiring observer wake-liveness outcome could not be persisted",
+            )
     if _head_may_be_running(record):  # noqa: SIM102 - the inner stop is commented on its own
         # The pid is dead but the pane it ran in can still be there, the shell left behind that
         # `with_pid_heartbeat` exists to tell apart from a live head. Close it before opening the
@@ -1654,15 +1576,14 @@ def _launch_observer(
     observers[ref] = record
     if event is not None:
         event["payload"]["workspace"] = record.workspace
-    outcome = {
-        "status": "ok",
-        "step": "observer-reconcile",
-        "sprint": ref,
-        "action": "observer-relaunched" if relaunch else "observer-launched",
-        "head": head,
-        "workspace": record.workspace,
-        "launches": record.launches,
-    }
+    outcome = reconcile_outcome(
+        "ok",
+        ref,
+        "observer-relaunched" if relaunch else "observer-launched",
+        head=head,
+        workspace=record.workspace,
+        launches=record.launches,
+    )
     if delivery_event_id:
         outcome["delivery_id"] = record.delivery.delivery_id
         outcome["event_id"] = delivery_event_id
@@ -1765,15 +1686,26 @@ def _poll_codex_provider_ingress(
     try:
         runtime.host.poll_codex_provider_ingress(run)
     except (CodexProviderSourceError, CodexFanoutRecordingError) as exc:
-        return {
-            "status": "blocked",
-            "step": "observer-reconcile",
-            "sprint": ref,
-            "action": "codex-provider-fanout-blocked",
-            "policy_evidence": {"kind": "codex_provider_fanout", "state": "unknown"},
-            "reason": str(exc),
-        }
+        return reconcile_outcome(
+            "blocked",
+            ref,
+            "codex-provider-fanout-blocked",
+            policy_evidence={"kind": "codex_provider_fanout", "state": "unknown"},
+            reason=str(exc),
+        )
     return None
+
+
+def _stage_stop(
+    runtime: Any, ref: str, record: ObserverRecord, request_id: str, reason: str
+) -> dict[str, Any] | None:
+    return stage_event(
+        runtime,
+        EVENT_STOPPED,
+        ref,
+        request_id,
+        {"head": record.head, "reason": reason, "launches": record.launches},
+    )
 
 
 def _stop_observer(
@@ -1787,45 +1719,30 @@ def _stop_observer(
     record = observers[ref]
     request_id = observer_request_id("stop", ref, record.generation, record.launches)
     try:
-        event = stage_event(
-            runtime,
-            EVENT_STOPPED,
-            ref,
-            request_id,
-            {"head": record.head, "reason": reason, "launches": record.launches},
-        )
+        event = _stage_stop(runtime, ref, record, request_id, reason)
     except OSError as exc:
         # The event has to be on disk before the terminal is gone, so an unwritable audit parks
         # the stop rather than performing an unrecordable one. The head stays up and is retried.
         _mark_stop_pending(record, STATE_STOP_PENDING, reason)
-        return {
-            "status": "degraded",
-            "step": "observer-reconcile",
-            "sprint": ref,
-            "action": "observer-stop-failed",
-            "head": record.head,
-            "reason": f"{reason}, and the stop could not be staged in the audit log: {exc}",
-        }
+        return reconcile_outcome(
+            "degraded",
+            ref,
+            "observer-stop-failed",
+            head=record.head,
+            reason=f"{reason}, and the stop could not be staged in the audit log: {exc}",
+        )
     if not stop_observer_head(runtime, record):
         discard_event(runtime, request_id)
         _mark_stop_pending(record, STATE_STOP_PENDING, reason)
-        return {
-            "status": "degraded",
-            "step": "observer-reconcile",
-            "sprint": ref,
-            "action": "observer-stop-failed",
-            "head": record.head,
-            "reason": f"{reason}, and the observer terminal could not be stopped",
-        }
+        return reconcile_outcome(
+            "degraded",
+            ref,
+            "observer-stop-failed",
+            head=record.head,
+            reason=f"{reason}, and the observer terminal could not be stopped",
+        )
     observers.pop(ref)
-    outcome = {
-        "status": "ok",
-        "step": "observer-reconcile",
-        "sprint": ref,
-        "action": "observer-stopped",
-        "head": record.head,
-        "reason": reason,
-    }
+    outcome = reconcile_outcome("ok", ref, "observer-stopped", head=record.head, reason=reason)
     _persist_quietly(runtime, payload, observers)
     return _with_audit(outcome, commit_event(runtime, event))
 
@@ -1882,13 +1799,7 @@ def _stop_for_pause(runtime: Any, ref: str, record: ObserverRecord, reason: str)
     """Take one head down for a freeze. False leaves it on the books as a pending stop."""
     request_id = observer_request_id("freeze-stop", ref, record.generation, record.launches)
     try:
-        event = stage_event(
-            runtime,
-            EVENT_STOPPED,
-            ref,
-            request_id,
-            {"head": record.head, "reason": reason, "launches": record.launches},
-        )
+        event = _stage_stop(runtime, ref, record, request_id, reason)
     except OSError:
         _mark_stop_pending(record, STATE_PAUSE_STOP_PENDING, reason)
         return False
@@ -1940,13 +1851,7 @@ def retry_pending_observer_stops(runtime: Any, payload: dict[str, Any]) -> list[
                 continue
             request_id = observer_request_id("stop", ref, record.generation, record.launches)
             try:
-                event = stage_event(
-                    runtime,
-                    EVENT_STOPPED,
-                    ref,
-                    request_id,
-                    {"head": record.head, "reason": reason, "launches": record.launches},
-                )
+                event = _stage_stop(runtime, ref, record, request_id, reason)
             except OSError as exc:
                 rows.append(
                     _retry_row(

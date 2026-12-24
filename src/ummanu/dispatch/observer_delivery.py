@@ -9,7 +9,7 @@ import time
 import uuid
 from typing import Any
 
-from ummanu.dispatch.observer_audit import _event_id
+from ummanu.dispatch.observer_audit import _event_id, reconcile_outcome
 from ummanu.dispatch.observer_head import (
     OBSERVER_MAX_REPLACEMENTS,
     OBSERVER_ROLE,
@@ -212,18 +212,17 @@ def _defer_delivery(
     delivery.deadline = 0.0
     delivery.reason = f"{reason}; retry in {delay}s"
     _set_observer_state(record, "wake-deferred", reason=delivery.reason)
-    return {
-        "status": "degraded",
-        "step": "observer-reconcile",
-        "sprint": ref,
-        "action": "observer-wake-deferred",
-        "head": record.head,
-        "delivery_id": delivery.delivery_id,
-        "event_id": delivery.through_event,
-        "reason": delivery.reason,
-        "wake_failures": delivery.wake_failures,
-        "launch_delivery_failures": delivery.launch_delivery_failures,
-    }
+    return reconcile_outcome(
+        "degraded",
+        ref,
+        "observer-wake-deferred",
+        head=record.head,
+        delivery_id=delivery.delivery_id,
+        event_id=delivery.through_event,
+        reason=delivery.reason,
+        wake_failures=delivery.wake_failures,
+        launch_delivery_failures=delivery.launch_delivery_failures,
+    )
 
 
 def _wait_for_busy_delivery(
@@ -249,16 +248,15 @@ def _wait_for_busy_delivery(
     if evidence:
         delivery.last_evidence = dict(evidence)
     _set_observer_state(record, "waiting", reason=reason)
-    return {
-        "status": "degraded",
-        "step": "observer-reconcile",
-        "sprint": ref,
-        "action": "observer-wake-busy",
-        "head": record.head,
-        "delivery_id": delivery.delivery_id,
-        "event_id": delivery.through_event,
-        "reason": reason,
-    }
+    return reconcile_outcome(
+        "degraded",
+        ref,
+        "observer-wake-busy",
+        head=record.head,
+        delivery_id=delivery.delivery_id,
+        event_id=delivery.through_event,
+        reason=reason,
+    )
 
 
 def observer_unreachable(record: ObserverRecord) -> bool:
@@ -296,15 +294,14 @@ def _hold_unreachable_observer(
 
 def _wake_pending(ref: str, record: ObserverRecord) -> dict[str, Any]:
     """A delivery that is on the head and still within its acknowledgement deadline."""
-    return {
-        "status": "ok",
-        "step": "observer-reconcile",
-        "sprint": ref,
-        "action": "observer-wake-pending",
-        "head": record.head,
-        "delivery_id": record.delivery.delivery_id,
-        "event_id": record.delivery.through_event,
-    }
+    return reconcile_outcome(
+        "ok",
+        ref,
+        "observer-wake-pending",
+        head=record.head,
+        delivery_id=record.delivery.delivery_id,
+        event_id=record.delivery.through_event,
+    )
 
 
 def _redelivery_reason(status: dict[str, Any], delivery: ObserverDelivery, *, now: float) -> str:
