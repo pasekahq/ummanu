@@ -1,47 +1,13 @@
-"""Wait cards: the dispatcher advances them once per tick, with no head (secretary-1790).
+"""Wait cards: the dispatcher advances them once per tick, with no head and no workspace.
 
-A `wait` card (`board/wait_card.py`) waits for one fact: a GitHub Actions run concluding, another card
-reaching one of a named set of states, or a point in time. When the dispatcher claims a Ready one it
-cuts no workspace, launches nothing and runs no broad check or Git preflight: the card moves to In
-progress and each tick after that observes the target once.
+A wait only observes one fact: a GitHub Actions run concluding, a card reaching a state, or a point in
+time. It never starts a workflow. Everything it knows is the card's `wait_state`, so a new dispatcher
+process continues it. The first terminal fact is frozen there before any delivery and never overwritten.
 
-- A GitHub run is only read, `GET repos/{repo}/actions/runs/{id}` through the gate's `_gh_api`, the
-  same one read per tick the CI gate makes. Nothing here starts, reruns or dispatches a workflow.
-- Everything the wait knows is the card's own `wait_state` field, rewritten only when it changed. A
-  new dispatcher process reads it back and continues; there is no watcher to lose.
-- The first terminal fact is frozen into `wait_state.result` before anything is delivered, and it
-  is never overwritten: `target_reached` (a run's conclusion, `failure` included; the card state
-  reached; the time), `cancelled` (`task cancel`), `deadline_passed`, or `source_unreachable` (a
-  definitive 404/410 or no access, a card that does not exist, or transient errors lasting the
-  wait's transient window). `_settle` is the one place that freezes it, and the one place the
-  deadline is enforced: at or past the deadline only `deadline_passed` is frozen, unless the source's
-  own timestamp puts the target at or before it.
-
-Delivery is keyed by (card, address, frozen result) and recorded on the card only after the
-receiving side accepted it; a delivery repeated after a crash carries the same key, and the receiving
-side makes it a no-op:
-
-- `po-session:<id>`: one input through the PO service (`source: dispatcher`) under a request id
-  derived from that key, which the service deduplicates. A service that does not answer postpones
-  the delivery to the next tick. A session that is closed or missing gets one successor (the sprint's
-  resolver for the sprint's own session, `create_session` with its CLI, model and effort otherwise),
-  and the input goes there: no result is given up.
-- `dependents`: one dispatcher comment on every card whose `blocked_by` names the wait card, under a
-  request id derived from the key; on an outcome other than `target_reached`, a Ready dependent is
-  also Blocked with the outcome as its reason. Until then the claim pass leaves such a card in Ready
-  (:func:`pending_wait_blockers`).
-- `card:<ref>` (only on a wait the dispatcher created for a code card's e2e run, secretary-1795): one
-  dispatcher comment on that card under a request id derived from the key. The card's own e2e stage
-  (`dispatch/e2e_stage.py`) reads the frozen result off this wait card and acts on it; the comment is
-  what the card's history shows of it. A card that no longer exists takes nothing and gives the
-  delivery up; any other board error postpones it.
-- `observer`: the terminal move itself, last: Done for `target_reached` and `cancelled` (a cancel is
-  the return address's own decision and carries its reason), Blocked for `deadline_passed` and
-  `source_unreachable`, with the result as the move's comment. The observer's wake on Done/Blocked
-  is the delivery.
-
-A wait card's terminal move, and a dependent's Blocked, carry `wait_outcome` in their transition
-data: an outcome, not a pipeline restart, so the sprint budget does not charge them.
+A delivery is recorded only after the receiver accepted it, keyed by card, address and frozen result, so
+the receiver makes a repeat a no-op. The terminal move comes last and is the observer's delivery. That move
+and a dependent's Blocked carry `wait_outcome`, which keeps them off the sprint budget. Outcomes and return
+addresses are in docs/PROTOCOLS.md, "Wait cards".
 """
 
 from __future__ import annotations
@@ -122,10 +88,9 @@ def delivery_request_id(reference: str, action: str, address: str, key: str) -> 
 def pending_wait_blockers(
     runtime: Any, task: dict[str, Any], cache: dict[str, Any] | None = None
 ) -> list[str]:
-    """The wait cards named by this card's `blocked_by` that are still waiting (Ready or In progress).
+    """The wait cards named by this card's `blocked_by` that are still Ready or In progress.
 
-    Only wait-card blockers hold a card here; a blocker of any other kind, or one that cannot be
-    read, is left to the claim's own predecessor rule, as before.
+    Any other blocker, or one that cannot be read, is left to the claim's own predecessor rule.
     """
     cache = {} if cache is None else cache
     pending: list[str] = []
@@ -152,11 +117,11 @@ def claim_wait_card(
     payload: dict[str, Any],
     attempt_id: str,
 ) -> dict[str, Any]:
-    """Claim a Ready wait card; no workspace, no head, no preflight. It then advances in this tick."""
+    """Claim a Ready wait card without workspace, head or preflight, and advance it in this tick."""
     ref = task["ref"]
     claim_id = _attempt_request_id(attempt_id, "claim", ref)
     if runtime.audit.committed_event(claim_id) is not None:
-        # A wait card back in Ready (moved by hand) is claimed again under a new attempt.
+        # A wait card moved back to Ready by hand is claimed again under a new attempt.
         attempt_id = _new_attempt_id()
         _record_attempt(payload, attempt_id, ref, runtime.owner, runtime.owner)
         payload["attempt_id"] = attempt_id
@@ -240,25 +205,21 @@ class _Candidate:
     fact: dict[str, Any]
     summary: str
     evidence: str = ""
-    # When the source itself says the target happened: a completed run's `updated_at`, the time of
-    # the card's transition into the state it reached, the target time. The one proof that admits a
-    # `target_reached` observed after the deadline.
+    # When the source itself says the target happened: the one proof that admits a `target_reached`
+    # observed after the deadline.
     happened_at: str = ""
 
 
 def _observe(runtime: Any, task: dict[str, Any], spec: WaitSpec, state: WaitState, now: datetime) -> None:
-    """Observe the target once. Whatever it saw goes to `_settle`, the one place a result is frozen."""
+    """Observe the target once and hand what it saw to `_settle`."""
     _settle(state, spec, _look(runtime, task, spec, state, now), now)
 
 
 def _settle(state: WaitState, spec: WaitSpec, candidate: _Candidate | None, now: datetime) -> None:
     """Freeze the wait's result, or nothing: the one place a result is frozen and the deadline enforced.
 
-    A frozen result stands. Before the deadline the candidate, if any, is frozen as it is. At or past
-    the deadline the only outcome that can be frozen is `deadline_passed`, unless the candidate is
-    `target_reached` and the source's own timestamp puts the target at or before the deadline: a
-    cancel, a 404/410/403 or a transient window that ran out, observed after the deadline, is
-    `deadline_passed`, never its own outcome.
+    A frozen result stands. At or past the deadline it is `deadline_passed`, unless the candidate is
+    `target_reached` and the source's own timestamp puts the target at or before the deadline.
     """
     if state.result is not None:
         return
@@ -363,7 +324,7 @@ def _look(
 
 
 def _observed(state: WaitState, text: str, now: datetime) -> None:
-    """The observation, stamped when the dispatcher first saw it (so an unchanged one writes nothing)."""
+    """The observation, stamped when the dispatcher first saw it, so an unchanged one writes nothing."""
     if state.observation != text:
         state.observation, state.observed_at = text, utc_text(now)
 
@@ -403,8 +364,8 @@ def _observe_run(runtime: Any, spec: WaitSpec, state: WaitState, now: datetime) 
     }
     summary = f"run {target.repo}#{target.run_id} concluded {conclusion or 'with no conclusion'}"
     _observed(state, summary, now)
-    # A completed run's `updated_at` is its completion time: nothing updates a run after it completed
-    # but a rerun, which makes it not completed again.
+    # Only a rerun updates a completed run, and that makes it not completed, so `updated_at` is the
+    # completion time.
     return _Candidate(TARGET_REACHED, fact, summary, fact["html_url"], happened_at=fact["updated_at"])
 
 
@@ -443,7 +404,7 @@ def _observe_card(runtime: Any, spec: WaitSpec, state: WaitState, now: datetime)
 
 
 def _entered_at(runtime: Any, reference: str, column: str) -> str:
-    """When the card's audit says it last moved into `column`; `""` when the audit does not say."""
+    """When the card's audit says it last moved into `column`; "" when the audit does not say."""
     try:
         events = runtime.audit.events(reference)
     except TaskError:
@@ -486,11 +447,11 @@ def _deliver(
             "status": status,
             "at": utc_text(utcnow()),
             "detail": detail,
-            # A PO address names the session that took the result, the addressed one or its successor.
+            # The session that took the result: the addressed one or its successor.
             **({"session": received} if received else {}),
         }
-        # Recorded only after the receiving side took it; a crash before this line repeats the
-        # delivery under the same key, and the receiving side makes the repeat a no-op.
+        # Recorded only after the receiver took it: a crash before this line repeats the delivery under
+        # the same key, a no-op there.
         _record(runtime, ref, state)
     if postponed:
         return {
@@ -538,10 +499,8 @@ def _deliver_po(
 ) -> tuple[str | None, str, str]:
     """One input to the named PO session, or to its successor: `(status, detail, received_by)`.
 
-    `(None, why, "")` postpones it to the next tick; nothing here gives a result up. The path is the
-    one every dispatcher result takes to a PO session (`dispatch/po_delivery.py`): a session that is
-    closed or missing gets one successor (`_successor`), recorded on the card before anything is
-    submitted to it, and the input goes there under the same delivery request id.
+    `(None, why, "")` postpones it to the next tick; no result is given up here. A closed or missing session
+    gets one successor, recorded on the card before anything is submitted to it.
     """
     ref = task["ref"]
     result = state.result or {}
@@ -570,11 +529,9 @@ def _successor(
 ) -> tuple[str, str]:
     """The one session that succeeds `closed` for this delivery: `(session, "")`, or `("", why)`.
 
-    `open_successor` routes it: the sprint's own session through `sprint_session`, any other through
-    `create_session` with the closed session's CLI, model and effort. The route is recorded in
-    `wait_state.successors` before the call and the session right after it, and the request id is
-    derived from the delivery key and the closed session, so a repeat after a crash takes the same
-    route and opens no second successor.
+    The route is recorded in `wait_state.successors` before the call and the session right after it, and the
+    request id derives from the delivery key and `closed`, so a repeat after a crash takes the same route
+    and opens no second successor.
     """
     ref = task["ref"]
     record = state.successors.setdefault(address, {})
@@ -588,13 +545,13 @@ def _successor(
         request_id=delivery_request_id(ref, PO_SUCCESSOR, closed, key),
     )
     if not record:
-        # No route was recorded (the sprint could not be read): nothing to keep.
+        # No route was recorded, so there is nothing to keep.
         state.successors.pop(address, None)
     return session, why
 
 
 def _deliver_dependents(runtime: Any, task: dict[str, Any], result: dict[str, Any]) -> tuple[str | None, str]:
-    """One comment on each card held by this wait; on another outcome, a Ready one is Blocked too."""
+    """One comment on each card held by this wait; unless the target was reached, a Ready one is Blocked."""
     ref = task["ref"]
     key = str(result.get("key") or "")
     outcome = str(result.get("outcome") or "")
@@ -635,7 +592,10 @@ def _deliver_dependents(runtime: Any, task: dict[str, Any], result: dict[str, An
 def _deliver_card(
     runtime: Any, task: dict[str, Any], address: str, result: dict[str, Any]
 ) -> tuple[str | None, str]:
-    """One comment on the one card the address names; that card's own stage consumes the result."""
+    """One comment on the card the address names, whose own stage consumes the result.
+
+    A card that no longer exists gives the delivery up; any other board error postpones it.
+    """
     ref = task["ref"]
     other = wait_card.returned_card(address)
     try:

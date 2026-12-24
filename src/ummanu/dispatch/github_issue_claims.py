@@ -1,9 +1,8 @@
-"""While a sprint works on an Issue mirrored on GitHub, the GitHub issue shows it is taken.
+"""Show on GitHub that an open sprint works on an Issue's linked GitHub issue.
 
-An open sprint assigns each in-scope Issue's GitHub issue to the account `gh` is authenticated as and
-posts one claim comment. A closed sprint with no Done card closing the Issue removes that assignee and
-posts one release comment. A stopped sprint keeps its claims. Every comment carries a hidden marker
-naming the sprint, and an existing marker suppresses the post.
+An open sprint assigns the issue to the account `gh` is authenticated as and posts one claim comment; a
+sprint closed without a Done card closing the Issue undoes the assignment and posts one release comment.
+A stopped sprint keeps its claims. A hidden marker naming the sprint keeps each comment single.
 """
 
 from __future__ import annotations
@@ -16,8 +15,8 @@ from ummanu.dispatch import github_ci
 from ummanu.dispatch.helpers import _tail
 from ummanu.dispatch.types import HostError
 
-#: The production-state key: `{sprint ref: {issue ref: entry}}`, each entry the link it acted on and
-#: the actions settled for it, or `outside`, the opted-in projects whose repositories the link is not in.
+#: The production-state key, `{sprint ref: {issue ref: entry}}`. An entry holds the link and its settled
+#: actions, or `outside`: the opted-in projects whose repositories the link is not in.
 CLAIMS_KEY = "github_issue_claims"
 STEP = "github-issue-claims"
 CLAIM_TEXT = "In progress in sprint {sprint} (agent factory); please pick another issue."
@@ -29,8 +28,7 @@ RELEASE_ACTIONS = (("unassigned", "--remove-assignee"), ("release_comment", "rel
 def reconcile_github_issue_claims(runtime: Any, payload: dict[str, Any]) -> list[dict[str, Any]]:
     """Claim the GitHub issues of open sprints and release those of sprints closed without their fix.
 
-    A failure for one Issue is a degraded outcome naming the step, the sprint and the Issue, and leaves
-    its action for a later tick.
+    One Issue's failure is a degraded outcome and leaves its action for a later tick.
     """
     try:
         sprints = select_sprints(runtime.sprints, statuses={"open", "closed"})
@@ -160,7 +158,7 @@ def _settle(
     actions: tuple[tuple[str, str], tuple[str, str]],
     text: str,
 ) -> None:
-    """Run the assignee edit, then the marked comment, of one action; each is recorded once it succeeded."""
+    """Run one action's assignee edit, then its marked comment; each is recorded once it succeeded."""
     (edited, assignee), (commented, kind) = actions
     if not entry.get(edited):
         _gh(

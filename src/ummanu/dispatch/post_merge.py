@@ -1,6 +1,6 @@
-"""Exact-merge CI waiting and immutable result publication.
+"""Waiting for the base CI of the exact merge commit, and publishing its immutable result.
 
-Only the current release can settle; superseded watches retire after publication.
+Only the current release can settle; a superseded watch retires after its result is published.
 """
 
 from __future__ import annotations
@@ -55,10 +55,7 @@ def watches(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
 
 def pr_merge_commit(run: Callable[..., Any], branch: str, cwd: Path) -> str:
-    """The merge commit of `branch`'s pull request, or "" when it cannot be read.
-
-    Only a full 40-hex commit is an answer; anything else is "not known yet".
-    """
+    """The merge commit of `branch`'s pull request, or "" while no full 40-hex commit can be read."""
     if not branch:
         return ""
     try:
@@ -201,8 +198,8 @@ def reconcile_post_merge_watches(
         queued = enqueue(runtime, payload, watch)
         if queued.outcome is not None:
             outcomes.append(queued.outcome)
-        # The queued card is saved before the watch is dropped; a replay of a save lost in between
-        # queues it once (`enqueue` is idempotent per card and merge SHA).
+        # The queued card is saved before the watch is dropped; `enqueue` is idempotent, so a replay of
+        # a save lost in between queues it once.
         runtime.save_records(payload, records)
         if not queued.settled:
             continue
@@ -276,10 +273,10 @@ def _repo_dir(runtime: Any, project: str) -> Path | None:
 
 
 def _read_ci(runtime: Any, watch: dict[str, Any]) -> dict[str, Any] | None:
-    """A terminal green/red reading of the base CI for the merge commit, or None (pending).
+    """A terminal green or red reading of the base CI for the merge commit, or None while pending.
 
-    This only asks: the answers are judged by `read_merge_ci` and nowhere else. A question that
-    cannot even be put (no merge commit yet, no repository name) is pending too.
+    Only `read_merge_ci` judges the answers. A question that cannot be put yet (no merge commit, no
+    repository name) is pending too.
     """
     host = runtime.host
     project = str(watch.get("project") or "")
@@ -322,14 +319,14 @@ def _read_ci(runtime: Any, watch: dict[str, Any]) -> dict[str, Any] | None:
     return {"result": reading.result, "runs": runs}
 
 
-#: Workflow runs and check runs are read in pages of this size, at most this many pages; a larger set
-#: never reads complete and times out rather than being judged on a part.
+#: Lists are read in pages of this size, at most this many; a larger set never reads complete and times
+#: out instead of being judged on a part.
 _PAGE_SIZE = 100
 _MAX_PAGES = 20
 
 
 def _answer(host: Any, path: str) -> str | None:
-    """One raw `gh api` answer, or None when no answer came (transport, 5xx, 404, any non-zero)."""
+    """One raw `gh api` answer, or None for a transport failure or any non-zero exit."""
     try:
         completed = _backend_call(host, ["gh", "api", path], "post-merge gh api")
     except HostError:
@@ -356,8 +353,7 @@ def _count(value: Any) -> int | None:
 def _fetch_answers(host: Any, repo: str, sha: str) -> tuple[list[str | None], list[str | None], str | None]:
     """Every page of the commit's workflow runs, then of its check runs, and the combined status.
 
-    The workflow runs are asked first, so a run they call completed has all its check runs in the
-    later answer.
+    The workflow runs are read first, so one they call completed has all its check runs in the later answer.
     """
     runs = _fetch_pages(host, f"repos/{repo}/actions/runs?head_sha={sha}&", "workflow_runs")
     checks = _fetch_pages(host, f"repos/{repo}/commits/{sha}/check-runs?", "check_runs")
@@ -367,8 +363,7 @@ def _fetch_answers(host: Any, repo: str, sha: str) -> tuple[list[str | None], li
 def _fetch_pages(host: Any, query: str, key: str) -> list[str | None]:
     """The raw pages of a list answer up to its own `total_count`; `query` ends where a parameter goes.
 
-    Only the paging is decided here: a page that is not a usable object stops the reading, and
-    `read_merge_ci` then finds it short.
+    An unusable page stops the reading, and `read_merge_ci` then finds it short.
     """
     pages: list[str | None] = []
     read = 0
@@ -431,23 +426,15 @@ def read_merge_ci(
     sha: str,
     required: list[str],
 ) -> CiReading:
-    """The one place the post-merge watch turns raw `gh` answers for the merge commit into a result.
+    """The one place raw `gh` answers for the merge commit become a result.
 
-    `green` or `red` only from a reading that is complete and exact:
+    `green` or `red` needs a complete and exact reading, else it is pending: every page and the combined
+    status have the expected shape and add up to their `total_count`; every check run and the status name
+    exactly `sha`; and a check run that has not passed belongs to a listed workflow run, when it names one.
+    Checks of `dynamic` runs and those `without_superseded` drops do not count.
 
-    - every check-runs page and the combined status answered with a JSON object of the expected
-      shape (`total_count` and `check_runs`; `sha`, `total_count` and `statuses`);
-    - every check run (`head_sha`) and the status object (`sha`) name exactly the full merge commit;
-    - the check runs read across all pages add up to the answer's `total_count`, and so do the
-      statuses;
-    - the commit's workflow runs answered completely (`total_count` and `workflow_runs`); the check
-      runs of `dynamic` ones are dropped, and so are those `without_superseded` finds settled;
-    - every check run that has not passed belongs to a workflow run already listed, when it names one.
-
-    If any one of these fails the whole reading is pending, whatever the other answer says. Only
-    then is the gate's `_rollup` asked, and only here: `SUCCESS` is green, `FAILURE` red (a terminal
-    failure decides even while a required check is not posted), anything else pending. Without `required`,
-    an unfinished workflow run that is not `dynamic` holds a green.
+    The gate's rollup then decides: a terminal failure is red even while a required check is not posted.
+    Without `required`, an unfinished workflow run that is not `dynamic` holds a green.
     """
 
     def pending(reason: str, seen: list[dict[str, Any]] | None = None) -> CiReading:
@@ -525,8 +512,7 @@ def _runs(repo: str, items: list[dict[str, Any]]) -> list[dict[str, str]]:
 def _classify(host: Any, repo: str, failed: list[dict[str, Any]]) -> tuple[str, list[str]]:
     """The gate's classification of a red: `infrastructure` only when every failed run read is.
 
-    One failed job per run is read (`gate._failed_log`, `gate._classify_failed_step`), at most
-    `_CLASSIFIED_RUNS` runs. A log that cannot be read classifies as product, as it does in the gate.
+    One failed job per run is read, at most `_CLASSIFIED_RUNS` runs; an unreadable log counts as product.
     """
     by_run: dict[str, dict[str, Any]] = {}
     for item in failed:
@@ -621,7 +607,7 @@ def publish(runtime: Any, watch: dict[str, Any]) -> None:
 
 
 def wake_facts(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The post-merge CI facts among a batch of observer wake events, in order, each with its event id."""
+    """The post-merge CI facts among observer wake events, in order, each with its event id."""
     facts = []
     for event in events:
         fact = post_merge_ci_fact(event)

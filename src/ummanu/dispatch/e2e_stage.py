@@ -1,62 +1,10 @@
-"""The e2e stage: an adapter-declared GitHub workflow run on a code card's candidate (secretary-1795).
+"""The e2e stage: an adapter-declared GitHub workflow run on a code card's candidate before its merge.
 
-Placement. For a `code` card of a project whose adapter declares `validation.e2e` (`dispatch/e2e.py`)
-with the default `placement: before_merge`, the stage runs on the exact SHA that the merge gate's green receipt validated (`validated_sha`; the
-stage never reads HEAD itself, and the gate read may refresh the base), and before the card becomes
-releasable: in `review_verdict.park_green_verdict`, after the green review verdict (or right after
-green CI when the card's review is `skipped`) and before the park in Assessment or the release; and
-again in the release audit (`release_lifecycle.release_parked`), where a SHA that already has a green
-run is not dispatched again. A red review never reaches it, so rework rounds spend no runs. A project
-that declares `placement: after_merge` never runs this stage: its cards merge as with no e2e, and
-`dispatch/e2e_after_merge.py` runs the workflow on `main` afterwards (secretary-1807).
-
-Dispatch, exactly once per candidate SHA. The card's `e2e` field (`board/e2e_record.py`) is the
-stage's record. A run record is written as an intent (card, SHA, dispatch id) before the
-`workflow_dispatch` call, which asks GitHub for the run it starts (`return_run_details`); the run id in
-the answer is recorded right after it, and the run's `head_sha` is checked against the candidate. A
-record that exists for the SHA is continued, never dispatched again: after a crash between the call and
-that record the run is looked up by event, branch, SHA and creation time (`e2e.matching_runs`), once
-the window has settled: exactly one match is attached as `recovered`, several Block the card with the
-candidates listed, and none within the identification window Blocks it too. A dispatch GitHub refuses
-Blocks the card with GitHub's answer.
-
-Carrying a green run. A green run authorizes its own SHA, and a SHA that `reconcile_reviewed_base_move`
-reconciles it to: base history and clean merges only, the card's own paths unchanged. The reconciliation is recorded on the run and in the attestation. A `git_error` refusal
-dispatches nothing and spends no run: the stage asks again on the next tick. Any other refusal runs the
-stage again.
-
-Wait. Once the run is identified the dispatcher creates a `wait` card for it (`dispatch/wait_cards.py`),
-in the code card's sprint, with the adapter's deadline and the return address `card:<ref>`, under a
-request id derived from the dispatch id, so a repeat after a crash is the same card. There is no
-other poller: while the wait card waits, this stage only reads its frozen result. The merge gate is
-read before the dispatch and accepted once, after the stage is green, by the caller; it is not re-read
-while a run is underway.
-
-Outcomes, read off the wait's frozen result:
-
-- conclusion `success`: the stage is green for this SHA; the card proceeds (Assessment or release);
-- conclusion `failure`: rework, like a red gate (`gate_lifecycle.gate_red_to_worker`), with the run
-  URL, the failed jobs and steps and the gate's bounded `--log-failed` fragment; in the release audit,
-  where no rework round is open, Blocked with the same evidence;
-- conclusion `failure` that the gate's log classification reads as `infrastructure` in every failed job,
-  any other conclusion, and every wait outcome other than `target_reached`: Blocked, classified as
-  infrastructure (`blocked_reason: infrastructure`), with the outcome and the link.
-
-A run whose result Blocked the card records that move's request id; once it is committed the run's
-pass is over, and a card brought back to the same SHA may spend a new run.
-
-Budget (secretary-1796, `board/e2e_budget.py`). A card of a sprint spends the sprint's e2e run budget:
-the run is charged by the write of its intent (`TaskWriter.record_e2e_intent`: one conditional UPDATE of
-the sprint row in the intent's transaction), so a run whose outcome is unknown is paid for, and a
-recovered run, which never writes a second intent, is never charged twice. When the budget has no run
-left nothing is dispatched: the dispatcher cuts one `decision` card on the sprint for that budget
-generation (request id `dispatcher-e2e-budget-<sprint>-<budget>`), cards reaching the stage later join
-it with a comment, and each waiting card records `budget_wait` and stays where it is. Each tick the
-stage re-checks the budget first: a raise (the owner's word, applied by the PO with `sprint
-e2e-budget`) lets the card dispatch; the decision Done with no raise Blocks it with the decision's text
-(`blocked_reason: other`). A card outside every sprint keeps the per-card cap of :data:`E2E_RUN_CAP`
-plus the raises on it: a spent cap gets a decision card with the card's PO origin when it has one, and
-has explicit PO execution assignment when it has none.
+It binds to the SHA the merge gate's receipt validated, never to HEAD, and stands before the park in
+Assessment and again in the release audit. The card's `e2e` field is its record: an intent is written, and
+charged to the budget, before the dispatch, and a recorded run is continued, never dispatched again. The
+run's wait card is the only poller; the stage reads its frozen result. Placement, recovery, outcomes and
+the run budget are in docs/PROTOCOLS.md; `after_merge` projects use `dispatch/e2e_after_merge.py`.
 """
 
 from __future__ import annotations
@@ -99,11 +47,11 @@ from ummanu.dispatch.state import DispatcherRecord, attempt_request_id as _attem
 from ummanu.dispatch.types import HostError
 from ummanu.kernel.errors import TaskError
 
-#: The phase a red run's rework is opened under: its request id carries `gate-red`, so the sprint
-#: charges it as the red CI it is.
+#: The phase a red run's rework is opened under: its request id carries `gate-red`, so the sprint is
+#: charged for a red CI.
 E2E_PHASE = "e2e-gate"
 E2E_FAILURE_REASON = "e2e-failure"
-#: How a run was named: GitHub's dispatch answer, or the lookup after that answer was lost.
+#: How a run was named: by GitHub's dispatch answer, or by the lookup after that answer was lost.
 IDENTIFIED_BY_ANSWER = "answer"
 IDENTIFIED_BY_RECOVERY = "recovery"
 
@@ -114,13 +62,12 @@ def utcnow() -> datetime:
 
 
 def applies(task: dict[str, Any]) -> bool:
-    """A code card with a candidate; a card of unknown kind reads as code, as everywhere else."""
+    """Whether this is a code card with a candidate; a card of unknown kind reads as code."""
     return has_candidate(task) and str(task.get("type") or "code") == "code"
 
 
 def stage_request_id(action: str, dispatch_id: str) -> str:
-    """A request id bound to one run (its dispatch id names the card): the same after any crash,
-    restart or lost dispatcher record."""
+    """A request id bound to one run, so it survives a crash, a restart or a lost dispatcher record."""
     return "-".join(request_token(part) for part in ("dispatcher", action, dispatch_id))
 
 
@@ -128,8 +75,7 @@ def stage_request_id(action: str, dispatch_id: str) -> str:
 class E2eProceed:
     """The stage is green for the SHA the gate validated: accept `result` once, and proceed.
 
-    `reconciliation` is the base-only move that carried a green run from the SHA it ran on to this one,
-    for the attestation; None when the run ran on this very SHA.
+    `reconciliation` is the base-only move that carried a green run to this SHA, for the attestation.
     """
 
     result: GateResult
@@ -147,13 +93,10 @@ def run_stage(
     step: str,
     gate: Callable[[], tuple[dict[str, Any] | None, GateResult | None]],
 ) -> dict[str, Any] | E2eProceed | None:
-    """The e2e stage for one tick: None when the card has no e2e (the caller reads and accepts the gate
-    as before), the tick's outcome, or :class:`E2eProceed` with the green gate result to accept.
+    """One tick of the stage: None when the card has no e2e here, the tick's outcome, or E2eProceed.
 
-    The stage never reads HEAD itself. `gate` is the merge gate read (the path that may refresh the
-    base), without accepting it: `(outcome, None)` unless green, `(None, result)` on green. The SHA its
-    receipt validated is the one the stage dispatches on, records, identifies and judges. A run still
-    underway (or a result not yet acted on) is dealt with first, without reading the gate.
+    `gate` reads the merge gate without accepting it: `(outcome, None)` unless green, `(None, result)` on
+    green. A run still underway or a result not yet acted on is settled first, without reading the gate.
     """
     if not applies(task):
         return None
@@ -174,8 +117,7 @@ def run_stage(
             blocked_reason="gate",
         )
     if declaration is None or declaration.after_merge:
-        # An `after_merge` project runs its e2e on main after the merge (`dispatch/e2e_after_merge.py`):
-        # the card goes through review, Assessment and release as a project with no e2e.
+        # An `after_merge` card is released as one of a project with no e2e.
         return None
     state = e2e_record.e2e_state(task)
     last = state.runs[-1] if state.runs else None
@@ -190,7 +132,7 @@ def run_stage(
             if settled is not None:
                 return settled
     if state.budget_wait is not None:
-        # A spent budget is re-checked first, without reading the gate: a raise lets the card go on.
+        # Re-checked without reading the gate: a raise lets the card go on.
         held = _budget_recheck(runtime, task, record, records, payload, attempt_id, state, step=step)
         if held is not None:
             return held
@@ -200,14 +142,13 @@ def run_stage(
     assert result is not None
     sha = _validated_sha(result)
     if not sha:
-        # No exact-SHA receipt to bind to: the caller's acceptance refuses the result, so this never
-        # proceeds on the stage's account.
+        # Without an exact-SHA receipt the caller's acceptance refuses the result.
         return E2eProceed(result)
     if state.green(sha) is not None:
         return E2eProceed(result)
     latest = state.latest(sha)
     if latest is not None and latest.conclusion == FAILURE and not latest.closing:
-        # A red run stands for its SHA: the card goes back to rework again, no run is spent.
+        # A red run stands for its SHA: the card goes back to rework and no run is spent.
         return _act(runtime, task, record, records, payload, attempt_id, state, latest, step=step)
     carried = state.last_green()
     if carried is not None:
@@ -249,7 +190,7 @@ def run_stage(
 
 
 def _validated_sha(result: GateResult) -> str:
-    """The SHA the green gate's receipt validated, or `""` when it carries no exact one."""
+    """The SHA the green gate's receipt validated, or "" when it carries no exact one."""
     attestation = result.attestation if isinstance(result.attestation, dict) else {}
     sha = str(attestation.get("validated_sha") or "")
     return sha if is_exact_sha(sha) else ""
@@ -264,7 +205,7 @@ def _persist(runtime: Any, ref: str, state: E2eState) -> None:
 
 @dataclass(frozen=True)
 class _Spent:
-    """The sprint's e2e budget had no run left when the intent was to be charged: nothing was written."""
+    """The sprint's e2e budget had no run left for the intent: nothing was written."""
 
     budget: int
     used: int
@@ -284,14 +225,14 @@ def _dispatch(
 ) -> E2eRun | dict[str, Any] | _Spent:
     """Charge and write the intent, then dispatch once.
 
-    The run record, the outcome of a transport retry, or :class:`_Spent` when the card's sprint has no
-    run left (nothing written, nothing dispatched).
+    Returns the run, the outcome of a retry when the repository is unnamed, or `_Spent` when the sprint has
+    no run left; the last two wrote and dispatched nothing.
     """
     ref = task["ref"]
     try:
         repo = _name_with_owner(runtime.host, record.workspace)
     except HostError as exc:
-        # Nothing is written and nothing dispatched yet: the next tick asks again.
+        # Nothing is written or dispatched yet: the next tick asks again.
         return {
             **_outcome(ref, attempt_id, "e2e-dispatching", step=step, sha=sha),
             "status": "degraded",
@@ -339,12 +280,12 @@ def _dispatch(
             "workflow, its `workflow_dispatch` trigger or the dispatcher's access has to be repaired.",
         )
     except HostError as exc:
-        # No answer, or a rate limit: GitHub may or may not have taken it. The run is looked up from
-        # here on, exactly as after a crash; it is never dispatched again.
+        # No answer, or a rate limit: GitHub may have taken it, so the run is looked up from here on and
+        # never dispatched again.
         run.dispatch_detail = f"unconfirmed: {safe_one_line(scrub_host_output(str(exc)), limit=500)}"
     else:
         run.dispatch = SENT
-        # GitHub's own answer names the run; an answer without one is looked up like a crash.
+        # An answer that names no run is looked up like a lost one.
         if dispatched.run_id:
             run.run_id = dispatched.run_id
             run.run_url = f"https://github.com/{repo}/actions/runs/{dispatched.run_id}"
@@ -371,15 +312,13 @@ def identify_run(
     persist: Callable[[], None],
     confirmed: Callable[[], None],
 ) -> dict[str, Any] | None:
-    """Name the run and check its SHA; None once both are on the record of `ref` or the run is closed,
-    else the tick's outcome.
+    """Name the run and check its SHA; None once both are recorded or the run is closed, else the outcome.
 
-    A run GitHub's dispatch answer named is only checked (`head_sha`). One whose answer was lost is
-    recovered by event, branch, SHA and creation time (plus the dispatch id in its title when `titled`),
-    and only once the window has settled: then exactly one match is attached as `recovered`, several
-    close the run with every candidate listed, and none keeps the lookup going until the identification
-    window closes it. `titled` is asked only for that lookup, and its `HostError` counts as a failed one;
-    `confirmed` runs once the SHA matches, before the last write.
+    A run the dispatch answer named is only checked. A lost one is looked up once the recovery window has
+    settled: one match is attached, several close the run with all listed, and none closes it when the
+    identification window ends. `titled`, whether its title must carry the dispatch id, is asked only for
+    that lookup, and its `HostError` counts as a failed one. `confirmed` runs once the SHA matches, before
+    the last write.
     """
     intent = wait_card.parse_utc(dispatched_at, "intent_at")
     error = ""
@@ -478,8 +417,7 @@ def create_run_wait(
     dod_item: Any,
     persist: Callable[[], None],
 ) -> None:
-    """The wait card that returns this run's result to `ref`, created once: its request id is derived
-    from the dispatch id."""
+    """Create the wait card that returns this run's result to `ref`, once per dispatch id."""
     created = runtime.writer.create(
         role="dispatcher",
         actor=runtime.owner,
@@ -574,8 +512,10 @@ def _settle_run(
     *,
     step: str,
 ) -> dict[str, Any] | None:
-    """Take a run no result was acted on as far as it goes this tick: identify it, wait for it, act on
-    its result. None once it is green (the stage goes on to the gate), else the tick's outcome."""
+    """Identify an unsettled run, wait for it and act on its result, as far as this tick goes.
+
+    None once it is green and the stage goes on to the gate, else the tick's outcome.
+    """
     ref = task["ref"]
     if not run.closing and run.result is None:
         if not run.run_id or not run.head_sha:
@@ -633,7 +573,11 @@ def _act(
     *,
     step: str,
 ) -> dict[str, Any] | None:
-    """What the wait's frozen result does to the card; the result is marked acted on first."""
+    """Apply the wait's frozen result to the card; None on success.
+
+    A result that sends the card to rework or Blocked is marked acted on before the move; success comments
+    first, idempotently.
+    """
     ref = task["ref"]
     result = run.result or {}
     outcome = result.get("outcome") or ""
@@ -701,8 +645,10 @@ def _act(
 
 
 def _red_evidence(runtime: Any, run: E2eRun) -> tuple[str, str, str]:
-    """The red run as a gate verdict: `(summary, log fragment, fingerprint)`. Its class goes
-    on the run, which the caller persists."""
+    """The red run as a gate verdict: `(summary, log fragment, fingerprint)`.
+
+    Its failure class goes on the run, which the caller persists.
+    """
     evidence = red_evidence(runtime.host, run.repo, run.run_id, run.run_url)
     run.failure_class = evidence.failure_class
     failed = "; ".join(
@@ -732,7 +678,7 @@ def _red_evidence(runtime: Any, run: E2eRun) -> tuple[str, str, str]:
 
 
 def _comment_green(runtime: Any, task: dict[str, Any], state: E2eState, run: E2eRun) -> None:
-    """The green result on the card, once per run: the park or the release that follows carries it."""
+    """Put the green result on the card, once per run."""
     ref = task["ref"]
     runtime.writer.comment(
         role="dispatcher",
@@ -775,10 +721,9 @@ def _block_run(
     *,
     step: str,
 ) -> dict[str, Any]:
-    """The Blocked move this run's record already names, with its recorded reason.
+    """Repeat or make the Blocked move this run's record names, with its recorded reason.
 
-    A red run Blocked in the release audit is the candidate failing its check (`gate`); every other end
-    of a run is the e2e infrastructure's.
+    A red run is the candidate failing its check (`gate`); every other end is the e2e infrastructure's.
     """
     return _block(
         runtime,
@@ -809,9 +754,9 @@ def _block(
     outcome: str,
     blocked_reason: str = "infrastructure",
 ) -> dict[str, Any]:
-    """Blocked with the heads down, like every other merge-path block; a run's end is infrastructure.
+    """Block the card with its heads down.
 
-    The cap (`other`) and an unreadable declaration (`gate`) are not the e2e infrastructure failing.
+    A run's end is infrastructure; a spent budget (`other`) and an unreadable declaration (`gate`) are not.
     """
     ref = task["ref"]
     unconfirmed = stop_card_heads(runtime, record, ref, step=step, attempt_id=record.attempt_id)
@@ -835,10 +780,10 @@ def _block(
     return {"status": "blocked", "step": step, "pilot_ref": ref, "reason": outcome}
 
 
-# --- the e2e run budget (secretary-1796) -----------------------------------------------------------
+# --- the e2e run budget --------------------------------------------------------------------------
 
 
-#: The owner's answer is applied with one of these; the decision card's body names the exact command.
+#: How the owner's answer is applied; the decision card's body names the exact command.
 _RAISE_COMMANDS = {
     "sprint": "python3 -P -m ummanu sprint e2e-budget --ref {scope} --role po --authorized-by <event id>",
     "card": "python3 -P -m ummanu task e2e-budget --ref {scope} --role po --authorized-by <event id>",
@@ -897,7 +842,7 @@ def _budget_spent(
     *,
     step: str,
 ) -> dict[str, Any]:
-    """The sprint's budget has no run left: wait on the decision for this budget generation."""
+    """Wait on the decision for this budget generation, unless a standing refusal already answers it."""
     sprint = str(task.get("sprint") or "")
     refusal = _standing_refusal(runtime, sprint)
     if refusal is not None:
@@ -935,7 +880,7 @@ def _cap_spent(
     *,
     step: str,
 ) -> dict[str, Any]:
-    """A spent standalone cap has one PO decision, using origin or explicit assignment."""
+    """Wait on the PO decision for a spent cap of a card outside every sprint."""
     ref = task["ref"]
     cap = e2e_budget.card_cap(task)
     origin = origin_field.po_origin(task)
@@ -979,7 +924,7 @@ def _await_decision(
     origin: dict[str, str] | None,
     step: str,
 ) -> dict[str, Any]:
-    """Cut, or join, the one decision of this budget generation, and wait on it where the card is."""
+    """Cut or join the one decision of this budget generation, and wait on it in the card's column."""
     ref = task["ref"]
     try:
         decision = _decision_card(
@@ -1031,11 +976,10 @@ def _decision_card(
     origin: dict[str, str] | None,
     waiting: list[tuple[str, str, str]] | None = None,
 ) -> str:
-    """The decision card of this budget generation: cut once, under a request id derived from it.
+    """The decision card of this budget generation, cut once under a request id derived from it.
 
-    `waiting` is every card that waits on it, `(ref, title, the SHA its run is for)`; by default the
-    one card and `sha`. A card reaching a generation whose decision already exists joins it with one
-    comment.
+    `waiting` is every card that waits on it, `(ref, title, the SHA its run is for)`, by default the one
+    card and `sha`. A card reaching a generation already decided on joins it with one comment.
     """
     waiting = waiting or [(task["ref"], str(task.get("title") or ""), f"`{sha}`")]
     request_id = e2e_budget.decision_request_id(scope_ref, generation)
@@ -1103,7 +1047,7 @@ def _decision_card(
             request_id=request_id,
         )
     except TaskError:
-        # Another tick may have committed the same generation with a different first join.
+        # Another tick may have committed the same generation with a different first card.
         if runtime.audit.committed_event(request_id) is None:
             raise
         return _decision_card(
@@ -1133,7 +1077,7 @@ def _decision_description(
     charges: list[dict[str, Any]],
     waiting: list[tuple[str, str, str]],
 ) -> str:
-    """What the PO and the owner read: who waits, what was spent with its links and results, the question."""
+    """The decision card's body: who waits, what was spent with its links and results, the question."""
     ref = task["ref"]
     states: dict[str, E2eState] = {ref: state}
     lines = []
@@ -1258,8 +1202,8 @@ def _budget_recheck(
         room = state.dispatched < budget
     raised = budget > waiting.generation
     if room or raised:
-        # A run is there, or the owner raised the budget and others spent it first: the stage goes on,
-        # and a budget spent again gets the decision of its new generation.
+        # After a raise that others spent first the stage goes on too: a budget spent again gets the
+        # decision of its new generation.
         state.budget_wait = None
         _persist(runtime, ref, state)
         return None
@@ -1272,7 +1216,7 @@ def _budget_recheck(
     if decision is not None and decision.get("state") != "done":
         return _budget_waiting(task, state, attempt_id, step=step, sha="")
     said = _decision_text(runtime, waiting.decision) if decision is not None else ""
-    # The wait is what brings the next tick back here, so it is spent only once the block can land.
+    # The wait brings the next tick back here, so it is cleared only once the block can land.
     unconfirmed = stop_card_heads(runtime, record, ref, step=step, attempt_id=attempt_id)
     if unconfirmed is not None:
         return unconfirmed

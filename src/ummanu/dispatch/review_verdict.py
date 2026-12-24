@@ -45,16 +45,14 @@ def advance_review_verdict(
     payload: dict[str, Any],
     attempt_id: str,
 ) -> dict[str, Any] | None:
-    """Consume a durable review verdict or finish an already-open park before review orchestration."""
+    """Consume a durable review verdict or finish an open transition; None when there is neither."""
     ref = task["ref"]
     if record.worker_continuation.parked:
-        # The park's move or its checkpoint did not commit: the card is still in Validate with
-        # the verdict recorded. Finish the park before the gate or any review marker is read.
+        # The park's move or checkpoint did not commit: finish it before the gate or any marker is read.
         return complete_park(runtime, record, records, payload, attempt_id, ref=ref)
     if record.worker_continuation.red_transition_pending:
-        # A red transition whose move did not commit is finished before the gate is read again,
-        # before any review marker and before a reviewer starts: a rollup that has turned green
-        # since cannot retract a red round this card is already owed.
+        # Finish an uncommitted red move before the gate, a marker or a new reviewer: a rollup that has
+        # turned green cannot retract a red round the card is owed.
         return _complete_red_transition(runtime, task, record, records, payload, attempt_id, ref=ref)
     marker = _last_marker(task, record.review_baseline, {"review:green", "review:red"})
     if marker in {"review:green", "review:red"}:
@@ -71,10 +69,9 @@ def advance_review_verdict(
     attempt_accounting.capture_outcome_source(
         runtime, task, record, phase="verdict", kind="card.verdict", marker=marker
     )
-    # Only the reviewer's lifecycle ends here: a full `stop` would take the worktree's
-    # terminals down, and this checkout is about to be parked and is never re-created from
-    # base. An unconfirmed stop ends the tick before the card moves. The commit is read
-    # first: ending the reviewer forgets the commit it judged and the park has to keep it.
+    # Only the reviewer ends here: a full stop would take down the worktree the park keeps. An
+    # unconfirmed stop ends the tick before the card moves. The commit is read first, because ending the
+    # reviewer forgets the commit it judged.
     reviewed = record.review_commit or runtime.host.head_commit(record)
     unconfirmed = runtime._end_review_pane_confirmed(
         record,
@@ -87,26 +84,23 @@ def advance_review_verdict(
     )
     if unconfirmed is not None:
         return unconfirmed
-    # The verdict is accepted here, whichever of the three red outcomes it takes: the
-    # reviewer's pane is closed but its run, and the session it names, are still recorded.
+    # Usage is recorded for every red outcome: the reviewer's run and session are still on the record.
     attempt_accounting.record_attempt_usage(runtime, ref, record, role=REVIEW_ROLE, attempt_id=attempt_id)
     record.rejected_sha = reviewed
     record.rejected_failure_class = "substantive"
     record.rejected_failure_reason = REVIEW_REJECTION_REASON
     record.rejected_gate_evidence = []
     record.rejected_done_reports = 0
-    # The only point where both the last review body and the SHA it judged are available.
-    # Keep them for the next review packet instead of reconstructing the card from base.
+    # Only here are the review body and the SHA it judged both available for the next review packet.
     record.previous_reviewed_sha = reviewed
     record.previous_review_id = ""
-    # Preserve the verdict as evidence. The packet renderer supplies its data boundary;
-    # flattening/truncating here loses stable IDs and their relationships permanently.
+    # Kept whole as evidence: flattening or truncating would lose stable ids and their relationships. The
+    # packet renderer supplies the data boundary.
     record.previous_blockers = _last_review_red_body(task) or ""
     repeated = repeated_open_blockers(task)
     if not parks_for_decision(runtime, task):
-        # No observer to release it: the verdict acts on its own tick, and the worker that
-        # wrote the code is still suspended, so the verdict goes to that conversation.
-        # A repeat or the ceiling leaves the decision with the PO that cut the card.
+        # No observer decides, so the verdict goes to the still suspended worker at once. A repeat or the
+        # ceiling leaves the decision to the PO that cut the card.
         reds = _red_review_count(task)
         if repeated or reds >= RED_REVIEW_CEILING:
             return block_unobserved_red_review(
@@ -124,8 +118,8 @@ def advance_review_verdict(
             verdict_outcome="red",
         )
 
-    # The worker of this round stays suspended through the park: the observer may send the
-    # findings back to it, and that conversation is only worth keeping if nothing else writes.
+    # The worker stays suspended through the park: the observer may send the findings back to it, and that
+    # conversation is only worth keeping if nothing else writes.
     runtime._record_verdict_routing(ref, record, "red")
     return begin_park(
         runtime,
@@ -159,21 +153,20 @@ def park_green_verdict(
     *,
     reviewed: bool = True,
 ) -> dict[str, Any]:
-    """A green review verdict, or an accepted report with review skipped, parks the card.
+    """Park a green review verdict, or an accepted report with review skipped, or release it.
 
-    A code card of a project that declares an e2e check runs it first, on the SHA the merge gate has
-    just passed (`dispatch/e2e_stage.py`): the park carries its green result, and a red one never
-    parks. It does not merge it. A card without a candidate has no gate to re-read and nothing to merge,
-    so it goes straight to the park or, with nobody to decide, to the release.
+    With nobody to decide, a code card is parked for the record and released in the same tick, any other
+    card released directly. A candidate first passes its e2e stage and the merge gate; a card without one
+    transfers its research report instead.
     """
     ref = task["ref"]
     if reviewed:
-        # Recorded before the gate: this round's head pair is a fact a red re-check cannot undo.
+        # Recorded before the gate: a red re-check cannot undo this round's head pair.
         runtime._record_verdict_routing(ref, record, "green")
         attempt_accounting.record_attempt_usage(runtime, ref, record, role=REVIEW_ROLE, attempt_id=attempt_id)
     if has_candidate(task):
-        # The e2e stage reads the merge gate itself and binds to the SHA that gate validated, before the
-        # card may park or release; the green result it read is accepted here, once.
+        # The e2e stage reads the merge gate itself and binds to the SHA it validated; the green result it
+        # read is accepted here, once.
         e2e = e2e_stage.run_stage(
             runtime,
             task,
@@ -298,9 +291,8 @@ def accept_merge_gate(
 ) -> dict[str, Any] | None:
     """Accept a green merge gate result once, for the park or the release that follows it.
 
-    The post-review outcome is read again just before that effect; `rework` returns the card to
-    the worker for a fresh review, `targeted_review` opens a targeted review round, and `unanswered`
-    leaves the card as it is for the next tick.
+    The post-review outcome is read again just before that effect: `rework` returns the card to the worker,
+    `targeted_review` opens a targeted round, and `unanswered` leaves the card for the next tick.
     """
     outcome = release_lifecycle.review_outcome(runtime, task, record, result.attestation)
     if outcome is not None and outcome.kind == "rework":
@@ -350,8 +342,10 @@ def read_merge_gate(
     payload: dict[str, Any],
     attempt_id: str,
 ) -> tuple[dict[str, Any] | None, GateResult | None]:
-    """The merge gate read before a park or a release: `(outcome, None)` unless it is green, then
-    `(None, result)`. Nothing is accepted or attested here."""
+    """Read the merge gate before a park or a release: `(outcome, None)` unless green, else `(None, result)`.
+
+    Nothing is accepted or attested here.
+    """
     ref = task["ref"]
     kind, result, detail = release_lifecycle.merge_readiness(runtime, task, record)
     if kind == "transport":
@@ -461,7 +455,7 @@ def block_unobserved_red_review(
     reds: int,
     repeated: tuple[str, ...],
 ) -> dict[str, Any]:
-    """Stop an unobserved RED at a repeat or the ceiling, keeping its workspace and branch."""
+    """Stop an unobserved red review at a repeat or the ceiling, keeping its workspace and branch."""
     runtime._record_verdict_routing(task["ref"], record, "red")
     reason = (
         f"review:red. Repeated open blockers: {', '.join(repeated)}. The card is Blocked "
