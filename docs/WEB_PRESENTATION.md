@@ -12,12 +12,13 @@ registry, asset route or template engine.
 | `page_parts` | Values, status/reset timing, sprint summaries, controls, head badges | Values, assets |
 | `page_shell` | Inline assets, navigation, provider bar, doctor lamp, owner bell, errors/redirects | Parts, values, assets |
 | `page_overview` | Dashboard, listings, projects, doctor, history, owner events | Shell, parts, values, assets |
+| `page_board` | Board columns, tiles and filters | Shell, parts, values, assets |
 | `page_card` | Task, head view, origin, wait, e2e, runs and timeline | Shell, parts, values, assets |
 | `page_sprint` | New/refused forms and sprint detail | Shell, parts, values, assets |
 | `page_po` | PO overview, session/forms, entries, delegation and transitions | Shell, parts, values, assets |
 | `pages` | Public composition | Page families, shell, values |
 
-The public render exports are `dashboard`, `task`, `head_view`, `po_sessions_named`,
+The public render exports are `board`, `dashboard`, `task`, `head_view`, `po_sessions_named`,
 `sprints_page`, `projects_page`, `project_page`, `doctor`, `commands`, `owner_events`,
 `owner_event_subject`, `sprint_form`, `sprint`, `po_login`, `po_page`, `po_session`,
 `error` and `redirect`. The context exports are `limits_source`, `doctor_source`,
@@ -56,7 +57,7 @@ source exception and renders an unknown count; provider/doctor callable failures
 their existing boundary behavior. Nested and interleaved copy_context fixtures exercise
 independent values and restoration; no new thread/process timing fixture is needed.
 
-The eight canonical files under `web/static` contain evaluated Python literal values,
+The nine canonical files under `web/static` contain evaluated Python literal values,
 including leading/trailing newlines and JS escapes. `importlib.resources` loads them once
 into `page_assets`; `STYLE` still expands `TAB_RULES` using the real `MAX_TABS`. Missing
 resources raise at loading, without a checkout fallback. Scripts/styles retain their inline

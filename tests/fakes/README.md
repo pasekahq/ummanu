@@ -9,7 +9,7 @@ test support, with intentional policy differences from `SqlBoardHost`/`SqlTaskAu
 |---|---|---|
 | Surface | No `marker_comment`, `recover_marker_comment`, `recover_transition`, `recover_sprint` or `recover_product_issue`; transition has no `finish` hook. | Marker grammar, occurrence witnesses, confirmation and recovery have dedicated SQL paths. |
 | Authority and configuration | Uses the generic transition registry and model validation; no role authority, configured directories, registered projects, capacity/admission locks or SQL-backed validation. | Card transitions use role-authorized edges and reference/admission locks; writers retain their admission rules. Product/Issue and Sprint operations require configuration and their own validation. |
-| Create/replace | Any entity kind can be created; replace checks existence and unchanged lifecycle state. Description-operation evidence is not interpreted. | Create supports Product/Issue; replace supports Issue priority and explicit description operations. Other kinds refuse with `migration_pending`; Issue replacement has additional state/payload restrictions. |
+| Create/replace | Any entity kind can be created; replace checks existence and unchanged lifecycle state. Description-operation evidence is not interpreted. | Create supports Product/Issue; replace supports Issue priority, field and explicit description operations, and a Product's projects, title and description. Other kinds refuse with `BoardProtocolError` ("is not migrated"); Issue replacement has additional state/payload restrictions. |
 | Related refs | Keeps exactly the caller's refs, including Sprint `request_related_refs` in event data. | Adds Card sprint, Sprint product/issues/cards and Issue product refs on the applicable paths. |
 | Issue closure | Generic transition preserves the existing `close_reason`. | Stores the operation reason as `close_reason` and confirms closure metadata/comments. |
 | Time | UTC event time truncated to whole seconds. | Host events use `datetime.now(UTC)` with microseconds; persistence encoding belongs to the SQL path. |
@@ -21,7 +21,7 @@ test support, with intentional policy differences from `SqlBoardHost`/`SqlTaskAu
 Relocation preserves these policies; it does not make the fake interchangeable with SQL. The
 old CON-12 audit phrase “event-id without payload” is stale: `_event_id` includes operation
 payload. The three other `MemoryAudit` classes in `po_handover_fakes.py`, `test_web_codex_reset.py`
-and `test_tick_board_snapshot.py` have different interfaces and policies and remain independent.
+and `fakes/tick_board.py` have different interfaces and policies and remain independent.
 
 `tests.fakes.marker_audit.MarkerAudit` extends `MemoryAudit` with a board directory, generic staging, shared claim validation and kind-filtered reads
 for in-process writer tests. Marker locks are no-ops and pending marker arbitration returns no owner;

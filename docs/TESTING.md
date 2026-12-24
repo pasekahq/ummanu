@@ -73,8 +73,9 @@ GitHub runner image in CI. Without a browser it skips locally and fails in CI.
 Tests also skip, as designed, when their host tool is absent: `gh`, `codex`, `systemd-analyze`,
 kernel Landlock, root or a free pid. Opt-in environment variables are only for historical comparisons
 and benchmarks; routine runs need none of them: `UMMANU_FULL_BULK_BENCHMARK=1`,
-`UMMANU_UPGRADE_BASE_SOURCE`, `UMMANU_SOURCE_CUT_BASE`, `UMMANU_*_PACKET_OUT` and
-`UMMANU_TEST_TIMING_RECORD`.
+`UMMANU_UPGRADE_BASE_SOURCE`, `UMMANU_SOURCE_CUT_BASE`, `UMMANU_INDEX_BASE_SOURCE`,
+`UMMANU_RENDER_BASE`, `UMMANU_RENDER_CAPTURE`, `UMMANU_*_PACKET_OUT` and
+`UMMANU_TEST_TIMING_RECORD`. `UMMANU_REGENERATE_HOST_GOLDENS=1` rewrites the host packet goldens.
 
 ### What you never need
 
@@ -276,18 +277,20 @@ Git paths use NUL delimiters. Both rename paths participate in classification.
   patch targets), and computes transitive consumers. Changed tests and helper consumers participate
   in the same graph. No analyzed module is imported or executed during selection.
 - `full`: empty diffs, unavailable base/merge-base, unknown paths, configuration/YAML, dependencies,
-  workflows, scripts, manifest and shared infrastructure changes, deleted/renamed/type-changed Python,
+  workflows, scripts and shared infrastructure changes, deleted/renamed/type-changed Python,
   ambiguous module identities, unresolved internal imports, invalid syntax/encoding or exceeded
-  analysis bounds require the full manifest. Invalid test membership or plan authority refuses as
+  analysis bounds require the full manifest. A modified `tests/ci-shards.txt` instead selects the
+  test files whose suite it added or changed. Invalid test membership or plan authority refuses as
   infrastructure instead of choosing an empty set. Every push and manual dispatch is full,
   including documentation commits on main.
 
 The supported impact boundary is deliberately conservative. Source readers,
 subprocess execution, wildcard imports and nonliteral dynamic loading are opaque consumers.
-Opaque product modules depend on all product Python; opaque tests depend on all analyzed Python.
+Opaque product modules depend on all product Python; opaque tests depend on all analyzed Python
+except top-level `tests/test_*.py` files.
 Their transitive test consumers are therefore included even when no specific import edge is known.
-Changing opaque code itself requires full fallback. This prevents uncertain consumers from being
-silently omitted; it can select many more modules than the direct import closure. It does not
+Changing opaque code itself, other than a top-level test file, requires full fallback. This prevents
+uncertain consumers from being silently omitted; it can select many more modules than the direct import closure. It does not
 promise to discover arbitrary execution through an unrecognized third-party loader, native code,
 an externally constructed callback or a new runtime mechanism. Extend the conservative boundary
 before relying on selection for such code; changes to shared selection infrastructure already
@@ -334,8 +337,8 @@ The shared Python setup lives in `.github/actions/python-setup`.
 - `integration-memory` needs `ummanu[memory]`;
 - PostgreSQL tests (for example `tests.test_board_store_schema`, `tests.test_postgres_recovery`,
   and the `integration-board`, `integration-dispatcher` and `integration-heads` card-store fixtures) need Docker, Compose, `postgres:16`, psycopg,
-  SQLAlchemy and Alembic. They use disposable Compose projects and volumes on dynamically selected
-  loopback ports.
+  SQLAlchemy and Alembic. They use throwaway containers or disposable Compose projects and volumes
+  on dynamically selected loopback ports.
 
 Fixtures use only temporary state. No test contacts a live board or reads or writes the live
 installation, its Compose project or volume. Real host, systemd, credential, live GitHub
@@ -413,7 +416,7 @@ alone does not establish a candidate test defect.
 Read-only inspection for this repository (replace `CANDIDATE_SHA` with the committed full SHA):
 
 ```bash
-gh api --paginate repos/vladmesh/ummanu/commits/CANDIDATE_SHA/check-runs \
+gh api --paginate repos/pasekahq/ummanu/commits/CANDIDATE_SHA/check-runs \
   --jq '.check_runs[] | {name, status, conclusion, head_sha, details_url}'
 ```
 
@@ -500,7 +503,7 @@ The existing validator checks all CI ownership for duplicate, stale, missing or 
 empty shards. This validation is not a discovery fallback. The other seven shards run only in exact-SHA
 CI. `tests/__init__.py` supplies the hermetic defaults before any selected test module imports.
 
-The config boundary adds `tests.test_config_boundary` to `unit`; the manifest now owns 313
+The config boundary adds `tests.test_config_boundary` to `unit`; the manifest now owns 418
 modules. Its shared policy and storage fixtures check effective limits, draft validation and the
 released storage alias. `tests.test_kernel_import_boundary` follows config's actual reachable
 nested/relative imports, aliases, string targets and package ancestors and caps that closure at ten
@@ -639,8 +642,8 @@ recomputed from the compact snapshot. `snapshot_digest` is SHA-256 over the snap
 JSON (sorted keys, compact separators, UTF-8 with surrogateescape, excluding `snapshot_digest`).
 
 `admitted_check` enforces a 16,384-byte maximum for the canonical snapshot including its digest,
-exactly 15 top-level fields, the six-field module check set, and seven provenance fields with exactly
-two import roots. Paths, check-set strings/arguments and provenance strings each have a 2,048-byte
+exactly 16 top-level fields (15, without `environment_provenance`, in older snapshots), the six-field
+module check set, and seven provenance fields with exactly two import roots. Paths, check-set strings/arguments and provenance strings each have a 2,048-byte
 limit; the exact argument vector has at most 64 entries. The generated summary is at most 512 bytes.
 Counts allow only `tests`, `skipped`, `failures`, `errors`, `expected_failures`, and
 `unexpected_successes`, each an integer from 0 through 2^63-1. Unknown fields are refused, rather
@@ -971,7 +974,8 @@ tool subprocesses in runtime-component; `test_owned_cleanup` (integration-dispat
 journals and runtime cleanup;
 `test_measurement_script` runs loopback HTTP in integration-board.
 The original component CI report observed a 94.627437s cleanup replay module, a 10.425188s
-guard test and an 18.513881s measurement test. The journal-layout component tests remain local.
+guard test and an 18.513881s measurement test. The journal-layout tests run in
+integration-dispatcher.
 Since ummanu-240 the measurement module keeps the poll's three-second cadence and 100 ms
 tolerance on a virtual clock injected through the script's `CLOCK` seam: a case chooses whether a
 poll starts late, and the stub orders answers by events rather than sleeps. A virtual poll is

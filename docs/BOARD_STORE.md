@@ -30,11 +30,11 @@ outside it (§3.11).
 | Module | Role |
 |---|---|
 | `board/schema.py` | SQLAlchemy models; the source of truth for §3 |
-| `board/migrations/` | Alembic environment and revisions `0001`–`0039` (§7.4) |
+| `board/migrations/` | Alembic environment and revisions `0001`–`0041` (§7.4) |
 | `board/migrate.py` | migration runner: advisory lock, owner connection, role passwords (§7.4) |
 | `board/release_migrations.py` | the release's target bundle, its eligibility and bounded apply (§7.4) |
 | `board/schema_gate.py` | the schema gate every operational connection and doctor read (§7.4) |
-| `board/store.py` | `board-store.env` parsing, resolution and git exclusion (§5.4) |
+| `board/store.py` | `board-store.env` parsing, resolution and export exclusion (§5.4) |
 | `board/provision.py` | Compose definition, container/volume reconciliation, role verification (§5.1–§5.5) |
 | `board/backend.py` | `board_client`, entity identities and record keys (§2.2) |
 | `board/sql_cards.py` | `SqlCardClient`: the board vocabulary over cards (§7.1) |
@@ -80,7 +80,7 @@ keys cannot cross kinds.
 Conventions: `text` identifiers, `timestamptz` times, surrogate `bigint` keys only where a row has
 no natural key. Every reference between entities is a foreign key; a reference meaningful only
 within one sprint is a composite foreign key carrying the sprint (§3.3, §3.4, §3.8). Closed
-vocabularies are `CHECK` constraints (§3.12). `jsonb` appears in eleven columns (§3.10).
+vocabularies are `CHECK` constraints (§3.12). `jsonb` appears in twelve columns (§3.10).
 
 The DDL is grouped by entity. Forward and mutual references are added with `ALTER TABLE` after both
 tables exist (§3.13). `board/schema.py` is authoritative; the DDL below mirrors it.
@@ -623,7 +623,8 @@ ALTER TABLE issue_comments
       FOREIGN KEY (request_id, issue_ref) REFERENCES requests (request_id, ref) MATCH SIMPLE;
 ALTER TABLE product_comments
   ADD CONSTRAINT product_comment_claims_its_request
-      FOREIGN KEY (request_id, product_ref) REFERENCES requests (request_id, ref) MATCH SIMPLE;
+      FOREIGN KEY (request_id, product_ref) REFERENCES requests (request_id, ref) MATCH SIMPLE
+      DEFERRABLE INITIALLY DEFERRED;
 ALTER TABLE sprint_comments
   ADD CONSTRAINT sprint_comment_claims_its_request
       FOREIGN KEY (request_id, sprint_ref) REFERENCES requests (request_id, ref) MATCH SIMPLE;
@@ -730,7 +731,7 @@ For `card_waits_for_person`, `e2e_budget_spent` and `e2e_after_merge`, it change
 can therefore write during activation without restoring obsolete owner authority. The migration
 also reclassifies existing rows, preserving their IDs, text, dedup keys and read history.
 
-### 3.10 The eleven `jsonb` columns
+### 3.10 The twelve `jsonb` columns
 
 | Column | Content |
 |---|---|
@@ -770,7 +771,7 @@ an Alembic revision shipped with the code that emits the new value.
 | `issues.priority` | `P0`–`P3` | `product_issues.ISSUE_PRIORITIES` |
 | `issues.close_reason` | `resolved`, `invalid`, `duplicate`, `wont_do` | `product_issues.ISSUE_CLOSE_REASONS` |
 | `sprints.status` | `open`, `closed`, `stopped` | `SprintState` |
-| `tasks.state` | the seven card states | `CardState` |
+| `tasks.state` | the ten card states | `CardState` |
 | `tasks.task_type` | `code`, `research`, `infra`, `decision`, `operation`, `wait`, or NULL | `board.task_routing.TaskType` |
 | `tasks.review` | `required`, `skipped`, or NULL (legacy, read as `required`) | `board.task_routing.TaskReview` |
 | `tasks.complexity` | `cheap`, `standard`, `hard`, `frontier` | `board.task_routing.TaskComplexity` |
@@ -911,6 +912,8 @@ services:
   postgres:
     image: postgres:16
     restart: unless-stopped
+    labels:
+      ummanu.production-board: 'true'
     ports:
       - 127.0.0.1:${UMMANU_DB_PORT}:5432
     environment:
@@ -925,8 +928,8 @@ volumes:
 
 - Compose project `ummanu-board-store`; volume `ummanu-board-store_board-db`, outside
   `<data>`, so file-level backups never copy live database files.
-- Reconciliation verifies image, restart policy, loopback publication and mount before
-  `compose up`; drift is refused, not repaired by recreating the container.
+- Reconciliation verifies image, restart policy, ownership label, loopback publication and mount
+  before `compose up`; drift is refused, not repaired by recreating the container.
 - An existing volume without `board-store.env` is refused: the image environment initializes only
   an empty volume.
 - `board-store.env` without its volume is a lost store. Only bootstrap (`allow_create`) may create an
@@ -940,8 +943,8 @@ on the host, so the port must be published.
 
 ### 5.4 `board-store.env`
 
-`<instance>/board-store.env`: `KEY=VALUE`, mode 0600, git-ignored, never in the secret store and
-never in archives.
+`<instance>/board-store.env`: `KEY=VALUE`, mode 0600, outside the export allowlist, never in the
+secret store and never in archives.
 
 ```
 UMMANU_DB_HOST=127.0.0.1
@@ -957,11 +960,11 @@ UMMANU_DB_READ_PASSWORD=<generated>
 
 - All nine keys are required. An unknown, missing or empty key, a symlink, or `mode & 0o077`
   refuses the file.
-- `materialize_fresh` generates three independent `secrets.token_urlsafe(32)` passwords, writes
-  the git ignore first and publishes the complete file atomically. It refuses to replace an
-  existing file; there is no implicit rotation.
+- `materialize_fresh` generates three independent `secrets.token_urlsafe(32)` passwords after
+  checking that the snapshot export does not copy the file, and publishes it complete and atomically.
+  It refuses to replace an existing file; there is no implicit rotation.
 - `store.resolve` / `resolve_role(instance, role)` is the only way to a configured store and
-  enforces the git exclusion; a tracked file refuses.
+  enforces the export exclusion; a file the snapshot export would copy refuses.
 - Role per connection: `board_client` defaults to `app`; `owner` is used by migration,
   provisioning and recovery database administration; `read` by read-only restore and recovery
   verification.
@@ -1255,7 +1258,7 @@ and restore reads stay outside latency-sensitive paths.
   and the server's cause. A failed run is rolled back *before* the unlock, and a cleanup that cannot
   run invalidates the session (the lock ends with it) instead of replacing the original failure.
 - **Where it runs:** bootstrap, and `step_board_store` in `ummanu upgrade` (§5.8 order).
-  No file → skipped; current → unchanged; broken or tracked file, unreachable server or failed
+  No file → skipped; current → unchanged; broken or exported file, unreachable server or failed
   revision → failed, before service restart. These apply every owed revision, whatever it declares.
 - **At release (`board/release_migrations.py`, `dispatch/production_checkout.py`):** when the
   dispatcher releases a card whose merge moves the production checkout it runs from
@@ -1283,8 +1286,8 @@ and restore reads stay outside latency-sensitive paths.
   against the migrated store, because the revision only adds tables, nullable or defaulted
   columns, indexes, grants or widened CHECK vocabularies, and drops, renames or narrows nothing the
   previous release reads or writes. Declare `release_safety = "destructive"` otherwise. A
-  destructive or undeclared revision (`0001`–`0024` declare nothing) is refused before any owed
-  revision runs, and that release is a person's `ummanu upgrade`. A revision is loaded by the
+  destructive or undeclared revision (`0001`–`0024` and `0034` declare nothing) is refused before any
+  owed revision runs, and that release is a person's `ummanu upgrade`. A revision is loaded by the
   *previous* build at release, so it imports from the product only what that build already ships.
 - **Schema gate (`board/schema_gate.py`):** every operational connection reads `alembic_version`
   once when it opens, before any schema-dependent statement: each new connection of
@@ -1310,11 +1313,9 @@ and restore reads stay outside latency-sensitive paths.
 
 ### 8.1 Marker comments
 
-The first line of a comment is a marker only when it is a complete `[token]` line and the token
-is a role in `_ROLES`, one of the prefixes `report:`, `review:`, `decision:`, `issue:`,
-`validate:`, `claim:`, `watchdog:`, or one of `sprint:resume`, `archive`, `rejected`,
-`steward:blocked-done`, `provision:request`. Otherwise `marker` is NULL; the body is kept whole either way.
-`steward:blocked-done` is not the role `steward`.
+The first line of a comment is a marker when it is a complete `[token]` line: `[` is its first
+character and `]` its last (`board/sql_rows.py:comment_marker`). The token is stored as written and is
+not checked against a vocabulary (§3.12). Otherwise `marker` is NULL; the body is kept whole either way.
 
 ### 8.2 The extension bag
 

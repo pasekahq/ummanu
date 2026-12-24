@@ -45,7 +45,8 @@ an uninstalled checkout by accident. Packaging, scripts, docs, examples and test
 - Resource health has one writer and one vocabulary: `ummanu.head_health` runs each registry
   resource's `probe` command, classifies it (`ready`, `unknown`, `probe_broken`, `unauthenticated`,
   `exhausted`, `unavailable`, `timed_out`) and caches it in `<data_dir>/dispatcher/resource_health.json` for
-  300 s. The card dispatcher and the background agents' head resolution read that one cache; a
+  300 s; a verdict with an `until` holds until then, re-probed hourly. The card dispatcher
+  and the background agents' head resolution read that one cache; a
   head is launchable only when its status is `ready` (docs/PROTOCOLS.md "Resource probe statuses"). The shipped registry's probes are `python3 -P -m ummanu.runtime.resource_probe --resource <id>` (`claude-sub`,
   `openai-sub`; the module also probes `openrouter` for a registry that declares it): one cheap provider call, exit 0 healthy, 1 failed with one scrubbed
   reason line on stderr, 2 for an id it has no probe for. It writes nothing.
@@ -294,12 +295,13 @@ Every card is placed in a plain `git worktree` on its card branch, cut from the 
 `<data_dir>/workspaces/<project id>/<worker>` (`dispatch.git_workspace.GitWorkspaceManager`).
 Placement asks no runtime and reads no profile. The launch intent records that path before the
 worktree is cut, and a worktree anywhere else is refused. A returned worktree is accepted only if it
-passes the resumable-workspace check (this project's repository, this card's branch); otherwise it
-is removed, branch included, before bring-up fails. Resume validation, discard, stop and teardown
-read ownership from the path. The worker and the reviewer are two supervised processes in the same
-worktree. When review starts, the worker's head is stopped and its commit recorded, and the merge
-gate refuses a green verdict if the checkout has moved since. Teardown removes the worktree with
-`git worktree remove --force` and `prune`, only after the heads were confirmed stopped. Head
+passes the resumable-workspace check (this project's repository, this card's branch); otherwise
+bring-up fails and the worktree and its branch are preserved. Resume validation, discard, stop and
+teardown read ownership from the path. The worker and the reviewer are two supervised processes in
+the same worktree. When review starts, the worker's head is confirmed suspended or stopped and its
+commit recorded, and the merge gate refuses a green verdict if the checkout has moved since. Cleanup
+removes only a registered, clean worktree with `git worktree remove`, never `--force` or `prune`,
+under a durable cleanup intent and only after the heads were confirmed stopped. Head
 rendering and delivery are adapter-specific, but not a stable plugin API.
 
 A record whose workspace is under the Orca workspaces root (`UMMANU_DISPATCHER_WORKSPACES_ROOT`,

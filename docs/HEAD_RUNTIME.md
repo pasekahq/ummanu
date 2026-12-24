@@ -79,7 +79,7 @@ trusted roles: absolute Docker paths, raw sockets and deliberate environment/PAT
 outside the threat model. An exception authorizes only its exact sprint vector under the CI-only
 Docker/integration rule. Production label transitions, other fixture ownership and reaping remain
 separate work. `tests.test_docker_guard` exercises the guard and role wrappers with a fake native
-CLI and no daemon in component CI and local broad.
+CLI and no daemon in runtime-component CI.
 
 ## Supervisor progress journal
 

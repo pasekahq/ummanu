@@ -18,8 +18,9 @@ secrets in a public report.
 ## Current security boundaries
 
 The appliance assumes **one trusted owner on one host**. Agent heads run as the installation user
-with that user's filesystem and network access. They are not sandboxed and are not treated as
-untrusted tenants. Anything an agent can reach, a compromised agent can reach.
+with that user's filesystem and network access. They are not sandboxed, unless a claude profile
+sets `sandbox = true` ([Operations](docs/OPERATIONS.md#confining-a-profiles-heads-sandbox)), and are
+not treated as untrusted tenants. Anything an agent can reach, a compromised agent can reach.
 
 - Board and memory endpoints listen on loopback. Host access control is the perimeter.
 - The board store's role passwords are generated per host into `board-store.env` (mode `0600`,
@@ -44,5 +45,5 @@ recovery phrase; a path that publishes secrets into the checkpoint past the scan
 escalation beyond the installation user; or a remote path into board, memory or dispatcher state.
 
 A process already running as the installation user can read that user's files. Workers are not
-sandboxed, and at-rest encryption does not protect a compromised host. These are current design
-boundaries, but discussion and proposals to change them are welcome.
+sandboxed by default, and at-rest encryption does not protect a compromised host. These are current
+design boundaries, but discussion and proposals to change them are welcome.
