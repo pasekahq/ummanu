@@ -38,7 +38,8 @@ from ummanu.webproto.pause_reads import PauseReadLayer
 from ummanu.webproto.reads import ReadLayer
 from ummanu.webproto.section import Reading, SourceSet
 from ummanu.webproto.sprint_ops import SprintOperationLayer
-from ummanu.webproto.sprint_reads import SOURCE_CARDS, SOURCE_SPRINTS, SprintReadLayer
+from ummanu.webproto.sprint_reads import SprintReadLayer
+from ummanu.webproto.sprint_sources import SOURCE_CARDS, SOURCE_SPRINTS
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "ummanu"
 

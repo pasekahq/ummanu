@@ -19,7 +19,7 @@ from ummanu.board import e2e_disposition, e2e_record, po_execution
 from ummanu.board.completion_evidence import po_completion_fields, render_po_completion_record
 from ummanu.dispatch import e2e_after_merge
 from ummanu.tasks import TaskError, TaskWriter
-from ummanu.webproto.sprint_reads import card_waits
+from ummanu.webproto.sprint_waits import card_waits
 
 
 class DispositionTests(unittest.TestCase):

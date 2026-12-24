@@ -26,7 +26,7 @@ from ummanu.web import page_assets, page_po, pages
 from ummanu.web.app import WebApp
 from ummanu.webproto.errors import RuntimeUnavailable
 from ummanu.webproto.po_ops import PoLayer
-from ummanu.webproto.sprint_reads import WAITING_ON_KINDS, card_waits
+from ummanu.webproto.sprint_waits import WAITING_ON_KINDS, card_waits
 
 SESSION = "3f0a6c2e-1111-4b4b-9c9c-000000000001"
 SUCCESSOR = "9b7d1e44-2222-4b4b-9c9c-000000000002"

@@ -390,7 +390,7 @@ class DodScaleTests(unittest.TestCase):
 
     def test_the_scale_and_the_sprint_page_show_a_descoped_item_apart_from_met_and_open(self) -> None:
         from ummanu.web.page_sprint import _sprint_tabs
-        from ummanu.webproto.sprint_reads import _sprint_value
+        from ummanu.webproto.sprint_sections import _sprint_value
 
         po = {"role": "po", "actor": "operator", "at": "now"}
         items = sprint_dod.met(self.items(3, 1, 8), "d2", "PR 5", po)

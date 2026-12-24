@@ -11,7 +11,7 @@ the production tick raises the observer of an open sprint (`ummanu.dispatch.obse
   the row exists is an `OperationPending` (see :meth:`SprintOperationLayer._after_create`).
 - Comment and close need no request index here: the writer's audit claim (comment) or staged close
   transaction already makes a repeat idempotent. A comment answer says saved, never read or accepted
-  by the observer (`ummanu.webproto.sprint_reads.ACCEPTANCE_ISSUE`).
+  by the observer (`ummanu.webproto.sprint_observers.ACCEPTANCE_ISSUE`).
 - A close is not a completed Definition of Done (:data:`ummanu.sprint_close.CLOSE_NOT_DONE`).
 
 See docs/PROTOCOLS.md, "Opening and watching a sprint".

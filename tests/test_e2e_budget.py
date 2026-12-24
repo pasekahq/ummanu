@@ -35,7 +35,7 @@ from ummanu.dispatch.state import DispatcherRecord
 from ummanu.sprint_observer import head_choice
 from ummanu.sprints import SprintReader, SprintWriter
 from ummanu.tasks import TaskError, TaskReader, TaskWriter, next_project_reference
-from ummanu.webproto.sprint_reads import _sprint_value
+from ummanu.webproto.sprint_sections import _sprint_value
 
 SPRINT = "sprint:1031"
 OTHER = "ummanu-520"
