@@ -244,7 +244,7 @@ class SqlBoardHost:
                 current.issue_kind,
                 current.description,
                 current.github_issue,
-            ) or entity.priority not in {"P0", "P1", "P2", "P3"}:
+            ) or entity.priority is None:
                 raise BoardProtocolError("Issue replace only supports a non-empty priority change")
         event = existing or self._entity_event(
             EventKind.ENTITY_UPDATED,
@@ -1218,8 +1218,8 @@ class SqlBoardHost:
         if (
             entity.state is not IssueState.OPEN
             or not entity.ref.startswith("issue:")
-            or entity.issue_kind not in {"bug", "feature", "question", "improvement"}
-            or entity.priority not in {"P0", "P1", "P2", "P3"}
+            or entity.issue_kind is None
+            or entity.priority is None
         ):
             raise BoardProtocolError("Issue create requires an open Issue with a valid kind and priority")
         product = self.read(EntityKind.PRODUCT, entity.product_ref)

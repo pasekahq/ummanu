@@ -17,7 +17,7 @@ import yaml
 
 from ummanu._fsutil import file_lock, held_lock
 from ummanu.board.backend import entity_id
-from ummanu.board.models import GitHubIssueLink
+from ummanu.board.models import GitHubIssueLink, IssueCloseReason, IssueKind, IssuePriority
 from ummanu.kernel.errors import TaskError
 from ummanu.kernel.identifiers import is_machine_id, machine_id_refusal
 from ummanu.tasks import (
@@ -45,9 +45,6 @@ META_ISSUE_PRIORITY = "issue_priority"
 META_ISSUE_CLOSED_REASON = "issue_closed_reason"
 #: The mirrored GitHub issue as `owner/repo#N` text, absent without a link (`GitHubIssueLink`).
 META_ISSUE_GITHUB = "issue_github_issue"
-ISSUE_KINDS = {"bug", "feature", "question", "improvement"}
-ISSUE_PRIORITIES = {"P0", "P1", "P2", "P3"}
-ISSUE_CLOSE_REASONS = {"resolved", "invalid", "duplicate", "wont_do"}
 # Failure codes a repeat of the same request cannot turn into a success.
 _TERMINAL_CODES = {"validation", "closed", "backend_rejected"}
 _TRANSACTION_KINDS = {"product_created", "issue_created", "issue_priority_changed", "issue_closed"}
@@ -105,13 +102,13 @@ def validate_product_issue_records(
         product = metadata.get(META_ISSUE_PRODUCT, "")
         if product not in products:
             raise ProductIssueValidationError("Issue has no registered Product")
-        if metadata.get(META_ISSUE_KIND) not in ISSUE_KINDS:
+        if metadata.get(META_ISSUE_KIND) not in IssueKind:
             raise ProductIssueValidationError("Issue has an invalid kind")
-        if metadata.get(META_ISSUE_PRIORITY) not in ISSUE_PRIORITIES:
+        if metadata.get(META_ISSUE_PRIORITY) not in IssuePriority:
             raise ProductIssueValidationError("Issue has an invalid priority")
         reason = metadata.get(META_ISSUE_CLOSED_REASON, "")
         if bool(record.get("closed")):
-            if reason not in ISSUE_CLOSE_REASONS:
+            if reason not in IssueCloseReason:
                 raise ProductIssueValidationError("closed Issue has an invalid close reason")
         elif reason:
             raise ProductIssueValidationError("open Issue has a close reason")
@@ -1395,8 +1392,8 @@ class ProductIssueStore:
             related = (str(sprint["ref"]),)
         if (
             not product.strip()
-            or issue_kind not in ISSUE_KINDS
-            or priority not in ISSUE_PRIORITIES
+            or issue_kind not in IssueKind
+            or priority not in IssuePriority
             or not title.strip()
         ):
             raise TaskError(
@@ -1444,7 +1441,7 @@ class ProductIssueStore:
         role: str = "po",
     ) -> dict[str, Any]:
         admit_role(role, actor, {"po"})
-        if priority not in ISSUE_PRIORITIES or not reason.strip():
+        if priority not in IssuePriority or not reason.strip():
             raise TaskError("validation", "priority update requires P0-P3 and a non-empty reason", 2)
         request_id = request_id or str(uuid.uuid4())
         with self.transactions.reference_lock(reference) as lock, held_lock(lock):
@@ -1656,7 +1653,7 @@ class ProductIssueStore:
             )
         if requested.get("title") == "":
             raise TaskError("validation", "issue title must be non-empty", 2)
-        if issue_kind is not None and issue_kind not in ISSUE_KINDS:
+        if issue_kind is not None and issue_kind not in IssueKind:
             raise TaskError("validation", "issue kind must be one of: bug, feature, question, improvement", 2)
         if not reason.strip():
             raise TaskError("validation", "issue edit requires a non-empty reason", 2)
@@ -1777,7 +1774,7 @@ class ProductIssueStore:
         request_id = request_id or str(uuid.uuid4())
         if role == "observer":
             self._observer_sprint(role=role, actor=actor, request_id=request_id, reference=sprint_close)
-        if reason not in ISSUE_CLOSE_REASONS:
+        if reason not in IssueCloseReason:
             raise TaskError(
                 "validation", "close reason must be one of: resolved, invalid, duplicate, wont_do", 2
             )

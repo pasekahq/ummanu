@@ -10,6 +10,7 @@ from typing import Any
 from ummanu._fsutil import held_lock
 from ummanu.board import owner_events, sprint_dod
 from ummanu.board.card_transitions import CardTransitionForbidden, card_transition
+from ummanu.board.models import IssueKind, IssuePriority
 from ummanu.board.roles import Role
 from ummanu.board.sprint_close import (
     SprintCloseConflict,
@@ -676,8 +677,8 @@ class SprintLifecycleMixin:
                 weight = item["weight"] if item["weight"] is not None else "not weighed"
                 store.create_issue(
                     product=product,
-                    issue_kind="improvement",
-                    priority="P2",
+                    issue_kind=IssueKind.IMPROVEMENT.value,
+                    priority=IssuePriority.P2.value,
                     title=f"{reference} {item['id']} not met: {item['text']}",
                     description=(
                         f"Reason: {sprint_dod.OWNER_CLOSE_REASON}\n\nSprint: {reference}\n"

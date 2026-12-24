@@ -10,6 +10,7 @@ from typing import Any
 
 from ummanu._fsutil import ndjson_lines
 from ummanu.board.checkpoint_layout import open_checkpoint_board, read_export_summary, unique_json_fields
+from ummanu.board.models import IssueCloseReason
 from ummanu.board.sql_rows import parse_rfc3339, rfc3339
 
 DECISION_FIELDS = (
@@ -81,13 +82,13 @@ def validate_close_facts(facts: dict[str, Any]) -> None:
         subject, other = ("issue_id", "task_ref") if kind == "issue" else ("task_ref", "issue_id")
         if not row[subject] or row[other] is not None:
             _fail(index, "subject")
-        verdicts = {"resolved", "invalid", "duplicate", "wont_do", "open", "already_closed"}
+        verdicts = {*IssueCloseReason, "open", "already_closed"}
         if row["verdict"] not in (verdicts if kind == "issue" else {"done", "drop", "already_moved"}):
             _fail(index, "verdict")
         if (row["verdict"] in {"already_closed", "already_moved"}) != (row["actual"] is not None):
             _fail(index, "actual")
         if row["actual"] is not None and row["actual"] not in (
-            {"resolved", "invalid", "duplicate", "wont_do"} if kind == "issue" else {"ready", "done"}
+            set(IssueCloseReason) if kind == "issue" else {"ready", "done"}
         ):
             _fail(index, "actual")
         if not row["reason"] or not row["request_id"] or not row["sprint_ref"]:

@@ -767,9 +767,9 @@ an Alembic revision shipped with the code that emits the new value.
 |---|---|---|
 | `products.state` | `active`, `archived` | `ProductState` |
 | `issues.state` | `open`, `closed` | `IssueState` |
-| `issues.issue_kind` | `bug`, `feature`, `question`, `improvement` | `product_issues.ISSUE_KINDS` |
-| `issues.priority` | `P0`–`P3` | `product_issues.ISSUE_PRIORITIES` |
-| `issues.close_reason` | `resolved`, `invalid`, `duplicate`, `wont_do` | `product_issues.ISSUE_CLOSE_REASONS` |
+| `issues.issue_kind` | `bug`, `feature`, `question`, `improvement` | `IssueKind` |
+| `issues.priority` | `P0`–`P3` | `IssuePriority` |
+| `issues.close_reason` | `resolved`, `invalid`, `duplicate`, `wont_do` | `IssueCloseReason` |
 | `sprints.status` | `open`, `closed`, `stopped` | `SprintState` |
 | `tasks.state` | the ten card states | `CardState` |
 | `tasks.task_type` | `code`, `research`, `infra`, `decision`, `operation`, `wait`, or NULL | `board.task_routing.TaskType` |
