@@ -18,28 +18,49 @@ from ummanu.web import page_assets, page_shell, page_values, pages
 
 WEB = Path(__file__).resolve().parents[1] / "src/ummanu/web"
 LAYERS = {
-    "page_values": 0, "page_assets": 0, "page_parts": 1, "page_shell": 2,
-    "page_overview": 3, "page_board": 3, "page_card": 3, "page_sprint": 3, "page_po": 3, "pages": 4,
+    "page_values": 0,
+    "page_assets": 0,
+    "page_parts": 1,
+    "page_shell": 2,
+    "page_overview": 3,
+    "page_board": 3,
+    "page_card": 3,
+    "page_sprint": 3,
+    "page_po": 3,
+    "pages": 4,
 }
 
 
 def dict_test(node):
-    return (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-            and node.func.id == "isinstance" and len(node.args) == 2
-            and isinstance(node.args[1], ast.Name) and node.args[1].id == "dict")
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "isinstance"
+        and len(node.args) == 2
+        and isinstance(node.args[1], ast.Name)
+        and node.args[1].id == "dict"
+    )
 
 
 def normalizers(tree):
     """Find dict-or-empty implementations by behavior, including a renamed planted copy."""
     found = []
     for node in ast.walk(tree):
-        if (isinstance(node, ast.IfExp) and dict_test(node.test)
-            and isinstance(node.orelse, ast.Dict) and not node.orelse.keys
-            and ast.dump(node.body) == ast.dump(node.test.args[0])):
+        if (
+            isinstance(node, ast.IfExp)
+            and dict_test(node.test)
+            and isinstance(node.orelse, ast.Dict)
+            and not node.orelse.keys
+            and ast.dump(node.body) == ast.dump(node.test.args[0])
+        ):
             found.append(node)
-        if (isinstance(node, ast.If) and dict_test(node.test)
-            and len(node.body) == 1 and isinstance(node.body[0], ast.Return)
-            and ast.dump(node.body[0].value) == ast.dump(node.test.args[0])):
+        if (
+            isinstance(node, ast.If)
+            and dict_test(node.test)
+            and len(node.body) == 1
+            and isinstance(node.body[0], ast.Return)
+            and ast.dump(node.body[0].value) == ast.dump(node.test.args[0])
+        ):
             found.append(node)
     return found
 
@@ -67,8 +88,13 @@ class RendererOwnershipTests(unittest.TestCase):
                                 self.assertLess(LAYERS[alias.name], layer, f"{module} -> {alias.name}")
                 if isinstance(n, ast.FunctionDef):
                     self.assertNotEqual(n.name, "__getattr__", module)
-                    resets = [call for call in ast.walk(n) if isinstance(call, ast.Call)
-                              and isinstance(call.func, ast.Attribute) and call.func.attr == "reset"]
+                    resets = [
+                        call
+                        for call in ast.walk(n)
+                        if isinstance(call, ast.Call)
+                        and isinstance(call.func, ast.Attribute)
+                        and call.func.attr == "reset"
+                    ]
                     if resets:
                         bindings.append((module, n.name, len(resets)))
             self.assertNotIn("sys.modules", source, module)
@@ -83,10 +109,19 @@ class RendererOwnershipTests(unittest.TestCase):
             self.assertEqual(len(normalizers(ast.parse(source))), 1)
 
     def test_public_exports_are_the_actual_callable_owners(self):
-        families = {"dashboard": "page_overview", "commands": "page_overview", "doctor": "page_overview",
-                    "task": "page_card", "head_view": "page_card", "sprint": "page_sprint",
-                    "sprint_form": "page_sprint", "po_page": "page_po", "po_session": "page_po",
-                    "error": "page_shell", "render_clock": "page_values"}
+        families = {
+            "dashboard": "page_overview",
+            "commands": "page_overview",
+            "doctor": "page_overview",
+            "task": "page_card",
+            "head_view": "page_card",
+            "sprint": "page_sprint",
+            "sprint_form": "page_sprint",
+            "po_page": "page_po",
+            "po_session": "page_po",
+            "error": "page_shell",
+            "render_clock": "page_values",
+        }
         for name, owner in families.items():
             self.assertEqual(getattr(pages, name).__module__, "ummanu.web." + owner)
         self.assertNotIn("_head_header", vars(pages))
@@ -95,6 +130,7 @@ class RendererOwnershipTests(unittest.TestCase):
     def test_only_dicts_are_accepted_and_dict_identity_is_preserved(self):
         class DictSubclass(dict):
             pass
+
         for value in ({}, {"x": 1}, DictSubclass(x=1)):
             self.assertIs(page_values._mapping(value), value)
         for value in (None, [], "x", 1, False, UserDict(x=1)):
@@ -107,25 +143,37 @@ class PresentationResourcesTests(unittest.TestCase):
         static = resources.files("ummanu.web").joinpath("static")
         for name in ASSETS[1:]:
             filename = name.strip("_").lower().removesuffix("_script").replace("_", "-") + ".js"
-            self.assertEqual(getattr(page_assets, name), static.joinpath(filename).read_text(encoding="utf-8"))
+            self.assertEqual(
+                getattr(page_assets, name), static.joinpath(filename).read_text(encoding="utf-8")
+            )
         self.assertIn("TAB_RULES", static.joinpath("style.css").read_text(encoding="utf-8"))
         self.assertNotIn("TAB_RULES", page_assets.STYLE)
         tree = ast.parse((WEB / "page_assets.py").read_text(encoding="utf-8"))
         for n in tree.body:
-            if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "MAX_TABS" for t in n.targets):
+            if isinstance(n, ast.Assign) and any(
+                isinstance(t, ast.Name) and t.id == "MAX_TABS" for t in n.targets
+            ):
                 n.value = ast.Constant(value=page_assets.MAX_TABS + 1)
         namespace = {}
         exec(compile(ast.fix_missing_locations(tree), "altered_tab_limit", "exec"), namespace)
-        self.assertIn(f".tab-panel:nth-of-type({page_assets.MAX_TABS + 1}) {{ display: block; }}", namespace["STYLE"])
+        self.assertIn(
+            f".tab-panel:nth-of-type({page_assets.MAX_TABS + 1}) {{ display: block; }}", namespace["STYLE"]
+        )
         self.assertNotEqual(namespace["STYLE"], page_assets.STYLE)
 
     def test_missing_packaged_resource_fails_at_the_loading_boundary(self):
-        with (mock.patch("importlib.resources.files", side_effect=FileNotFoundError("missing asset")),
-              self.assertRaisesRegex(FileNotFoundError, "missing asset")):
+        with (
+            mock.patch("importlib.resources.files", side_effect=FileNotFoundError("missing asset")),
+            self.assertRaisesRegex(FileNotFoundError, "missing asset"),
+        ):
             runpy.run_path(str(WEB / "page_assets.py"))
 
     def test_source_rules_cover_python_and_canonical_css_and_scripts(self):
-        source = [*WEB.glob("*.py"), *WEB.joinpath("static").glob("*.css"), *WEB.joinpath("static").glob("*.js")]
+        source = [
+            *WEB.glob("*.py"),
+            *WEB.joinpath("static").glob("*.css"),
+            *WEB.joinpath("static").glob("*.js"),
+        ]
         self.assertTrue(any(p.suffix == ".css" for p in source))
         self.assertEqual(sum(p.suffix == ".js" for p in source), 8)
         for path in source:
@@ -139,11 +187,13 @@ class PresentationResourcesTests(unittest.TestCase):
 
 class RequestContextTests(unittest.TestCase):
     def bindings(self):
-        return ((pages.limits_source, page_values._LIMITS_SOURCE),
-                (pages.doctor_source, page_values._DOCTOR_SOURCE),
-                (pages.bell_source, page_values._BELL_SOURCE),
-                (pages.render_clock, page_values._RENDER_CLOCK),
-                (pages.from_post, page_values._FROM_POST))
+        return (
+            (pages.limits_source, page_values._LIMITS_SOURCE),
+            (pages.doctor_source, page_values._DOCTOR_SOURCE),
+            (pages.bell_source, page_values._BELL_SOURCE),
+            (pages.render_clock, page_values._RENDER_CLOCK),
+            (pages.from_post, page_values._FROM_POST),
+        )
 
     def test_independent_nested_and_exceptional_contexts_restore_each_value(self):
         pairs = self.bindings()
@@ -185,8 +235,11 @@ class RequestContextTests(unittest.TestCase):
     def test_token_reset_is_once_and_in_reverse_order_after_failure(self):
         variable = ContextVar("binding-test", default="default")
         observed = mock.Mock(wraps=variable)
-        with (self.assertRaisesRegex(RuntimeError, "failed"),
-              page_values._bind(observed, "outer"), page_values._bind(observed, "inner")):
+        with (
+            self.assertRaisesRegex(RuntimeError, "failed"),
+            page_values._bind(observed, "outer"),
+            page_values._bind(observed, "inner"),
+        ):
             self.assertEqual(variable.get(), "inner")
             raise RuntimeError("failed")
         self.assertEqual(variable.get(), "default")
