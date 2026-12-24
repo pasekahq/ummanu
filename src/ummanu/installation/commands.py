@@ -17,8 +17,11 @@ from __future__ import annotations
 import argparse
 import json
 import shutil
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
+from ummanu._fsutil import file_lock
 from ummanu.board.store import store_path
 from ummanu.cli_output import print_error
 from ummanu.config import InstanceReport, validate_instance
@@ -47,6 +50,7 @@ from ummanu.installation.materialize import (
     _recovery_identity,
     _unchanged_memory_step,
     _write_recovery_progress,
+    board_is_empty,
     check_prerequisites,
     materialize_checkpoint,
     materialize_head_registry,
@@ -112,6 +116,19 @@ def _product_root(args: argparse.Namespace) -> Path:
     return root
 
 
+@contextmanager
+def _checkpoint_held(data_dir: Path) -> Iterator[None]:
+    """Keep a running installation's checkpoint timer from exporting its empty board over the checkpoint.
+
+    A target without `dispatcher/` never ran a checkpoint, so nothing is created there.
+    """
+    if not (data_dir / "dispatcher").is_dir():
+        yield
+        return
+    with file_lock(data_dir / "dispatcher" / "checkpoint.lock"):
+        yield
+
+
 def _restore_board_and_po(
     args: argparse.Namespace,
     target: Path,
@@ -136,11 +153,19 @@ def _restore_board_and_po(
     )
 
     def restore_board() -> None:
-        if progress.get("board") == "complete" or recovered_board_completion:
+        # The progress file outlives the store: a volume lost again after recovering this tip is empty.
+        if (progress.get("board") == "complete" or recovered_board_completion) and not (
+            cards and board_is_empty(target)
+        ):
             result.add("board", "unchanged", f"{cards} card(s) already restored at parity")
             if recovered_board_completion:
                 _write_recovery_progress(progress_path, identity, board="complete")
             return
+        # `<data>/board` is also the checkpoint timer's export: a run since the materialization above, or
+        # since an interrupted attempt, left the empty board there. Lay the checkpoint out again.
+        materialize_checkpoint(checkpoint_root, data_dir)
+        for component in ("board", "runs"):
+            _set_installation_owner(data_dir / component, args.installation_user)
         _write_recovery_progress(progress_path, identity, board="started")
         restored = import_normalized_board(data_dir, instance=target)
         result.add("board", "changed", f"{restored} card(s) at parity")
@@ -148,13 +173,14 @@ def _restore_board_and_po(
 
     # Board progress never skips the PO phase: admission authority decides. The source is the
     # selected checkpoint, not `<data>/board`, which a running installation's export rewrites.
-    changed = restore_po(
-        data_dir,
-        source=checkpoint_root / "state" / "board",
-        instance=target,
-        runtime_user=args.installation_user,
-        board=restore_board,
-    )
+    with _checkpoint_held(data_dir):
+        changed = restore_po(
+            data_dir,
+            source=checkpoint_root / "state" / "board",
+            instance=target,
+            runtime_user=args.installation_user,
+            board=restore_board,
+        )
     state = restore_state(data_dir)
     result.add("po-sql", "changed" if changed else "unchanged", state["po_sql_diagnostic"])
     result.add("po-notes", "unchanged", state["po_notes_diagnostic"])

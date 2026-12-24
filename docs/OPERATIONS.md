@@ -132,8 +132,9 @@ restart: preserve the file, Compose definition and volume, repair the named caus
 command. A rerun keeps the volume and credentials and applies only owed migrations.
 
 A missing volume also stops the upgrade: it never creates an empty board in place of a lost one. If
-Docker's data directory is only unmounted, mount it and rerun. If the volume is lost, run `bootstrap`
-and then `recover` ([Fresh install and recovery](RECOVERY.md#fresh-install-and-recovery)).
+Docker's data directory is only unmounted, mount it and rerun. If the volume is lost, follow
+[A lost board on a live host](RECOVERY.md#a-lost-board-on-a-live-host): stop the units, then
+`bootstrap` and `recover`.
 
 No credential rotation command is shipped. Editing `POSTGRES_PASSWORD` does not rotate an owner in a
 non-empty volume. Rotation is one explicit manual operation: `ALTER ROLE`, an atomic whole-file rewrite

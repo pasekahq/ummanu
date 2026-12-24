@@ -113,6 +113,14 @@ def caddy_installed() -> bool:
     return os.access(CADDY_BINARY, os.X_OK)
 
 
+def board_is_empty(instance_dir: Path) -> bool:
+    """Whether the board store holds no card, Issue or Product, archived ones included."""
+    try:
+        return not TaskReader(board_client(instance_dir, serves=(CARD,))).list(include_archived=True)
+    except TaskError as exc:
+        raise InstallError(f"PostgreSQL prerequisite failed: {exc.message}") from None
+
+
 def check_prerequisites(instance_dir: Path) -> None:
     # The prerequisite is the board this installation serves cards from: the PostgreSQL store.
     try:
@@ -249,6 +257,10 @@ def materialize_checkpoint(
                 [
                     "cards.json",
                     "sprints.json",
+                    # Never staged, so a local one is removed: it belongs to another export (a checkpoint
+                    # run against the just-provisioned empty store leaves an empty one) and restore
+                    # reads the checkpoint's audit.ndjson without it.
+                    "audit.json",
                     *[n for n in CHECKPOINT_BOARD if (staging / n).is_file()],
                     # A selected point without images still replaces the payload an earlier point left.
                     *(
