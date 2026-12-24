@@ -42,6 +42,16 @@ def reset_infrastructure_reruns(record: DispatcherRecord) -> None:
     record.gate_rerun_transport_error = ""
 
 
+def reset_gate_observation(record: DispatcherRecord) -> None:
+    """Forget what the gate said about an earlier candidate, so the next one is judged afresh."""
+    record.gate_state = ""
+    record.gate_pending_since = 0.0
+    record.gate_transport_failures = 0
+    record.gate_transport_error = ""
+    record.gate_rate_limited_since = 0.0
+    reset_infrastructure_reruns(record)
+
+
 def gate_check(host, task: dict, record) -> GateResult:
     """Run the mechanical gate for this task in the worker checkout.
 

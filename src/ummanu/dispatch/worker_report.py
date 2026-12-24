@@ -20,7 +20,7 @@ from ummanu.board.completion_evidence import (
 from ummanu.dispatch import attempt_accounting
 from ummanu.dispatch.assessment_park import begin_park as _begin_park, complete_park as _complete_park
 from ummanu.dispatch.candidate_ledger import rejected_candidate
-from ummanu.dispatch.gate import reset_infrastructure_reruns as _reset_infrastructure_reruns
+from ummanu.dispatch.gate import reset_gate_observation as _reset_gate_observation
 from ummanu.dispatch.head_vitality_episode import VitalityVerdict
 from ummanu.dispatch.helpers import (
     WORKER_REPORT_MARKERS,
@@ -57,6 +57,48 @@ from ummanu.dispatch.worker_lifecycle import WorkerContinuationStage
 #: The reason of the dispatcher's move into Blocked on a worker's own block; the worker's
 #: `report:blocked` comment carries the real one.
 BLOCKED_RELAY = "worker report:blocked"
+
+
+def _advanced(ref: str, attempt_id: str, status: str, **fields: Any) -> dict[str, Any]:
+    """This tick's `advance` outcome for one card."""
+    return {"status": status, "step": "advance", "pilot_ref": ref, "attempt_id": attempt_id, **fields}
+
+
+def _validation_state(task: dict[str, Any]) -> str:
+    """Where an accepted report takes the card: CI with a candidate, Validate without one."""
+    return "ci" if has_candidate(task) else "validate"
+
+
+def _hold_worker(runtime: Any, record: DispatcherRecord, ref: str, attempt_id: str) -> dict[str, Any] | None:
+    """Suspend the reporting worker, or hand back the outcome of a stop that was not confirmed.
+
+    A worker with no reusable conversation is made safe by that stop instead.
+    """
+    try:
+        runtime.host.retain_worker(record)
+        record.worker_continuation.begin_retention(time.time())
+    except HostError:
+        return runtime._stop_worker_confirmed(record, ref, step="advance", attempt_id=attempt_id)
+    return None
+
+
+def _move_reported_done(
+    runtime: Any, task: dict[str, Any], record: DispatcherRecord, ref: str, attempt_id: str
+) -> None:
+    """Move the card on an accepted done report, under one id for the move and its replay.
+
+    The id is keyed on the generation the report closes, whatever the comment count has done since.
+    """
+    runtime.writer.move(
+        role="dispatcher",
+        actor=runtime.owner,
+        reference=ref,
+        target=_validation_state(task),
+        reason="worker report:done",
+        request_id=_attempt_request_id(
+            record.attempt_id or attempt_id, "worker-done", ref, str(record.report_generation)
+        ),
+    )
 
 
 def worker_report_marker(
@@ -121,13 +163,7 @@ def handle_worker_report(
                 blocked_reason="implementation",
             )
             records.pop(ref, None)
-            return {
-                "status": "blocked",
-                "step": "advance",
-                "pilot_ref": ref,
-                "attempt_id": attempt_id,
-                "reason": "worker result is not durable",
-            }
+            return _advanced(ref, attempt_id, "blocked", reason="worker result is not durable")
         if continuation.validation_move_pending:
             # Frozen and recorded before a tick died mid-move; the replay never wakes the worker.
             # The phase this report closed is the same one the dying tick accepted, so its
@@ -135,28 +171,10 @@ def handle_worker_report(
             attempt_accounting.record_attempt_usage(
                 runtime, ref, record, role=WORKER_ROLE, attempt_id=attempt_id
             )
-            runtime.writer.move(
-                role="dispatcher",
-                actor=runtime.owner,
-                reference=ref,
-                target="ci" if has_candidate(task) else "validate",
-                reason="worker report:done",
-                request_id=_attempt_request_id(
-                    record.attempt_id or attempt_id,
-                    "worker-done",
-                    ref,
-                    str(record.report_generation),
-                ),
-            )
-            record.state = "ci" if has_candidate(task) else "validate"
+            _move_reported_done(runtime, task, record, ref, attempt_id)
+            record.state = _validation_state(task)
             runtime.save_records(payload, records)
-            return {
-                "status": "ok",
-                "step": "advance",
-                "pilot_ref": ref,
-                "attempt_id": attempt_id,
-                "to": record.state,
-            }
+            return _advanced(ref, attempt_id, "ok", to=record.state)
         if has_candidate(task):
             current_sha = runtime.host.head_commit(record)
             # The card's ledger outlives this record: a verdict of any attempt refuses its candidate.
@@ -201,48 +219,21 @@ def handle_worker_report(
         record.review_baseline = len(task.get("comments") or [])
         # Freeze before moving the board. A later tick may finish the idempotent move, but it
         # never leaves a completed worker writing while CI or a reviewer owns this checkout.
-        try:
-            runtime.host.retain_worker(record)
-            continuation.begin_retention(time.time())
-        except HostError:
-            # A worker with no reusable conversation is still made safe by a confirmed stop.
-            unconfirmed = runtime._stop_worker_confirmed(record, ref, step="advance", attempt_id=attempt_id)
-            if unconfirmed is not None:
-                return unconfirmed
+        unconfirmed = _hold_worker(runtime, record, ref, attempt_id)
+        if unconfirmed is not None:
+            return unconfirmed
         # Fresh code state: the mechanical gate must re-run before this report reaches review.
-        record.gate_state = ""
-        record.gate_pending_since = 0.0
-        record.gate_transport_failures = 0
-        record.gate_transport_error = ""
-        record.gate_rate_limited_since = 0.0
-        _reset_infrastructure_reruns(record)
+        _reset_gate_observation(record)
         _reset_wait(record, "worker")
         _reset_wait(record, "review")
         records[ref] = record
         runtime.save_records(payload, records)
-        runtime.writer.move(
-            role="dispatcher",
-            actor=runtime.owner,
-            reference=ref,
-            target="ci" if has_candidate(task) else "validate",
-            reason="worker report:done",
-            # Keyed on the generation the report closes, so this move and its replay after a
-            # crash carry one id whatever the card's comment count has done since.
-            request_id=_attempt_request_id(
-                record.attempt_id or attempt_id, "worker-done", ref, str(record.report_generation)
-            ),
-        )
+        _move_reported_done(runtime, task, record, ref, attempt_id)
         if continuation.validation_move_pending:
             continuation.confirm_validation_move()
-        record.state = "ci" if has_candidate(task) else "validate"
+        record.state = _validation_state(task)
         runtime.save_records(payload, records)
-        return {
-            "status": "ok",
-            "step": "advance",
-            "pilot_ref": ref,
-            "attempt_id": attempt_id,
-            "to": record.state,
-        }
+        return _advanced(ref, attempt_id, "ok", to=record.state)
     if marker == "report:blocked":
         # Before the stop, so the phase is accounted while its head is still described here.
         attempt_accounting.record_attempt_usage(runtime, ref, record, role=WORKER_ROLE, attempt_id=attempt_id)
@@ -274,13 +265,7 @@ def handle_worker_report(
             ),
         )
         records.pop(ref, None)
-        return {
-            "status": "ok",
-            "step": "advance",
-            "pilot_ref": ref,
-            "attempt_id": attempt_id,
-            "to": "blocked",
-        }
+        return _advanced(ref, attempt_id, "ok", to="blocked")
     if marker == "report:partial":
         return _park_partial_report(runtime, task, record, records, payload, attempt_id)
     return None
@@ -306,13 +291,9 @@ def _park_partial_report(
     if continuation.parked:
         return _complete_park(runtime, record, records, payload, attempt_id, ref=ref)
     record.worker_answer_owed_since = 0.0
-    try:
-        runtime.host.retain_worker(record)
-        continuation.begin_retention(time.time())
-    except HostError:
-        unconfirmed = runtime._stop_worker_confirmed(record, ref, step="advance", attempt_id=attempt_id)
-        if unconfirmed is not None:
-            return unconfirmed
+    unconfirmed = _hold_worker(runtime, record, ref, attempt_id)
+    if unconfirmed is not None:
+        return unconfirmed
     _reset_wait(record, "worker")
     return _begin_park(
         runtime,
@@ -376,13 +357,7 @@ def _record_infra_completion(
         )
         records.pop(ref, None)
         runtime.save_records(payload, records)
-        return {
-            "status": "blocked",
-            "step": "advance",
-            "pilot_ref": ref,
-            "attempt_id": attempt_id,
-            "reason": "infra report lacks its completion sections",
-        }
+        return _advanced(ref, attempt_id, "blocked", reason="infra report lacks its completion sections")
     runtime.writer.comment(
         role="dispatcher",
         actor=runtime.owner,
@@ -424,23 +399,14 @@ def _accept_stale_infrastructure_done(
     # The report is accepted here, for the same round the first one opened: the occurrence
     # that round already owns is what a repeated report returns, not a second account.
     attempt_accounting.record_attempt_usage(runtime, ref, record, role=WORKER_ROLE, attempt_id=attempt_id)
-    try:
-        runtime.host.retain_worker(record)
-        record.worker_continuation.begin_retention(time.time())
-    except HostError:
-        unconfirmed = runtime._stop_worker_confirmed(record, ref, step="advance", attempt_id=attempt_id)
-        if unconfirmed is not None:
-            return unconfirmed
+    unconfirmed = _hold_worker(runtime, record, ref, attempt_id)
+    if unconfirmed is not None:
+        return unconfirmed
     # A legacy/recovered record can still hand the worker an infra-classified stale SHA.  One
     # report is enough to return it to the real gate rerun path; another identical report has
     # no new evidence and must not reuse the same request id as a silent no-op tick.
     record.rejected_done_reports = 1
-    record.gate_state = ""
-    record.gate_pending_since = 0.0
-    record.gate_transport_failures = 0
-    record.gate_transport_error = ""
-    record.gate_rate_limited_since = 0.0
-    _reset_infrastructure_reruns(record)
+    _reset_gate_observation(record)
     _reset_wait(record, "worker")
     _reset_wait(record, "review")
     runtime.writer.comment(
@@ -468,7 +434,7 @@ def _accept_stale_infrastructure_done(
         role="dispatcher",
         actor=runtime.owner,
         reference=ref,
-        target="ci" if has_candidate(task) else "validate",
+        target=_validation_state(task),
         reason=("worker report:done retries an infrastructure-classified mechanical gate on the same SHA"),
         request_id=_attempt_request_id(
             record.attempt_id or attempt_id,
@@ -477,16 +443,9 @@ def _accept_stale_infrastructure_done(
             str(record.report_generation),
         ),
     )
-    record.state = "ci" if has_candidate(task) else "validate"
+    record.state = _validation_state(task)
     runtime.save_records(payload, records)
-    return {
-        "status": "ok",
-        "step": "advance",
-        "pilot_ref": ref,
-        "attempt_id": attempt_id,
-        "to": record.state,
-        "action": "stale-done-infrastructure-retry",
-    }
+    return _advanced(ref, attempt_id, "ok", to=record.state, action="stale-done-infrastructure-retry")
 
 
 def _block_repeated_infrastructure_done(
@@ -527,13 +486,7 @@ def _block_repeated_infrastructure_done(
     )
     records.pop(ref, None)
     runtime.save_records(payload, records)
-    return {
-        "status": "blocked",
-        "step": "advance",
-        "pilot_ref": ref,
-        "attempt_id": attempt_id,
-        "action": "stale-done-infrastructure-blocked",
-    }
+    return _advanced(ref, attempt_id, "blocked", action="stale-done-infrastructure-blocked")
 
 
 def _reject_stale_done(
@@ -575,13 +528,7 @@ def _reject_stale_done(
         )
         records.pop(ref, None)
         runtime.save_records(payload, records)
-        return {
-            "status": "blocked",
-            "step": "advance",
-            "pilot_ref": ref,
-            "attempt_id": attempt_id,
-            "reason": "worker repeatedly reported rejected SHA",
-        }
+        return _advanced(ref, attempt_id, "blocked", reason="worker repeatedly reported rejected SHA")
 
     # The rework worker opens in this same checkout, so the head that reported the stale done has
     # to be confirmed gone first; a refusal ends the tick before the comment and the relaunch.
@@ -656,14 +603,7 @@ def _reject_stale_done(
     record.worker_started_at = record.worker_progress_at = time.time()
     records[ref] = record
     runtime.save_records(payload, records)
-    return {
-        "status": "ok",
-        "step": "advance",
-        "pilot_ref": ref,
-        "attempt_id": attempt_id,
-        "action": "stale-done-rework",
-        **_base_sync_fields(launched),
-    }
+    return _advanced(ref, attempt_id, "ok", action="stale-done-rework", **_base_sync_fields(launched))
 
 
 def prompt_worker_report(
@@ -820,31 +760,22 @@ def deliver_worker_comments(
         records[ref] = record
         runtime.save_records(payload, records)
         if busy:
-            return {
-                "status": "ok",
-                "step": "advance",
-                "pilot_ref": ref,
-                "attempt_id": attempt_id,
-                "action": "worker-comments-deferred",
-                "comments": pending,
-                "reason": scrub_host_output(str(exc)),
-            }
-        return {
-            "status": "degraded",
-            "step": "advance",
-            "pilot_ref": ref,
-            "attempt_id": attempt_id,
-            "action": "worker-comments-refused",
-            "comments": pending,
-            "reason": scrub_host_output(str(exc)),
-        }
+            return _advanced(
+                ref,
+                attempt_id,
+                "ok",
+                action="worker-comments-deferred",
+                comments=pending,
+                reason=scrub_host_output(str(exc)),
+            )
+        return _advanced(
+            ref,
+            attempt_id,
+            "degraded",
+            action="worker-comments-refused",
+            comments=pending,
+            reason=scrub_host_output(str(exc)),
+        )
     records[ref] = record
     runtime.save_records(payload, records)
-    return {
-        "status": "ok",
-        "step": "advance",
-        "pilot_ref": ref,
-        "attempt_id": attempt_id,
-        "action": "worker-comments-delivered",
-        "comments": pending,
-    }
+    return _advanced(ref, attempt_id, "ok", action="worker-comments-delivered", comments=pending)

@@ -15,7 +15,7 @@ from typing import Any
 
 from ummanu.dispatch import attempt_accounting
 from ummanu.dispatch.candidate_ledger import ledger_entry
-from ummanu.dispatch.gate import reset_infrastructure_reruns as _reset_infrastructure_reruns
+from ummanu.dispatch.gate import reset_gate_observation as _reset_gate_observation
 from ummanu.dispatch.handoff_liveness import (
     PENDING_ATTEMPT,
     PENDING_UNPROVABLE,
@@ -282,13 +282,8 @@ def complete_red_transition(
     # worker an adjudication of review findings its code has already answered.
     record.report_decision = continuation.decision_body
     record.report_protocol_prerequisites = continuation.decision_protocol_prerequisites
-    record.gate_state = ""
-    record.gate_pending_since = 0.0
     record.gate_attestation = PersistedGateReceipt()
-    record.gate_transport_failures = 0
-    record.gate_transport_error = ""
-    record.gate_rate_limited_since = 0.0
-    _reset_infrastructure_reruns(record)
+    _reset_gate_observation(record)
     # The judged round ends here: a stale review pin would refuse the rework's merge.
     record.review_commit = ""
     _reset_wait(record, "review")
