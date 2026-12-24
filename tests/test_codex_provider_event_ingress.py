@@ -27,12 +27,12 @@ from ummanu.dispatch import (
     worker_continuation,
 )
 from ummanu.dispatch.cleanup import CleanupJournal, CleanupOwner
+from ummanu.dispatch.head_run_merge import merge_launch_head_run
 from ummanu.dispatch.host import CommandHostRuntime
 from ummanu.dispatch.launch import (
     REVIEW_ROLE,
     WORKER_ROLE,
     confirm_launch_intent,
-    merge_launch_head_run,
     resolve_launch_intent,
     write_launch_intent,
 )
@@ -1476,7 +1476,7 @@ class PreparedProviderSourceLaunchHandoffTests(unittest.TestCase):
         )
 
         with self.assertRaisesRegex(HostError, "cursor conflicts"):
-            dispatcher_launch.merge_launch_head_run(bound_run.to_json(), conflicting.to_json())
+            merge_launch_head_run(bound_run.to_json(), conflicting.to_json())
 
 
 class ProductionPostDeliveryHandoffContractTests(unittest.TestCase):

@@ -11,7 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from ummanu.dispatch import heartbeat, host as host_module, launch, provider_failure
+from ummanu.dispatch import head_run_merge, heartbeat, host as host_module, launch, provider_failure
 from ummanu.dispatch.card_roles import card_kind, head_role
 from ummanu.dispatch.host import CommandHostRuntime
 from ummanu.dispatch.review import retry_busy_reviewer_launch_delivery
@@ -227,7 +227,7 @@ class CardRoleBoundaryTests(unittest.TestCase):
         for foreign in (self.run_for("worker"), self.run_for("review"), self.run_for(run_id="foreign"),
                         self.run_for(workspace="foreign"), self.run_for(task_ref=TaskRef.card("foreign"))):
             with self.assertRaisesRegex(HostError, "identity mismatch"):
-                launch._merge_launch_head_runs(run, foreign)
+                head_run_merge._merge_launch_head_runs(run, foreign)
         record = self.record_for(review_head_run=run.to_json())
         runtime = mock.Mock()
         runtime.host.provider_failure.return_value = {"state": "failed", "run_id": "foreign"}

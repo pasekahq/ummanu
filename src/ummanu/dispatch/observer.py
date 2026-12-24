@@ -18,7 +18,7 @@ from typing import Any
 
 from ummanu.board.tick_snapshot import select_sprints
 from ummanu.codex_provider_events import CodexProviderSourceError
-from ummanu.dispatch.launch import merge_launch_head_run
+from ummanu.dispatch.head_run_merge import merge_launch_head_run
 from ummanu.dispatch.observer_audit import (
     _OBSERVER_SLICE_ATTEMPTS as _OBSERVER_SLICE_ATTEMPTS,
     _cursor_refs as _cursor_refs,
