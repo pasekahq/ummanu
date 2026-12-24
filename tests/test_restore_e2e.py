@@ -370,7 +370,8 @@ class RestoreEndToEndTests(unittest.TestCase):
             client = _empty_board(self, instance)
             self.assertEqual(import_normalized_board(data_dir, client=client), len(expected))
             self.assertEqual(
-                sorted(title for (title,) in client._query("SELECT title FROM tasks")), ["First", "Second"]
+                sorted(title for (title,) in client._query("SELECT title FROM tasks")),
+                ["First", "Second", "Third"],
             )
             self.assertEqual(restore_state(data_dir)["board_parity"], "complete")
 
