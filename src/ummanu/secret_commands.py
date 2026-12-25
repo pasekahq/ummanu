@@ -1,11 +1,8 @@
-"""`ummanu secret` — init, set, list, import, remove and materialize.
+"""`ummanu secret`: init, set, list, import, remove and materialize.
 
-Three rules shape this surface. A value never travels through argv, so `set`
-reads stdin or a file and `import` reads an env file. No command here prints a
-value: `list` prints catalog metadata, `import` and `materialize` print ids and
-variable names, and reading a value is an internal API until the broker card
-gives it a safe consumer. The recovery phrase is shown once, on stderr, and the
-store is not created until the user has typed some of it back.
+A value never travels through argv: `set` reads stdin or a file and `import` reads an env file. No command
+prints a value, only ids, variable names and catalog metadata. The recovery phrase is shown once, on
+stderr, and the store is not created until the user has typed some of it back.
 """
 
 from __future__ import annotations
@@ -268,8 +265,7 @@ def run_secret_set(args: argparse.Namespace) -> int:
 def run_checkpoint_github_set(args: argparse.Namespace) -> int:
     value = _read_checkpoint_credential(args)
     try:
-        # Persist the canonical token, not the ordinary line terminator an
-        # operator used to deliver it.
+        # Persist the canonical token, without the line terminator it was delivered with.
         value = validate_checkpoint_credential(value).encode("utf-8")
     except CredentialError as exc:
         raise SecretStoreValidationError(str(exc)) from None
@@ -398,10 +394,8 @@ def _read_checkpoint_credential(args: argparse.Namespace) -> bytes:
 def _stdin_and_stderr_are_interactive() -> bool:
     """Whether both ends of the confirmation dialog are a real terminal.
 
-    `secret init` prints the phrase and reads the confirmation, so a
-    non-interactive stdin or stderr means the phrase would land in a pipe,
-    file, or log before anything asks a single question. That check has to
-    run before the phrase is generated, not just before it is printed.
+    Must be checked before the phrase is generated: otherwise it could land in a pipe, file or log before
+    anything asks a question.
     """
     try:
         return sys.stdin.isatty() and sys.stderr.isatty()
@@ -423,11 +417,9 @@ def _show_phrase(phrase: str) -> None:
 
 
 def _acknowledge_written_down() -> bool:
-    """The explicit "I wrote it down" step between the phrase and the clear.
+    """The explicit "I wrote it down" step before the screen is cleared.
 
-    Without a step here, the screen clear could race a distracted operator
-    who has not actually copied the phrase yet. Requiring the literal word
-    "yes" means an empty Enter or a stray keystroke does not silently pass.
+    Requires the word "yes", so an empty Enter or a stray keystroke does not pass.
     """
     try:
         answer = _read_line(
@@ -439,12 +431,10 @@ def _acknowledge_written_down() -> bool:
 
 
 def _clear_screen_and_scrollback() -> bool:
-    """Clear the visible screen and the scrollback, not just the viewport.
+    """Clear the visible screen and the scrollback, reporting whether the terminal could honor it.
 
-    `\\033[3J` is the part a plain `clear screen` sequence omits: without it
-    the phrase is one scroll-up away for the rest of the session. A dumb
-    terminal (or no terminal at all) cannot be trusted to have honored it, so
-    this reports failure rather than guessing.
+    `\\033[3J` clears the scrollback, without which the phrase stays one scroll-up away. A dumb or absent
+    terminal reports failure.
     """
     term = os.environ.get("TERM", "")
     if not term or term == "dumb" or not sys.stderr.isatty():

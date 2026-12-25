@@ -1,12 +1,11 @@
 """``ummanu upgrade``: pull a new product version and re-materialize the host.
 
-One materializer and three entry points into it: ``upgrade`` pulls the new version and then runs
-it, a fresh install runs it against an empty host, recovery runs it against a half-built one.
-Nothing about a step knows which of the three called it, which is what makes them stay identical.
+Upgrade, a fresh install and recovery run the same steps, and no step knows which of them called it.
 
-Every step is idempotent and reports one of ``changed``/``unchanged``/``skipped``/``failed``. A
-failed step stops the run: later steps assume the earlier ones landed. ``--dry-run`` runs the
-same decisions and performs no writes."""
+Every step is idempotent and reports ``changed``, ``unchanged``, ``skipped`` or ``failed``. A failed step
+stops the run, because later steps assume the earlier ones landed. ``--dry-run`` makes the same decisions
+and performs no writes.
+"""
 
 from __future__ import annotations
 
@@ -100,8 +99,8 @@ STEPS: tuple[Callable[[UpgradeContext], StepResult], ...] = (
     step_memory,
     # Never kills a running PO turn: the service restarts itself once idle.
     step_po,
-    # Last of the materializing steps: a restart is the moment the new code becomes the code that
-    # answers, so it follows the checkout, the dependencies, the schemas and the unit.
+    # Last of the materializing steps: the restart makes the new code answer, so it follows the checkout,
+    # the dependencies, the schemas and the unit.
     step_web,
     step_verify,
 )
@@ -116,7 +115,7 @@ def run_steps(context: UpgradeContext, steps=STEPS) -> UpgradeResult:
             try:
                 cut.check(context.product_root)
                 outcome = step(context)
-                # Preserve an existing step failure and its diagnostic precedence.
+                # A step's own failure keeps precedence over a cut that changed.
                 if not outcome.failed:
                     cut.check(context.product_root)
             except (HostCommandError, SourceCutInvalidated) as exc:
@@ -131,21 +130,18 @@ def run_steps(context: UpgradeContext, steps=STEPS) -> UpgradeResult:
 
 
 def running_product_root() -> Path:
-    """The checkout this module was imported from.
+    """The checkout this module was imported from, for reading what this process ships.
 
-    For reading what this process itself ships. Never for deciding what to install: that is
-    `default_product_root`.
+    Never decides what to install: that is `default_product_root`.
     """
     return Path(__file__).resolve().parents[2]
 
 
 def default_product_root() -> Path:
-    """The checkout an install or upgrade materializes when nothing names one.
+    """The checkout an install or upgrade materializes without ``--product-root``.
 
-    The configured one, or ``~/ummanu`` — never the checkout the running module happens to sit in.
-    A candidate checkout is a normal place to run ``ummanu upgrade`` from, and installing whatever
-    executed the command would make the caller's working directory decide the product version.
-    ``--product-root`` and ``UMMANU_REPO`` still win, in that order.
+    ``UMMANU_REPO``, else ``~/ummanu``, never the checkout of the running module: ``ummanu upgrade`` may run
+    from a candidate checkout, which must not decide the product version.
     """
     return configured_product_root()
 

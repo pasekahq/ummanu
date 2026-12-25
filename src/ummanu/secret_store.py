@@ -1,41 +1,26 @@
 """Recoverable secret store: envelope format, installation key, open catalog.
 
-Contract: docs/RECOVERY.md, "Secrets" and "Writers". The store lives in the live root, so it rides
-the same recovery chain as the board, the runs and the knowledge plane:
+Contract: docs/RECOVERY.md, "Secrets" and "Writers". `secrets/` in the live root holds:
 
-    <live root>/
-      secrets/
-        catalog.yaml          open metadata, exported, redact-scanned
-        installation-key.json open KDF parameters plus a verifier, exported
-        installation.key      raw key, mode 0600, never exported
-        values/<id>.enc.json  one versioned envelope per secret, exported
+    catalog.yaml          open metadata, exported, redact-scanned
+    installation-key.json open KDF parameters plus a verifier, exported
+    installation.key      raw key, mode 0600, never exported
+    values/<id>.enc.json  one versioned envelope per secret, exported
 
-Two keys, two jobs. The installation key opens the values after a reboot without a human. The
-recovery phrase exists only to rebuild that key on a clean host: it is generated here, shown once
-and never stored. `installation-key.json` holds the KDF id and its parameters in the open, plus a
-verifier so a mistyped phrase fails loudly instead of producing a plausible-looking wrong key.
+The installation key opens the values after a reboot without a human. The recovery phrase only
+rebuilds that key on a clean host: generated here, shown once, never stored. The verifier makes a
+mistyped phrase fail instead of producing a plausible wrong key. Every envelope names its format
+version, KDF id and parameters and AEAD id in the clear, so opening one never depends on this
+module's constants.
 
-Every envelope carries its own format version, KDF id, KDF parameters and AEAD id in the clear
-next to the ciphertext; nothing about how a value was sealed lives only in this module's
-constants. The primitives are `cryptography`'s (Scrypt, HKDF, ChaCha20-Poly1305).
+"Exported" means matched by `infra.export_allowlist.is_exported`. Writes take the live-root writer
+lock (`state_repo.state_repo_lock`) and land all or nothing: prior bytes go to the undo area
+`secrets/.undo`, a failure restores `secrets/` byte for byte, and the next writer restores a crash
+before it reads anything. Catalog and values therefore never diverge in a checkpoint.
 
-The store starts no Git child. "Exported" means matched by the snapshot export allowlist
-(`infra.export_allowlist.is_exported`); `installation.key` is not, and every write refuses to run if
-it ever were. Store writes take `state_repo.state_repo_lock`, the live-root writer lock the tick
-holds while it commits or cuts, and land all or nothing: each one keeps the prior bytes of every
-path it replaces or removes in the undo area `secrets/.undo` (the memory canon's transaction), so a
-failure restores `secrets/` byte for byte and a crash is restored by the next writer before it reads
-anything. The catalog and the values it names therefore never diverge in a checkpoint. Where a commit
-id used to be, results carry the store's content revision (:func:`store_revision`).
-
-A secret read as an environment variable also carries a `materialize` record — variable name,
-file, line — which is what lets a recovered installation put its env files back without a human
-listing paths. `materialize_secrets` writes each file whole and by rename, because `runtime.env`
-is read by systemd on every unit start and may never be seen missing or half-written.
-
-The env-file format the store round-trips is `KEY=VALUE` lines, LF, one variable per line,
-nothing else: no comments, no blank lines, no padding, and a final newline. `import` refuses
-anything outside it rather than take in a file it would hand back as different bytes.
+A secret read as an environment variable carries a `materialize` record (variable, file, line), from
+which recovery rebuilds the env files. Their format is `KEY=VALUE` lines, LF, with a final newline and
+no comments, blank lines or padding; `import` refuses anything it could not hand back byte for byte.
 """
 
 from __future__ import annotations
@@ -79,7 +64,7 @@ VALUES_DIRNAME = "values"
 SECRETS_DIR_NAME = "secrets"
 VALUE_SUFFIX = ".enc.json"
 
-# The key's live-root path. It must never match the export allowlist; that is its whole exclusion.
+# Must never match the export allowlist: not matching it is the key's whole exclusion.
 KEY_RELATIVE = "secrets/installation.key"
 CATALOG_VERSION = 1
 
@@ -89,8 +74,8 @@ PHRASE_KDF_ID = "scrypt"
 PHRASE_KDF_N = 2**16
 PHRASE_KDF_R = 8
 PHRASE_KDF_P = 1
-# Recorded v1 parameters may differ from today's defaults, but recovery never accepts
-# unbounded work from an exported file. These ceilings allow four default derivations.
+# Recorded v1 parameters may differ from the defaults, but an exported file never buys unbounded
+# work. These ceilings allow four default derivations.
 _SCRYPT_MAX_MEMORY = 256 * 1024 * 1024
 _SCRYPT_MAX_WORK = 2**21
 _SCRYPT_MAX_R = 32
@@ -113,9 +98,8 @@ CONFIRM_WORDS = 3
 INSTALLATION_SCOPE = "installation"
 PROJECT_SCOPE_PREFIX = "project:"
 
-# Where a value goes when it is materialized. `runtime-env` is the installation's
-# own env file, whose path only `role_env.runtime_env_path()` may answer; `file`
-# names any other env file, and carries the path in the catalog.
+# Where a value is materialized: `runtime-env` is the installation's env file, whose path only
+# `role_env.runtime_env_path()` answers; `file` is any other env file, with its path in the catalog.
 MATERIALIZE_RUNTIME_ENV = "runtime-env"
 MATERIALIZE_FILE = "file"
 MATERIALIZE_TARGETS = (MATERIALIZE_RUNTIME_ENV, MATERIALIZE_FILE)
@@ -141,7 +125,7 @@ class RecoveryPhraseError(SecretStoreError):
 
 
 # Every result's `commit` is the store's content revision after the operation (`store_revision`), not
-# a Git commit: the store makes none. An operation that changed nothing answers the current revision.
+# a Git commit. An operation that changed nothing answers the current revision.
 
 
 @dataclass(frozen=True)
@@ -212,8 +196,7 @@ def is_initialized(instance_dir: Path) -> bool:
 def _store_exists(instance_dir: Path) -> bool:
     """Whether `secrets/` holds any trace of a store, complete or not.
 
-    `is_initialized` requires the catalog and the key params together; health and findings need to
-    tell a partial store apart from a directory that was never touched.
+    Health and findings need it to tell a partial store from a directory never touched.
     """
     if (
         catalog_path(instance_dir).exists()
@@ -470,8 +453,7 @@ def _derive_value_key(key: bytes, header: dict[str, Any]) -> bytes:
 def _header_bytes(header: dict[str, Any]) -> bytes:
     """The open part of the envelope, bound into the AEAD tag.
 
-    Serialized with sorted keys and no spaces so the bytes are the same whether the header was just
-    built or parsed back from the file.
+    Canonical JSON, so a header just built and one parsed back from the file give the same bytes.
     """
     return json.dumps(header, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
@@ -530,9 +512,8 @@ def _catalog_text(catalog: dict[str, Any]) -> str:
 def store_health(instance_dir: Path) -> dict[str, Any]:
     """Non-secret snapshot of the store for `ummanu status --json`.
 
-    A `secrets/` directory holding none of catalog, key params or key file reports as absent rather
-    than raising: an installation with no secrets yet is a valid state. Any other partial shape
-    reports as present.
+    No trace of a store is a valid state and reports as absent. A partial store reports what it has
+    without raising.
     """
     instance_dir = Path(instance_dir)
     if not _store_exists(instance_dir):
@@ -558,11 +539,10 @@ def store_health(instance_dir: Path) -> dict[str, Any]:
 
 
 def store_findings(instance_dir: Path) -> tuple[str, ...]:
-    """Everything wrong with the store on disk, for `ummanu doctor`.
+    """Everything wrong with the store on disk, for `ummanu doctor`; no trace of a store is no finding.
 
-    An empty `secrets/` directory gives no findings: absence is a valid state. Any other shape is
-    checked against a catalog/values divergence, an installation key with permissions wider than
-    0600, and a key that is missing or does not open a non-empty store.
+    Checks catalog/values divergence, key permissions wider than 0600, and a key that is missing or does
+    not open a non-empty store.
     """
     instance_dir = Path(instance_dir)
     if not _store_exists(instance_dir):
@@ -595,11 +575,7 @@ def store_findings(instance_dir: Path) -> tuple[str, ...]:
 
 
 def _key_presence(instance_dir: Path) -> tuple[bool, bool | None]:
-    """Whether a key file is there, and whether it opens this store.
-
-    `usable` is `None` when there is no key file to judge, so a status reader cannot mistake
-    "absent" for "present but broken".
-    """
+    """Whether a key file is there, and whether it opens this store (None without a key file to judge)."""
     try:
         path = key_path(instance_dir)
         if not stat.S_ISREG(path.lstat().st_mode):
@@ -685,8 +661,7 @@ def set_secret(
     instance_dir = _live_root(instance_dir)
     with _locked_store(instance_dir):
         key = load_installation_key(instance_dir)
-        # Re-checked on every write, not only at init: this is the moment a key that came to be
-        # exported would leave the host with the next checkpoint.
+        # Re-checked on every write: an exported key would leave the host with the next checkpoint.
         _assert_key_not_exported()
         catalog = load_catalog(instance_dir)
         entries = {entry["id"]: dict(entry) for entry in catalog["secrets"]}
@@ -703,10 +678,8 @@ def set_secret(
         )
         catalog = _catalog(entries)
 
-        # A retried credential entry must not generate a new random envelope: an envelope whose
-        # plaintext is already this value is never rewritten or re-encrypted, and a request whose
-        # metadata is unchanged as well writes nothing at all. This makes the generic `secret set`
-        # safe to repeat when it already describes the canonical value.
+        # An envelope that already holds this value is never re-encrypted, and a request that changes
+        # no metadata either writes nothing, so repeating `secret set` is safe.
         stored = None if existing is None else _stored_value(instance_dir, secret_id, key)
         value_unchanged = stored == bytes(value)
         if value_unchanged and entries[secret_id] == existing:
@@ -739,10 +712,9 @@ def set_secret(
 
 
 def read_secret(instance_dir: Path, secret_id: str) -> bytes:
-    """Internal API. No command in this card puts the result on stdout.
+    """Open one value for internal callers; no command prints the result.
 
-    A read needs no repository: the snapshot exporter reads redaction values from a live root that
-    is a plain directory.
+    A plain directory is enough: the snapshot exporter reads redaction values from such a live root.
     """
     secret_id = _clean_secret_id(secret_id)
     instance_dir = Path(instance_dir).expanduser().resolve()
@@ -754,13 +726,10 @@ def read_secret(instance_dir: Path, secret_id: str) -> bytes:
 def redaction_values(instance_dir: Path) -> tuple[str, ...]:
     """Return plaintext values that an instance's writers must redact.
 
-    An entry is included only when the canonical runtime name marks it sensitive or its plaintext
-    independently looks like a known credential (URL userinfo included), so custom credential names
-    are protected without turning UMMANU_DATA_DIR into an over-broad exact-value rule.
-
-    A locked or partial store contributes no plaintext values. It stays a separate doctor finding;
-    treating it as a checkpoint gate would turn a recovery that deliberately left stale encrypted
-    credentials locked into a permanent durability outage.
+    An entry counts only when the canonical runtime name marks it sensitive or its plaintext looks like a
+    known credential (URL userinfo included), so UMMANU_DATA_DIR never becomes an over-broad exact-value
+    rule. A locked or partial store contributes nothing: it is a doctor finding, and gating on it would
+    stop checkpoints after a recovery that left stale credentials locked.
     """
     instance_dir = Path(instance_dir).expanduser()
     values: list[str] = []
@@ -773,9 +742,8 @@ def redaction_values(instance_dir: Path) -> tuple[str, ...]:
                     plaintext = read_secret(instance_dir, secret_id)
                     value = plaintext.decode("utf-8", errors="strict")
                 except (SecretStoreError, UnicodeDecodeError):
-                    # A valid binary secret cannot appear in text verbatim.  A
-                    # missing/bad envelope remains visible through store_findings;
-                    # one entry must not make us forget other readable credentials.
+                    # A binary secret cannot appear in text verbatim, store_findings reports a missing or
+                    # bad envelope, and one bad entry must not drop the other readable credentials.
                     continue
                 forms = [value]
                 if environment:
@@ -795,8 +763,7 @@ def redaction_values(instance_dir: Path) -> tuple[str, ...]:
 def remove_secret(instance_dir: Path, *, secret_id: str, actor: str) -> RemoveResult:
     """Drop the catalog entry and its envelope together, all or nothing.
 
-    A missing id is an error, not a quiet success: hiding it turns a typo into a secret nobody knows
-    is still stored under its real name.
+    A missing id is an error: a typo must not hide a secret still stored under its real name.
     """
     actor = _clean_actor(actor)
     secret_id = _clean_secret_id(secret_id)
@@ -833,9 +800,8 @@ def import_env_file(
 ) -> ImportResult:
     """Take an existing env file into the store, one secret per variable.
 
-    The file's own line order is what the catalog records, so `materialize` puts the same bytes back.
-    Idempotent by content: a variable whose sealed value and metadata already match is left alone,
-    envelope bytes included, so re-importing the same file adds no duplicates and writes nothing.
+    The catalog records the file's line order, so `materialize` puts the same bytes back. Idempotent by
+    content: a variable whose value and metadata already match keeps its envelope bytes.
     """
     actor = _clean_actor(actor)
     scope = _clean_scope(scope)
@@ -843,8 +809,7 @@ def import_env_file(
     materialize = _clean_materialize(materialize)
     source = Path(source).expanduser()
     try:
-        # Bytes, then decode: read_text would translate CRLF into LF and hide a
-        # file whose bytes this store cannot give back.
+        # read_text would translate CRLF into LF and hide a file this store cannot give back.
         text = source.read_bytes().decode("utf-8")
     except FileNotFoundError:
         raise SecretStoreValidationError(f"env file not found: {source}") from None
@@ -899,8 +864,7 @@ def import_env_file(
             else:
                 updated.append(secret_id)
             if stored == value:
-                # Metadata moved, the value did not. Resealing would rewrite the
-                # envelope with a fresh nonce for nothing.
+                # Only metadata changed; resealing would rewrite the envelope with a fresh nonce.
                 continue
             writes.append(
                 (
@@ -934,12 +898,11 @@ def import_env_file(
 def materialize_secrets(
     instance_dir: Path, *, target: str | None = None, paths: Container[Path] | None = None
 ) -> tuple[MaterializeResult, ...]:
-    """Write every materializing secret into its env file.
+    """Write every materializing secret into its env file, in the catalog's `materialize.order`.
 
-    One file per target, written whole, so a variable dropped from the catalog is gone from the file.
-    `target` narrows to one file; `paths` lets recovery leave a file alone when one of its secrets is
-    unreadable rather than publish an env file with a line missing. Line order is the catalog's
-    `materialize.order`, so an imported file comes back byte for byte.
+    Each target file is written whole, so a variable dropped from the catalog is gone from it. `target`
+    narrows to one kind of target; `paths` lets recovery skip a file one of whose secrets is unreadable
+    rather than publish it with a line missing.
     """
     if target is not None and target not in MATERIALIZE_TARGETS:
         raise SecretStoreValidationError(
@@ -988,8 +951,8 @@ def materialize_secrets(
 def materialize_path(instance_dir: Path, entry: dict[str, Any]) -> Path:
     """Resolve one catalog entry's materialization target to a path.
 
-    `runtime-env` never carries a path of its own: the installation's env file is whatever `role_env`
-    says it is, override included, so the store and a launched head always mean the same file.
+    `runtime-env` never carries a path: `role_env` answers it, override included, so the store and a
+    launched head mean the same file.
     """
     instruction = entry.get("materialize") or {}
     target = instruction.get("target")
@@ -1113,12 +1076,10 @@ def _variable_secret_id(name: str) -> str | None:
 
 
 def parse_env_file(text: str, *, source: str = "env file") -> dict[str, str]:
-    """Read the env-file format the store can hand back byte for byte.
+    """Read the env-file format the store can hand back byte for byte, in file order.
 
-    The store keeps variable names, values and line order and nothing else, so a comment, a blank
-    line, a stray space or a CR would be dropped on the way in and could not be put back: a file
-    carrying one is refused rather than round-tripped into a different file. Values are taken
-    literally, with no unquoting. Returns the variables in file order.
+    The store keeps only names, values and line order, so a file with a comment, a blank line, padding or
+    a CR is refused. Values are literal, with no unquoting.
     """
     if not text:
         return {}
@@ -1226,8 +1187,7 @@ def _stored_value(instance_dir: Path, secret_id: str, key: bytes) -> bytes | Non
 def _env_value(entry: dict[str, Any], value: bytes) -> str:
     """The right-hand side of one env line, or a refusal.
 
-    Values retain their serialized EnvironmentFile syntax so imported files round-trip
-    byte for byte. Validate it before publishing; runtime consumers decode this syntax.
+    Values keep their serialized EnvironmentFile syntax, validated here; runtime consumers decode it.
     """
     try:
         text = value.decode("utf-8")
@@ -1251,8 +1211,7 @@ def _env_value(entry: dict[str, Any], value: bytes) -> str:
 def _assert_distinct_secret_ids(variables: dict[str, str], *, source: str) -> None:
     """Refuse a file whose variables would share one secret id.
 
-    Ids are lower case, so `FOO` and `foo` are two variables but one id: importing both would leave
-    the second one's value under the first one's name. Refused before writing anything.
+    Ids are lower case, so importing both `FOO` and `foo` would leave one's value under the other's name.
     """
     seen: dict[str, str] = {}
     for name in variables:
@@ -1314,9 +1273,8 @@ def _assert_writable_target(instance_dir: Path, path: Path) -> None:
 def _publish_env_file(path: Path, text: str) -> bool:
     """Replace the env file in one step, or leave it exactly as it was.
 
-    systemd reads this file on every unit start, so there is no moment it may be missing, empty or
-    half-written: the content is written to a neighbour, given its mode there, and only then renamed
-    over the target. A crash before the rename leaves the old file untouched.
+    systemd reads this file on every unit start, so it may never be missing, empty or half-written: the
+    content and mode are set on a neighbour, which is then renamed over the target.
     """
     desired = text.encode("utf-8")
     try:
@@ -1349,10 +1307,9 @@ def _publish_env_file(path: Path, text: str) -> bool:
 
 
 def _scan_open_file(name: str, text: str) -> None:
-    """The open half of the store leaves the host, so it passes the same gate.
+    """Refuse an exported plaintext file that `redact()` would change, such as a value pasted into a purpose.
 
-    `checkpoint.py` blocks a checkpoint when `redact()` changes what it ships; the catalog is exported
-    plaintext with the same reach, so a value pasted into a purpose field stops here.
+    `checkpoint.py` blocks a checkpoint on the same scan.
     """
     if redact(text) != text:
         raise SecretStoreValidationError(f"secret detected in {name}")
@@ -1378,9 +1335,8 @@ def _live_root(instance_dir: Path) -> Path:
 def store_revision(instance_dir: Path) -> str:
     """The store's content revision: `_fsutil.content_revision` over its exported files' bytes.
 
-    The files are the catalog, the key parameters and every envelope, named by their live-root
-    path; the installation key and the undo area are not part of it. The same store gives the same
-    revision wherever it is computed, and any changed byte changes it.
+    Covers the catalog, the key parameters and every envelope by live-root path, never the installation
+    key or the undo area. Any changed byte changes it.
     """
     root = secrets_dir(instance_dir).parent
     names = [
@@ -1424,8 +1380,8 @@ def _locked_store(instance_dir: Path) -> Iterator[None]:
 def _store_write(instance_dir: Path) -> Iterator[CanonTransaction]:
     """One all-or-nothing write of `secrets/`, under :func:`_locked_store`.
 
-    A failure anywhere inside restores every path the block touched and removes the directories it
-    created, `secrets/` included, so the store is byte-identical to before.
+    A failure restores every touched path and removes the directories the block created, `secrets/`
+    included.
     """
     root = secrets_dir(instance_dir)
     existed = os.path.lexists(root)
@@ -1556,8 +1512,7 @@ def _shift_foreign_lines(
 ) -> None:
     """Move whatever else writes into this file below the imported block.
 
-    An import owns the top of the file it came from, line for line, so no two secrets end up
-    claiming the same line.
+    An import owns the top of its file line for line, so no two secrets claim the same line.
     """
     slot = _materialize_slot(materialize)
     foreign = [
@@ -1581,8 +1536,8 @@ def _assign_order(
 ) -> dict[str, Any] | None:
     """Give a materializing secret its line number in the target file.
 
-    A caller that names no order keeps the one it already had, or takes the next free line. Nothing
-    an existing entry holds moves, so a file that came in through `import` keeps its order.
+    Without a named order it keeps the one it had or takes the next free line. No other entry moves, so
+    a file taken in by `import` keeps its order.
     """
     if materialize is None:
         return None

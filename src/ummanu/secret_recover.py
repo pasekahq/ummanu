@@ -1,18 +1,15 @@
 """Opening the secret store on a recovered installation.
 
-A recovery starts with a clone of the private instance repo and nothing else: the catalog and the
-sealed values are there, the installation key is not, because it is the one file the repo never
-carries. This module turns that clone plus a recovery phrase back into readable secrets and into
-the env files the catalog says they belong to.
-
-Two failure shapes are worth telling apart, so they are separate lists:
+A recovered live root holds the catalog and the sealed values but never the installation key. This module
+turns them plus a recovery phrase back into readable secrets and the env files the catalog names. Two
+failures are reported apart:
 
     locked   the ciphertext is here, the key is not; a phrase reopens it
-    missing  the catalog names a secret whose envelope is not in the repo
+    missing  the catalog names a secret whose envelope is not here
 
-Only ids and open catalog metadata leave this module. A value never appears in a report, and a
-target file whose secrets are not all readable is not written at all: half an env file is a
-component that starts with a plausible-looking configuration and fails somewhere further away.
+Only ids and open catalog metadata leave this module, never a value. A target file whose secrets are not
+all readable is not written at all: half an env file starts a component with a plausible but wrong
+configuration.
 """
 
 from __future__ import annotations
@@ -111,9 +108,8 @@ def recover_secrets(
 ) -> SecretRecovery:
     """Open the store with the phrase, or report what stays closed without it.
 
-    A wrong phrase is rejected by the verifier before anything is written, so a failed attempt leaves
-    the clone exactly as it was. `dry_run` still checks the phrase against the verifier but writes
-    neither the key file nor any env file.
+    The verifier rejects a wrong phrase before anything is written. `dry_run` still checks the phrase but
+    writes neither the key file nor any env file.
     """
     instance_dir = Path(instance_dir)
     if not is_initialized(instance_dir):
@@ -150,9 +146,8 @@ def recover_secrets(
 def _unlock(instance_dir: Path, phrase: str | None, *, dry_run: bool) -> bool:
     """Make the installation key usable, from the phrase if one was given.
 
-    The phrase is checked first, against the verifier and without touching a file, so a wrong one
-    fails the same way whether or not a key file is lying around. A key file that already opens the
-    store is then left alone.
+    The phrase is verified first, so a wrong one fails the same way with or without a key file. A key file
+    that already opens the store is left alone.
     """
     if phrase is not None:
         verify_recovery_phrase(instance_dir, phrase)

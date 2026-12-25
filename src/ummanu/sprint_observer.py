@@ -1,24 +1,20 @@
 """The observer a sprint declares: one durable tagged value, four forms, nothing implied.
 
-A sprint carries exactly one observer value. There is no dynamic default, no value inherited from
-the head registry, no missing-field fallback and no permanent tri-state:
+There is no default, no value inherited from the head registry and no missing-field fallback:
 
   {"kind": "head", "profile": "claude-opus-high"}  executable, one concrete head
   {"kind": "none"}                                  executable, the sprint runs without one
   {"kind": "historical", "profile": <head>,         a closed row whose head the migration
    "source": "observer_lifecycle_audit",            recovered from durable lifecycle events
    "event_id": <evt>}
-  {"kind": "historical", "profile": null,           a closed row that never launched one, so
-   "source": "migration_unknown"}                   there is nothing honest to recover
+  {"kind": "historical", "profile": null,           a closed row that never launched one
+   "source": "migration_unknown"}
 
-A historical value is never executable: it is provenance of what happened, not a declaration of
-what to run. An open sprint carrying one is corrupt in exactly the way a missing value is. The
-absent field is not a fifth form — every row carries a value, and a row without one is corrupt.
+A historical value records what happened and is never executable. An open sprint carrying one is corrupt,
+and so is any row without a value.
 
-Beside the observer a sprint may also pin the two executor roles it cuts cards for, and those are a
-different kind of value: optional. See "The optional executor pins" at the bottom of this module —
-the pattern is the observer's (one durable field, parsed here, checked against the same registry),
-the contract is not (there is no `none`, and an absent field is a legal, meaningful state).
+A sprint may also pin its two executor roles, under a different contract: see "The optional executor
+pins" below.
 """
 
 from __future__ import annotations
@@ -36,12 +32,11 @@ KIND_HISTORICAL = "historical"
 SOURCE_LIFECYCLE_AUDIT = "observer_lifecycle_audit"
 SOURCE_MIGRATION_UNKNOWN = "migration_unknown"
 
-# The spelling `--observer none` is given as a profile name would be, so the one word that cannot
-# be a head profile is reserved here rather than guessed at the CLI boundary.
+# How `--observer none` is spelled; reserved here because no head profile may be called that.
 NONE_SPELLING = "none"
 
-# Why an open sprint's declared observer cannot be executed. Each is corruption that fails closed,
-# and they are named apart because the repair differs.
+# Why an open sprint's declared observer cannot be executed. Each fails closed; they are named apart
+# because the repair differs.
 REASON_MISSING = "observer_missing"
 REASON_MALFORMED = "observer_malformed"
 REASON_HISTORICAL = "observer_historical"
@@ -81,12 +76,9 @@ def historical_unknown() -> dict[str, Any]:
 def parse_observer(raw: Any) -> dict[str, Any] | None:
     """One of the four tagged forms, or None for anything else.
 
-    None means the row carries something that is not an observer value. It never means "absent": the
-    caller decides that from whether the metadata key is there at all, because an absent field and an
-    unreadable one are repaired differently.
-
-    The shapes are matched exactly, keys included: reading a value with an extra key as the form it
-    resembles would let a writer nobody audited put fields on the sprint's most load-bearing decision.
+    None never means "absent": the caller decides that from the metadata key, because an absent field and an
+    unreadable one are repaired differently. Shapes match exactly, keys included, so no extra field can ride
+    on the value.
     """
     source = raw
     if isinstance(raw, str):
@@ -125,11 +117,7 @@ def parse_observer(raw: Any) -> dict[str, Any] | None:
 
 
 def encode_observer(value: dict[str, Any]) -> str:
-    """The exact text one observer value is stored as, so equality is byte equality.
-
-    A caller comparing what a row holds against what it would write needs a difference to mean "a
-    different value", not "the same value serialized differently".
-    """
+    """The exact text one observer value is stored as, so equality is byte equality."""
     parsed = parse_observer(value)
     if parsed is None:
         raise ValueError(f"not an observer value: {value!r}")
@@ -176,9 +164,8 @@ def executable_observer(sprint: dict[str, Any]) -> dict[str, Any]:
 def installed_head_profiles(instance: str | Path | None) -> set[str]:
     """The head profiles this installation runs off, or `ObserverMetadataError`.
 
-    The same snapshot the dispatcher resolves a declared head against, so "valid profile" means one
-    thing at every boundary. A registry that cannot be read is a refusal, never a pass: accepting a
-    declaration nobody could check is how an open sprint ends up fenced the moment it opens.
+    The snapshot the dispatcher resolves a declared head against, so "valid profile" means one thing
+    everywhere. An unreadable registry is a refusal, never a pass.
     """
     if instance is None:
         raise ObserverMetadataError(
@@ -213,19 +200,17 @@ def check_observer_profile(value: dict[str, Any], profiles: set[str], *, subject
 
 # --- The optional executor pins -----------------------------------------------------------------
 #
-# A sprint may fix the head profile its cards run on, for the worker role and for the reviewer role,
-# independently. Unlike the observer, this value is genuinely optional, and the three states it has
-# are kept apart everywhere:
+# A sprint may fix the head profile its cards run on, for the worker and the reviewer independently.
+# Three states, kept apart everywhere:
 #
-#   the field is absent   the owner pinned nothing; the observer picks the profile per card
+#   the field is absent   nothing is pinned; the observer picks the profile per card
 #   the field names a     every card of this sprint runs that role on exactly that profile
 #   registry profile
-#   the field holds       corruption; it is reported as such and never read as "pinned nothing"
+#   the field holds       corruption; reported as such, never read as "pinned nothing"
 #   anything else
 #
-# There is deliberately no `none` here. `--observer none` means "this sprint runs without an
-# observer", which is a thing a sprint can be; a sprint whose cards run without a worker is not, so
-# the word is refused rather than quietly turned into the absent state.
+# There is no `none`: a sprint can run without an observer, but not without a worker or reviewer, so the
+# word is refused.
 
 WORKER_FIELD = "sprint_worker"
 REVIEWER_FIELD = "sprint_reviewer"
@@ -251,11 +236,10 @@ def executor_malformed() -> dict[str, Any]:
 
 
 def parse_executor(raw: Any) -> dict[str, Any]:
-    """The stored pin of one executor role, as one of its three states.
+    """The stored pin of one executor role: pinned or malformed, never unset.
 
-    Absence is decided by the caller from whether the metadata key is there at all, exactly as it is
-    for the observer. What arrives here is a value somebody wrote, so a value that is not a profile
-    name is `malformed` and never `unset`: a corrupt field is not a sprint that chose to pin nothing.
+    The caller decides absence from the metadata key, as for the observer; a corrupt field did not choose to
+    pin nothing.
     """
     if not isinstance(raw, str):
         return executor_malformed()
@@ -281,9 +265,9 @@ def stored_executors(meta: dict[str, str]) -> dict[str, dict[str, Any]]:
 
 
 def pinned_executor(sprint: dict[str, Any], role: str) -> str:
-    """The profile this sprint pins for `role`, or `""` when it pins none.
+    """The profile this sprint pins for `role`, or `""` when it pins none or the value is malformed.
 
-    A malformed value answers `""` to nobody: callers that must fail closed read the state instead.
+    A caller that must fail closed on a malformed pin reads the state instead.
     """
     state = (sprint.get("executors") or {}).get(role) or executor_unset()
     return str(state.get("profile") or "") if state.get("state") == EXECUTOR_PINNED else ""

@@ -1,18 +1,11 @@
 """CLI handlers for sprint entities.
 
-Six of these are clients rather than implementations. `sprint list` and `sprint status` do not read
-a board or decide what a sprint's state is; `sprint comment` does not decide what a comment is or
-when a repeat is a repeat; `sprint comment-delivery` decides nothing about delivery at all; and
-`sprint close` decides nothing about what a close is -- which decisions it needs, what it writes and
-in what order, when a repeat resumes it -- while `sprint close-result` reads that back. All six
-call the named operations of :mod:`ummanu.webproto.sprint_reads` and
-:mod:`ummanu.webproto.sprint_ops`, print the document those return, and map a typed protocol code
-onto the exit status `ummanu web-read` already uses. Until secretary-1573 the two reads built a
-`SprintReader` of their own beside the layer, which is how one surface could answer a question
-differently from the other; what is left here is argument parsing, output and that mapping.
-
-The remaining writes are unchanged: they go to `SprintWriter`, which owns every rule about what a
-sprint may become.
+`list`, `status`, `comment`, `comment-delivery`, `close` and `close-result` are clients of
+:mod:`ummanu.webproto.sprint_reads` and :mod:`ummanu.webproto.sprint_ops`: they parse arguments, print
+the operation's document and map its typed code onto the exit status `ummanu web-read` and `web-run`
+use. They must not read the board or decide anything themselves, so the surfaces cannot answer
+differently. The other writes go to `SprintWriter`, which owns every rule about what a sprint may
+become.
 """
 
 from __future__ import annotations
@@ -62,9 +55,7 @@ def add_sprint_subcommands(subparsers) -> None:
     commands = sprint.add_subparsers(dest="sprint_command")
     listed = commands.add_parser("list")
     listed.add_argument("--status", action="append", choices=("open", "closed", "stopped"))
-    # `_read` names an installation like every other sprint command. Without this the namespace
-    # carries no `instance` at all and the command dies with an AttributeError before it reads
-    # anything — the same gap the task reads had, arriving as a crash rather than as the wrong board.
+    # Every sprint command must name its installation: the read needs `args.instance`.
     _add_data_dir_args(listed)
     listed.set_defaults(handler=run_list)
     shown = commands.add_parser("show")
@@ -145,8 +136,7 @@ def add_sprint_subcommands(subparsers) -> None:
     _add_data_dir_args(close_result)
     close_result.set_defaults(handler=run_close_result)
     for name, handler, roles in (
-        # The roles the writer admits, taken from the layer rather than spelled a second time:
-        # a command offering a role the operation refuses would be offering a dead end.
+        # The roles the operation admits, taken from the layer so no refused role is offered.
         ("comment", run_comment, SPRINT_COMMENT_ROLES),
         ("current-task", run_current_task, ("po", "dispatcher", "observer", "steward")),
         ("budget", run_budget, ("po", "dispatcher", "steward")),
@@ -199,8 +189,8 @@ def add_sprint_subcommands(subparsers) -> None:
         help="record the PO's decision that this sprint's operations may touch one more production",
     )
     allowed.add_argument("--ref", required=True)
-    # Every board role parses: the writer admits `po` only and answers the others, the observer
-    # first, with `role_forbidden`, and `po` as the observer with `role_masquerade` (`admit_role`).
+    # Every board role parses: the writer admits `po` only and refuses the others with
+    # `role_forbidden`, or `role_masquerade` for `po` as the observer (`admit_role`).
     allowed.add_argument("--role", required=True, choices=tuple(role.value for role in Role))
     allowed.add_argument("--actor", default=os.environ.get("BOARD_ACTOR"))
     allowed.add_argument("--project", required=True, help="the registered project whose production to allow")
@@ -219,7 +209,7 @@ def add_sprint_subcommands(subparsers) -> None:
     # Every board role parses: the writer admits `po` only and answers the others with `role_forbidden`.
     raised.add_argument("--role", required=True, choices=tuple(role.value for role in Role))
     raised.add_argument("--actor", default=os.environ.get("BOARD_ACTOR"))
-    # A plain int: the writer refuses fewer than 1, after the role check every verb makes first.
+    # A plain int: the writer refuses fewer than 1, after the role check.
     raised.add_argument(
         "--add",
         type=int,
@@ -256,8 +246,9 @@ def add_sprint_subcommands(subparsers) -> None:
 
 
 def _add_po_edit_subcommands(commands) -> None:
-    """The PO's edits of an open sprint. Every board role parses: the writer admits `po` only and
-    answers the others with `role_forbidden`.
+    """The PO's edits of an open sprint.
+
+    Every board role parses: the writer admits `po` only and refuses the others with `role_forbidden`.
     """
     executors = commands.add_parser(
         "executors",
@@ -386,11 +377,7 @@ def _runs(minimum: int) -> Callable[[str], int]:
 
 
 def _add_observer_argument(command: argparse.ArgumentParser) -> None:
-    """The sprint's one observer decision, stated by the operator or not at all.
-
-    Required, because there is nothing to fall back to: `none` and a concrete head profile are the
-    two answers, and neither is more of a default than the other.
-    """
+    """The sprint's one observer decision. Required, because neither `none` nor a profile is a default."""
     command.add_argument(
         "--observer",
         required=True,
@@ -399,14 +386,10 @@ def _add_observer_argument(command: argparse.ArgumentParser) -> None:
 
 
 def _add_executor_arguments(command: argparse.ArgumentParser) -> None:
-    """The two optional executor pins, each stated once or not at all.
+    """The two optional executor pins.
 
-    Optional in the full sense: an omitted option is not a hidden default. The sprint then pins no
-    profile for that role and its observer chooses one per card under the current rules, which is
-    exactly how every sprint opened before these options existed keeps working.
-
-    There is no `none` to pass. It is not a spelling this contract has, and it is refused rather
-    than read as the absent state.
+    An omitted option pins no profile, and the observer chooses one per card. There is no `none`: it is
+    refused, never read as absent.
     """
     for role in ("worker", "reviewer"):
         command.add_argument(
@@ -419,9 +402,8 @@ def _add_executor_arguments(command: argparse.ArgumentParser) -> None:
 def _add_po_channel_arguments(command: argparse.ArgumentParser) -> None:
     """The PO session that opens the sprint, and the productions its operations may touch.
 
-    Inside a PO turn the session needs no flag: the PO service gives every turn
-    `UMMANU_PO_SESSION`, and that is the default here. Outside one (a steward create) there is
-    none, and the sprint records none. Productions are never defaulted: each is named explicitly.
+    The PO service sets `UMMANU_PO_SESSION` in every turn; outside one the sprint records no session.
+    Productions are never defaulted.
     """
     command.add_argument(
         "--po-session",
@@ -445,9 +427,8 @@ def _read(
 ) -> int:
     """Run one read and print it, or its typed refusal with the refusal's exit status.
 
-    An installation without a usable data dir is an input error: its usage refusal goes to stdout
-    with status 2, as a bare group's does, rather than escaping as a traceback. The read's own
-    typed refusals keep the stderr stream every sprint and task command prints them on.
+    An unusable data dir is an input error: its refusal goes to stdout, as a bare group's usage does. The
+    read's own refusals go to stderr.
     """
     try:
         data_dir = resolve_data_dir(args)
@@ -485,11 +466,9 @@ def _write(args: argparse.Namespace, operation: Callable[[SprintWriter], object]
 
 
 def _operation(args: argparse.Namespace, operation: Callable[[SprintReadLayer], object]) -> int:
-    """Run one protocol operation, print its document, and map a typed refusal to an exit status.
+    """Run one protocol read, print its document, and map a typed refusal to an exit status.
 
-    The whole of this command group's knowledge about reading a sprint. The codes are the layer's
-    own and the statuses are the ones `ummanu web-read` maps them to, taken from that module
-    rather than restated here, so the two surfaces cannot drift apart.
+    The statuses are `ummanu web-read`'s own table, so the two surfaces cannot drift apart.
     """
     explicit = getattr(args, "data_dir", None)
     layer = SprintReadLayer(args.instance, data_dir=Path(explicit).expanduser() if explicit else None)
@@ -502,29 +481,19 @@ def _sprint_operation(
     *,
     pending: int | None = None,
 ) -> int:
-    """Run one mutating protocol operation, and answer exactly as the read client does.
-
-    A second builder rather than a second rule: the operation layer is what decides everything about
-    a comment, and this command's whole knowledge of it is which operation to call, what to print,
-    and the typed-code-to-exit-status table `_operation` already uses.
-    """
+    """Run one mutating protocol operation, answering as `_operation` does but with the mutation statuses."""
     explicit = getattr(args, "data_dir", None)
     layer = SprintOperationLayer(args.instance, data_dir=Path(explicit).expanduser() if explicit else None)
-    # The mutation table and not the read one: `owner_conflict` is a refusal about the state of the
-    # world -- the sprint is closed -- and `web-run` already gives it its own status so a script can
-    # tell it from a malformed request. It is also the status this command answered a closed sprint
-    # with before it became a client, so nothing an operator scripts against moves.
+    # The mutation table: `owner_conflict` (the sprint is closed) has its own status there, so a script
+    # can tell it from a malformed request.
     return _answer(lambda: operation(layer), _RUN_EXIT_BY_CODE, pending=pending)
 
 
 def _answer(call: Callable[[], object], statuses: dict[str, int], *, pending: int | None = None) -> int:
     """One protocol answer on stdout, or one typed refusal on stderr with its exit status.
 
-    `pending` is the status a half-finished operation answers with, for the commands that had one
-    before they became clients. A close has always told an operator that its transaction is
-    repairable with its own status, and a script that branches on it keeps working: the typed
-    failure carries the same fact (`OperationPending`, with the request id to repeat), and this is
-    the one place that turns it back into the number.
+    `pending` is the status for a half-finished, repairable operation (`OperationPending`, which carries the
+    request id to repeat). Scripts branch on it, so a command that has one must keep it.
     """
     try:
         document = call()
@@ -541,11 +510,7 @@ def _answer(call: Callable[[], object], statuses: dict[str, int], *, pending: in
 
 
 def _status_first(document: object) -> object:
-    """The document with its keys sorted at every level, except a top-level `status` goes first.
-
-    `sprint status` names the sprint's status before anything else on its one line of output, and the
-    document stays one JSON object the observer parses. Nothing is added or dropped here.
-    """
+    """The document with its keys sorted at every level, except that a top-level `status` goes first."""
 
     def ordered(value: object) -> object:
         if isinstance(value, dict):
@@ -739,12 +704,10 @@ def run_e2e_charge(args: argparse.Namespace) -> int:
 
 
 def run_comment(args: argparse.Namespace) -> int:
-    """`ummanu sprint comment`, as a client of the named operation and nothing more.
+    """`ummanu sprint comment`, a client of the named operation.
 
-    The body is read before the layer is called so that an unreadable file is this command's own
-    usage refusal rather than a protocol code; the request id is minted here when the operator gave
-    none, which is a convenience of the command and not a rule -- the operation requires one, and a
-    person retrying a comment types the same `--request-id` to get the same one back.
+    The body is read first, so an unreadable file is this command's own usage refusal. A request id is
+    minted when none is given; the operation requires one, and a retry repeats it.
     """
     try:
         body = _read_body(args.body_file)
@@ -833,12 +796,10 @@ def run_reopen(args: argparse.Namespace) -> int:
 
 
 def run_close(args: argparse.Namespace) -> int:
-    """`ummanu sprint close`, as a client of the named operation and nothing more.
+    """`ummanu sprint close`, a client of the named operation.
 
-    Everything a close *is* -- which decisions it needs, what it writes and in what order, when a
-    repeat resumes it -- belongs to `SprintWriter.close` and to the operation that calls it. What is
-    left here is reading the two files, minting a request id when the operator gave none, and
-    turning a typed refusal back into the exit status this command has always answered with.
+    `SprintWriter.close` owns what a close needs, writes and resumes. This reads the two files, mints a
+    request id when none is given and maps a refusal to its exit status.
     """
     from ummanu.sprint_close import parse_close_decisions
 

@@ -1,14 +1,10 @@
 """Wordlist for the generated recovery phrase.
 
-Exactly 256 words, so one word carries eight bits and the entropy of a phrase
-is countable without arguing about the list: sixteen words are 128 bits. The
-words are lowercase ASCII, three to eight letters, and were picked to be easy to
-read back over a phone call and to write down without ambiguity.
+Exactly 256 words, so one word carries eight bits and sixteen words are 128. The words are lowercase
+ASCII, three to eight letters, easy to read out and to write down without ambiguity.
 
-The list is part of the storage format. Changing it, reordering it or resizing
-it does not break an existing phrase (the phrase is hashed as text, not as
-indexes), but it does change what future `secret init` hands the user, so treat
-it as append-only in spirit and keep the count exact.
+An existing phrase is hashed as text, not as indexes, so editing the list does not break it, but it
+changes what `secret init` generates: keep the count exact.
 """
 
 from __future__ import annotations

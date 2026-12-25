@@ -230,8 +230,7 @@ def _run_id(draft: dict[str, Any]) -> str:
     material = f"{identity['id']}\0{identity['repo']}\0{identity['adapter']}\0{identity['default_branch']}\0{scanner_head}"
     cycle = onboarding_cycle(draft)
     if cycle > 1:
-        # The first cycle keeps its historical run ids: a draft published before re-onboarding
-        # existed carries no cycle, and its published runs must stay addressable.
+        # A draft without a cycle counts as the first, and its published runs must stay addressable.
         material = f"{material}\0cycle={cycle}"
     digest = hashlib.sha256(material.encode("utf-8")).hexdigest()[:16]
     return f"provision-{identity['id']}-{digest}"

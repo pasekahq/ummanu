@@ -23,10 +23,9 @@ _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 def parse_env_value(raw: str) -> str:
     """Decode the supported single-line systemd EnvironmentFile value syntax.
 
-    Unquoted interior spaces and # are literal; backslash quotes the next character.
-    A fully quoted value follows systemd's single/double-quote rules. No expansion,
-    multiline values or quote concatenation is supported. Stored env-file values
-    remain serialized text; only runtime consumers decode them.
+    Unquoted interior spaces and # are literal; backslash quotes the next character. A fully quoted value
+    follows systemd's quote rules. No expansion, multiline values or quote concatenation. Stored env-file
+    values stay serialized; only runtime consumers decode them.
     """
     if any(
         char in "\x00\n\r"
@@ -71,8 +70,7 @@ def parse_env_value(raw: str) -> str:
 def parse_runtime_env(text: str) -> dict[str, str]:
     """Read one assignment per line with systemd's value interpretation.
 
-    Operator files may have comments, blank lines and repeated names (last wins).
-    The secret importer separately refuses inputs it cannot reproduce byte for byte.
+    Comments, blank lines and repeated names (last wins) are allowed, unlike in the secret importer.
     """
     values: dict[str, str] = {}
     for number, raw in enumerate(text.split("\n"), 1):
@@ -121,8 +119,8 @@ def read_runtime_env(
     if mode & 0o077:
         raise RuntimeEnvError("runtime.env permissions are too broad; run chmod 0600")
     if require_ignored:
-        # Excluded means "not exported": the snapshot export allowlist is the one boundary between
-        # the live root and what leaves the host, whether or not the live root is a Git work tree.
+        # The snapshot export allowlist is the one boundary between the live root and what leaves the
+        # host, Git work tree or not.
         try:
             relative = path.resolve().relative_to(instance_dir.resolve())
         except ValueError:

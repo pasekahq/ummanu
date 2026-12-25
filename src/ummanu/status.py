@@ -74,13 +74,10 @@ def collect_status(
 ) -> dict[str, Any]:
     """Return a stable, non-mutating snapshot for one validated instance.
 
-    `sprints=False` leaves `installation.sprints` as an explicitly skipped section instead of
-    reading every sprint the board holds: a caller that already reads sprints through the sprint
-    protocol (the web dashboard) would otherwise pay that whole pass -- and carry every sprint's
-    full status, hundreds of kilobytes on a live installation -- on a read whose subject is the
-    host. `probe_panels` overrides the default of probing each attempt's runtime panel, which is
-    the other per-attempt cost this collector has; `None` keeps the released behaviour. An offline
-    or fixture call that skips sprints opens no board store and reports no card total.
+    `sprints=False` marks `installation.sprints` skipped, for a caller that reads sprints through the
+    sprint protocol and must not pay for every sprint's full status; an offline or fixture call then opens
+    no board store and reports no card total. `probe_panels` overrides probing each attempt's runtime
+    panel; `None` probes on a live host only.
     """
     assert report.data_dir is not None
     data_dir = report.data_dir
@@ -113,8 +110,8 @@ def collect_status(
         push_state=_object(checkpoint_state.get("checkpoint_push")),
         data_dir=report.data_dir,
     )
-    # Status is a pollable metadata snapshot. Provider-backed readiness is therefore cache-only;
-    # doctor supplies an explicitly live inventory when its caller permits live inspection.
+    # Status is polled, so provider-backed readiness is cache-only; doctor supplies a live inventory
+    # when its caller permits live inspection.
     recovery = recovery or collect_recovery_inventory(report, inspect_live=False, checkpoint=checkpoint)
     if probe_panels is None:
         probe_panels = not offline and host_fixture is None
@@ -176,11 +173,7 @@ def collect_status(
 
 
 def expected_to_empty_inventory():
-    """Avoid probing the host in --offline mode.
-
-    Empty inventory and no errors deliberately mean host facts are unavailable;
-    status represents each expected resource with null presence instead.
-    """
+    """The inventory of --offline mode: empty and without errors, so every resource reads as null presence."""
     from ummanu.host import HostInventory
 
     return HostInventory()
@@ -200,12 +193,9 @@ def _heads(instance: dict[str, Any]) -> list[dict[str, str]]:
 def _head_registry(instance_dir: Path, data_dir: Path | None = None) -> dict[str, Any]:
     """Where the live head registry came from: the snapshot file and the pin next to it.
 
-    The dispatcher runs off the snapshot, so neither the file it was generated from nor the
-    checkout that generated it is derivable from anything else an operator can see. `canonical`
-    answers the first — an installation may own its registry, in which case the product revision
-    alone would credit the wrong file, and `canonical_owner` says which side owns it. An
-    installation upgraded before the pin existed reads back with null source and an error naming
-    what to run. Nothing here consults a checkout: the snapshot is validated on its own.
+    `canonical` and `canonical_owner` name the file and the side that owns it, because an installation may
+    own its registry and the product revision alone would credit the wrong file. A missing pin reads as
+    null source with an error naming what to run. No checkout is consulted.
     """
     record: dict[str, Any] = {
         "snapshot": "",
@@ -240,8 +230,10 @@ def _head_registry(instance_dir: Path, data_dir: Path | None = None) -> dict[str
 def _board(
     instance_dir: Path, client: SqlCardClient | None
 ) -> tuple[SqlCardClient | TaskError, SqlCardClient | None]:
-    """The board client the card total and the sprints read share, the refusal when none can be
-    built, and the client this call owns and must close (None when the caller passed one)."""
+    """The shared board client, or the refusal when none can be built, and the client this call must close.
+
+    The second item is None when the caller passed a client.
+    """
     if client is not None:
         return client, None
     try:
@@ -332,9 +324,8 @@ def _attempts(production: dict[str, Any], *, probe_panels: bool) -> list[dict[st
                 "review_head": _text(record.get("review_head")) or None,
                 "workspace": _text(record.get("workspace")) or None,
                 "watchdogs": {"worker": worker, "reviewer": reviewer},
-                # An In progress column is not evidence of active work: a card whose worker the
-                # dispatcher cannot name reads as degraded here, with what the recovery is holding
-                # (secretary-1544).
+                # An In progress column does not prove active work: a card whose worker the dispatcher
+                # cannot name reads as degraded, with what the recovery holds.
                 "headless": headless,
                 "degraded": headless is not None,
                 "paused": {
@@ -365,21 +356,13 @@ def _watchdog(record: dict[str, Any], reference: str, kind: str, probe_panels: b
 
 
 class _StatusWatchdogHost:
-    """Read-only host for the liveness probe the dispatcher watchdog makes (its pid heartbeat).
-
-    It carries no transport: `command_terminal_status` reads no pane since secretary-1723.
-    """
+    """Read-only host for the watchdog's liveness probe (its pid heartbeat); it carries no transport."""
 
     mode = "real"
 
 
 def _observers(production: dict[str, Any]) -> list[dict[str, Any]]:
-    """One row per sprint the dispatcher tracks an observer head for.
-
-    Enough to answer "is my sprint being watched, and if not, why" without opening a transcript:
-    the head profile, whether its pid is alive right now, when the dispatcher last acted on it, and
-    the reason a launch is parked.
-    """
+    """One row per tracked observer head: whether the sprint is watched and, if not, why."""
     return [
         {
             "sprint": row["sprint"],
@@ -389,14 +372,14 @@ def _observers(production: dict[str, Any]) -> list[dict[str, Any]]:
             "alive": row["alive"],
             "pid_known": row["pid_known"],
             "launches": row["launches"],
-            # A live pid here belongs to a bring-up that failed with its terminal still up, not to
-            # a working observer: without this flag `alive: true` would read as a watched sprint.
+            # A live pid here belongs to a bring-up that failed with its terminal still up: without
+            # the flag `alive: true` would read as a watched sprint.
             "abandoned_handle": row["abandoned_handle"],
-            # False while a head launched before the sprint binding is still up: it is alive and
-            # cannot authenticate a single write, and the next tick retires it.
+            # False for a live head without the sprint binding: it cannot authenticate a write, and the
+            # next tick retires it.
             "bound": row["bound"],
-            # False for a head adopted from a launch intent: it is watching its sprint, but its
-            # terminal handle died with the tick that opened it and its stop goes by workspace.
+            # False for a head adopted from a launch intent: it watches its sprint, but its terminal
+            # handle died with the tick that opened it, so its stop goes by workspace.
             "handle_known": row["handle_known"],
             "workspace": row["workspace"] or None,
             "last_action": row["last_action"] or None,
@@ -406,9 +389,8 @@ def _observers(production: dict[str, Any]) -> list[dict[str, Any]]:
             "paused": row["paused"],
             "idle_since": _epoch(row["idle_since"]),
             "idle_reason": row["idle_reason"] or None,
-            # Wakes this sprint's observer was owed and did not get, cumulative over the sprint
-            # and separate from a reviewer that failed to come up on a card: a sprint whose head
-            # was never reached must not read here as one whose deliveries all landed.
+            # Wakes this observer was owed and did not get, cumulative over the sprint and separate
+            # from a reviewer that failed to come up on a card.
             "delivery_failures": _delivery_failures(row.get("delivery")),
             "delivery_last_failure": _delivery_last_failure(row.get("delivery")),
         }
@@ -434,12 +416,8 @@ def _delivery_last_failure(delivery: Any) -> str | None:
 def _last_tick(production: dict[str, Any]) -> dict[str, Any] | None:
     """How the last production tick ended and how long it took, or None if none has been recorded.
 
-    `record_tick_telemetry` has folded the terminal outcome of every tick into
-    `tick_telemetry.last` for as long as it has existed, and status carried nothing from it: an
-    operator asking why the pipeline felt slow had to read the dispatcher's state file by hand.
-    The whole entry is exposed rather than the duration alone, because a duration next to no
-    outcome cannot be read — three seconds is healthy for a tick that launched a head and alarming
-    for one that did nothing.
+    The outcome is shown with the duration, because three seconds is healthy for a tick that launched a
+    head and alarming for one that did nothing.
     """
     telemetry = production.get("tick_telemetry")
     entry = telemetry.get("last") if isinstance(telemetry, dict) else None
@@ -456,25 +434,23 @@ def _last_tick(production: dict[str, Any]) -> dict[str, Any] | None:
         "actions": int(_float(entry.get("actions"))),
         "error_count": int(_float(entry.get("error_count"))),
         "degraded_count": int(_float(entry.get("degraded_count"))),
-        # Null, not zero, for a tick recorded before this field existed: a state file written by
-        # the previous release has no duration, and 0 ms would be a measurement nobody made.
+        # Null, not zero, for a tick recorded without a duration: 0 ms would be a false measurement.
         "duration_ms": duration_ms(duration),
         "phases": (phases := phase_ms(entry.get("phases"))),
         # The aggregate the reconcile budget is judged by: its exclusive sub-phases summed.
         "reconcile_ms": reconcile_ms(phases),
         # The tick's successful writes, its own terminal save included, and the slowest cards' advance
-        # (records handed in, flushes and writes); null before 131.
+        # (records handed in, flushes and writes); null when not recorded.
         "counters": counter_values(entry.get("counters")),
         "cards": card_details(entry.get("cards")),
     }
 
 
 def _divergences(production: dict[str, Any]) -> dict[str, Any]:
-    """Explicit counts and rows, never null, so a reader cannot mistake "we have not looked"
+    """Explicit counts and rows, never null, so "we have not looked" cannot read as "there are none".
 
-    for "there are none". A divergence closes once its card leaves the active dispatcher cycle
-    (`dispatch.production._reconcile_production`); one still open is either tied to a card
-    still in flight or is genuinely unresolved.
+    A divergence closes once its card leaves the active dispatcher cycle
+    (`dispatch.production._reconcile_production`).
     """
     raw = production.get("controlled_divergences")
     items = [item for item in raw if isinstance(item, dict)] if isinstance(raw, list) else []
@@ -498,11 +474,9 @@ def _divergences(production: dict[str, Any]) -> dict[str, Any]:
 def _reconciliation(production: dict[str, Any]) -> dict[str, Any]:
     """Evidence that the production tick has actually run its reconciliation pass.
 
-    `last_tick_finished_at` predates reconciliation and is stamped by every tick regardless of
-    dispatcher version, so it cannot tell a reconciled host from a pre-deployment one still
-    running the old code. `last_reconciled_at` is only ever written by the reconciliation pass
-    itself (`dispatch.production._reconcile_production`), so it stays null, honestly reporting
-    "unknown", until a tick running the new code has actually completed one.
+    Every tick stamps `last_tick_finished_at`; only the pass itself
+    (`dispatch.production._reconcile_production`) writes `last_reconciled_at`, which is null until one
+    completes.
     """
     records = production.get("records")
     records = records if isinstance(records, dict) else {}
@@ -568,7 +542,7 @@ def process_revisions(
     """Web, memory and PO: the revision each process receipt records against the checkout HEAD.
 
     `collected` None means the host was not inspected. The checkout is read only while a unit runs.
-    `state` is the one judgment both readers render; `line` is the sentence they show.
+    `state` is the judgment and `line` the sentence every reader shows.
     """
     data_dir = report.data_dir
     services = (

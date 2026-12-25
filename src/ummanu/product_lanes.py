@@ -1,14 +1,9 @@
 """Bring existing Product and Issue rows into the lane of their product.
 
-The placement rule itself lives in :func:`ummanu.board.swimlanes.product_swimlane_id` and applies
-to every write.  Rows created before it, and rows a restore brought back from a checkpoint that
-recorded their old lane, can still sit somewhere else, so the repair is a supported command rather
-than a one-off script: it reads the board, reports what is out of place and moves only that, which
-makes a second run on a board already in order a no-op.
-
-Nothing here decides which lane a record belongs in.  The destination name comes from
-``product_lane_name`` and the destination lane from ``product_swimlane_id`` - the same rule, the
-same lane, as the writers.
+:func:`ummanu.board.swimlanes.product_swimlane_id` places every write, but older rows and rows restored
+from a checkpoint can sit in another lane. This reads the board, reports what is out of place and moves
+only that, so a second run is a no-op. Lane names and lanes come from ``product_lane_name`` and
+``product_swimlane_id``, the writers' own rule.
 """
 
 from __future__ import annotations
@@ -46,9 +41,8 @@ def _active_lanes(client: SqlCardClient, board_id: int) -> dict[int, str]:
 def _record_product(kind: str, metadata: dict[str, str]) -> str:
     """What the record itself says it belongs to, with no guess made for it.
 
-    A Product answers with its own id, an Issue with `issue_product`.  Neither the title, the
-    lane the row happens to sit in nor a project binding takes part, so a record that says
-    nothing stays unresolved instead of being moved somewhere plausible.
+    A Product answers with its own id, an Issue with `issue_product`. Title, current lane and project
+    binding are not consulted, so a record that says nothing stays unresolved.
     """
     raw = metadata.get(META_PRODUCT_ID if kind == PRODUCT_TYPE else META_ISSUE_PRODUCT, "")
     return str(raw).removeprefix("product:").strip()
@@ -70,8 +64,7 @@ def _plan(store: Any, board_id: int) -> dict[str, Any]:
             registered.add(product)
         records.append((card, kind, product, closed))
 
-    # Rows of the same (column, lane) are already numbered by the board; keeping that order as the
-    # order of the moves is what makes the records that travel together arrive in the same order.
+    # Moving rows in their current board order keeps records that travel together in order.
     records.sort(
         key=lambda item: (
             _nonnegative_int(item[0].get("swimlane_id")),
@@ -80,8 +73,8 @@ def _plan(store: Any, board_id: int) -> dict[str, Any]:
         )
     )
 
-    # How many rows each (column, lane) holds - every card of the board, not only the typed
-    # records, because a move is placed among all the siblings the board has there.
+    # Rows per (column, lane), over every card and not only typed records, because a move is placed among
+    # all siblings there.
     occupancy: dict[tuple[int, int], int] = {}
     for card in cards:
         key = (_nonnegative_int(card.get("column_id")), _nonnegative_int(card.get("swimlane_id")))
@@ -95,9 +88,8 @@ def _plan(store: Any, board_id: int) -> dict[str, Any]:
     for card, kind, product, closed in records:
         reference = str(card.get("reference") or "")
         if closed:
-            # Counted before anything else is asked about the row.  Whether its product can be
-            # resolved decides who has to look at it, not whether the board holds a closed typed
-            # record, so a row that is both is counted here and listed as unresolved below.
+            # Counted first: a closed row with an unresolvable product is counted here and also listed as
+            # unresolved below.
             closed_count += 1
         if not product or product not in registered:
             unresolved.append(
@@ -161,12 +153,10 @@ def _lane_id(lanes: dict[int, str], name: str) -> int | None:
 
 
 def reconcile_product_lanes(store: Any, *, apply: bool = False) -> dict[str, Any]:
-    """Report - and with ``apply``, perform - the moves that put every row in its product lane.
+    """Report, and with ``apply`` perform, the moves that put every row in its product lane.
 
-    Only the lane changes: the row keeps its reference, metadata, comments, column and open or
-    closed state, because a move is a single ``moveTaskPosition`` into the same column of another
-    lane and nothing else is written.  Closed rows are counted and left alone, and a row whose
-    product is unstated or unregistered is listed rather than guessed at.
+    Only the lane changes: a move is one ``moveTaskPosition`` within the same column. Closed rows are counted
+    and left alone; a row whose product is unstated or unregistered is listed, never guessed at.
     """
     board_id, _ = store._board()
     plan = _plan(store, board_id)
@@ -189,9 +179,8 @@ def reconcile_product_lanes(store: Any, *, apply: bool = False) -> dict[str, Any
             resolved[product] = product_swimlane_id(store.client, board_id, product)
         swimlane_id = resolved[product]
         column_id = int(move["column_id"])
-        # Each row is appended after whatever the destination lane already holds, in plan order,
-        # so the records that travel together keep their order and the rows already in place keep
-        # their positions.
+        # Append after what the destination lane holds, in plan order: rows travelling together keep their
+        # order and rows already in place keep their positions.
         position = occupancy.get((column_id, swimlane_id), 0) + 1
         if not store.client.call(
             "moveTaskPosition",

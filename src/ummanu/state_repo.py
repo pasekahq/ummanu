@@ -1,13 +1,10 @@
 """The live root's writer lock and the private instance repository as a commit target.
 
-Contract: docs/RECOVERY.md, sections "Layout" and "Writers". Only one writer still commits to the
-instance repository: the legacy tick (`state/board`, `state/runs`, and in legacy mode the live-root
-paths the Git-free writers leave uncommitted, `checkpoint.LEGACY_LIVE_PATHS`). It owns its
-pathspecs and never `git add -A`. The memory writer, the knowledge writer and the secret store make
-no Git call: they write files under `state_repo_lock`, the live-root writer lock, which is all they
-take from this module. What leaves the host is decided
-by the snapshot export allowlist (`infra.export_allowlist`), not by `.gitignore`, which no writer
-here maintains any more.
+Contract: docs/RECOVERY.md, sections "Layout" and "Writers". Only the legacy tick commits here
+(`state/board`, `state/runs`, and in legacy mode `checkpoint.LEGACY_LIVE_PATHS`); it owns its
+pathspecs and never runs `git add -A`. The memory, knowledge and secret writers make no Git call and
+take only `state_repo_lock`. The export allowlist (`infra.export_allowlist`), not `.gitignore`,
+decides what leaves the host.
 """
 
 from __future__ import annotations
@@ -28,16 +25,14 @@ STATE_LOCK_NAME = "ummanu-state-writer.lock"
 
 FALLBACK_IDENTITY = ("ummanu checkpoint", "ummanu-checkpoint@localhost")
 
-# Pathspec each committing writer owns. Disjoint by construction; see the module docstring.
+# Disjoint pathspecs, one per committing writer.
 BOARD_RUNS_PATHSPEC = ("state/board", "state/runs")
 MEMORY_PATHSPEC = ("state/memory",)
 
-# These are deliberately repository-local controls for the private instance
-# checkout. They reduce Git's peak packing appetite; they are not a process RSS
-# limit and must never escape into a user's global configuration or a project.
-# The last two switch off the implicit `gc --auto` every `git commit` would
-# otherwise start inside a checkpoint tick; `ummanu instance-maintenance`,
-# fired by its own timer, packs the repository instead.
+# Repository-local controls of the private instance checkout: they must never reach a user's global
+# configuration or a project. They lower Git's peak packing memory but do not limit process RSS. The
+# last two switch off the implicit `gc --auto` of every commit; `ummanu instance-maintenance` packs the
+# repository on its own timer instead.
 PACKING_CONTROLS = (
     ("pack.threads", "1"),
     ("pack.windowMemory", "128m"),
@@ -46,10 +41,8 @@ PACKING_CONTROLS = (
     ("maintenance.auto", "false"),
 )
 
-# Variables with which the caller's environment selects a *different* repository than
-# the one named on the command line.  Git honours them ahead of `-C`, so an inherited
-# `GIT_DIR` silently redirects an instance write into whatever repository the caller
-# happened to be working in.  Every Git child this product starts drops them first.
+# Git honours these ahead of `-C`, so an inherited `GIT_DIR` would silently redirect an instance write
+# into the caller's repository. Every Git child this product starts drops them first.
 GIT_SELECTION_VARIABLES = (
     "GIT_DIR",
     "GIT_INDEX_FILE",
@@ -76,11 +69,9 @@ class GitChildIdentity:
 
 
 def git_child_identity(instance_dir: Path) -> GitChildIdentity:
-    """Resolve the actual Git child before handing it an operation capability.
+    """The identity that will run Git here: the checkout owner under root, else the current one.
 
-    Root lifecycle commands cross to the checkout owner.  Everybody else runs
-    Git as their current effective identity.  Keep this decision shared with
-    :func:`run_git`: a credential handoff must not guess from a caller's uid.
+    :func:`run_git` uses the same decision, so a credential handoff never guesses from a caller's uid.
     """
     instance_dir = Path(instance_dir).expanduser().resolve()
     if os.getuid() == 0:
@@ -108,10 +99,9 @@ def secrets_dir(instance_dir: Path) -> Path:
 
 @contextmanager
 def state_repo_lock(instance_dir: Path) -> Iterator[None]:
-    """Hold the index of the instance repo for one writer at a time.
+    """Hold the live root for one writer at a time.
 
-    The lock lives in the git dir rather than the worktree so it never shows up
-    as an untracked file in the operator's `git status`.
+    The lock lives in the git dir when there is one, so it never shows up as an untracked file.
     """
     instance_dir = Path(instance_dir).expanduser().resolve()
     lock_path = _lock_path(instance_dir)
@@ -124,7 +114,7 @@ def _lock_path(instance_dir: Path) -> Path:
     git_dir = instance_dir / ".git"
     if git_dir.is_dir():
         return git_dir / STATE_LOCK_NAME
-    # A worktree or a not-yet-initialized repo: keep the lock beside the tree.
+    # Not a main checkout: keep the lock beside the tree.
     return instance_dir / f".{STATE_LOCK_NAME}"
 
 
@@ -144,10 +134,8 @@ def commit_identity(instance_dir: Path) -> list[str]:
 def git_command(instance_dir: Path, args: list[str]) -> list[str]:
     """The only Git invocation shape allowed for an instance repository.
 
-    An instance checkout is runtime-user-owned even when install, recovery or
-    an operator's repair is root-initiated.  Git reads repository configuration
-    before it executes its subcommand, so crossing to that owner must happen
-    before every operation, including a harmless-looking reachability probe.
+    Git reads repository configuration before it runs any subcommand, so a root caller must cross to the
+    checkout's owner before every operation, read-only probes included.
     """
     instance_dir = Path(instance_dir).expanduser().resolve()
     return [
@@ -163,17 +151,10 @@ def git_command(instance_dir: Path, args: list[str]) -> list[str]:
 
 
 def git_env(base: dict[str, str] | None = None) -> dict[str, str]:
-    """The environment every Git child of this product starts with.
+    """The environment every Git child of this product starts with, a clone included.
 
-    Two policies, one place.  Noninteractive: no credential prompt and no
-    interactive SSH, so an operation is bounded rather than hanging on a
-    terminal nobody is watching.  Repository-selecting: `GIT_DIR` and its
-    siblings are removed, because Git reads them ahead of the `-C`/path the
-    caller asked for, and an inherited one would silently point a state or
-    journal write at the caller's own repository.
-
-    This is also the pre-checkout helper: a clone has no instance repository to
-    cross into yet, but its child still must not inherit that selection.
+    No credential prompt and no interactive SSH, so an operation cannot hang on an unwatched terminal; no
+    `GIT_DIR` or sibling, which Git would read ahead of the path the caller asked for.
     """
     env = dict(os.environ if base is None else base)
     for name in GIT_SELECTION_VARIABLES:
@@ -195,10 +176,7 @@ def run_git(
 ) -> subprocess.CompletedProcess[str]:
     """Run one instance-repository Git command through its privilege boundary.
 
-    Unlike :func:`git`, this returns non-zero results for callers such as the
-    checkpoint pusher that need to distinguish an expected false predicate
-    from a command failure.  It still owns command construction, identity
-    crossing, hook suppression and noninteractive execution for all callers.
+    Unlike :func:`git` it returns non-zero results, for callers that tell a false predicate from a failure.
     """
     instance_dir = Path(instance_dir).expanduser().resolve()
     env = git_env()
@@ -207,7 +185,7 @@ def run_git(
     command = _crossed_git_command(instance_dir, args, env, extra_env=extra_env, child=child, label=label)
     try:
         # Its own process group: a timeout must take Git's remote helper (`git-remote-https`) down
-        # with Git, since the production tick's unit no longer kills what it leaves behind.
+        # with Git, because the production tick's unit does not kill what it leaves behind.
         return _proc.run_isolated(command, input=input, timeout=timeout, env=env)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise StateRepoError(f"{label} failed: {exc}") from None
@@ -221,11 +199,9 @@ def run_git_bytes(
     timeout: float = 120,
     input: bytes | None = None,
 ) -> subprocess.CompletedProcess[bytes]:
-    """:func:`run_git` for a local read whose output is object bytes, not text.
+    """:func:`run_git` for a local read whose output is object bytes, never for a remote operation.
 
-    The text runner decodes and normalises line ends, which would change the bytes a digest is
-    taken over. Same command shape, identity crossing and environment; meant for local plumbing
-    such as `cat-file --batch`, never for a remote operation.
+    The text runner decodes and normalises line ends, which would change the bytes a digest covers.
     """
     instance_dir = Path(instance_dir).expanduser().resolve()
     env = git_env()
@@ -255,22 +231,17 @@ def _crossed_git_command(
 ) -> list[str]:
     """The Git command line for `instance_dir`, crossed to its owner when this process is root."""
     command = git_command(instance_dir, args)
-    # The instance checkout is runtime-user-owned.  Root install/upgrade may need to reconcile
-    # it, but Git reads repository configuration before a command (including fsmonitor), so a
-    # root Git process would execute runtime-user-controlled configuration.  Cross that boundary
-    # once, before Git starts, rather than trying to suppress every executable Git feature.
-    # `getuid` deliberately tests the process's real privilege.  Some lifecycle tests (and
-    # wrappers) only override effective identity for their own preflight, which must not make an
-    # unprivileged process attempt `runuser`.
+    # Git reads repository configuration (fsmonitor included) before a command, so a root Git process
+    # would execute what the runtime user controls. Crossing once before Git starts replaces
+    # suppressing every executable Git feature.
+    # `getuid` tests the real privilege: a caller that only overrides its effective identity must not
+    # make an unprivileged process attempt `runuser`.
     if os.getuid() == 0:
         try:
             child = child or git_child_identity(instance_dir)
             if child.uid != 0:
-                # `runuser` rebuilds the calling environment, and what it keeps
-                # depends on its PAM configuration. Restate the whole policy as
-                # command arguments, so neither a credential prompt nor an
-                # inherited repository selection can come back after the owner
-                # crossing.
+                # PAM decides what survives `runuser`, so the whole policy is restated as arguments:
+                # neither a credential prompt nor an inherited repository selection can come back.
                 command = [
                     "runuser",
                     "--user",
@@ -280,11 +251,8 @@ def _crossed_git_command(
                     *[argument for name in GIT_SELECTION_VARIABLES for argument in ("--unset", name)],
                     f"GIT_TERMINAL_PROMPT={env['GIT_TERMINAL_PROMPT']}",
                     f"GIT_SSH_COMMAND={env['GIT_SSH_COMMAND']}",
-                    # PAM decides which parent environment entries survive
-                    # runuser.  `extra_env` is the explicit, controlled seam
-                    # for non-secret per-command context such as the managed
-                    # credential helper's instance location, so restate it
-                    # after the privilege crossing as well.
+                    # `extra_env` is the seam for non-secret per-command context, such as the managed
+                    # credential helper's instance location.
                     *[f"{name}={value}" for name, value in sorted((extra_env or {}).items())],
                     *command,
                 ]
@@ -302,12 +270,10 @@ def run_as_git_child(
     extra_env: dict[str, str] | None = None,
     child: GitChildIdentity | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    """Run a non-Git consumer under the identity selected for instance Git.
+    """Run a non-Git command under the identity selected for instance Git.
 
-    A managed credential readiness probe must not inspect a runtime-user-owned
-    installation key as root and then speak for the eventual Git child.  This
-    narrow runner shares the same identity crossing and controlled environment
-    as :func:`run_git`, without accepting repository-controlled Git config.
+    A credential readiness probe must not inspect a runtime-user-owned key as root and then speak for the
+    eventual Git child. Same crossing and environment as :func:`run_git`, without repository Git config.
     """
     instance_dir = Path(instance_dir).expanduser().resolve()
     resolved = child or git_child_identity(instance_dir)
@@ -357,8 +323,7 @@ def run_git_checked(
 ) -> subprocess.CompletedProcess[str]:
     """:func:`run_git` for a command that must succeed, failing as the caller's own `error` class.
 
-    A non-zero exit raises ``error("<label> failed: <Git's last line>")``; a runner failure (Git
-    missing, a timeout) raises ``error`` with the runner's own text.
+    A non-zero exit raises ``error("<label> failed: <Git's last line>")``; a runner failure keeps its text.
     """
     try:
         result = run_git(instance_dir, args, label=label, timeout=timeout, extra_env=extra_env, input=input)
@@ -392,11 +357,10 @@ def read_blobs(
     error: type[Exception] = StateRepoError,
     label: str = "snapshot blobs",
 ) -> dict[str, bytes]:
-    """The bytes of each blob, read in one `cat-file --batch` (the text runner would alter them).
+    """The bytes of each blob, read in one `cat-file --batch`.
 
-    `git_args` precede `cat-file` (``--git-dir <repo>`` for a bare repository). Output that ends
-    before a header or a body it announced (a truncated or interrupted read) is refused as
-    ``error``, never an index error or a short blob.
+    `git_args` precede `cat-file` (``--git-dir <repo>`` for a bare repository). Truncated output is refused
+    as ``error``, never an index error or a short blob.
     """
     try:
         result = run_git_bytes(
@@ -446,11 +410,9 @@ def require_repo(instance_dir: Path) -> Path:
 
 
 def packing_controls(instance_dir: Path) -> dict[str, str | None]:
-    """Read only the instance checkout's local packing controls.
+    """Read the instance checkout's packing controls, explicitly `--local`.
 
-    ``--local`` is part of the command rather than an assumption about Git's
-    default scope. This makes the boundary mechanically visible in lifecycle
-    and doctor paths and leaves global and registered-project configuration out.
+    Global and registered-project configuration stay out of lifecycle and doctor paths.
     """
     instance = require_repo(instance_dir)
     values: dict[str, str | None] = {}
@@ -463,15 +425,15 @@ def packing_controls(instance_dir: Path) -> dict[str, str | None]:
 
 
 def configure_packing_controls(instance_dir: Path, *, dry_run: bool = False) -> tuple[str, ...]:
-    """Idempotently set the three supported local instance packing controls."""
+    """Idempotently set the supported local instance packing controls and return the drifted keys."""
     instance = require_repo(instance_dir)
     current = packing_controls(instance)
     drifted = tuple(key for key, expected in PACKING_CONTROLS if current.get(key) != expected)
     if not drifted or dry_run:
         return drifted
     with state_repo_lock(instance):
-        # Re-read while holding the repository writer lock. A concurrent local
-        # lifecycle run can then converge without one writer undoing another.
+        # Re-read under the writer lock, so concurrent lifecycle runs converge instead of undoing
+        # each other.
         current = packing_controls(instance)
         drifted = tuple(key for key, expected in PACKING_CONTROLS if current.get(key) != expected)
         for key, expected in PACKING_CONTROLS:
@@ -496,10 +458,9 @@ def status(instance_dir: Path, pathspec: tuple[str, ...]) -> str:
 
 
 def commit(instance_dir: Path, pathspec: tuple[str, ...], message: str) -> str | None:
-    """Stage and commit one writer's pathspec. Returns the new HEAD, or None.
+    """Stage and commit one writer's pathspec. Returns the new HEAD, or None when nothing changed.
 
-    None means the pathspec held nothing to commit; the caller decides whether
-    that is normal (an unchanged tick) or a fault (a write that changed nothing).
+    The caller decides whether None is normal (an unchanged tick) or a fault.
     """
     git(instance_dir, ["add", "--", *pathspec], label="stage state")
     if not status(instance_dir, pathspec):

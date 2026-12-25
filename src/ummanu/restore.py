@@ -213,8 +213,8 @@ def import_normalized_board(
     from ummanu.sprints import sprint_admission_lock
 
     data_dir = data_dir.expanduser().resolve()
-    # Keep restore/sprint admission ahead of the ownership lane, and keep the
-    # lane outside SQL so a waiting recovery never holds board rows.
+    # The ownership lane comes after the restore and admission locks and before SQL, so a waiting
+    # recovery never holds board rows.
     try:
         with (
             file_lock(data_dir / "board" / ".restore.lock"),
@@ -259,10 +259,8 @@ def _import_normalized_board(data_dir: Path, *, client: SqlCardClient, instance:
     existing_sprints = _existing_sprints(data_dir, client, sprints)
     prefix = _restore_request_prefix(data_dir, writer.audit, set(existing) | set(existing_sprints))
     _validate_deferred_restore_comments(writer.audit, cards, sprints, prefix)
-    # The writes follow `board.import_order.IMPORT_PHASES`, the one statement of their order:
-    # history first, so a restored row claiming an exported request finds its `requests`
-    # row (`issue_comment_claims_its_request`); the record kinds, comments, closure, order
-    # and sprints after it.
+    # The writes follow `board.import_order.IMPORT_PHASES`. History goes first, so a restored row
+    # claiming an exported request finds its `requests` row (`issue_comment_claims_its_request`).
     _restore_board_history(data_dir, writer.audit)
     ordered_cards = sorted(cards, key=_restore_card_order)
     columns, swimlanes = _ensure_restore_swimlanes(client, board_id, columns, swimlanes, ordered_cards)
@@ -436,8 +434,8 @@ def restore_po(
 def _restore_notes(data_dir: Path, notes: NotesCapture | None, runtime_user: str | None) -> None:
     """Publish a captured notes file into the PO workspace as `runtime_user`, or describe its absence.
 
-    A filesystem phase: a retry compares the target with the capture again, and a refusal leaves
-    the target as it was and admission held.
+    A retry compares the target with the capture again; a refusal leaves the target as it was and
+    admission held.
     """
     if notes is None:
         _update_restore_state(
@@ -568,8 +566,8 @@ def _restore_po_sql(
 ) -> dict[str, Any]:
     """Begin admission, persist the plan, import at parity, prepare contexts and finish, in order.
 
-    Context preparation and finish read only rows the import transaction committed; `begin_only`
-    stops once the hold is durable.
+    Contexts and finish read only rows the import transaction committed; `begin_only` stops once the hold
+    is durable.
     """
     from ummanu.board.po_restore import PoRestoreStore, _check_plan_path, prepare_po_restore
     from ummanu.board.sql_cards import SqlCardClient
@@ -607,7 +605,7 @@ def _restore_po_sql(
             "error": f"PO SQL restore failed at {step}: {exc}",
         }
     except (OSError, PoStoreError, TaskError) as exc:
-        # Store and SQL errors can quote row values; the dialogue never reaches a diagnostic.
+        # Store and SQL errors can quote row values, so only the exception type reaches a diagnostic.
         return {
             "phase": phase,
             "changed": phase != "captured",
@@ -622,8 +620,8 @@ def _restore_po_sql(
 def _restore_board_history(data_dir: Path, audit: Any) -> None:
     """Recreate portable committed request/audit history without replaying effects.
 
-    The import's first write phase (`board.import_order`): these rows reference no board row, and
-    an exported issue or product comment claims one of them by its `[request-id:...]` stamp.
+    The import's first write phase: these rows reference no board row, and an exported issue or product
+    comment claims one of them by its `[request-id:...]` stamp.
     """
     path = data_dir / "board" / "audit.json"
     try:
@@ -705,7 +703,7 @@ def _ensure_restore_swimlanes(
 
         if refused_in_transaction(client, exc):
             raise store_refusal("swimlane batch", exc) from None
-        # A lost aggregate answer can follow any applied subset.  The fresh map below is the proof.
+        # A lost aggregate answer can follow any applied subset; the fresh map below is the proof.
     raw = client.call("getActiveSwimlanes", project_id=board_id) or []
     refreshed = {
         identifier: str(lane.get("name") or "")
@@ -798,7 +796,7 @@ def _validate_deferred_restore_comments(
             and event.get("ref") in card_refs
             and request_id == f"{prefix}card:{event.get('ref')}"
         ):
-            # The card transaction validates the complete content identity and resumes it below.
+            # The card transaction validates the full content identity and resumes this event.
             continue
         payload = event.get("payload")
         identity = expected.get(request_id)
@@ -922,9 +920,7 @@ SPRINT_PARITY_FIELDS = (
 def _check_restored_observers(sprints: list[dict[str, Any]], instance: Path | None) -> None:
     """Validate the whole exported observer set before the first backend write of any set.
 
-    A row without a readable value is either a corrupt export or one taken before the observer
-    migration, and restoring it either way would publish a row the reader this installation comes
-    back with immediately calls corrupt. Nothing is written here: it is the preflight.
+    The strict sprint reader would call a row restored without a readable value corrupt.
     """
     profiles: set[str] = set()
     if any(str(sprint.get("status") or "") == "open" for sprint in sprints):
@@ -966,12 +962,10 @@ def _check_restored_observers(sprints: list[dict[str, Any]], instance: Path | No
 
 
 def _check_restored_executors(sprints: list[dict[str, Any]]) -> None:
-    """Validate the exported executor pins as a set, beside the observers and before any write.
+    """Validate the exported executor pins as a set, before any write.
 
-    Absence is legal here and needs no repair: a sprint that pins nobody carries neither key, and
-    every export taken before these fields existed is one of those. What is refused is a key that is
-    there and is not a profile name, because recovering it as absence would turn a constraint the
-    owner set into "the observer chooses", silently and durably.
+    Absence is legal: that sprint pins nobody. A present key that is not a profile name is refused,
+    because reading it as absence would silently turn the owner's constraint into "the observer chooses".
     """
     from ummanu.sprint_observer import EXECUTOR_PINNED, parse_executor
 
@@ -988,10 +982,8 @@ def _check_restored_executors(sprints: list[dict[str, Any]]) -> None:
 def _check_restored_admission(sprints: list[dict[str, Any]], instance: Path | None) -> None:
     """Refuse an export whose open sprints this installation would never have admitted.
 
-    `restore_create` is deliberately not an admission decision, so the set as a whole is asked once,
-    here, before the first backend write: an archive carrying two open sprints that share a product,
-    a reservation, a repository tree or an observer head would otherwise be a way to arrive at
-    exactly the pair admission exists to refuse. The limit is the target installation's.
+    `restore_create` makes no admission decision, so the whole set is judged once here, against the
+    target installation's limit; an archive must not produce a pair admission would refuse.
     """
     from ummanu.sprints import (
         instance_open_sprint_limit,
@@ -1014,7 +1006,7 @@ def _check_restored_admission(sprints: list[dict[str, Any]], instance: Path | No
         raise RestoreError(f"restored open sprints are not admissible on this installation: {problem}")
 
 
-# Preserve absent ownership keys; empty replacement is lossy.
+# Marks an absent ownership key, which an empty value would misreport.
 _ABSENT = object()
 
 
@@ -1042,7 +1034,7 @@ def _restore_sprint_metadata(sprint: dict[str, Any]) -> dict[str, str]:
                 json.dumps(list(sprint.get("reservations") or []), separators=(",", ":")),
             ),
         )
-        # Preserve absent ownership fields rather than invent empty values.
+        # Absent ownership stays absent.
         if value not in {"", "[]"}
     }
     return ownership | {
@@ -1071,14 +1063,13 @@ def _restore_sprint_metadata(sprint: dict[str, Any]) -> dict[str, str]:
         "sprint_resume": (json.dumps(resume, sort_keys=True, separators=(",", ":")) if resume else ""),
         "sprint_source_audit": json.dumps(sprint["audit"], sort_keys=True, separators=(",", ":")),
         **({"sprint_observer": encode_observer(sprint["observer"])} if "observer" in sprint else {}),
-        # Written back only for a role the record declares, so a restored row carries the pin it
-        # was exported with and no field at all where the owner pinned nobody.
+        # Only for a role the record pins; otherwise the restored row has no field at all.
         **{
             EXECUTOR_FIELDS[role]: encode_executor(str(sprint[role]))
             for role in EXECUTOR_FIELDS
             if sprint.get(role)
         },
-        # Only what the record carries: a sprint exported without them restores without them.
+        # Only what the record carries.
         **({"sprint_po_session": str(sprint["po_session"])} if sprint.get("po_session") else {}),
         **(
             {LOCAL_RUN_EXCEPTIONS_FIELD: json.dumps(sprint["local_run_exceptions"], separators=(",", ":"))}
@@ -1098,7 +1089,7 @@ def _restore_sprint_metadata(sprint: dict[str, Any]) -> dict[str, str]:
             sprint.get("owner_decisions", []), sort_keys=True, separators=(",", ":")
         ),
         **({sprint_dod.FIELD: sprint_dod.encode(sprint["dod_items"])} if "dod_items" in sprint else {}),
-        # The e2e run budget as exported (secretary-1796); an export without it restores the default.
+        # An export without the e2e run budget restores the default.
         **(
             {
                 "sprint_e2e_budget": str(int(sprint["e2e"]["budget"])),
@@ -1127,10 +1118,8 @@ def rebuild_memory_index(
 ) -> int:
     """Replace the derived index from restored canon.
 
-    `isolated` builds the in-process embedder in a short-lived child process instead (ummanu-53
-    P14). The model is resident only while the child runs, and the host gets that memory back when
-    the child exits, so a caller that goes on to start `ummanu-memory-mcp` (recover's host step) never
-    holds a second copy of the model beside the service's own.
+    `isolated` builds the in-process embedder in a short-lived child, so the host gets the model's memory
+    back before a caller such as recover's host step starts `ummanu-memory-mcp` with its own copy.
     """
     data_dir = data_dir.expanduser().resolve()
     memory_dir = data_dir / "memory"
@@ -1219,11 +1208,10 @@ def _embedded_rebuild_child(sender, *arguments) -> None:
 def _embedded_rebuild_in_child(facts_dir: Path, memory_dir: Path, model: str, dim: int, threads: int) -> int:
     """`_embedded_rebuild` in a forked child, so the model is gone from the host once it returns.
 
-    Forked rather than spawned: the child needs no second import of the product, and it runs the
-    rebuild this process would have run, under the same configuration. The parent never imports the
-    embedding stack. A child the kernel kills (an OOM kill is exit 137) is named by its signal.
+    A fork keeps this process's configuration and needs no second import of the product; the parent never
+    imports the embedding stack. A child the kernel kills (an OOM kill) is named by its signal.
     """
-    # A buffered line the child inherits would otherwise be written twice, once by each process.
+    # A buffered line the child inherits would be written twice.
     sys.stdout.flush()
     sys.stderr.flush()
     context = multiprocessing.get_context("fork")
@@ -1266,7 +1254,7 @@ def restore_findings(data_dir: Path) -> list[str]:
     if state.get("sprint_parity") == "failed":
         findings.append("sprint restore parity failed")
     elif "sprints" in state and state.get("sprints") != "complete":
-        # Older recovery state without sprints has no sprint step to diagnose.
+        # A state without `sprints` never tracked that step.
         findings.append("sprint restore is incomplete")
     if state.get("sprint_close_coverage") == "restored" and state.get("sprint_close_parity") != "complete":
         findings.append("sprint close facts restore parity failed")
@@ -1309,9 +1297,8 @@ def _normalized_cards(
     data_dir: Path, *, registered_project_ids: set[str] | None = None
 ) -> list[dict[str, Any]]:
     try:
-        # Released materializers before the paired export left only cards.json in the local
-        # restore directory. Preserve that demonstrated input; every current producer requires
-        # the pair, and a present NDJSON file must still match exactly.
+        # Older materializers left only cards.json, so a missing NDJSON is accepted here. Every current
+        # producer requires the pair, and a present NDJSON file must match exactly.
         cards = validated_normalized_cards(
             data_dir / "board",
             registered_project_ids=registered_project_ids,
@@ -1325,8 +1312,8 @@ def _normalized_cards(
         if not isinstance(card.get("fields"), dict) or not isinstance(card.get("metadata"), dict):
             raise RestoreError("normalized board export has invalid task data")
         _fold_checkpoint_extensions(card)
-        # Exports taken before the tasks table stated its record type carry none on older task
-        # rows; absent means task, as in `reference_repair`. A present unknown value is refused.
+        # Older exports carry no record type on task rows: absent means task, as in
+        # `reference_repair`, and an unknown value is refused.
         if "record_type" not in card["metadata"]:
             card["metadata"]["record_type"] = "task"
         if card["metadata"].get("record_type") not in _RECORD_TYPES:
@@ -1439,9 +1426,8 @@ def _normalized_sprints(data_dir: Path) -> list[dict[str, Any]]:
 def _check_sql_sprint_current_tasks(cards: list[dict[str, Any]], sprints: list[dict[str, Any]]) -> None:
     """Refuse a normalized cursor that the scoped SQL relation cannot represent.
 
-    A cursor is a pointer, never an instruction to attach or reparent a Card.  Checking the two
-    exported sets here keeps an invalid archive from writing even its first Pipeline row and gives
-    the operator a stable restore error instead of a commit-time foreign-key diagnostic.
+    A cursor is a pointer, never an instruction to attach or reparent a Card. Checked before the first
+    row is written, so an invalid archive gets this error and not a commit-time foreign-key diagnostic.
     """
     linked = {
         (str(card["reference"]), str(card.get("metadata", {}).get("sprint_ref") or "")) for card in cards
@@ -1472,11 +1458,9 @@ def _exported_current_tasks(sprint: dict[str, Any]) -> bool:
 def _restore_request_prefix(data_dir: Path, audit: SqlTaskAudit, live_refs: set[str]) -> str:
     """Return the request-id namespace this recovery writes its audit under.
 
-    Restore events are durable, so a second recovery from a recovered checkpoint meets its own
-    request ids again; reusing them would short-circuit every write as already committed against a
-    backend that holds nothing. A namespace whose committed events name entities the target does not
-    have was written against an earlier backend, so this recovery takes a fresh one and
-    `restore-state.json` keeps it.
+    Restore events are durable, so reusing the ids of a recovery into another backend would short-circuit
+    every write as already committed. A namespace is therefore replaced when its committed events name
+    entities the target lacks or the export already holds it; `restore-state.json` keeps the choice.
     """
     state = restore_state(data_dir)
     token = state.get("restore_namespace")
@@ -1487,7 +1471,7 @@ def _restore_request_prefix(data_dir: Path, audit: SqlTaskAudit, live_refs: set[
         or _namespace_is_exported(data_dir, token)
     ):
         token = uuid.uuid4().hex
-        # Missing `sprints` means this recovery never tracked that step.
+        # A missing `sprints` means the recorded recovery never tracked that step.
         _update_restore_state(data_dir, restore_namespace=token, sprints=state.get("sprints", "pending"))
     return f"restore:{token}:"
 
@@ -1495,12 +1479,9 @@ def _restore_request_prefix(data_dir: Path, audit: SqlTaskAudit, live_refs: set[
 def _namespace_is_exported(data_dir: Path, token: str) -> bool:
     """Whether the history this recovery is about to restore already holds this namespace.
 
-    The store starts a recovery empty and gets its history back from the export after the
-    namespace is chosen (`_restore_board_history`), so an earlier recovery's events are not in the
-    audit yet at that moment -- they are in the export, beside the `restore-state.json` that names the
-    same token. Reusing it would have this recovery write its own events under request ids the
-    restored history is about to claim with another payload. An export that cannot be read answers
-    no here; `_restore_board_history` refuses it by name later.
+    History returns from the export only after the namespace is chosen (`_restore_board_history`), so an
+    earlier recovery's events are not in the audit yet. Reusing its token would claim their request ids
+    with another payload. An unreadable export answers no; `_restore_board_history` refuses it later.
     """
     prefix = f"restore:{token}:"
     board = data_dir / "board"
@@ -1544,12 +1525,10 @@ def _restore_position(card: dict[str, Any]) -> int | None:
 
 
 def _restored_order_mismatch(cards: list[dict[str, Any]], actual: dict[str, dict[str, Any]]) -> bool:
-    """Сверяет порядок открытых карточек внутри (колонка, свимлейн).
+    """Whether the open cards of any (column, swimlane) group are out of their exported order.
 
-    Абсолютные номера позиций сравнивать нельзя: старая доска держала позиции плотными среди активных
-    задач, а закрытая задача сохраняет устаревшее значение и перестаёт занимать слот, поэтому
-    экспорт живой доски содержит и дыры, и повторы. Восстановимо здесь только относительное
-    расположение; у закрытых карточек позиции нет вовсе.
+    Absolute positions are not comparable: an export can hold gaps and repeats, because a closed card
+    keeps a stale value without taking a slot. Closed cards have no order to restore.
     """
     groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for card in cards:
@@ -1557,7 +1536,7 @@ def _restored_order_mismatch(cards: list[dict[str, Any]], actual: dict[str, dict
             continue
         groups.setdefault((str(card["column"]), str(card.get("swimlane") or "")), []).append(card)
     for group in groups.values():
-        # Match the creation ordering and tie-breaker.
+        # Same order and tie-breaker as creation.
         expected = [card["reference"] for card in sorted(group, key=_restore_card_order)]
         live = sorted(
             group,
@@ -1635,18 +1614,15 @@ def _restore_fields(card: dict[str, Any]) -> dict[str, str]:
         "supersedes": value("supersedes"),
         "complexity": typed.routing.complexity.value,
         "family_preference": typed.routing.family_preference.value,
-        # Legacy `exec` reads as no mode; live modes round-trip unchanged.
+        # Legacy `exec` reads as no mode.
         "codex_launch_mode": typed.routing.codex_launch_mode or "",
     }
 
 
 def _fold_checkpoint_extensions(card: dict[str, Any]) -> None:
-    """Read a record's `extensions` through the one fold rule, into what restore writes.
+    """Fold a record's `extensions`, older top-level bag keys included, into what restore writes.
 
-    A checkpoint or archive written before revision `0014_neutral_extension_bag` may carry its bag
-    under an older top-level key.  Every such key folds into the current bag, and the bag's fields
-    reach `metadata` (which is what restore writes, and what lands back in the bag) unless
-    `metadata` already names them; its lane fills an empty `swimlane`.
+    The bag's fields reach `metadata` unless it already names them; its lane fills an empty `swimlane`.
     """
     if "extensions" not in card:
         return
@@ -1665,8 +1641,8 @@ def _fold_checkpoint_extensions(card: dict[str, Any]) -> None:
 def _core_from_export(card: dict[str, Any]) -> dict[str, Any]:
     fields = _restore_fields(card)
     metadata = card["metadata"]
-    # Not a restore field: a card exported without a stored choice is restored without one, and
-    # both read as the same value.
+    # Not a restore field: a card without a stored choice is restored without one, and both read as
+    # the same value.
     kind = TaskMetadata.from_legacy(
         {"review": metadata.get("review"), "live_impact": metadata.get("live_impact")},
         codex_modes=CODEX_LAUNCH_MODES,
@@ -1698,7 +1674,7 @@ def _core_from_export(card: dict[str, Any]) -> dict[str, Any]:
             "seed_ref": metadata.get("seed_ref") or None,
             "supersedes": metadata.get("supersedes") or None,
         },
-        # Absolute position is intentionally not compared; see _restored_order_mismatch.
+        # Absolute position is not compared; see _restored_order_mismatch.
         "swimlane": str(card.get("swimlane") or "") or None,
         "comments": [{"body": body} for body in _restore_comments(card)],
         "product_issue_metadata": _product_issue_metadata(card["metadata"]),
@@ -1830,9 +1806,8 @@ def restore_postgres_backup(
 ) -> RestorePlan:
     """Restore a PostgreSQL full archive into a distinct, empty local store.
 
-    The target container, credentials and roles remain owned by the existing
-    board-store lifecycle.  This operation applies/verifies that lifecycle,
-    restores data as owner, proves normalized parity, and starts no processes.
+    The board-store lifecycle owns the container, credentials and roles. This restores data as owner,
+    proves normalized parity and starts no processes.
     """
     archive = archive.expanduser()
     verified = _verify_plain_tar(archive)
@@ -2034,7 +2009,7 @@ def _stage_and_publish(plain_archive: Path, target: Path, *, policy: BackupPolic
                     relative = Path(member.name.removeprefix(prefix))
                     if is_memory_journal_git_runtime_entry(relative):
                         continue
-                    # A full archive from before the model cache left the policy still carries it.
+                    # Older full archives carry the model cache; it is skipped.
                     if is_memory_model_cache_entry(relative) and not _allowed_data_path(
                         relative.as_posix(), policy
                     ):
@@ -2059,7 +2034,7 @@ def _stage_and_publish(plain_archive: Path, target: Path, *, policy: BackupPolic
                 sprints="pending",
                 memory_index="pending",
                 reconcile="pending",
-                # Archive audit and progress belong to this data directory's backend.
+                # The archive's own progress names another backend.
                 restore_namespace=uuid.uuid4().hex,
             )
             _reject_existing_target(target)

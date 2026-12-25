@@ -1,12 +1,8 @@
-"""Interactive ummanu launch — the trusted operator entry point.
+"""Interactive ummanu launch, the trusted operator entry point.
 
-`ummanu shell` is the human operator's own tool, not a pipeline role. It boots a chosen head
-(claude, codex, hermes or any heads.toml profile) with the *full* installation runtime env, so
-board access and every other credential are present regardless of which head runs. Automated
-worker/reviewer heads stay narrowly scoped through role_env; the operator deliberately does not.
-
-The env is injected at the launch boundary, not by the head, so switching heads never changes
-whether the credentials are there.
+`ummanu shell` is the human operator's tool, not a pipeline role: it boots a chosen head with the *full*
+installation runtime env, while worker and reviewer heads stay narrowly scoped through role_env. The env
+is injected at the launch boundary, so every head gets the same credentials.
 
 The head starts in the installation's interactive workspace, `<data>/interactive`, which carries its
 persona (`ummanu.runtime.interactive_workspace`); `--workspace` names another directory instead.
@@ -38,11 +34,9 @@ from ummanu.runtime.head import (
 from ummanu.runtime.paths import default_instance_path
 from ummanu.runtime.role_env import load_env_file
 
-# The operator names a head the way a human thinks about it ("claude", "codex", "hermes"): a bare
-# adapter name is an adapter choice, never a profile id, and picks that adapter's head from the
-# installation's registry. Any real heads.toml profile id is also accepted verbatim, so
-# `--head claude-opus-high` or `--head codex-sol-medium` work too. With no `--head`, the shell opens
-# on the registry's `role_defaults.new_card`.
+# A bare adapter name picks that adapter's head from the installation's registry and is never a profile
+# id; any heads.toml profile id is accepted verbatim. Without `--head` the shell opens on the registry's
+# `role_defaults.new_card`.
 SHELL_ADAPTERS = ("claude", "codex", "hermes")
 DEFAULT_HEAD_ROLE = "new_card"
 
@@ -56,9 +50,9 @@ def operator_env(
     *,
     base_env: dict[str, str] | None = None,
 ) -> dict[str, str]:
-    """Full runtime env for the operator: base process env overlaid with the entire runtime.env.
+    """Full runtime env for the operator: the process env overlaid with the entire runtime.env.
 
-    No allowlist and no sensitive-name scrubbing — that is the point.
+    Deliberately without an allowlist or sensitive-name scrubbing.
     """
     base = dict(os.environ if base_env is None else base_env)
     source = load_env_file(env_file)
@@ -74,14 +68,12 @@ def resolve_profile_id(head: str | None, *, registry: head_registry.Registry | N
         head = head_registry.required_role_default(reg.role_defaults, DEFAULT_HEAD_ROLE)
     elif head in SHELL_ADAPTERS:
         return adapter_profile(head, reg)
-    # An id the registry does not define — one the installation has retired included — fails by
-    # name with the known ids rather than being routed to a look-alike.
+    # An id the registry does not define fails by name with the known ids, never routed to a look-alike.
     return reg.resolve(head)
 
 
 def adapter_profile(adapter: str, registry: head_registry.Registry) -> str:
-    """The profile a bare adapter name opens: the first role default on that adapter, else the
-    first profile on it in id order."""
+    """The profile a bare adapter name opens: the first role default on it, else its first profile by id."""
     routed = [str(head) for head in registry.role_defaults.values() if isinstance(head, str)]
     candidates = [*routed, *registry.known()]
     for pid in candidates:
@@ -101,13 +93,9 @@ def render_interactive(
 ) -> str:
     """The interactive (no seeded prompt) launch command for a profile's adapter.
 
-    The same renderer every launched head goes through, asked for the same shape a dispatcher- or
-    tick-launched head gets: `prompt=None` is the command that carries no prompt, and an operator
-    types into the session once it is up. Two things differ, and both are this caller: the command
-    is not wrapped for a role, because it execs in a terminal the operator already owns with the
-    environment they already have; and a Codex head is not preflighted through `codex_preflight`
-    beforehand, because the trust dialog the flags do not always answer is being put to somebody
-    who is sitting in front of it. So this writes nothing to the runtime's own config.
+    Same renderer as every launched head, with two differences: the command is not wrapped for a role,
+    because the operator's terminal already has its environment, and Codex is not preflighted, because the
+    operator can answer its trust dialog. So this writes nothing to the runtime's own config.
     """
     reg = registry or head_registry.load_registry()
     profile = reg.profile(profile_id)
@@ -121,8 +109,8 @@ def render_interactive(
 class ShellTarget:
     """The one resolution of the selected installation a shell launch uses throughout."""
 
-    # The data dir every part of the launch reads: the Codex home binding, the memory grant, and
-    # the default workspace. None only when `--workspace` was given and no installation resolves.
+    # Read by the Codex home binding, the memory grant and the default workspace. None only when
+    # `--workspace` was given and no installation resolves.
     data_dir: Path | None
     # The head's cwd and Codex trust directory.
     workspace: str
@@ -133,14 +121,9 @@ def resolve_shell_target(
 ) -> ShellTarget:
     """Resolve the selected installation's data dir once, and the workspace from it.
 
-    The data dir is, in order: `UMMANU_DATA_DIR`, the data dir of `UMMANU_INSTANCE`, of the
-    `--env-file`'s instance, else of the default instance (`env` is the operator env, the process
-    env overlaid with the runtime env file). The workspace is `--workspace` when given, else
-    `<data>/interactive`.
-
-    The interactive workspace is never materialized here. Upgrade and recover own it (they read the
-    product checkout and the live root, and hand the tree to the runtime user); a missing one is
-    refused with the command that creates it.
+    The data dir is, in order: `UMMANU_DATA_DIR`, that of `UMMANU_INSTANCE`, of the `--env-file`'s instance,
+    else of the default instance; `env` is the operator env. The workspace is `--workspace`, else
+    `<data>/interactive`, which upgrade and recover own: a missing one is refused, never created here.
     """
     from ummanu.config import DataDirError, instance_data_dir
 
@@ -173,10 +156,9 @@ def resolve_shell_target(
 
 @contextmanager
 def _bound(data_dir: Path | None, env: dict[str, str]) -> Iterator[None]:
-    """Name `data_dir` as `UMMANU_DATA_DIR` in this process and the launch env for the block.
+    """Name `data_dir` as `UMMANU_DATA_DIR` in this process and in the launch env for the block.
 
-    Codex home rendering reads the process env, the launched head reads `env`; both get the one
-    resolved value. The previous process value is restored on exit.
+    Codex home rendering reads the process env and the launched head reads `env`, so both need it.
     """
     if data_dir is None:
         yield
@@ -200,7 +182,7 @@ def run_shell(args: argparse.Namespace) -> int:
     except SessionError as exc:
         print(f"ummanu shell: {exc}", file=sys.stderr)
         return 2
-    # A Codex shell renders its CODEX_HOME against the same data dir the workspace came from.
+    # Codex home rendering must see the data dir the workspace came from.
     with _bound(target.data_dir, env):
         return _run_shell(args, env, target)
 
