@@ -26,6 +26,7 @@ anomaly the daily sweep hasn't looked at yet, and vice versa.
 
 from __future__ import annotations
 
+import argparse
 import json
 import subprocess
 import sys
@@ -200,11 +201,22 @@ def cmd_deep_sweep_advance() -> int:
     return 0
 
 
+COMMANDS = ("scan", "advance", "precheck", "status", "deep-sweep-since", "deep-sweep-advance", "role-skills")
+
+
 def main(argv=None, reader: signals.StewardSignalReader | None = None) -> int:
     argv = list(argv or [])
     cmd = argv[0] if argv else "help"
+    if cmd not in COMMANDS:
+        print(__doc__)
+        return 0 if cmd in ("help", "-h", "--help") else 2
+    # Parsed before the command runs: `advance --help` must not advance anything.
+    parser = argparse.ArgumentParser(prog=f"python3 -P -m ummanu automations steward {cmd}")
+    if cmd in {"scan", "role-skills"}:
+        parser.add_argument("--json", action="store_true")
+    ns = parser.parse_args(argv[1:])
     if cmd == "scan":
-        return cmd_scan("--json" in argv, reader)
+        return cmd_scan(ns.json, reader)
     if cmd == "advance":
         return cmd_advance(reader)
     if cmd == "precheck":
@@ -215,10 +227,7 @@ def main(argv=None, reader: signals.StewardSignalReader | None = None) -> int:
         return cmd_deep_sweep_since()
     if cmd == "deep-sweep-advance":
         return cmd_deep_sweep_advance()
-    if cmd == "role-skills":
-        return cmd_role_skills("--json" in argv)
-    print(__doc__)
-    return 0 if cmd in ("help", "-h", "--help") else 2
+    return cmd_role_skills(ns.json)
 
 
 if __name__ == "__main__":

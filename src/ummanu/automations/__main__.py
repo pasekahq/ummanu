@@ -13,6 +13,7 @@ board ports steward and retro need from `ummanu` and hands everything else to `m
 
 from __future__ import annotations
 
+import argparse
 import sys
 from dataclasses import dataclass
 from importlib import import_module
@@ -25,21 +26,19 @@ HEALTH_COMPONENTS = ("curator", "retro", "pipeline", "steward")
 
 @dataclass(frozen=True)
 class DispatchArguments:
-    """The dispatch flags both this runner and the composition root read.
-
-    The variant is the first argument that is not a flag.
-    """
+    """The dispatch arguments both this runner and the composition root read."""
 
     cleanup_only: bool
     variant: str | None
 
 
 def parse_dispatch_arguments(argv: list[str]) -> DispatchArguments:
-    """Parse the dispatch flags without dispatching."""
-    return DispatchArguments(
-        cleanup_only="--cleanup-only" in argv,
-        variant=next((arg for arg in argv if not arg.startswith("--")), None),
-    )
+    """Parse the dispatch arguments without dispatching; help and unknown arguments exit here."""
+    parser = argparse.ArgumentParser(prog="python3 -P -m ummanu automations <agent> dispatch")
+    parser.add_argument("variant", nargs="?", help="a [variants.<name>] table of the agent's automation.toml")
+    parser.add_argument("--cleanup-only", action="store_true", help="exit without dispatching")
+    ns = parser.parse_args(argv)
+    return DispatchArguments(cleanup_only=ns.cleanup_only, variant=ns.variant)
 
 
 def main(argv=None) -> int:
