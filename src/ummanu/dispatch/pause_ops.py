@@ -19,6 +19,7 @@ from typing import Any
 
 from ummanu._fsutil import file_lock
 from ummanu.board.head_changes import CAUSE_OPERATOR_STOP
+from ummanu.board.models import CardState
 from ummanu.dispatch.head_changes import record_head_stop, role_run
 from ummanu.dispatch.helpers import WORKER_REPORT_MARKERS, _last_marker, scrub_host_output
 from ummanu.dispatch.launch import (
@@ -555,7 +556,7 @@ def _resume_heads(
             continue
         record.paused_reviewer_at = 0.0
         task = _load_task(runtime, ref)
-        if task is None or task.get("state") not in {"validate", "review"}:
+        if task is None or task.get("state") not in {CardState.VALIDATE, CardState.REVIEW}:
             skipped.append(f"{ref}:reviewer")
             continue
         if _last_marker(task, record.review_baseline, REVIEW_MARKERS):
@@ -583,7 +584,7 @@ def _resume_heads(
             continue
         record.paused_worker_at = 0.0
         task = _load_task(runtime, ref)
-        if task is None or task.get("state") != "in_progress" or not record.workspace:
+        if task is None or task.get("state") != CardState.IN_PROGRESS or not record.workspace:
             # The card no longer wants a worker head, so the tick owns it from here.
             parked.append(f"{ref}:worker")
             continue

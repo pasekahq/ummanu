@@ -9,6 +9,7 @@ from typing import Any
 
 from ummanu.board.completion_evidence import is_po_executed
 from ummanu.board.e2e_record import AFTER_MERGE, AM_COVERED, AM_PENDING, e2e_state
+from ummanu.board.models import CardState
 from ummanu.board.owner_handover import OWNER_ESCALATION, attention_record, waiting_owner
 from ummanu.board.wait_card import (
     RESULT_READY as WAIT_RESULT_READY,
@@ -52,31 +53,25 @@ E2E_IN_FLIGHT = frozenset({"dispatching", "identifying", "wait_card_pending", "w
 AFTER_MERGE_QUEUED = "queued for the next after-merge run"
 
 
-#: Current-card board states that settle where a sprint stands on their own: `blocked` (held, with
-#: its reason) and columns where nothing runs. Active columns are absent because a column is not
-#: evidence a head is behind it (see `degraded_cards`).
-_BOARD_SETTLED_STATES = ("blocked", "ready", "issues", "done")
-
-
 def _board_wait(reference: str, card: dict[str, Any] | None) -> tuple[str, str] | None:
     """Where the Pipeline listing alone puts the sprint, or `None`; independent of the dispatcher."""
     if card is None:
         return None
     state = str(card.get("state") or "")
-    if state == "blocked":
+    if state == CardState.BLOCKED:
         reason = str(card.get("blocked_by") or "") or "no reason recorded on the card"
         return WAITING_BLOCKED, f"{reference} stands in Blocked: {reason}"
-    if state in ("ready", "issues"):
+    if state in (CardState.READY, CardState.ISSUES):
         return (
             WAITING_WAITING,
             f"{reference} stands in {state.replace('_', ' ')} and nothing has claimed it yet",
         )
-    if state == "done":
+    if state == CardState.DONE:
         return (
             WAITING_WAITING,
             f"{reference} is done: the sprint is waiting for its observer to cut the next card",
         )
-    if state == "post_merge_ci":
+    if state == CardState.POST_MERGE_CI:
         return (
             WAITING_WAITING,
             f"{reference} stands in Post-merge CI: waiting for exact green merge CI completion",
@@ -89,7 +84,7 @@ def _po_card_wait(reference: str | None, card: dict[str, Any] | None) -> tuple[s
 
     Such a card runs no head: the PO completes it or hands it to the owner (`task handover`).
     """
-    if card is None or not is_po_executed(card) or str(card.get("state") or "") != "in_progress":
+    if card is None or not is_po_executed(card) or str(card.get("state") or "") != CardState.IN_PROGRESS:
         return None
     kind = str(card.get("type") or "")
     mark = waiting_owner(card)
@@ -141,7 +136,7 @@ def card_waits(card: dict[str, Any]) -> list[dict[str, Any]]:
     kind = str(card.get("type") or "")
     if not reference:
         return []
-    live = state != "done" and not card.get("closed")
+    live = state != CardState.DONE and not card.get("closed")
     found: list[dict[str, Any]] = []
 
     def said(what: str, detail: str) -> None:
@@ -150,7 +145,7 @@ def card_waits(card: dict[str, Any]) -> list[dict[str, Any]]:
     wait = card.get("wait") if isinstance(card.get("wait"), dict) else {}
     if (
         live
-        and state != "blocked"
+        and state != CardState.BLOCKED
         and kind == "wait"
         and wait.get("state") in (WAIT_WAITING, WAIT_RESULT_READY)
     ):
@@ -210,9 +205,9 @@ def card_waits(card: dict[str, Any]) -> list[dict[str, Any]]:
         if route.result["holder"] and route.result["status"] in {"waiting", "follow_up"}:
             said(WAITING_ON_DEPENDENCY, route.result["reason"])
             found[-1]["holder"] = route.result["holder"]
-    elif is_po_executed(card) and state == "in_progress":
+    elif is_po_executed(card) and state == CardState.IN_PROGRESS:
         said(WAITING_ON_PO, f"{kind} card with the PO")
-    elif state == "blocked" and kind != "wait" and not e2e_state(card).budget_decline:
+    elif state == CardState.BLOCKED and kind != "wait" and not e2e_state(card).budget_decline:
         said(WAITING_ON_OBSERVER, "Blocked work returns to the sprint observer")
     return found
 

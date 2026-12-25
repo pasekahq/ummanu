@@ -19,6 +19,7 @@ import re
 from typing import Any
 
 from ummanu.board import po_origin as origin_field
+from ummanu.board.models import CardState
 from ummanu.board.origin_outbox import DELIVERED, SKIPPED, OutboxRow, outbox_for
 from ummanu.board.production_rights import DELEGATED_RESULT_INPUT, card_facts
 from ummanu.board.task_protocol.rows import POST_MERGE_DISPOSITION_KEY
@@ -145,7 +146,7 @@ def _return_row(
         )
     terminal = events[index]
     # The PO session whose turn ran `task complete`, as this event records it.
-    completer = str(_data(terminal).get(PO_SESSION_KEY) or "") if column == "done" else ""
+    completer = str(_data(terminal).get(PO_SESSION_KEY) or "") if column == CardState.DONE else ""
     if completer and origin_field.in_line(completer, origin["session"], state):
         outbox.mark(row.id, status=SKIPPED, session=completer, po_request_id="")
         return _outcome(ref, "origin-return-skipped", state=column, event_id=key, session=completer)
@@ -194,7 +195,7 @@ def _round_report(events: list[dict[str, Any]], index: int) -> dict[str, Any] | 
     report = None
     for event in events[:index]:
         moved = recorded_card_transition(event)
-        if moved is not None and moved[1] == "in_progress":
+        if moved is not None and moved[1] == CardState.IN_PROGRESS:
             report = None
             continue
         if str(_data(event).get("marker") or "") in _REPORT_MARKERS:
@@ -227,7 +228,7 @@ def _result_lines(events: list[dict[str, Any]], index: int) -> list[str]:
     report = _round_report(events, index)
     decision = str(_data(terminal).get("decision") or "").strip()
     decided = [f"Decision: {decision}", ""] if decision else []
-    if event_column(terminal) == "done":
+    if event_column(terminal) == CardState.DONE:
         if _data(terminal).get(POST_MERGE_DISPOSITION_KEY):
             decided += ["## Post-merge CI disposition", "", _bounded(reason), ""]
         if reason.startswith("[completion:"):
@@ -281,7 +282,7 @@ def render_origin_input(
     """
     ref = str(task.get("ref") or "")
     kind = str(task.get("type") or "")
-    settled = "Done" if event_column(events[index]) == "done" else "Blocked"
+    settled = "Done" if event_column(events[index]) == CardState.DONE else "Blocked"
     request = f" (answering request {origin['request']})" if origin.get("request") else ""
     lines = [
         (

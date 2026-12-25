@@ -14,6 +14,7 @@ from ummanu.board.completion_evidence import (
     infra_report_fields,
     render_infra_completion_record,
 )
+from ummanu.board.models import CardState
 from ummanu.dispatch import attempt_accounting
 from ummanu.dispatch.assessment_park import begin_park as _begin_park, complete_park as _complete_park
 from ummanu.dispatch.candidate_ledger import rejected_candidate
@@ -63,7 +64,7 @@ def _advanced(ref: str, attempt_id: str, status: str, **fields: Any) -> dict[str
 
 def _validation_state(task: dict[str, Any]) -> str:
     """Where an accepted report takes the card: CI with a candidate, Validate without one."""
-    return "ci" if has_candidate(task) else "validate"
+    return CardState.CI.value if has_candidate(task) else CardState.VALIDATE.value
 
 
 def _hold_worker(runtime: Any, record: DispatcherRecord, ref: str, attempt_id: str) -> dict[str, Any] | None:
@@ -151,7 +152,7 @@ def handle_worker_report(
                 runtime,
                 task,
                 record,
-                target="blocked",
+                target=CardState.BLOCKED,
                 reason=f"worker result is not durable: {scrub_host_output(str(exc))}",
                 request_id=_attempt_request_id(record.attempt_id or attempt_id, "worker-result-blocked", ref),
                 terminal_state="blocked",
@@ -239,7 +240,7 @@ def handle_worker_report(
             runtime,
             task,
             record,
-            target="blocked",
+            target=CardState.BLOCKED,
             reason=BLOCKED_RELAY,
             request_id=_attempt_request_id(record.attempt_id or attempt_id, "worker-blocked", ref),
             terminal_state="blocked",
@@ -260,7 +261,7 @@ def handle_worker_report(
             ),
         )
         records.pop(ref, None)
-        return _advanced(ref, attempt_id, "ok", to="blocked")
+        return _advanced(ref, attempt_id, "ok", to=CardState.BLOCKED.value)
     if marker == "report:partial":
         return _park_partial_report(runtime, task, record, records, payload, attempt_id)
     return None
@@ -337,7 +338,7 @@ def _record_infra_completion(
             runtime,
             task,
             record,
-            target="blocked",
+            target=CardState.BLOCKED,
             reason=f"infra report rejected: {refusal}",
             request_id=_attempt_request_id(
                 record.attempt_id or attempt_id,
@@ -458,7 +459,7 @@ def _block_repeated_infrastructure_done(
         runtime,
         task,
         record,
-        target="blocked",
+        target=CardState.BLOCKED,
         reason=(
             f"The worker reported done {reports} times on unchanged infrastructure-classified "
             f"HEAD {sha} ({record.rejected_failure_reason or 'enumerated CI-service signature'}). "
@@ -502,7 +503,7 @@ def _reject_stale_done(
             runtime,
             task,
             record,
-            target="blocked",
+            target=CardState.BLOCKED,
             reason=(
                 f"The worker reported done twice with no new work: HEAD {sha} was already "
                 f"rejected by {rejected_by}. A human needs to look at this."

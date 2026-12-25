@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ummanu.board.models import CardState
 from ummanu.dispatch.gate_receipt import is_exact_sha
 from ummanu.dispatch.state import DispatcherRecord, attempt_request_id as _attempt_request_id
 from ummanu.dispatch.types import STOPPED_BY_REVIEW_VERDICT
@@ -68,13 +69,13 @@ def open_targeted_review(
     _reset_wait(record, "review")
     records[ref] = record
     runtime.save_records(payload, records)
-    if current["state"] == "assessment":
+    if current["state"] == CardState.ASSESSMENT:
         # The board posts a move's reason as a comment of its own; the round's comment is the one above.
         runtime.writer.move(
             role="dispatcher",
             actor=runtime.owner,
             reference=ref,
-            target="review",
+            target=CardState.REVIEW,
             reason="Back to Review for the targeted review round above; no decision is performed.",
             request_id=_attempt_request_id(
                 record.attempt_id or attempt_id, "targeted-review-move", ref, reviewed

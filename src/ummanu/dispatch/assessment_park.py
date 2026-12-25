@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ummanu.board.models import CardState
 from ummanu.dispatch.candidate_ledger import ledger_entry
 from ummanu.dispatch.state import DispatcherRecord, attempt_request_id as _attempt_request_id
 from ummanu.dispatch.watchdog import reset_wait as _reset_wait
@@ -62,7 +63,7 @@ def complete_park(
         role="dispatcher",
         actor=runtime.owner,
         reference=ref,
-        target="assessment",
+        target=CardState.ASSESSMENT,
         reason=continuation.move_reason,
         request_id=_attempt_request_id(
             record.attempt_id or attempt_id,
@@ -82,6 +83,6 @@ def complete_park(
         "step": "advance" if continuation.phase == "worker" else "review",
         "pilot_ref": ref,
         "attempt_id": attempt_id,
-        "to": "assessment",
+        "to": CardState.ASSESSMENT.value,
         "verdict": continuation.verdict_outcome,
     }

@@ -6,6 +6,7 @@ import time
 from dataclasses import replace
 from typing import Any
 
+from ummanu.board.models import CardState
 from ummanu.dispatch import attempt_accounting
 from ummanu.dispatch.handoff_liveness import (
     LAUNCH_LIVENESS_KEY,
@@ -266,7 +267,7 @@ def review_infrastructure_failure(
         runtime,
         task,
         record,
-        target="blocked",
+        target=CardState.BLOCKED,
         reason=blocked_reason,
         request_id=_attempt_request_id(
             record.attempt_id or attempt_id,
@@ -1125,7 +1126,7 @@ def start_review(
                 runtime,
                 task,
                 record,
-                target="blocked",
+                target=CardState.BLOCKED,
                 reason=f"Codex provider fan-out policy refused reviewer preflight: {failure}",
                 request_id=_attempt_request_id(
                     record.attempt_id or attempt_id, "codex-fanout-review-blocked", ref
@@ -1225,7 +1226,7 @@ def start_review(
             runtime,
             task,
             record,
-            target="blocked",
+            target=CardState.BLOCKED,
             reason=blocked_reason,
             request_id=_attempt_request_id(
                 record.attempt_id or attempt_id,

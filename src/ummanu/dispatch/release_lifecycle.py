@@ -22,6 +22,7 @@ from ummanu.board.completion_evidence import (
     research_report_refusal,
     review_required,
 )
+from ummanu.board.models import CardState
 from ummanu.board.terminal_taxonomy import BlockedReason
 from ummanu.dispatch import attempt_accounting, e2e_stage, post_merge, release_activation
 from ummanu.dispatch.decision_pointer import decision_pointer
@@ -206,7 +207,7 @@ def block_merge_path(
             runtime,
             task,
             record,
-            target="blocked",
+            target=CardState.BLOCKED,
             reason=reason,
             decision=decision,
             request_id=request_id or _attempt_request_id(record.attempt_id or attempt_id, action, ref),
@@ -829,7 +830,7 @@ def release_effect(
             outcome="release cleanup refused",
         )
     with tick_stage("release_terminal"):
-        target = "post_merge_ci" if release_merge is not None else "done"
+        target = CardState.POST_MERGE_CI.value if release_merge is not None else CardState.DONE.value
         attempt_accounting.terminal_effect(
             runtime,
             task,

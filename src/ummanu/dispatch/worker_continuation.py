@@ -12,6 +12,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
 
+from ummanu.board.models import CardState
 from ummanu.dispatch import attempt_accounting
 from ummanu.dispatch.candidate_ledger import ledger_entry
 from ummanu.dispatch.gate import reset_gate_observation as _reset_gate_observation
@@ -234,7 +235,7 @@ def complete_red_transition(
         runtime,
         task,
         record,
-        target="in_progress",
+        target=CardState.IN_PROGRESS,
         reason=continuation.move_reason,
         # The board takes a card out of Assessment only with a decision; a red gate has and needs none.
         decision=continuation.decision,
@@ -925,7 +926,7 @@ def _block_unadmitted_continuation_liveness(
         runtime,
         task,
         record,
-        target="blocked",
+        target=CardState.BLOCKED,
         reason=(
             "retained continuation liveness is unprovable; preserving the exact HeadRun "
             f"without recovery: {reason}"

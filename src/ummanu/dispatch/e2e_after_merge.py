@@ -48,6 +48,7 @@ from ummanu.board.e2e_record import (
     E2eRun,
     E2eState,
 )
+from ummanu.board.models import CardState
 from ummanu.board.terminal_taxonomy import normalize_terminal_taxonomy
 from ummanu.board.tick_snapshot import current_snapshot, select_cards
 from ummanu.dispatch.e2e import (
@@ -252,7 +253,7 @@ def reconcile_after_merge(
     for hotfix in cards:
         if (
             hotfix.get("type") != "code"
-            or hotfix.get("state") != "blocked"
+            or hotfix.get("state") != CardState.BLOCKED
             or hotfix.get("sprint")
             or origin_field.po_origin(hotfix)
         ):
@@ -1285,7 +1286,7 @@ def _hotfix(runtime: Any, project: str, carrier_ref: str, run: E2eRun) -> str:
             task_type="code",
             title=f"Hotfix: after-merge e2e red on main @ {run.sha[:12]} ({run.workflow})",
             description=run.closing_reason,
-            target="ready",
+            target=CardState.READY,
             sprint=sprint,
             **({"dod_item": carrier["dod_item"]} if sprint and carrier.get("dod_item") else {}),
             budget_event="hotfix" if sprint else "",
@@ -1300,12 +1301,12 @@ def _hotfix(runtime: Any, project: str, carrier_ref: str, run: E2eRun) -> str:
             f"`main` @ `{run.sha[:12]}`, covering {', '.join(item['ref'] for item in run.covered)}. The hotfix "
             f"card {hotfix} has no open sprint and no PO session to go to; its return route needs assignment."
         )
-        if runtime.reader.show(hotfix).get("state") == "ready":
+        if runtime.reader.show(hotfix).get("state") == CardState.READY:
             runtime.writer.move(
                 role="dispatcher",
                 actor=runtime.owner,
                 reference=hotfix,
-                target="blocked",
+                target=CardState.BLOCKED,
                 reason=text,
                 request_id=stage_request_id("e2e-am-hotfix-blocked", run.dispatch_id),
                 terminal_taxonomy=normalize_terminal_taxonomy(
@@ -1396,7 +1397,7 @@ def _create_disposition(runtime: Any, project: str, carrier_ref: str, run: E2eRu
                 ),
             ]
         ),
-        target="ready",
+        target=CardState.READY,
         sprint=sprint,
         origin=origin,
         touches_production="none",
@@ -1762,7 +1763,7 @@ def _batch_decision(
             task_type="decision",
             title=f"E2E caps spent: {', '.join(spent)}: PO batch disposition",
             description=description,
-            target="ready",
+            target=CardState.READY,
             sprint="",
             origin=origin,
             **(
@@ -1888,7 +1889,7 @@ def _budget_recheck(
             if exc.code != "not_found":
                 raise
             decision = None
-        if decision is not None and decision.get("state") != "done":
+        if decision is not None and decision.get("state") != CardState.DONE:
             _join(runtime, payload, records, queue, wait)
             continue
         text = (

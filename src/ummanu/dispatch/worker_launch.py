@@ -5,6 +5,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
+from ummanu.board.models import CardState
 from ummanu.dispatch import attempt_accounting
 from ummanu.dispatch.helpers import (
     _spent_report_generations,
@@ -124,7 +125,7 @@ def launch_worker_after_claim(
             "claim",
             "claim_live_mismatch",
             expected={
-                "state": "in_progress",
+                "state": CardState.IN_PROGRESS.value,
                 "worker": record.worker,
                 "resolved_head": record.head,
                 "resolved_review_head": record.review_head,
@@ -173,7 +174,7 @@ def launch_worker_after_claim(
                 runtime,
                 claimed,
                 record,
-                target="blocked",
+                target=CardState.BLOCKED,
                 reason=f"Codex provider fan-out policy refused worker preflight: {intent_failure}",
                 request_id=_attempt_request_id(record.attempt_id, "codex-fanout-blocked", ref),
                 terminal_state="blocked",
@@ -240,7 +241,7 @@ def launch_worker_after_claim(
             runtime,
             claimed,
             record,
-            target="blocked",
+            target=CardState.BLOCKED,
             reason=reason,
             request_id=_attempt_request_id(
                 record.attempt_id, _bring_up_blocked_action("bringup-blocked", failure), ref
@@ -692,7 +693,7 @@ def _refuse_headless_worker(
         runtime,
         task,
         record,
-        target="blocked",
+        target=CardState.BLOCKED,
         reason=(
             f"headless worker recovery refused ({recovery_error}): {explanation}.{detail}"
             " The card is returned to Blocked rather than left in an active state with no"
@@ -722,5 +723,5 @@ def _refuse_headless_worker(
         "reason": explanation,
         "workspace": headless.get("workspace") or "",
         "candidate_sha": headless.get("candidate_sha") or "",
-        "to": "blocked",
+        "to": CardState.BLOCKED.value,
     }

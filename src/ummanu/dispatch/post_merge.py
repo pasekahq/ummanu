@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ummanu.board.models import CardState
 from ummanu.dispatch.gate_workflows import push_trigger_absent_reason
 from ummanu.dispatch.github_ci import (
     actions_run_id as _actions_run_id,
@@ -154,7 +155,7 @@ def reconcile_post_merge_watches(
                 watch["published"] = True
                 runtime.save_records(payload, records)
             state = runtime.reader.show(ref)["state"]
-            if state not in {"post_merge_ci", "done"}:
+            if state not in {CardState.POST_MERGE_CI, CardState.DONE}:
                 # A failed release or rework cannot inherit this merge's completion authority.
                 if watch.get("published"):
                     del live[ref]

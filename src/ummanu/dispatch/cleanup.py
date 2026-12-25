@@ -24,6 +24,7 @@ from typing import Any, Self
 
 from ummanu import _proc
 from ummanu.board.completion_evidence import RESEARCH_REPORT_DIR
+from ummanu.board.models import CardState
 from ummanu.board.sprint_protocol.shared import SPRINT_CLOSED
 from ummanu.dispatch.cleanup_journal import (
     _FANOUT_EVENTS_KEPT as _FANOUT_EVENTS_KEPT,
@@ -638,9 +639,17 @@ class CleanupOwner:
             # Admits only the predecessor's head obligation; board state and claim are the successor's.
             return {**current, "successor": successor}
         if (
-            current.get("state") in {"in_progress", "validate", "ci", "review", "assessment", "ready"}
+            current.get("state")
+            in {
+                CardState.IN_PROGRESS,
+                CardState.VALIDATE,
+                CardState.CI,
+                CardState.REVIEW,
+                CardState.ASSESSMENT,
+                CardState.READY,
+            }
             and not current.get("closed")
-            and (intent["disposition"] != "done" or current.get("state") != "assessment")
+            and (intent["disposition"] != "done" or current.get("state") != CardState.ASSESSMENT)
         ):
             raise HostError("cleanup card is still admitted for work")
         record = intent["record"]
@@ -974,7 +983,7 @@ class CleanupOwner:
                 }
 
     def _terminal_card(self, current: dict[str, Any]) -> None:
-        if not current.get("closed") and current.get("state") != "done":
+        if not current.get("closed") and current.get("state") != CardState.DONE:
             raise HostError("cleanup without workspace ownership awaits a closed or Done card")
 
     def _no_current_record(self, intent: dict[str, Any]) -> None:
@@ -1271,7 +1280,7 @@ class CleanupOwner:
             return
         claim = current.get("claim") or {}
         if claim.get("worker"):
-            if not current.get("closed") and current.get("state") != "done":
+            if not current.get("closed") and current.get("state") != CardState.DONE:
                 raise HostError("cleanup awaits terminal board claim settlement")
             if self._planned is None:
                 self.runtime.writer.settle_cleanup_claim(current, intent["record"].get("worker", ""))
@@ -1381,8 +1390,8 @@ class CleanupOwner:
         state = (self._admitted or {}).get("state")
         # `_validate_owner` admits an Assessment card only to the release teardown, which runs after the
         # merge has landed.
-        released = state in {"post_merge_ci", "done"} or (
-            state == "assessment" and intent["disposition"] == "done"
+        released = state in {CardState.POST_MERGE_CI, CardState.DONE} or (
+            state == CardState.ASSESSMENT and intent["disposition"] == "done"
         )
         if intent["task"].get("kind") == "observer" or not released:
             return
@@ -2110,7 +2119,7 @@ class CleanupOwner:
 
     def _settlement_request(self, task: dict[str, Any]) -> str:
         """The disposition the inventory requests for an owned attempt of a terminal card."""
-        if task.get("state") != "done" and not task.get("closed"):
+        if task.get("state") != CardState.DONE and not task.get("closed"):
             raise Preserved("card is still active")
         return "archive" if task.get("closed") else "done"
 
@@ -2246,7 +2255,7 @@ class CleanupOwner:
                 )
             if not _dispatcher_claimed(self.runtime.audit.events(card_ref)):
                 raise Preserved("card/project or audited claim proof missing")
-            if task.get("state") != "done" and not task.get("closed"):
+            if task.get("state") != CardState.DONE and not task.get("closed"):
                 raise Preserved("card is still active")
             if row["worktrees"]:
                 raise Preserved("historical worktree needs exact attempt and head ownership evidence")
@@ -2510,7 +2519,7 @@ def _dispatcher_claimed(events: list[dict[str, Any]]) -> bool:
             return True
         if actor.get("role") == Role.DISPATCHER.value and (
             event.get("kind") == EventKind.CARD_STARTED.value
-            or (event.get("payload") or {}).get("to") == "in_progress"
+            or (event.get("payload") or {}).get("to") == CardState.IN_PROGRESS
         ):
             return True
     return False

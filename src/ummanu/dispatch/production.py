@@ -14,7 +14,7 @@ from typing import Any
 
 from ummanu._fsutil import try_file_lock, write_json
 from ummanu.board.extension_bag import EXTENSION_BAG
-from ummanu.board.models import Event, EventKind
+from ummanu.board.models import CardState, Event, EventKind
 from ummanu.board.terminal_taxonomy import (
     TerminalTaxonomyValidationError,
     budget_event_type,
@@ -918,7 +918,9 @@ def production_probe(runtime: Any) -> dict[str, Any]:
                 continue
             would.append(_probe_one(probe, task, dict(records), dict(payload)))
 
-        ready = [task for task in _production_tasks(runtime, {"ready"}) if not is_steward_report(task)]
+        ready = [
+            task for task in _production_tasks(runtime, {CardState.READY}) if not is_steward_report(task)
+        ]
         # Capacity, predecessors and per-project concurrency are decided only on the claim path, so it is
         # always probed and reported as its own entry: an aborted probe cannot know whether an active task
         # would have closed a scope to claims. Under a drain the tick does not reach this path.
@@ -1070,7 +1072,7 @@ def _advance_active(
             continue
         # The terminal destination closes scopes regardless of the action's health status.
         # Recovery paths also report Blocked directly in status, without a destination.
-        if outcome.get("to") == "blocked" or outcome.get("status") == "blocked":
+        if outcome.get("to") == CardState.BLOCKED or outcome.get("status") == "blocked":
             sprint_ref = str(task.get("sprint") or "")
             project = str(task.get("project") or "")
             if sprint_ref:
@@ -1159,12 +1161,12 @@ def _reconcile_production(
 
     from ummanu.dispatch.stage_migration import reconcile_validation
 
-    for candidate in _production_tasks(runtime, {"validate"}):
+    for candidate in _production_tasks(runtime, {CardState.VALIDATE}):
         ref = str(candidate["ref"])
         if ref not in active_refs or candidate.get("type") != "code":
             continue
         task = card(ref)
-        if task is not None and not fenced(ref) and task["state"] == "validate":
+        if task is not None and not fenced(ref) and task["state"] == CardState.VALIDATE:
             record = records.get(ref)
             if record is not None and task.get("claim", {}).get("worker") not in (None, record.worker):
                 continue
@@ -1204,7 +1206,7 @@ def _reconcile_production(
             outcomes.append(runtime._tick_task(task, records, payload, record.attempt_id))
             continue
         if (
-            state == "blocked"
+            state == CardState.BLOCKED
             and record.gate_state == "green"
             and record.state == "review_starting"
             and record.review_infra_failures > 0
@@ -1213,7 +1215,11 @@ def _reconcile_production(
             # or dropping its receipt would make relaunching only the reviewer impossible.
             continue
         intent_action = str(launch_intent(record).get("action") or "")
-        if state != "ready" and isinstance(runtime.host, CommandHostRuntime) and runtime.host.mode == "real":
+        if (
+            state != CardState.READY
+            and isinstance(runtime.host, CommandHostRuntime)
+            and runtime.host.mode == "real"
+        ):
             closed = card(ref)
             if closed is None:
                 continue
@@ -1240,7 +1246,7 @@ def _reconcile_production(
             continue
         # Keep the settled record: its workspace is the checkout the next claim must reuse, and every head
         # and unresolved intent it owned is confirmed gone.
-        if state == "ready":
+        if state == CardState.READY:
             continue
         records.pop(ref)
         closed = card(ref)
@@ -1451,7 +1457,7 @@ def _production_active_mismatch(
         runtime,
         task,
         record,
-        target="blocked",
+        target=CardState.BLOCKED,
         reason="production recovery blocked: active task claim no longer matches production record",
         request_id=_attempt_request_id(record.attempt_id, "active-mismatch-blocked", task["ref"]),
         terminal_state="blocked",
@@ -1497,7 +1503,7 @@ def _production_claim_ready(
     sprint_cache: dict[str, dict[str, Any]] = {}
     sprint_errors: dict[str, str] = {}
     blockers: dict[str, Any] = {}
-    for task in _production_tasks(runtime, {"ready"}):
+    for task in _production_tasks(runtime, {CardState.READY}):
         record = records.get(task["ref"])
         if record is not None and record.activation_recovery is not None:
             skipped.append({"ref": task["ref"], "reason": "production activation recovery remains owed"})
@@ -1789,7 +1795,7 @@ def _budget_event_type(event: dict[str, Any]) -> str | None:
         return None
     if target:
         request_id = str(event.get("request_id") or "")
-        if target == "blocked":
+        if target == CardState.BLOCKED:
             if payload.get("terminal_taxonomy") is None:
                 # Committed without a taxonomy: keep its durable action-token accounting rather than
                 # inventing a classification from prose or current state.
@@ -1801,11 +1807,11 @@ def _budget_event_type(event: dict[str, Any]) -> str | None:
             # A committed taxonomy owns its disposition: an assessment reslice can target Blocked without
             # being a blocked disposition.
             return budget_event_type(read_terminal_taxonomy(payload, disposition=None))
-        if target == "ready" and source in ACTIVE_STATES:
+        if target == CardState.READY and source in ACTIVE_STATES:
             # A worker whose provider failed with no launchable head waits in Ready for that provider: not a
             # restart, so nothing is charged.
             return None if is_provider_unavailable_return(request_id) else "preempt"
-        if target == "in_progress" and "gate-red" in request_id:
+        if target == CardState.IN_PROGRESS and "gate-red" in request_id:
             return "red_ci"
     if event.get("kind") == "created":
         budget_event = str(payload.get("budget_event") or "")

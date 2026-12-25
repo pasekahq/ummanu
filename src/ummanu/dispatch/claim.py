@@ -14,6 +14,7 @@ from typing import Any
 from ummanu.board.audit_contract import card_transition_of
 from ummanu.board.blocked_rework import blocked_rework
 from ummanu.board.completion_evidence import has_candidate, is_po_executed, is_wait, review_required
+from ummanu.board.models import CardState
 from ummanu.broad_check import admitted_check
 from ummanu.dispatch import attempt_accounting
 from ummanu.dispatch.assessment_decision import rework_instruction
@@ -578,7 +579,7 @@ def _write_claim_preflight_block(
             state="",
             claimed_at=0.0,
         ),
-        target="blocked",
+        target=CardState.BLOCKED,
         reason=reason,
         request_id=_attempt_request_id(
             attempt_id,
@@ -883,7 +884,7 @@ def continue_validation(
         role="dispatcher",
         actor=runtime.owner,
         reference=ref,
-        target="ci" if has_candidate(task) else "validate",
+        target=CardState.CI if has_candidate(task) else CardState.VALIDATE,
         reason=(
             "the checkout still holds the candidate of the round's accepted report:done; "
             "validation continues on it with no worker round"
@@ -934,28 +935,35 @@ def resume_point(runtime: Any, task: dict[str, Any]) -> ResumePoint:
         if transition is None:
             continue
         source, target = transition
-        if target == "in_progress":
-            if source == "assessment":
+        if target == CardState.IN_PROGRESS:
+            if source == CardState.ASSESSMENT:
                 _visit, decided = assessment_resolution(events[:index])
                 decision = (
                     decided if decided and _event_payload(decided).get("decision") == "rework" else None
                 )
             elif (reworked := blocked_rework(events[:index])[1]) is not None:
                 decision = reworked
-            elif source in {"ready", "blocked"} and stage:
+            elif source in {CardState.READY, CardState.BLOCKED} and stage:
                 decision = stage_decision
             else:
                 decision = None
-            if source in {"validate", "ci", "review", "assessment"}:
+            if source in {CardState.VALIDATE, CardState.CI, CardState.REVIEW, CardState.ASSESSMENT}:
                 last_report = None
             stage, stage_decision = "", None
         elif (
-            target == "blocked"
+            target == CardState.BLOCKED
             and dispatcher
-            and source in {"in_progress", "validate", "ci", "review", "assessment"}
+            and source
+            in {
+                CardState.IN_PROGRESS,
+                CardState.VALIDATE,
+                CardState.CI,
+                CardState.REVIEW,
+                CardState.ASSESSMENT,
+            }
         ):
             stage = _interrupted_stage(request_id, token, source)
-            stage_decision = None if source == "assessment" else decision
+            stage_decision = None if source == CardState.ASSESSMENT else decision
             stage_report = last_report
     _visit, reworked = blocked_rework(events)
     if reworked is not None:
@@ -997,7 +1005,7 @@ def _interrupted_stage(request_id: str, token: str, source: str) -> str:
 
     if names(_NO_CHECKOUT_ACTIONS):
         return STAGE_ADMISSION
-    if source == "in_progress" or names(_WORKER_ACTIONS):
+    if source == CardState.IN_PROGRESS or names(_WORKER_ACTIONS):
         return STAGE_WORKER
     return STAGE_GATE if names(_GATE_ACTIONS) else STAGE_REVIEW
 

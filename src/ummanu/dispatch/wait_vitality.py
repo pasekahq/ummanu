@@ -13,6 +13,7 @@ from collections.abc import Callable
 from typing import Any
 
 from ummanu.board.head_changes import CAUSE_HEAD_EXIT, CAUSE_STALL
+from ummanu.board.models import CardState
 from ummanu.dispatch import attempt_accounting
 from ummanu.dispatch.head_changes import owe_head_change, record_head_stop, role_run
 from ummanu.dispatch.head_vitality import (
@@ -1361,7 +1362,7 @@ def _escalate_wait(
         runtime,
         task,
         record,
-        target="blocked",
+        target=CardState.BLOCKED,
         reason=(f"wait watchdog: {trigger} after respawn (ceiling {stall}s), blocked for the operator"),
         request_id=request_id,
         terminal_state="blocked",
@@ -1376,7 +1377,7 @@ def _escalate_wait(
         pilot_ref=ref,
         attempt_id=attempt_id,
         step=step,
-        to="blocked",
+        to=CardState.BLOCKED.value,
     )
 
 

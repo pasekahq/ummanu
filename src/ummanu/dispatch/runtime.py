@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from ummanu.board.completion_evidence import has_candidate, is_po_executed, is_wait, review_required
+from ummanu.board.models import CardState
 from ummanu.board.sql_audit import SqlTaskAudit
 from ummanu.checkpoint import CheckpointPusher, CheckpointWriter
 from ummanu.codex_provider_events import (
@@ -274,7 +275,7 @@ class DispatcherRuntime:
                 self,
                 {"ref": reference},
                 record,
-                target="blocked",
+                target=CardState.BLOCKED,
                 reason=(
                     "Codex provider fan-out policy blocked this head: "
                     f"{evidence.get('state') or 'unknown'}; {evidence.get('reason') or 'provider event observed'}"
@@ -402,13 +403,13 @@ class DispatcherRuntime:
             pending_launch = _resolve_launch_intent(self, task, records, payload)
         if pending_launch is not None:
             return pending_launch
-        if task["state"] == "ready":
+        if task["state"] == CardState.READY:
             return _claim_ready_task(self, task, records, payload, attempt_id)
-        if task["state"] == "in_progress":
+        if task["state"] == CardState.IN_PROGRESS:
             return self._advance_worker(task, records, payload, attempt_id)
-        if task["state"] in {"validate", "ci", "review"}:
+        if task["state"] in {CardState.VALIDATE, CardState.CI, CardState.REVIEW}:
             return self._advance_review(task, records, payload, attempt_id)
-        if task["state"] == "assessment":
+        if task["state"] == CardState.ASSESSMENT:
             return _advance_assessment(self, task, records, payload, attempt_id)
         records.pop(ref, None)
         return {
@@ -604,12 +605,12 @@ class DispatcherRuntime:
                 gated = _run_gate(self, task, record, records, payload, attempt_id)
             if gated is not None:
                 return gated
-        if task["state"] == "ci" and review_required(task):
+        if task["state"] == CardState.CI and review_required(task):
             self.writer.move(
                 role="dispatcher",
                 actor=self.owner,
                 reference=ref,
-                target="review",
+                target=CardState.REVIEW,
                 reason="mechanical gate accepted; review required",
                 request_id=_attempt_request_id(
                     record.attempt_id or attempt_id, "ci-review", ref, str(record.report_generation)
@@ -679,7 +680,7 @@ class DispatcherRuntime:
                 self,
                 task,
                 record,
-                target="blocked",
+                target=CardState.BLOCKED,
                 reason=f"claimed head is unavailable: {scrub_host_output(str(error))}",
                 request_id=_attempt_request_id(attempt_id, "adopt-head-blocked", ref),
                 terminal_state="blocked",
@@ -704,7 +705,7 @@ class DispatcherRuntime:
                     state="",
                     claimed_at=0.0,
                 ),
-                target="blocked",
+                target=CardState.BLOCKED,
                 reason=f"claimed head is unavailable: {scrub_host_output(str(error))}",
                 request_id=_attempt_request_id(attempt_id, "adopt-head-blocked", ref),
                 terminal_state="blocked",
@@ -745,7 +746,7 @@ class DispatcherRuntime:
             self,
             {"ref": ref},
             record,
-            target="blocked",
+            target=CardState.BLOCKED,
             reason=blocked_reason,
             request_id=_attempt_request_id(
                 record.attempt_id or attempt_id,
@@ -929,7 +930,7 @@ class DispatcherRuntime:
         review_baseline = _review_adoption_baseline(task)
         launched = self._review_launch_recorded(task, review_baseline)
         state = "review_starting" if launched else "adopted"
-        if task.get("state") == "assessment":
+        if task.get("state") == CardState.ASSESSMENT:
             # A parked card has no head to recover, and this record cannot prove a suspended worker.
             state = "assessment"
         # The lost round comes back from the journal, heads included: the registry would report the
@@ -982,7 +983,7 @@ class DispatcherRuntime:
         # binding are promoted into a HeadRun and rechecked. A legacy pid or another card's process
         # stays unbound and is never signalled.
         pid_file = _launch_pid_file(WORKER_ROLE, task["ref"])
-        heartbeat = _head_process_status(pid_file) if task.get("state") == "in_progress" else {}
+        heartbeat = _head_process_status(pid_file) if task.get("state") == CardState.IN_PROGRESS else {}
         raw = cast(
             dict[str, Any], heartbeat.get("record") if isinstance(heartbeat.get("record"), dict) else {}
         )
@@ -1016,7 +1017,7 @@ class DispatcherRuntime:
         return record
 
     def _review_launch_recorded(self, task: dict[str, Any], review_baseline: int) -> bool:
-        if task.get("state") not in {"validate", "review"}:
+        if task.get("state") not in {CardState.VALIDATE, CardState.REVIEW}:
             return False
         return self.audit.committed_event(_review_launch_request_id(task["ref"], review_baseline)) is not None
 
