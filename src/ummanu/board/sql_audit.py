@@ -1,34 +1,15 @@
-"""The card audit contract, kept in `requests` and `board_events`.
+"""The card audit contract, kept in `requests` and `board_events` (`docs/BOARD_STORE.md` §7.3).
 
-`docs/BOARD_STORE.md` §7.3 is the table this module implements, row by row.  The contract callers
-see is unchanged and deliberately so: the same `request_id`, the same answer to a retry with the
-same id, and the same refusal — *"request id belongs to another operation or payload"* — when an
-id is reused for a different operation.  What changes is where the claim lives.
+`requests.request_id` is the whole installation's one namespace. A retry with the same id gets the same
+answer; an id reused for a different operation or payload is refused by comparison with
+`requests.intent`, which holds the record frozen at the claim. A generic stage may replace a generic
+staged record, never a protocol one (`requests.protocol`, §3.9). `board_events` mirrors only records
+whose `kind` is an `EventKind`; a generic record lives in its `requests` row alone.
 
-* **The namespace** is `requests.request_id`, the whole installation's one primary key (§3.9),
-  in place of the index the pre-2026-09-10 file journal kept over its lines and pending files.
-* **Staged and committed** are `requests.status`, in place of a pending file and a journal line.
-  `requests.intent` holds the record itself, frozen at the claim, which is what makes the
-  "same operation, same payload" comparison a column comparison rather than a file read.
-* **`requests.protocol`** is what makes §3.9's one permitted replacement checkable: a generic
-  stage may replace a generic staged record and may never replace a protocol one.
-* **`board_events`** carries the typed occurrences — the ones whose `kind` is an `EventKind` —
-  so the event stream is queryable as §3.9 describes.  A *generic* audit record (`moved`,
-  `edited`, `commented`, `restored_comment`, …) has no `EventKind` and therefore no
-  `board_events` row; it lives in its `requests` row alone.  That is not a loss of the record,
-  it is the closed vocabulary of §3.12 refusing to be widened by an adapter.
-* **The per-card marker lock** is a PostgreSQL advisory lock rather than a file lock, so it is
-  released by the connection rather than by a process that might die holding a file.
-
-What is **not** implemented, because §7.3 says it ceases to exist: a card effect and its claim
-are statements of one transaction (§7.1), so `reconcile` has nothing to repair and answers `(0, 0)`.
-
-What *can* outlive its writer is a claim staged on its own, outside a transaction: `stage` and
-`claim` commit a `staged` row by themselves when no transaction is open, and a process that dies
-before `append` or `discard` leaves it staged for good, blocking every checkpoint.
-`settle_stale_staged` is the later tick's answer (secretary-1664): a row staged longer than
-`STALE_STAGED_GRACE_SECONDS` is committed when its effect is proven present, and otherwise refused
-terminally in place (`discarded`, with the reason on the row), never by applying the effect.
+A card effect and its claim are statements of one transaction (§7.1), so `reconcile` has nothing to
+repair. A claim that `stage` or `claim` commits outside a transaction can outlive its writer, and a
+staged row blocks every checkpoint: `settle_stale_staged` commits it when its effect is proven present
+and otherwise refuses it in place, never applying the effect.
 """
 
 from __future__ import annotations
@@ -46,34 +27,31 @@ from ummanu.board.audit_contract import is_protocol_event, require_claim
 from ummanu.board.models import EntityKind, Event, EventKind
 from ummanu.board.sql_rows import json_document, now as _now, rfc3339
 
-#: Every `kind` a `board_events` row may carry (§3.12).  A record whose kind is outside it is a
-#: generic audit record and stays in its `requests` row.
+#: Every `kind` a `board_events` row may carry (§3.12).
 _TYPED_KINDS = frozenset(kind.value for kind in EventKind)
 
-#: The order `events()` has always answered in, and the key columns of its indexes.
+#: The order `events()` answers in, and the key columns of its indexes.
 _CLAIM_ORDER = "settled_at, created_at, request_id"
 _CLAIM_ORDER_DESC = "settled_at DESC, created_at DESC, request_id DESC"
 
 
-#: How long a staged row may stay staged before `settle_stale_staged` settles it. A live claim is
-#: settled by its own writer in seconds; this is far past that, and short enough that the next
-#: checkpoint after it (five minutes at most) still publishes inside the 30-minute RPO.
+#: How long a row may stay staged before `settle_stale_staged` settles it: far past the seconds a live
+#: writer needs, short enough that the next checkpoint still publishes inside the 30-minute RPO.
 STALE_STAGED_GRACE_SECONDS = 15 * 60
 
 #: The key a refused stale row carries its refusal under, inside its own `intent`.
 REFUSAL_KEY = "stale_refusal"
 
-#: Records whose effect is the record itself: their writer stages and appends with no board write
-#: in between, so the frozen intent is all there is to prove. Typed occurrences by `EventKind`,
-#: generic records by `kind`; any generic record marked `backend.revision == "not_written"`
-#: (guard decisions, product-run events) says the same thing about itself.
+#: Records whose effect is the record itself, written with no board write in between: typed occurrences
+#: by `EventKind`, generic records by `kind`. A generic record with `backend.revision == "not_written"`
+#: is one too.
 _RECORD_ONLY_TYPED = frozenset({EventKind.ATTEMPT_USAGE.value, EventKind.ATTEMPT_OUTCOME.value})
 _RECORD_ONLY_GENERIC = frozenset(
     {"sprint_guard_denied", "sprint_guard_override", "outcome_round_context", "routing", "head_changed"}
 )
 
-#: The effect tables whose rows claim the request that wrote them (`request_id` column). A row
-#: there is the effect, present, and it is written in the same statement as the effect itself.
+#: The effect tables whose rows carry the `request_id` that wrote them, in the same statement as the
+#: effect itself.
 _CLAIMING_EFFECT_TABLES = (
     "sprint_budget_events",
     "sprint_comments",
@@ -103,12 +81,7 @@ def _stamp(value: Any) -> str:
 
 
 class SqlTaskAudit:
-    """The audit owner of the PostgreSQL card backend.
-
-    It speaks the `TaskError` vocabulary, because every caller above it
-    catches those and nothing else; a `psycopg` error escaping from here would be an unhandled
-    failure in a command that today has a named one.
-    """
+    """The audit owner of the PostgreSQL card backend. Its refusals are `TaskError`, all its callers catch."""
 
     def __init__(self, client: Any) -> None:
         self.client = client
@@ -161,18 +134,14 @@ class SqlTaskAudit:
         references: Iterable[str] | None = None,
         since: datetime | None = None,
     ) -> list[dict[str, Any]]:
-        """Committed records in claim order, narrowed in SQL the way the file journal narrows them.
+        """Committed records in claim order, narrowed in SQL.
 
-        `reference` and `references` (a set of refs) narrow by `requests.ref`, which is the record's
-        own `ref` on every row `_claim_row` writes; `kind` matches the record's kind or its released
-        action spelling (`_event_action`); `since` keeps what settled at or after that moment. Each
-        filter is served by an index of `0012_request_read_indexes`, so what a read costs follows
-        the slice it asks for and not the history beside it. On a store the revision has not reached
-        yet the answer is the same and only the plan differs.
+        `reference` and `references` match the record's `ref`, `kind` its kind or released action
+        spelling (`_event_action`), and `since` keeps what settled at or after that moment. Each filter
+        has its index, so a read costs its slice of the history.
 
-        An empty `references` answers no rows and still asks the store, with a statement that reads
-        none: a caller whose document needs no events establishes that the audit answers at constant
-        cost, and fails exactly where a read would have (secretary-1660).
+        An empty `references` answers no rows but still sends a constant-cost statement, so it fails
+        exactly where a read would have.
         """
         clauses, params = self._committed_filter(reference, kind=kind, references=references, since=since)
         if clauses is None:
@@ -214,11 +183,9 @@ class SqlTaskAudit:
     def events_page(self, *, end: int | None, limit: int) -> tuple[int, list[dict[str, Any]]]:
         """How many records are committed, and the ordinals `[end - limit, end)` of `events()`.
 
-        One statement, so the count and the page come from one snapshot: counted and read in two,
-        a command committing in between shifts the ordinals and a traversal skips or repeats a
-        row. The count is an index-only scan, and the page is read newest first from the committed
-        claim-order index, so the rows fetched are the page and the pages above it rather than the
-        whole history. `end` past the count answers no rows; the caller refuses it.
+        One statement, so count and page share a snapshot: a commit in between would shift the ordinals
+        and make a traversal skip or repeat a row. Read newest first, so only the page and those above
+        it are fetched. `end` past the count answers no rows; the caller refuses it.
         """
         stop = "COALESCE(%s::bigint, total.n)"
         rows = self._query(
@@ -238,11 +205,9 @@ class SqlTaskAudit:
     def uncharged_budget_candidates(self, *, limit: int) -> list[dict[str, Any]]:
         """The oldest `limit` committed budget candidates with no committed charge, in claim order.
 
-        `budget_candidates` defines both halves: the candidate predicate, which the partial index
-        `requests_budget_candidates` of `0013_budget_candidates` holds exactly, and the charge id,
-        which the anti-join probes through the primary key. No position is kept, so a record that
-        commits late or stays unresolved for any number of passes is answered until it is charged.
-        Without the index the answer is the same and the plan reads the committed claim order.
+        `budget_candidates` defines the predicate, which must match the partial index
+        `requests_budget_candidates`, and the charge id. No position is kept, so a record that commits
+        late or stays unresolved is answered until it is charged.
         """
         predicate = budget_candidates.CANDIDATE_PREDICATE.replace("%", "%%")
         identity = budget_candidates.IDENTITY
@@ -339,14 +304,8 @@ class SqlTaskAudit:
     def _claim_row(self, request_id: str, event: dict[str, Any], *, status: str) -> None:
         """§7.1 step 1: claim the id in the one global namespace, then own it.
 
-        `ref` is written on the replacement as well as on the insert, and that is the whole of
-        the repair this row needed.  A create claims its request id before it knows the reference
-        it will allocate — the reference is chosen from the board's high-water mark inside the
-        same mutation — so the first statement writes `ref = NULL` and the second, which names it,
-        used to update `intent` and leave the column behind.  `requests.ref` then stayed NULL for
-        the life of every created card, and the column §3.9 makes the record's own subject index
-        answered nothing.  `TaskWriter._create` now runs both statements in one transaction, so
-        the column and the record it belongs to become visible together or not at all.
+        `ref` is written on the replacement too: a create claims its id before it allocates the
+        reference, so its first statement leaves `ref` NULL and the second one names it.
         """
         ref = str(event.get("ref") or "")
         subject = event.get("subject") if isinstance(event.get("subject"), dict) else {}
@@ -355,9 +314,8 @@ class SqlTaskAudit:
             "INSERT INTO requests (request_id, operation, intent, status, protocol, entity_kind, "
             "ref, created_at, settled_at) VALUES (%s, %s, %s::jsonb, %s, %s, %s, %s, %s, %s) "
             "ON CONFLICT (request_id) DO UPDATE SET intent = EXCLUDED.intent, "
-            # An accepted replacement of a staged record by a different staged record starts that
-            # record's age anew: `settle_stale_staged` judges the current record, not the id's first
-            # claim. A commit over its own staged row keeps the claim time, as it always has.
+            # A staged record replaced by a different staged one starts its age anew, because
+            # `settle_stale_staged` judges the current record. A commit keeps the claim time.
             "created_at = CASE WHEN requests.status = 'staged' AND EXCLUDED.status = 'staged' "
             "AND requests.intent IS DISTINCT FROM EXCLUDED.intent "
             "THEN EXCLUDED.created_at ELSE requests.created_at END, "
@@ -429,13 +387,13 @@ class SqlTaskAudit:
             self._commit()
 
     def reconcile(self) -> tuple[int, int]:
-        """Nothing to repair: §7.1 makes the effect and the record one transaction (§7.3)."""
+        """Nothing to repair: the effect and the record are one transaction (§7.1)."""
         return 0, 0
 
     # --- stale staged rows -----------------------------------------------------------
 
     def oldest_pending(self) -> dict[str, Any] | None:
-        """The oldest staged row, for a gate that has to say what it is blocked on and since when."""
+        """The oldest staged row, for a gate to say what blocks it and since when."""
         rows = self._query(
             "SELECT request_id, operation, created_at FROM requests WHERE status = 'staged' "
             "ORDER BY created_at, request_id LIMIT 1"
@@ -448,16 +406,12 @@ class SqlTaskAudit:
     def settle_stale_staged(
         self, *, grace_seconds: float = STALE_STAGED_GRACE_SECONDS, now: datetime | None = None
     ) -> list[dict[str, Any]]:
-        """Commit or terminally refuse every row staged longer than `grace_seconds`.
+        """Commit or terminally refuse every row staged longer than `grace_seconds`; one outcome each.
 
-        Each row is settled in its own transaction under the request-namespace lock, re-read there,
-        so a writer finishing it concurrently wins and a row younger than the grace is never read
-        for settling. Nothing here applies an effect: a row is committed only when its effect is
-        proven present (`_stale_verdict`), and every other row -- effect absent, or not provable
-        from the store -- is refused. A refusal moves the stale row itself to `discarded` with its
-        reason on that row (`_refuse`), which makes its request id terminal (`_pending_owner`).
-        Nothing is ever allocated in the request-id namespace and no other `requests` row is
-        written. Returns one outcome per settled row.
+        Each row is re-read and settled in its own transaction under the request-namespace lock, so a
+        writer finishing it concurrently wins. No effect is applied: a row whose effect is not proven
+        present (`_stale_verdict`) becomes `discarded` with its reason, which makes its request id
+        terminal (`_pending_owner`). No id is allocated and no other `requests` row is written.
         """
         cutoff = (now or _now()).timestamp() - float(grace_seconds)
         candidates = [
@@ -491,7 +445,7 @@ class SqlTaskAudit:
                     "reason": reason,
                 }
                 if present:
-                    # Only this staged row, which the lock above holds: never an upsert over an id.
+                    # Only this staged row, never an upsert over an id.
                     self._execute(
                         "UPDATE requests SET status = 'committed', settled_at = %s "
                         "WHERE request_id = %s AND status = 'staged' AND created_at < to_timestamp(%s)",
@@ -537,12 +491,10 @@ class SqlTaskAudit:
         )
 
     def _refuse(self, request_id: str, cutoff: float, outcome: dict[str, Any]) -> None:
-        """Move the stale row itself to its terminal state, with the reason on that row.
+        """Move the stale row itself to `discarded`, with the reason on that row.
 
-        One statement, on the one row this settlement owns: guarded by `status = 'staged'` and the
-        grace, so a second pass or a concurrent settler matches nothing and writes nothing. No
-        request id is allocated and no other row is touched; the row's own id and its `discarded`
-        status are how the refusal is found (`refusal`, `refusals`).
+        Guarded by `status = 'staged'` and the grace, so a second pass or a concurrent settler writes
+        nothing.
         """
         settled = _now()
         refusal = {
@@ -611,19 +563,18 @@ class SqlTaskAudit:
 
     @contextlib.contextmanager
     def _locked(self) -> Iterator[None]:
-        """The successor of `.audit.lock`: one advisory lock over the request namespace.
+        """One advisory lock over the request namespace.
 
-        Inside a mutation transaction the whole claim is already serialized by the row locks the
-        statements take, so this is only what keeps two *separate* claims from interleaving their
-        read-then-write of one id.
+        It keeps two separate claims from interleaving their read-then-write of one id; statements of
+        one mutation transaction are already serialized by their row locks.
         """
         key = _advisory_key("ummanu.board.requests")
         if self.client._depth:
             self._execute("SELECT pg_advisory_xact_lock(%s)", (key,))
             yield
             return
-        # A session-level lock belongs to one server session: the lock, the claim and the
-        # unlock stay on this thread's one pooled connection.
+        # A session-level lock belongs to one server session, so the lock, the claim and the unlock
+        # stay on this thread's one pooled connection.
         with self.client._session():
             self._execute("SELECT pg_advisory_lock(%s)", (key,))
             try:
@@ -634,7 +585,7 @@ class SqlTaskAudit:
 
     @contextlib.contextmanager
     def marker_comment_lock(self, reference: str) -> Iterator[None]:
-        """`marker_comment_lock`, as an advisory lock scoped to one card's marker identity."""
+        """An advisory lock scoped to one card's marker identity, reentrant within a thread."""
         held = getattr(self._marker_lock_depth, "held", None)
         if held is None:
             held = self._marker_lock_depth.held = {}
@@ -681,9 +632,8 @@ class SqlTaskAudit:
             candidate = str(record.get("request_id") or "")
             identity: tuple[str, str] | None = None
             if is_protocol_event(record):
-                # A staged Card event that is not a marker (a usage record whose publication was
-                # refused, say) renders no marker and so reserves none; it must not refuse the
-                # marker write that is asking.
+                # A staged Card event that renders no marker (a usage record, say) reserves none and
+                # must not refuse the marker write that is asking.
                 try:
                     event = Event.from_record(record)
                     if event.entity_kind is EntityKind.CARD:
@@ -709,11 +659,9 @@ class SqlTaskAudit:
     ) -> list[tuple[dict[str, Any], bool]]:
         """The fail-closed usage projection's input: committed first, then staged.
 
-        With `kinds`, the slice a projection over those kinds can be decided from, in one statement
-        and so one snapshot: every record of those kinds, every record sharing an `event_id` with
-        one of them (the only cross-record conflict a projection checks that SQL does not already
-        rule out, since `request_id` is the primary key), and with `outcome_owed` every record
-        whose data carries an `attempt_outcome_owed` obligation. Without `kinds`, everything.
+        With `kinds`, one statement and so one snapshot of what a projection over them needs: records of
+        those kinds, records sharing an `event_id` with one of them (the only cross-record conflict SQL
+        does not already rule out), and with `outcome_owed` those owing an attempt outcome.
         """
         if kinds is None:
             return [(record, False) for record in self.events()] + [
@@ -727,10 +675,9 @@ class SqlTaskAudit:
             if outcome_owed
             else ""
         )
-        # Arms the planner can each serve from one index, rather than a semi-join on `request_id`
-        # that it prefers to answer with a hash over the whole table: the kind by `requests_by_kind`,
-        # the shared event ids as one array by `requests_by_event_id`, the obligations by
-        # `requests_owing_outcome`. A record two arms both find is kept once.
+        # Separate arms, each served by its own index (`requests_by_kind`, `requests_by_event_id`,
+        # `requests_owing_outcome`): the planner answers a semi-join on `request_id` with a hash over
+        # the whole table. A record found by two arms is kept once.
         rows = self._query(
             f"WITH own AS (SELECT {columns} FROM requests WHERE status IN ('committed', 'staged') "
             "AND intent->>'kind' = ANY(%s)) "

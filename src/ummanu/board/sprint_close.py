@@ -1,9 +1,7 @@
-"""Typed values for the Sprint close domain at the durable JSON boundary.
+"""Typed values of the Sprint close domain at the durable JSON boundary.
 
-The close transaction and board/event stores deliberately retain their released dictionary/JSON
-shape.  Close planning should not reason in those bags, though: this module parses the closed parts
-of a close once into immutable values and renders them only when persistence or public output needs
-the historical document.
+Close planning reads immutable values parsed once from the stored documents, and renders the released
+JSON shape only for persistence or public output.
 """
 
 from __future__ import annotations
@@ -220,9 +218,8 @@ class SprintCloseConflict:
 class SprintCloseoutPlan:
     """The knowledge closeout frozen when the close transaction opens.
 
-    `commit` is what the knowledge writer answered once the document was written: its content
-    revision (`sha256:...`) since the writer makes no Git commit. A plan a close staged before that
-    holds a Git commit id there; it is read and carried as it is, and the close still completes.
+    `commit` is the content revision (`sha256:...`) the knowledge writer answered; an older staged plan
+    may hold a Git commit id, carried as it is.
     """
 
     document: str

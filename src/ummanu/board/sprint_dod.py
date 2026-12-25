@@ -1,6 +1,7 @@
-"""Structured DoD items retain independent delivery and live-verification evidence.
-Met progress uses in-scope weights; main delivery uses explicit links and durable facts.
-Free-text DoD never supplies inferred items or links.
+"""Structured DoD items, with independent delivery and live-verification evidence.
+
+Met progress counts in-scope weights; delivery to main counts explicit links and durable facts. A
+free-text DoD never supplies inferred items or links.
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ OWNER_CLOSE_REASON = "sprint closed early by owner, item not met"
 _ID = re.compile(r"d[1-9][0-9]*\Z")
 _KEYS = frozenset({"id", "text", "state", "weight", "weight_reason", "evidence", "met_by"})
 _MET_BY = frozenset({"role", "actor", "at"})
-#: Present on a descoped item only, so an item stored before descoping existed reads unchanged.
+#: Present on a descoped item only.
 _DESCOPED_KEY = "descoped"
 _DESCOPED_BY = frozenset({*_MET_BY, "reason"})
 _MAIN_KEY = "in_main_manual"
@@ -239,6 +240,7 @@ def section(
     unavailable: str | None = None,
 ) -> dict[str, Any]:
     """Project met shares and delivery independently, excluding descoped items from both counts.
+
     Until every in-scope item is weighed, each counts as weight 1.
     """
     if items is None:

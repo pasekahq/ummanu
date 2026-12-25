@@ -1,34 +1,18 @@
 """The card reader's and writer's implementation: the PostgreSQL board store.
 
-`docs/BOARD_STORE.md` §2.2 is the reason this module has the shape it has.  Almost every consumer
-of the board reaches cards through `TaskReader` and `TaskWriter`, not through the JSON-RPC client,
-so the cheapest honest place to put the store is *underneath* those two classes and nowhere else.
-`SqlCardClient` therefore answers a twenty-four-method board vocabulary used by `tasks.py` and
-the board host (`board/sql_host.py`, `board/host_protocol/`): `getAllTasks`, `getTaskMetadata`, `saveTaskMetadata`,
-`createTask`, `updateTask`, `moveTaskPosition`, `closeTask`, `createComment`, `getAllComments`,
-`getColumns`, `getActiveSwimlanes`, `getProjectByName`, `getTaskByReference`, `addSwimlane`,
-`createProject`, `getBoardRows`, `getTaskById`, `getArchivedAfterMergeTasks`, `getCapacityReferences`,
-`lockOwnershipReference`, `getNextTaskReference`, `getSprintE2eBudget`, `chargeSprintE2e`,
-`removeTask`, over `tasks`, `task_comments` and their satellites (§3.5, §3.7). The public behaviour of the two
-classes above it does not change; where their data comes from and where it lands does.
+Consumers reach cards through `TaskReader` and `TaskWriter`; `SqlCardClient` sits underneath them and
+the board host and serves the board vocabulary (one `_rpc_<method>` each, `docs/BOARD_STORE.md` §2.2).
+The pool, deadlines and transactions are `board/sql_connection.py`; the card metadata mapping is
+`board/sql_card_metadata.py`. The mappings:
 
-The connection pool, deadlines and transactions are `board/sql_connection.py`; the card metadata
-mapping is `board/sql_card_metadata.py`.
+* **state ↔ column.** Each `tasks.state` has a stable virtual column id and title.
+* **metadata bag ↔ columns.** Keys the model names are columns; every other key is kept readable in
+  `tasks.extensions.extra` (§8.2).
+* **swimlane.** A lane presents the product a card belongs to. The observed name is kept in
+  `extensions.extra.swimlane`; the lane table is virtual, derived from those names and the products.
 
-Three mappings do the whole job:
-
-* **state ↔ column.**  The store keeps `tasks.state`; the board keeps a column id.
-  The virtual board gives each state a stable id and a column title.
-* **metadata bag ↔ columns.**  §8.1: the keys the model names are columns, and the keys it does
-  not are `tasks.extensions.extra` (§8.2).  `saveTaskMetadata` writes columns for the former
-  and the bag for the latter, so a key nobody modelled is still readable rather than dropped.
-* **swimlane ↔ nothing.**  The store has no lane: a lane is a legacy board presentation of the
-  product a card belongs to.  It is kept exactly where the importer keeps it —
-  `extensions.extra.swimlane` — and the lane *table* is virtual, derived from the lanes the
-  rows themselves name plus the products the store holds.
-
-The integer board-client identity is `tasks.board_key`. It is immutable and globally unique while
-`tasks.task_number` remains the public per-project number parsed from the stable reference.
+A card's integer client identity is `tasks.board_key`, immutable and globally unique;
+`tasks.task_number` is the per-project number parsed from the reference.
 """
 
 from __future__ import annotations
@@ -66,8 +50,8 @@ from ummanu.board.sql_rows import (
 from ummanu.board.sql_sprints import SqlSprintRecords
 from ummanu.board.store import BoardStoreCredentials
 
-#: The columns of the Pipeline board, in board order.  Their ids are this module's own:
-#: nothing outside the client may depend on the number, only on the title.
+#: The columns of the Pipeline board, in board order. The ids are this module's own: outside the
+#: client only the title may be depended on.
 BOARD_COLUMNS = (
     (1, "Issues"),
     (2, "Ready"),
@@ -81,7 +65,7 @@ BOARD_COLUMNS = (
     (7, "Done"),
 )
 
-#: `_STATE_BY_COLUMN` read the other way, so a store row can name its column.
+#: The reverse mapping, so a store row can name its column.
 _COLUMN_ID_BY_STATE = {
     "issues": 1,
     "ready": 2,
@@ -118,8 +102,8 @@ def _state_column(ref: str, state: Any) -> int:
         ) from None
 
 
-#: The one virtual board this client serves.  The store has no second board; a name that is not
-#: this one (or the sprint board's) is not found.
+#: The virtual board of cards, Products and Issues. A name that is neither this nor the sprint board's
+#: is not found.
 BOARD_NAME = "Pipeline"
 BOARD_ID = 1
 SPRINT_BOARD_NAME = "Ummanu sprints"
@@ -145,13 +129,11 @@ def _task_number_of(ref: str) -> int:
 
 
 class SqlCardClient(SqlConnectionMixin, CardMetadataMixin):
-    """The board vocabulary of §2.2, answered from PostgreSQL instead of JSON-RPC.
+    """The board vocabulary of §2.2, answered from PostgreSQL.
 
-    A bounded pool of connections, opened lazily and kept (§5.6); a client that reconnected per
-    call would spend its time on handshakes.  A thread pins one of them for a session — one board
-    call, one `transaction()` — so threads read at once and never share a transaction.  Autocommit
-    is off, so a mutation issued inside `transaction()` is one transaction (§7.1) and one issued
-    outside it still commits on its own.
+    One bounded, lazily opened pool of connections (§5.6). A thread pins one per session (a board call
+    or a `transaction()`), so threads read at once and never share a transaction. A mutation outside
+    `transaction()` commits on its own (§7.1).
     """
 
     def __init__(
@@ -173,12 +155,11 @@ class SqlCardClient(SqlConnectionMixin, CardMetadataMixin):
         self._local = _ThreadState()
         # Transactions of different threads take turns.
         self._transaction_lock = threading.RLock()
-        # The virtual lane table as committed: names the rows themselves carry, plus what
-        # `addSwimlane` adds outside a transaction.  A transaction's own additions stay in its
-        # thread's state until it commits (`_add_lane`).
+        # The virtual lane table as committed. A transaction's own additions stay in its thread's state
+        # until it commits (`_add_lane`).
         self._lanes: list[str] | None = None
         self._lanes_lock = threading.Lock()
-        # The Product/Issue half of the same vocabulary, over the same pool (§3.1, §3.2).
+        # The Product/Issue and Sprint parts of the same vocabulary, over the same pool.
         self.records = ProductIssueRecords(self)
         self.sprints = SqlSprintRecords(self)
 
@@ -201,10 +182,8 @@ class SqlCardClient(SqlConnectionMixin, CardMetadataMixin):
     def call_batch(self, calls: Iterable[tuple[str, dict[str, Any]]]) -> list[Any]:
         """Run the calls and answer in call order.
 
-        A batch made only of per-record reads (`getTaskMetadata`, `getAllComments`) is answered
-        set-based: one statement per table for every record the batch names, whatever their
-        number, so a whole-board listing costs what one record costs.  A batch holding anything
-        else runs call by call, which keeps its writes in the order the caller gave them.
+        A batch made only of per-record reads (`_BULK_READS`) takes a bounded number of statements
+        whatever its size. Any other batch runs call by call, which keeps its writes in order.
         """
         prepared = [(method, dict(arguments)) for method, arguments in calls]
         if not all(method in _BULK_READS for method, _ in prepared):
@@ -266,7 +245,7 @@ class SqlCardClient(SqlConnectionMixin, CardMetadataMixin):
         return int(self._query("SELECT count(*) FROM tasks")[0][0])
 
     def restore_card_rows(self) -> list[dict[str, Any]]:
-        """Stored Card rows only; Product/Issue ownership is not restore emptiness."""
+        """Stored Card rows only: the restore's emptiness check ignores Products and Issues."""
         return self._rows()
 
     def board_cards(
@@ -282,14 +261,11 @@ class SqlCardClient(SqlConnectionMixin, CardMetadataMixin):
         """The typed cards of the web board in one statement: every live card outside Done, and every
         Done card, archived too, moved since `done_since` or linked to an open sprint.
 
-        `project` and `sprint` narrow it to that project or sprint when given, `no_sprint` to cards
-        of no sprint. A Blocked card carries the body of the comment its move into Blocked wrote: the
-        earliest under one of `blocking_markers` written since it entered Blocked (the latest such
-        comment when that moment is unknown), and the latest `report_marker` comment written at or
-        before it.
+        `project`, `sprint` and `no_sprint` narrow it. A Blocked card carries the body of the comment its
+        move into Blocked wrote: the earliest under one of `blocking_markers` since it entered Blocked
+        (the latest when that moment is unknown), and the latest `report_marker` comment up to it.
         """
-        # The moment is read as an epoch: an out-of-range `date_moved` would otherwise fail the
-        # whole statement in the driver instead of one card's age.
+        # Read as an epoch: an out-of-range `date_moved` would fail the whole statement in the driver.
         rows = self._query(
             "SELECT t.task_ref, t.title, t.state, t.task_type, t.project_id, t.sprint_ref, "
             "extract(epoch FROM t.date_moved), t.head_override, t.resolved_worker_head, "
@@ -377,7 +353,7 @@ class SqlCardClient(SqlConnectionMixin, CardMetadataMixin):
                     self._lanes = sorted(named)
                 committed = self._lanes
         added = self._local.lanes_added if self._depth else None
-        # Without additions of its own, the thread gets the shared table itself, as before.
+        # Without additions of its own, the thread gets the shared table itself.
         return sorted({*committed, *added}) if added else committed
 
     def _add_lane(self, name: str) -> None:
@@ -409,7 +385,7 @@ class SqlCardClient(SqlConnectionMixin, CardMetadataMixin):
         return sorted([*lanes, name]).index(name) + 1
 
     def _lane_added(self, name: str) -> None:
-        """A product this transaction created is a lane from now on (§8.6)."""
+        """A product this transaction created is a lane from now on."""
         if name not in self._lane_names():
             self._add_lane(name)
 
@@ -486,12 +462,9 @@ class SqlCardClient(SqlConnectionMixin, CardMetadataMixin):
         return rows
 
     def _rpc_getAllTasks(self, *, project_id: int, status_id: int = 1) -> list[dict[str, Any]]:
-        """Every row of the board, which is three tables here and was one table before them (§8.1).
+        """Every row of the board: cards, Products and Issues, which `ProductIssueStore` reads through here.
 
-        `all_project_cards` is how `ProductIssueStore` sees the board at all, so a Product or an
-        Issue that is not in this answer is a record the catalogue cannot report.  The status
-        filter means the same thing for all three: an archived Product and a closed Issue are
-        `is_active = 0`, exactly as an archived card is.
+        An archived Product and a closed Issue are inactive, as an archived card is.
         """
         if int(project_id) == SPRINT_BOARD_ID:
             return self.sprints.rows() if status_id == 1 else []
@@ -538,10 +511,9 @@ class SqlCardClient(SqlConnectionMixin, CardMetadataMixin):
         return self._rows("sprint_ref = ANY(%s::text[])", (references,))
 
     def _rpc_getCapacityReferences(self) -> list[str]:
-        """Admission needs fresh keys, including cards activated by another process.
+        """Fresh references of active cards, including those another process activated.
 
-        This filtered primary-key query is not a full board/metadata hydration.
-        TaskWriter revalidates each peer while its capacity admission lock is held.
+        `TaskWriter` revalidates each peer while it holds its capacity admission lock.
         """
         from ummanu.board.task_routing import ACTIVE_STATES
 
@@ -554,20 +526,18 @@ class SqlCardClient(SqlConnectionMixin, CardMetadataMixin):
         ]
 
     def _rpc_lockOwnershipReference(self, *, reference: str, observer: bool = False) -> bool:
-        """Fence state/claim updates in the caller's cleanup/launch transaction.
+        """Fence state and claim updates in the caller's cleanup or launch transaction.
 
-        NO KEY UPDATE still permits a head's comment foreign-key check. Acquire
-        this before cleanup.lock, so a contended SQL row never holds the flock.
+        NO KEY UPDATE still permits a head's comment foreign-key check. Acquire this before
+        cleanup.lock, so a contended SQL row never holds the flock.
         """
         table, key = ("sprints", "ref") if observer else ("tasks", "task_ref")
         return bool(self._query(f"SELECT {key} FROM {table} WHERE {key}=%s FOR NO KEY UPDATE", (reference,)))
 
     def _rpc_getNextTaskReference(self, *, project: str) -> str:
-        # Products and issues have product:/issue: references, never project-N.
-        # Read the numeric high-water mark, including archives, without returning
-        # rows. A punctuation range is unsafe under locale-dependent collations;
-        # the literal prefix is the membership test. The caller holds the allocation
-        # lock and checks the live key.
+        # The numeric high-water mark, archives included. The literal prefix is the membership test: a
+        # punctuation range is unsafe under locale-dependent collations. The caller holds the
+        # allocation lock and checks the live key.
         prefix = project + "-"
         rows = self._query(
             "SELECT coalesce(max(substring(task_ref FROM %s)::numeric), 0) FROM tasks "
@@ -715,7 +685,7 @@ class SqlCardClient(SqlConnectionMixin, CardMetadataMixin):
     def _rpc_getTaskMetadata(self, *, task_id: int) -> dict[str, str]:
         return self._metadata_of([task_id])[_batch_key(task_id)]
 
-    # --- the sprint e2e run budget (0023, secretary-1796) ----------------------------------
+    # --- the sprint e2e run budget ----------------------------------------------------
 
     def _rpc_getSprintE2eBudget(self, *, sprint_ref: str) -> dict[str, Any] | None:
         return self.sprints.e2e_budget(sprint_ref)

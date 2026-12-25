@@ -38,7 +38,8 @@ class SprintBudgetMixin:
         request_id: str | None = None,
     ) -> dict[str, Any]:
         """PO only: charge a GitHub run or physical stand intent once against an open sprint.
-        A stand intent binds permanently to one sprint/card and proves no provisioning or execution.
+
+        A stand intent binds permanently to one sprint and card and proves no provisioning or execution.
         """
         self._role(role, {"po"}, actor=actor)
         if (run is None) == (stand_intent is None):
@@ -78,8 +79,8 @@ class SprintBudgetMixin:
         self._role(role, {"po", "dispatcher", "steward"}, actor=actor)
         if event_type not in BUDGET_RECORDED_EVENT_TYPES:
             raise TaskError("validation", "unknown budget event type " + repr(event_type), 2)
-        # One recording path for both families; only the charge is conditional. An uncharged type
-        # can never reach the hard limit, so it never takes the typed hard-stop edge below.
+        # Both families are recorded here; an uncharged type can never reach the hard limit, so it never
+        # takes the typed hard-stop edge below.
         charged = event_type in BUDGET_EVENT_TYPES
         request_id = request_id or str(uuid.uuid4())
         existing = self.audit.committed_event(request_id) or self.audit.pending_event(request_id)
@@ -185,10 +186,10 @@ class SprintBudgetMixin:
         source_event_id: str,
         event: dict[str, Any],
     ) -> dict[str, Any]:
-        """Finish one hard charge and its stopped state as one host-owned effect. The
-        generic charge is the request owner and is staged first, but it may not publish
-        until the typed hard-stop occurrence has staged, persisted the computed budget
-        plus stopped state, and committed.
+        """Finish one hard charge and its stopped state as one host-owned effect.
+
+        The generic charge owns the request and is staged first, but publishes only after the typed
+        hard-stop occurrence persisted the budget and the stopped state and committed.
         """
         payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
         if (
@@ -219,9 +220,8 @@ class SprintBudgetMixin:
             )
         except TaskError:
             # A generic charge may wait only on the exact typed occurrence that owns the state effect.
-            # If staging/effect admission failed before that occurrence survived, retain neither record:
-            # the released generic write discarded on every failed mutation, and otherwise this request
-            # can become stranded once the Sprint changes state through another command.
+            # If none survived, neither record is kept, or the request would be stranded once another
+            # command changes the sprint's state.
             typed_request_id = request_id + ":typed-hard-stop"
             if self.audit.event(typed_request_id) is None:
                 self.audit.discard(request_id, event)
@@ -240,7 +240,7 @@ class SprintBudgetMixin:
             event_type=event_type,
             source_event_id=source_event_id,
         )
-        # The charge that stopped the sprint, once: written in this transaction, beside the stop.
+        # Once per charge that stopped the sprint, in this transaction.
         owner_events.record(
             owner_events.SPRINT_STOPPED,
             reference,
@@ -248,8 +248,7 @@ class SprintBudgetMixin:
             f"{owner_events.SPRINT_STOPPED}:{reference}:{request_id}",
             to=self.client,
         )
-        # The generic event is deliberately returned only after the typed host
-        # transition, so callers and dispatcher output observe the stopped row.
+        # Read after the typed transition, so the caller sees the stopped row.
         result["sprint"] = self.reader.show(reference)
         return result
 
@@ -317,7 +316,7 @@ class SprintBudgetMixin:
             )
         if (delivery_id or through_event) and role != "observer":
             raise TaskError("role_forbidden", "only an observer resume can acknowledge delivery", 3)
-        # Guard whole resumes by sprint as acknowledgements move its event cursor.
+        # A resume moves the sprint's acknowledgement cursor, so the observer must be this sprint's.
         request_id = request_id or str(uuid.uuid4())
         self._guard_observer_identity(
             role=role,

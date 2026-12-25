@@ -1,39 +1,18 @@
-"""The Product and Issue half of the board vocabulary, answered from PostgreSQL.
+"""The Product and Issue part of the board vocabulary, over `products` and `issues` (§3.1, §3.2).
 
-`board/sql_cards.py` answers the same eleven-method vocabulary for a card over `tasks`.  This
-module answers it for the two dictionary records that share the Pipeline board with cards —
-`products` and `issues` (`docs/BOARD_STORE.md` §3.1, §3.2) — together with their satellites
-`product_projects` (§3.1), `issue_comments` and `product_comments` (§3.7).  It is one object
-because the routing is one decision: on this board every record is addressed by an integer, and
-the integer says which of the three tables it lives in (`board/backend.py:record_key`).
+It also serves their satellites `product_projects`, `issue_comments` and `product_comments`. A record's
+integer key says which table it lives in (`board/backend.py:record_key`), and the table is its
+`record_type`.
 
-Three things are decided here and each is a fact about the *schema*, not a preference:
+* **A create spans calls, a row does not.** `SqlBoardHost.create` sends the values `issues` requires
+  only with `saveTaskMetadata`, so `createTask` **stages** the row in the mutation's transaction,
+  reads see the staged row, and `saveTaskMetadata` inserts it. A transaction with an unfinished stage
+  refuses to commit; no placeholder is ever stored.
+* **A close reason and a closed state are one fact** (`issue_close_reason_matches_state`, §3.2), while
+  the board writes the reason first. Writing `issue_closed_reason` therefore closes the Issue and the
+  `closeTask` that follows is a no-op; writing it empty reopens the Issue.
 
-* **`record_type` is the table.**  §8.1 says the three record types become three tables, so a
-  Product is a row of `products` and an Issue a row of `issues`, and nothing carries a
-  `record_type` column.  The client answers the key from whichever table it read.
-* **A create is spread over three calls and a row is not.**  `SqlBoardHost.create` issues
-  `createTask` with the title, the reference and a marker description, and supplies
-  `record_type`, the product and, for an Issue, its kind and priority only afterwards through
-  `saveTaskMetadata`.  As a card the intermediate row would be legal; here it is not a legal
-  anything — `issues.product_id`, `issues.issue_kind` and `issues.priority` are `NOT NULL` with
-  closed vocabularies (§3.2, §3.12).  So `createTask` **stages** the row inside the mutation's
-  transaction and `saveTaskMetadata` inserts it, and the two reads in between —
-  `getTaskByReference` and `getAllTasks` — see the staged row.  Nothing can commit while a stage
-  is unfinished: `SqlCardClient.transaction` refuses, because a create that vanished silently is
-  the one failure this adapter must not have.  Inventing a placeholder `issue_kind` was the
-  alternative and it is exactly the "store a fact the board never stated" §8.6 refuses.
-* **A close reason and a closed state are one fact.**  `issue_close_reason_matches_state` (§3.2)
-  makes `(state = 'closed') = (close_reason IS NOT NULL)` an invariant of the row, while the
-  board writes the reason first and the closure second.  Writing `issue_closed_reason` therefore
-  closes the Issue, and the `closeTask` that follows finds it closed and is a no-op — the same
-  end state, reached in one statement instead of two, because the schema does not admit the
-  intermediate one.  Clearing the reason, by writing it empty, reopens the Issue the same way.
-
-What this module deliberately does not have is a lane.  §8.6 keeps the swimlane derived from the
-product; `SqlCardClient._lane_names` builds the virtual lane table out of the products the store
-holds, so a Product/Issue row's `swimlane_id` is its own product's lane by construction and the
-`swimlane_id` a caller passes to `createTask` is not consulted for these two record types.
+A row's swimlane is its product's; the `swimlane_id` passed to `createTask` is not consulted here.
 """
 
 from __future__ import annotations
@@ -55,11 +34,10 @@ from ummanu.board.sql_rows import (
     now as _now,
 )
 
-#: §8.1's Product keys, and the column or table each one is.
+#: §8.1's Product keys.
 PRODUCT_KEYS = ("record_type", "product_id", "product_projects")
 
-#: §8.1's Issue keys.  `issue_product` is `issues.product_id`, spelled as the bare product id the
-#: way the board's metadata spells it.
+#: §8.1's Issue keys. `issue_product` is `issues.product_id`, spelled as the bare product id.
 ISSUE_KEYS = (
     "record_type",
     "issue_product",
@@ -75,9 +53,7 @@ _REQUEST_STAMP = re.compile(r"^\[request-id:([^\]\r\n]+)\]$")
 class ProductIssueRecords:
     """The Product/Issue vocabulary over one `SqlCardClient`'s connection and transaction.
 
-    It is not a second client: it holds the card client and issues its statements through
-    `_query`/`_execute`, so a Product write and a card write inside one mutation are statements of
-    one transaction (§7.1).
+    A Product write and a card write inside one mutation are statements of one transaction (§7.1).
     """
 
     def __init__(self, client: Any) -> None:
@@ -85,9 +61,10 @@ class ProductIssueRecords:
 
     @property
     def staged(self) -> dict[int, dict[str, Any]]:
-        """References staged by `createTask` and not yet inserted by `saveTaskMetadata`, keyed by
-        the synthetic board key: this thread's open transaction's own (`SqlCardClient._staged`).
-        Emptied by the insert, by a rollback, and checked at commit."""
+        """This thread's creates not yet inserted by `saveTaskMetadata`, keyed by board key.
+
+        See `SqlCardClient._staged`.
+        """
         return self.client._staged("records")
 
     # --- identity --------------------------------------------------------------------
@@ -112,7 +89,7 @@ class ProductIssueRecords:
         return SqlCardError(message)
 
     def _issues_column_id(self) -> int:
-        """Read the Product/Issue column from the SQL client's one board vocabulary."""
+        """The Product/Issue column of the client's one board vocabulary."""
         board = self.client.call("getProjectByName", name="Pipeline")
         if not isinstance(board, dict):  # pragma: no cover - the SQL vocabulary declares it
             raise self._error("the SQL board vocabulary has no Pipeline board")
@@ -151,8 +128,7 @@ class ProductIssueRecords:
         )
 
     def rows(self) -> list[dict[str, Any]]:
-        """Every Product and Issue row the store holds, plus the staged creates of this
-        transaction, in reference order."""
+        """Every stored Product and Issue row in reference order, then the staged creates."""
         result = [
             self._product_row(values)
             for values in self.client._query(
@@ -235,8 +211,7 @@ class ProductIssueRecords:
     def create(self, *, title: str, description: str, reference: str) -> int:
         """Stage the row this create names, and answer the board key it will carry.
 
-        The insert waits for `saveTaskMetadata`, which is where the values the two tables require
-        arrive; see this module's header for why an intermediate row is not written.
+        The insert waits for `saveTaskMetadata`, which brings the values the tables require.
         """
         kind = self.kind_of_reference(reference)
         if kind is None:
@@ -355,8 +330,8 @@ class ProductIssueRecords:
     def metadata_of(self, task_ids: list[int]) -> dict[int, dict[str, str]]:
         """Product and Issue metadata for every key, in one read per table."""
         staged, stored = self._by_kind(task_ids)
-        # A staged create carries no typed values yet, and says so rather than guessing: the host
-        # reads this row with `allow_incomplete` while it finishes the create.
+        # A staged create has no typed values yet; the host reads it with `allow_incomplete` while it
+        # finishes the create.
         result: dict[int, dict[str, str]] = {key: {} for key in staged}
         if stored["product"]:
             products = self._stored("product", stored["product"], "extensions")
@@ -490,7 +465,7 @@ class ProductIssueRecords:
         return True
 
     def _write_projects(self, product_id: str, raw: Any) -> None:
-        """`product_projects`, and the `projects` rows §3.1 says a mutation projects for itself."""
+        """`product_projects`, and the `projects` rows it references (§3.1)."""
         try:
             projects = json.loads(_text(raw) or "[]")
         except json.JSONDecodeError:
@@ -501,10 +476,8 @@ class ProductIssueRecords:
         listed = sorted(set(projects))
         if not listed:
             return
-        # §3.1: `projects` is derived from the file registry, which stays canonical.  The
-        # mutation that references an id inserts a missing row inside its own transaction,
-        # with the id only: everything else in the row is the registry's.  Two statements for
-        # the whole set, in sorted order, as the row-by-row writes went.
+        # The file registry is canonical, so a missing row is inserted with the id only. One statement
+        # for the whole set, in sorted order.
         self.client._execute(
             "INSERT INTO projects (project_id) SELECT unnest(%s::text[]) ON CONFLICT (project_id) DO NOTHING",
             (listed,),

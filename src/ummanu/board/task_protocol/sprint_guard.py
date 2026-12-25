@@ -107,10 +107,10 @@ class SprintGuardMixin:
         review_head: str | None,
         sprint: dict[str, Any] | None = None,
     ) -> tuple[str | None, str | None]:
-        """Enforce a sprint's worker/reviewer profile pins for both create and edit;
-        dispatcher launch uses the declared profile. `None` means no field write, empty
-        string inherits a pin, and a conflicting profile is refused. Unpinned roles
-        remain unchanged; unreadable pin metadata fails closed.
+        """Apply a sprint's worker and reviewer profile pins to a create or an edit.
+
+        `None` means no field write and an empty string inherits the pin; a conflicting profile and an
+        unreadable pin are refused.
         """
         from ummanu.sprint_observer import EXECUTOR_FIELDS, EXECUTOR_PINNED, EXECUTOR_UNSET
 
@@ -180,10 +180,10 @@ class SprintGuardMixin:
     def _refuse_unpinned_reviewer_on_skipped(
         self, *, sprint_ref: str, review_head: str, sprint: dict[str, Any] | None = None
     ) -> None:
-        """Refuse a caller-named reviewer on a card whose review is skipped, unless the
-        sprint pins it. The review choice decides whether review runs and the sprint
-        pin decides who reviews, so a skipped card may carry the pinned reviewer,
-        applied by the pin or named explicitly.
+        """Refuse a caller-named reviewer on a card whose review is skipped, unless the sprint pins it.
+
+        The review choice decides whether review runs, the pin who reviews, so a skipped card may carry
+        the pinned reviewer.
         """
         if not review_head:
             return
@@ -198,10 +198,9 @@ class SprintGuardMixin:
             )
 
     def _sprint_entity(self, reference: str) -> dict[str, Any]:
-        """The sprint a card names, read here only to answer what it pins. A sprint
-        that cannot be read fails closed: the alternative is writing a profile onto a
-        card whose constraint nobody could check, which is the one outcome the pin
-        exists to prevent.
+        """The sprint a card names, read here only for what it pins.
+
+        An unreadable sprint fails closed: nobody could check the profile written onto the card.
         """
         from ummanu.sprints import SprintReader
 
@@ -217,10 +216,10 @@ class SprintGuardMixin:
     def open_sprints_reserving(
         self, project: str, *, linked_sprint: dict[str, Any] | None = None
     ) -> list[str]:
-        """Read the local reservation index and verify every named sprint against the
-        live board; seed a missing index. Unreadable reservations raise
-        `SprintReservationUnverifiable`, failing closed for both write and dispatch
-        admission.
+        """The open sprints reserving a project: the local index, each sprint verified on the live board.
+
+        A missing index is seeded. A failed read raises `SprintReservationUnverifiable`, so write and
+        dispatch admission both fail closed.
         """
         from ummanu.sprints import (
             SprintReader,
@@ -270,11 +269,10 @@ class SprintGuardMixin:
         po_card: bool = False,
         card_executor: bool = False,
     ) -> dict[str, str]:
-        """Authorize a create/move/edit by first verifying the observer's launch-bound
-        sprint identity, then the live project reservation. An unbound/mismatched
-        observer fails closed. Verified exceptions: unsprinted PO cards, steward
-        reports, PO-created delegated decision/operation cards and a `card_executor`
-        writing a card of the holding sprint; normal dispatcher admission remains separate.
+        """Authorize a create, move or edit: the observer's launch-bound sprint, then the live reservation.
+
+        Answers the override payload of a granted PO override, else an empty dict. The writers admitted
+        on a reserved project are the exceptions below; everyone else is refused.
         """
         self._guard_observer_identity(
             role=role,
@@ -329,25 +327,22 @@ class SprintGuardMixin:
                 reference=reference,
             )
             return {"sprint_override_reason": sprint_override_reason}
-        # A PO card linked to no sprint is not the holding sprint's work, whatever its kind: whether
-        # it runs on a reserved project is the dispatcher's admission (`open_sprints_reserving`
-        # asked before the claim), not this guard. A card linked to a sprint, and a create that
+        # A PO card linked to no sprint is not the holding sprint's work: the dispatcher's admission
+        # decides whether it runs on a reserved project. A card linked to a sprint, and a create that
         # links one, keep the override rule above.
         if role == "po" and not card_sprint and linked_sprint is None:
             return {}
         if role == "po" and po_card:
             return {}
-        # The observer's own headless card (a wait) touches no branch any sprint owns; its identity
-        # as this card's sprint's observer was proven above.
+        # The observer's own headless card (a wait) touches no branch a sprint owns.
         if role == "observer" and po_card and card_sprint:
             return {}
-        # The steward's own report card is its tick's accounting, created In progress as research
-        # and linked to no sprint; the dispatcher never claims it. Its proposals and every other
-        # card it touches stay the holding sprint's to refuse.
+        # The steward's own report card, linked to no sprint, is accounting the dispatcher never claims.
+        # Its proposals and every other card it touches are refused.
         if role == "steward" and steward_report and not card_sprint and linked_sprint is None:
             return {}
-        # The caller was already proven to be this card's sprint's observer above; what is left is
-        # that the sprint holding the project is the one the card is linked to.
+        # The caller is proven above to observe this card's sprint, which must be one that holds the
+        # project.
         if role == "observer" and card_sprint in held:
             return {}
         if role == "dispatcher":
@@ -377,8 +372,9 @@ class SprintGuardMixin:
         reference: str,
     ) -> None:
         """Require the observer's launch-bound sprint to match the card's sprint.
-        Missing binding and mismatched binding are distinct refusals, neither a generic
-        role denial; unsprinted cards use the reservation guard.
+
+        A missing and a mismatched binding are distinct refusals. A card without a sprint passes here
+        and meets the reservation guard.
         """
         if role != "observer":
             return
@@ -421,10 +417,10 @@ class SprintGuardMixin:
         request_id: str,
         reference: str,
     ) -> None:
-        """Record the granted single-writer override before the operation it authorizes
-        runs. A generic control-plane record like the denial, not part of the Card's
-        typed event: the event describes the lifecycle edge, this describes the
-        authority the writer used.
+        """Record the granted override before the operation it authorizes runs.
+
+        A generic control-plane record, not part of the Card's typed event: it describes the authority
+        the writer used, not the lifecycle edge.
         """
         override_request_id = _sprint_guard_override_request_id(request_id)
         if self.audit.committed_event(override_request_id) is not None:
@@ -512,10 +508,10 @@ class SprintGuardMixin:
         request_id: str,
         protocol_prerequisites: tuple[str, ...],
     ) -> None:
-        """Persist the denied rework without mutating its parked card. The derived
-        audit key lets the observer correct the instruction and reuse the decision
-        request identity: a refusal is evidence, not an authoritative decision or
-        worker outcome.
+        """Persist the denied rework without mutating its parked card.
+
+        The derived audit key leaves the decision's request id free for the corrected instruction: a
+        refusal is evidence, not a decision.
         """
         refusal_request_id = _artifact_ownership_refusal_request_id(request_id)
         data = {

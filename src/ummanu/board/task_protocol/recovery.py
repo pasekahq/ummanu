@@ -94,8 +94,7 @@ class RecoveryMixin:
                 **override_payload,
             },
             lambda task: None,
-            # `from` is the column the move already left, so it is the one field a retry cannot
-            # recompute. Everything the caller asked for is compared.
+            # `from` is the column the move already left, so a retry cannot recompute it.
             identity={
                 "to": target,
                 "reason_sha256": _digest(reason) if reason else None,
@@ -105,11 +104,7 @@ class RecoveryMixin:
         )
 
     def _legacy_record(self, request_id: str) -> dict[str, Any] | None:
-        """The released generic audit record this request id owns, if it owns one.
-
-        The two representations are told apart by the record's own discriminator, never by guessing from
-        a payload.
-        """
+        """The released generic audit record this request id owns, if any, told by its own discriminator."""
         record = self.audit.committed_event(request_id) or self.audit.pending_event(request_id)
         if record is None or is_protocol_event(record):
             return None
@@ -125,10 +120,7 @@ class RecoveryMixin:
         request_id: str | None = None,
         sprint_close: str = "",
     ) -> dict[str, Any]:
-        """Archive one card: the PO's write, and a step of a sprint close in the
-        closer's name. `sprint_close` names the sprint whose close this archive is a
-        step of.
-        """
+        """Archive one card: the PO's write, or a step of closing `sprint_close` in the closer's name."""
         role = self._role(role, {Role.PO, Role.OBSERVER} if sprint_close else {Role.PO}, actor=actor)
         reason = self._redact_for_board(reason)
         if not reason.strip():
@@ -189,7 +181,8 @@ class RecoveryMixin:
         request_id: str | None = None,
     ) -> dict[str, Any]:
         """Close one proven-old Done episode without using the PO archive path.
-        ``date_moved`` identifies the episode, rather than merely the card.
+
+        ``date_moved`` identifies the episode, not merely the card.
         """
         expected_date_moved = _positive_int(expected_date_moved) or 0
         if not expected_date_moved:
@@ -228,8 +221,8 @@ class RecoveryMixin:
                 raise _audit_repair_required() from None
             return {"action": "retired", "reference": reference, "retired": True, "replayed": True}
 
-        # Do not stage a successful-looking occurrence for a candidate that has
-        # already aged out of eligibility between the list and this write.
+        # Do not stage a successful-looking occurrence for a candidate that lost eligibility between the
+        # list and this write.
         if not self._retention_matches(raw, metadata, expected_date_moved, cutoff_value, done_id):
             return {"action": "retired", "reference": reference, "retired": False, "skipped": True}
         event = {
@@ -245,17 +238,13 @@ class RecoveryMixin:
             "request_id": request_id,
             "payload": identity,
         }
-        # The same boundary the card protocol's other mutations stand on (§7.1): the freshness
-        # guard, the destructive close, its proof and the record are one transaction where the
-        # backend has one.  Retention is a Card protocol mutation with a board effect, not an
-        # effect outside the board, so leaving it at `_depth == 0` left exactly the half-applied
-        # state §7.3 says this backend does not have: a closed card beside a staged request.  For a
-        # client without transactions `_mutation()` is nothing at all, so the ambiguity below — and the pending
-        # record `reconcile` settles from it — is untouched.
+        # The freshness guard, the destructive close, its proof and the record are one transaction
+        # (§7.1): otherwise a closed card could stand beside a staged request. Without transactions the
+        # ambiguity below is real, and `reconcile` settles the pending record.
         with reference_lock(self.data_dir, reference), self._mutation():
             self.audit.stage(request_id, event)
             try:
-                # This is the final guard immediately before the destructive call.
+                # The final guard immediately before the destructive call.
                 guarded = self._retention_card(reference, task_id=task_id)
                 if guarded is None:
                     self.audit.discard(request_id, event)
@@ -272,8 +261,8 @@ class RecoveryMixin:
             except _CommittedWriteError:
                 raise self._post_effect_refusal("the Done retention close") from None
             except TaskError as exc:
-                # A transport error after close is ambiguous; leave its pending
-                # evidence.  A definite local guard/validation failure is not.
+                # A transport error after the close is ambiguous and leaves its pending evidence; a
+                # definite local guard or validation failure is not.
                 if exc.code == "backend_unavailable":
                     raise self._post_effect_refusal("the Done retention close") from None
                 current = self.audit.pending_event(request_id)
@@ -284,8 +273,8 @@ class RecoveryMixin:
                         pass
                 raise
             except Exception:  # noqa: BLE001 - an unknown close reply is deliberately ambiguous.
-                # A lost reply can arrive after the board applied the
-                # close, so reconciliation must prove or safely retry this episode.
+                # A reply can be lost after the board applied the close, so reconciliation must prove or
+                # safely retry this episode.
                 raise self._post_effect_refusal("the Done retention close") from None
             try:
                 self._finish_pending_retired(event)
@@ -365,10 +354,10 @@ class RecoveryMixin:
         require_assessment: bool = False,
         fresh_admission: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
-        """Send a control-plane marker through the typed host transaction. The command
-        supplies its semantic fields once; the host stages them as an immutable event
-        and derives the board comment from that event, so a retry never has a second
-        representation to drift from.
+        """Send a control-plane marker through the typed host transaction.
+
+        The host stages the semantic fields as an immutable event and derives the board comment from it,
+        so a retry has no second representation to drift from.
         """
         request_id = request_id or str(uuid.uuid4())
         if require_assessment:
@@ -419,7 +408,7 @@ class RecoveryMixin:
         identity: dict[str, Any],
         retry_payload: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        # Every request id explicitly declares the operation identity it owns.
+        # Every request id declares the operation identity it owns.
         request_id = request_id or str(uuid.uuid4())
         committed = self.audit.committed_event(request_id)
         if committed is not None:
@@ -476,22 +465,16 @@ class RecoveryMixin:
 
     @property
     def _transactional(self) -> bool:
-        """Whether `_mutation()` is a real transaction on this backend, asked in one
-        place. The boundary and the refusal it produces have to agree about this, so
-        they read the same predicate rather than each deciding for itself.
-        """
+        """Whether `_mutation()` is a real transaction on this backend; the refusals read it too."""
         return getattr(self.client, "transaction", None) is not None
 
     @contextlib.contextmanager
     def _mutation(self) -> Iterator[None]:
-        """One transaction per protocol mutation, where the backend has transactions
-        (§7.1). For a client without transactions this is nothing at all: stage a
-        record, apply one effect, confirm it, commit the record.
-        """
+        """One transaction per protocol mutation (§7.1), or nothing for a client without transactions."""
         scope = getattr(self.client, "transaction", None)
         try:
-            # Creates and after-merge admission can open SQL before reaching a
-            # card fence. Order their transaction against bulk recovery first.
+            # Creates and after-merge admission can open SQL before reaching a card fence, so the bulk
+            # recovery lane is taken before their transaction.
             with bulk_lane(self.data_dir), scope() if scope is not None else contextlib.nullcontext():
                 yield
         except (owner_events.OwnerEventError, BoardEventPending) as exc:
@@ -506,11 +489,10 @@ class RecoveryMixin:
             ) from cause
 
     def _post_effect_refusal(self, subject: str) -> TaskError:
-        """Distinguish rollback from partial write on mutation failure.
-        Nontransactional backends may commit a board effect without its audit and must
-        report repair-required status 4. A transactional backend rolls back both
-        effects and staged requests, so it returns an ordinary refusal without a
-        phantom repair obligation.
+        """The refusal of a mutation that failed after its effect.
+
+        A transactional backend rolled back the effect and the staged request, so nothing is owed.
+        Without transactions the effect may stand without its audit, and a repair is required.
         """
         if not self._transactional:
             return _audit_repair_required()
@@ -584,8 +566,8 @@ class RecoveryMixin:
                 if defer_bulk_restore and event.get("kind") == "restored_bulk":
                     continue
                 if event.get("kind") == "restored_bulk":
-                    # Normalized restore owns the canon and the whole-board evidence needed to
-                    # finish this obligation. Generic per-card reconciliation must not publish it.
+                    # Normalized restore owns the whole-board evidence that finishes this obligation;
+                    # per-card reconciliation must not publish it.
                     unresolved += 1
                     continue
                 if is_protocol_event(event):
@@ -602,9 +584,8 @@ class RecoveryMixin:
                     repaired += 1
                     continue
                 if str(event.get("backend", {}).get("kind") or "") == "dispatcher":
-                    # An observer lifecycle event describes a head, not a backend row: there is
-                    # nothing to re-read and enrich, and it must repair even when the sprint it
-                    # names has already left the board.
+                    # An observer lifecycle event describes a head, not a backend row, so it repairs
+                    # even when the sprint it names has left the board.
                     self.audit.append(str(event["request_id"]), event)
                     repaired += 1
                     continue
@@ -613,9 +594,8 @@ class RecoveryMixin:
                     "sprint_guard_override",
                     "outcome_round_context",
                 }:
-                    # A guard decision records itself, not a backend row: there is nothing to
-                    # re-read, and the decision it names was made whether or not the operation
-                    # it authorized went on to succeed.
+                    # A guard decision records itself, whether or not the operation it authorized
+                    # succeeded; there is nothing to re-read.
                     self.audit.append(str(event["request_id"]), event)
                     repaired += 1
                     continue
@@ -628,8 +608,8 @@ class RecoveryMixin:
                     repaired += 1
                     continue
                 if event.get("kind") in {"product_created", "issue_created", "issue_closed"}:
-                    # Product/Issue writes have ordered backend cleanup.  Only their supported
-                    # command, retried with the original request id, can prove that cleanup.
+                    # Product/Issue writes have ordered backend cleanup, which only their own command,
+                    # retried with the original request id, can prove.
                     unresolved += 1
                     continue
                 if event.get("kind") == "restored_comment":
@@ -694,10 +674,7 @@ class RecoveryMixin:
 
     @ownership_recovery
     def _finish_pending_transition(self, event: dict[str, Any]) -> None:
-        """Finish one typed pending Card transition: prove it, clean up, then commit
-        it. A typed pending record is read as the transition it declares rather than
-        guessed from a payload.
-        """
+        """Finish one typed pending Card transition it declares: clean up, then prove and commit it."""
         transition = event.get("transition") if isinstance(event.get("transition"), dict) else {}
         target = str(transition.get("target") or "")
         ref = str(event["ref"])
@@ -859,7 +836,7 @@ class RecoveryMixin:
             raise TaskError("backend_error", "pending Done retention remains incomplete", 1)
 
     def _prove_retired_closed(self, event: dict[str, Any]) -> None:
-        """Last audit gate: a success event never names a live replacement episode."""
+        """The last gate before the audit: a success event never names a live replacement episode."""
         payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
         task_id = _positive_int(payload.get("task_id"))
         ref = _text(event.get("ref"))
@@ -876,9 +853,7 @@ class RecoveryMixin:
         if not worker:
             raise TaskError("backend_error", "pending claim is missing its worker id", 1)
         task = self.reader.show(ref)
-        # A pending claim on a typed record can only come from before the claim guard existed (or
-        # from a card typed after the claim). Finishing it would move a Product or an Issue into
-        # In progress, so cleanup fails closed here as well and leaves the event for a PO.
+        # A Product or an Issue never enters In progress: a pending claim on one stays pending.
         _check_execution_record(task)
         if task["claim"]["worker"] != worker:
             raise TaskError("backend_error", "pending claim no longer matches task claim", 1)
@@ -952,11 +927,9 @@ class RecoveryMixin:
         retry_reason = _text((retry_payload or {}).get("reason"))
         safe_retry_reason = self._redact_for_board(retry_reason)
         if retry_reason and safe_retry_reason != retry_reason:
-            # The old pending record predates the board-boundary redactor.  Its
-            # digest names the raw text, so silently replacing it would make
-            # reconciliation believe a different archive reason was committed.
-            # Leave it pending for an operator rather than publish a secret or
-            # falsify the append-only history.
+            # The pending record's digest names the raw text, so redacting it here would record another
+            # reason than the one committed. It stays pending for an operator, neither publishing a
+            # secret nor falsifying the history.
             raise TaskError(
                 "audit_pending",
                 "pending archive reason contains credential material; reissue the archive safely",
@@ -1059,7 +1032,7 @@ class RecoveryMixin:
 
     @staticmethod
     def _role(role: Role | str, allowed: Collection[Role], *, actor: str = "") -> Role:
-        """`admit_role`, the one role check; every write entry point passes the actor it writes as."""
+        """`admit_role`; every write entry point passes the actor it writes as."""
         return admit_role(role, actor, allowed)
 
     @staticmethod

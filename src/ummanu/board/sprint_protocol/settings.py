@@ -31,7 +31,7 @@ class SprintSettingsMixin:
         task_reference = task_reference.strip()
         if not task_reference:
             raise TaskError("validation", "current task requires a task reference", 2)
-        # Guard the resume pointer to prevent cross-sprint cursor movement.
+        # Moving the cursor of another observer's sprint is refused here.
         request_id = request_id or str(uuid.uuid4())
         self._guard_observer_identity(
             role=role,
@@ -53,10 +53,10 @@ class SprintSettingsMixin:
     def set_po_session(
         self, *, role: str, actor: str, reference: str, session_id: str, request_id: str
     ) -> dict[str, Any]:
-        """Record the PO session a sprint answers to now; the PO service's resolver is
-        the one caller. Not an edit of the sprint's contract: the resolver writes it
-        only when the recorded session no longer exists or is closed and it opened a
-        fresh one.
+        """Record the PO session a sprint answers to.
+
+        For the PO service's resolver, which calls it only after opening a fresh session because the
+        recorded one is closed or missing. It is no edit of the sprint's contract.
         """
         self._role(role, {"po"}, actor=actor)
         session_id = str(session_id or "").strip()
@@ -68,8 +68,8 @@ class SprintSettingsMixin:
                 "saveTaskMetadata", task_id=_sprint_number(sprint), values={PO_SESSION_FIELD: session_id}
             )
 
-        # A literal kind, like every `_write` call: the terminal-write table of docs/protocols/sprints.md
-        # is pinned by a test that reads the kinds from these calls.
+        # The kind stays a literal: a test reads the terminal-write table of docs/protocols/sprints.md
+        # against these `_write` calls.
         return self._write(
             "po_session_set", role, actor, reference, request_id, {"po_session": session_id}, mutation
         )
@@ -138,8 +138,9 @@ class SprintSettingsMixin:
         reviewer: str | None = None,
         request_id: str | None = None,
     ) -> dict[str, Any]:
-        """Re-pin an open sprint's worker and/or reviewer profile; role `po` only. A role left
-        out keeps its pin, and a card already cut keeps the profiles it was written with.
+        """Re-pin an open sprint's worker or reviewer profile; role `po` only.
+
+        A role left out keeps its pin, and a card already cut keeps the profiles it was written with.
         """
         self._role(role, {"po"}, actor=actor)
         if worker is None and reviewer is None:
@@ -204,8 +205,9 @@ class SprintSettingsMixin:
     def switch_po_session(
         self, *, role: str, actor: str, reference: str, session_id: str, request_id: str
     ) -> dict[str, Any]:
-        """Point an open sprint at another open PO session; role `po` only, idempotent on the
-        request id. The switch is audited and announced on the sprint as the PO service.
+        """Point an open sprint at another open PO session; role `po` only, idempotent on the request id.
+
+        The switch is audited and announced on the sprint as the PO service.
         """
         self._role(role, {"po"}, actor=actor)
         session_id = str(session_id or "").strip()

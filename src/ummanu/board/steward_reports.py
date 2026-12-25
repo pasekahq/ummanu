@@ -10,12 +10,9 @@ from ummanu.tasks import TaskReader, TaskWriter, recorded_card_transition, task_
 
 
 class StewardReportBoard:
-    """A small structural adapter for a dispatch-owned report-board port.
+    """The report-board port of the steward's scheduler, matched structurally.
 
-    The port itself belongs to the triggered-agent runtime, which keeps that
-    scheduler independent of Ummanu.  This implementation intentionally
-    imports no runtime protocol: matching its three methods is enough and keeps
-    the dependency directed from the product domain to the adapter.
+    It imports no runtime protocol, which keeps that scheduler independent of the board.
     """
 
     def __init__(

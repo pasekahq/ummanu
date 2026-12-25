@@ -1,7 +1,6 @@
 """Typed Sprint rows exposed through the small board-client vocabulary.
 
-This is an adapter, not a second store.  Every value is read from or written to the
-normalized Sprint tables and every statement uses ``SqlCardClient``'s connection.
+Every value is read from or written to the normalized Sprint tables over ``SqlCardClient``'s connection.
 """
 
 from __future__ import annotations
@@ -35,10 +34,10 @@ from ummanu.board.sql_rows import (
 
 
 def _rfc3339(value: datetime | None) -> str:
-    """A Sprint time to the microsecond, the one board field kept at that precision (CON-08).
+    """A Sprint time to the microsecond, the one board field kept at that precision.
 
-    Sprint e2e charges export and restore through this text and read back ordered by
-    `charged_at`; truncated, two charges in one second would come back in dispatch-id order.
+    Exported e2e charges read back ordered by `charged_at`; truncated, two charges in one second would
+    come back in dispatch-id order.
     """
     return rfc3339(value, microseconds=True)
 
@@ -54,7 +53,7 @@ class SqlSprintRecords:
 
     @property
     def staged(self) -> dict[int, dict[str, Any]]:
-        """Sprint creates this thread's open transaction staged (`SqlCardClient._staged`)."""
+        """This thread's Sprint creates not yet inserted (`SqlCardClient._staged`)."""
         return self.client._staged("sprints")
 
     def _error(self, message: str) -> Exception:
@@ -207,8 +206,7 @@ class SqlSprintRecords:
             return result
         rows = self._references(keys)
         references = [str(rows[key][0]) for key in keys]
-        # Imported Sprints carry tied ordinals.  The per-Sprint read broke those ties in storage
-        # order, so the set-based read breaks them by `ctid` to answer the same list.
+        # Imported Sprints carry tied ordinals; `ctid` breaks the ties in storage order.
         repositories = _grouped(
             self.client._query(
                 "SELECT sr.sprint_ref, r.path FROM sprint_repositories sr JOIN repositories r "
@@ -284,8 +282,7 @@ class SqlSprintRecords:
                 "sprint_status": str(status),
                 "sprint_current_task": str(current or ""),
             }
-            # The column names the set's first ref; the list only where it says more than that, so
-            # a sprint with one current card carries no `sprint_current_tasks` key.
+            # The column names the set's first ref, so the list appears only where it says more.
             if len(current_tasks.get(reference, [])) > 1:
                 values[CURRENT_TASKS_FIELD] = json.dumps(
                     [str(task) for task in current_tasks[reference]], separators=(",", ":")
@@ -310,15 +307,15 @@ class SqlSprintRecords:
                 values["sprint_worker"] = str(worker)
             if reviewer is not None:
                 values["sprint_reviewer"] = str(reviewer)
-            # Both only where the sprint has one (0016): a sprint opened before them reads as it did.
+            # Both only where the sprint has one.
             if po_session is not None:
                 values["sprint_po_session"] = str(po_session)
             if productions:
                 values["sprint_allowed_productions"] = json.dumps(
                     [str(project) for project in productions], separators=(",", ":")
                 )
-            # JSONB orders object keys independently of the create intent. Use the same canonical
-            # representation as the writer's metadata proof, preserving every array's order.
+            # JSONB reorders object keys. This is the canonical form the writer's metadata proof
+            # compares, with every array's order kept.
             values[LOCAL_RUN_EXCEPTIONS_FIELD] = json.dumps(
                 local_run_exceptions, sort_keys=True, separators=(",", ":")
             )
@@ -326,8 +323,7 @@ class SqlSprintRecords:
                 values[owner_decisions.FIELD] = json.dumps(decisions, sort_keys=True, separators=(",", ":"))
             if dod_items is not None:
                 values[sprint_dod.FIELD] = sprint_dod.encode(dod_items)
-            # The e2e run budget (0023), only where it is not the default a sprint reads without it (3,
-            # nothing used, no charge), as the 0016 fields: a sprint that never spent a run reads as it did.
+            # Only what differs from the default a reader assumes: a budget of 3, nothing used.
             if int(e2e_budget) != DEFAULT_E2E_BUDGET:
                 values[SPRINT_E2E_BUDGET] = str(int(e2e_budget))
             if int(e2e_used):
@@ -441,14 +437,13 @@ class SqlSprintRecords:
         return str(value)
 
     def _replace_relations(self, reference: str, values: dict[str, Any]) -> None:
-        """Each relation list is rewritten in a fixed number of statements, whatever its length:
-        the rows go in as arrays through `unnest ... WITH ORDINALITY`, which keeps their order."""
+        """Rewrite each named relation list, order kept, in a fixed number of statements."""
         if "sprint_repositories" in values:
             self.client._execute("DELETE FROM sprint_repositories WHERE sprint_ref = %s", (reference,))
             paths = [str(path) for path in json.loads(str(values["sprint_repositories"]) or "[]")]
             if paths:
-                # DISTINCT: one upsert may touch a repository row once; a repeated path still
-                # meets the `sprint_repositories` key below, as it did row by row.
+                # DISTINCT: one upsert may touch a repository row once; a repeated path is still refused
+                # by the `sprint_repositories` key below.
                 self.client._execute(
                     "WITH listed AS (SELECT path, ordinal FROM unnest(%s::text[]) WITH ORDINALITY AS p(path, ordinal)), "
                     "known AS (INSERT INTO repositories (path) SELECT DISTINCT path FROM listed "
@@ -475,7 +470,7 @@ class SqlSprintRecords:
                     (reference, issues),
                 )
         if "sprint_reservations" in values:
-            # A project listed twice keeps its last place, as the row-by-row upsert left it.
+            # A project listed twice keeps its last place.
             ordinals = {
                 str(project): ordinal
                 for ordinal, project in enumerate(json.loads(str(values["sprint_reservations"]) or "[]"))
@@ -514,8 +509,10 @@ class SqlSprintRecords:
                 )
 
     def _replace_current_tasks(self, reference: str, values: dict[str, Any]) -> list[str]:
-        """Rewrite the sprint's current set from a metadata write and answer it, refusing a ref
-        that is not a card of this sprint before anything is written."""
+        """Rewrite the sprint's current set from a metadata write and answer it.
+
+        A ref that is not a card of this sprint is refused before anything is written.
+        """
         if CURRENT_TASKS_FIELD in values:
             current = [str(task) for task in json.loads(str(values[CURRENT_TASKS_FIELD]) or "[]")]
             single = values.get("sprint_current_task")
@@ -605,7 +602,7 @@ class SqlSprintRecords:
             sprint_dod.stored_items(values[sprint_dod.FIELD])
             assignments.append("dod_items = %s::jsonb")
             params.append(str(values[sprint_dod.FIELD]) or None)
-        # The budget as a sprint is created or restored with it, and a raise, which adds in place.
+        # A create or a restore sets the budget; a raise adds in place.
         if SPRINT_E2E_BUDGET in values:
             assignments.append("e2e_budget = %s")
             params.append(int(values[SPRINT_E2E_BUDGET]))
@@ -701,8 +698,7 @@ class SqlSprintRecords:
                     for occurrence in range(int(count))
                 ]
                 if occurrences:
-                    # One INSERT for the whole restored history; the identity column keeps the
-                    # order the counts were listed in, and every row shares the restore's moment.
+                    # One INSERT, so the identity column keeps the order the counts were listed in.
                     event_types, charged_flags, reasons = (
                         list(column) for column in zip(*occurrences, strict=True)
                     )
@@ -729,7 +725,7 @@ class SqlSprintRecords:
         return charged
 
     def _restore_e2e_charges(self, reference: str, value: Any) -> None:
-        """A restore writes back the charges its export carried, and nothing else writes them so."""
+        """Write back the charges a restored export carried; no other writer replaces charges."""
         self.client._execute("DELETE FROM sprint_e2e_charges WHERE sprint_ref = %s", (reference,))
         for item in json.loads(str(value or "") or "[]"):
             self.client._execute(
@@ -761,11 +757,11 @@ class SqlSprintRecords:
         }
 
     def charge_e2e(self, reference: str, *, task_ref: str, dispatch_id: str, at: str) -> dict[str, Any]:
-        """Charge one e2e run to the sprint, if its budget has one left: `{charged, budget, used, charges}`.
+        """Charge one e2e run to the sprint: `{charged, budget, used, charges}`.
 
-        The check and the increment are one statement on the sprint row, which PostgreSQL serializes:
-        two cards racing for the last run cannot both get it. A dispatch id already charged is not
-        charged again and answers charged.
+        Refused when the budget is spent or the owner's latest e2e decision is a refusal. Check and
+        increment are one statement on the sprint row, so two cards racing for the last run cannot both
+        get it. A dispatch id already charged is not charged again and answers charged.
         """
         rows = self.client._query(
             "UPDATE sprints SET e2e_used = e2e_used + 1 "
@@ -928,7 +924,7 @@ class SqlSprintRecords:
 
 
 class SqlSprintTransaction:
-    """The legacy coordinator surface with no journal outside the SQL transaction."""
+    """The coordinator surface of the SQL transaction, with no journal outside it."""
 
     def __init__(self, client: Any, audit: Any, lock_dir: Any) -> None:
         self.client = client
@@ -983,8 +979,8 @@ class SqlSprintTransaction:
         }, None
 
     def save(self, document: dict[str, Any]) -> None:
-        # Keep the transaction-local result current while the immutable payload intent stays
-        # unchanged.  Generic SQL claims permit this replacement until commit.
+        # Keeps the transaction-local result current while the payload intent stays unchanged. A generic
+        # claim permits this replacement until commit.
         self.audit.stage(str(document["request_id"]), document["event"])
 
     def complete(self, document: dict[str, Any]) -> None:
