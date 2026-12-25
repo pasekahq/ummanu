@@ -89,8 +89,7 @@ jobs:
         # The card-store fixtures pull `postgres:16` from inside a test; a Docker Hub hiccup there
         # reads as a red product test. Pull it up front, with retries, so the pull either succeeds
         # or fails in a step of its own that the gate classifies as infrastructure.
-        if: >-
-          ${{ contains(fromJSON('["integration-board", "integration-dispatcher", "integration-heads", "integration-recovery"]'), matrix.suite) }}
+        if: ${{ startsWith(matrix.suite, 'integration-') && matrix.suite != 'integration-memory' }}
         run: |
           for attempt in 1 2 3 4; do
             if docker pull --quiet postgres:16; then exit 0; fi

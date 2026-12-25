@@ -7,8 +7,8 @@ the fake CLI, the fake sprint port and the one-card board of `tests.po_card_fake
 nothing: every operation becomes a PO turn whose input carries the service's rights section, and the
 three paths are an allowed production, one the PO allows with `sprint allow-production`, and one the PO
 hands to the owner. `SprintWriter.allow_production` runs over a mock board client here; its PostgreSQL
-path and audit event are covered by the integration-board suite (`tests/test_sprint_po_channel_backend.py`),
-and so are create and the stored field (`tests/test_tasks.py`).
+path and audit event are covered by the integration-po suite (`tests/test_sprint_po_channel_backend.py`),
+create and the stored field by integration-board (`tests/test_tasks.py`).
 """
 
 from __future__ import annotations

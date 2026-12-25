@@ -2,7 +2,7 @@
 
 Unit-level: the writers run over a mock board client, so what is proven here is who each write is
 admitted as and that a refused one writes nothing. The PostgreSQL path of an observer's Issue, and
-the audit record it leaves, is `tests/test_product_issues.py` in the integration-board suite.
+the audit record it leaves, is `tests/test_product_issues.py` in the integration-web suite.
 """
 
 from __future__ import annotations

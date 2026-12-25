@@ -191,7 +191,7 @@ class SelectionTests(unittest.TestCase):
             manifest = root / "tests/ci-shards.txt"
             valid = "\n".join(entries) + "\n"
             manifest.write_text(valid)
-            self.assertEqual(len(load_manifest(root)), 9)
+            self.assertEqual(len(load_manifest(root)), len(SUITES))
             for invalid in (valid + entries[0] + "\n", valid + "unit tests/test_stale.py\n",
                             "\n".join(entries[1:]), valid + "alien tests/test_0.py\n"):
                 manifest.write_text(invalid)

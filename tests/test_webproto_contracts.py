@@ -9,7 +9,7 @@
 * The leaf helpers live in one module, and the dashboard reads nothing it does not use (DUP-W3,
   INEF-17).
 
-The same contracts over a real board are in the `integration-board` suites (`test_web_*_protocol`).
+The same contracts over a real board are in the `integration-web` suite (`test_web_*_protocol`).
 """
 
 from __future__ import annotations

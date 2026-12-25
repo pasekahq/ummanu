@@ -5,7 +5,7 @@ owner` run `TaskWriter` over a mock client whose writes land on one in-memory ca
 audit that keeps the claim rules of `SqlTaskAudit`. The dispatcher side runs the real
 `advance_po_card` with a real `PoService` over its socket (`tests.test_po_cards.DispatcherFixture`).
 The PostgreSQL paths (the handover and the completion each in one transaction) are covered by the
-integration-board suite (`tests/test_tasks.py`, `tests/test_web_sprint_protocol.py`).
+integration-board (`tests/test_tasks.py`) and integration-web (`tests/test_web_sprint_protocol.py`) suites.
 """
 
 from __future__ import annotations

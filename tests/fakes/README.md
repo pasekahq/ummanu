@@ -29,7 +29,7 @@ it supplies no SQL persistence, concurrent marker reservation or cross-process l
 
 The existing consumers keep their manifest owners: `test_board_rows` and
 `test_dispatcher_worker_continuation` are local unit evidence; `test_board` is integration-board,
-`test_attempt_outcome` integration-heads, and `test_narrow_cleanup_lock` integration-dispatcher.
+`test_attempt_outcome` integration-heads, and `test_narrow_cleanup_lock` integration-cleanup.
 Those CI-owned modules include existing interrupted-effect, pending-retry, collision and audit
 failure cases; pure-fake assertions establish in-process behavior only. PostgreSQL persistence,
 transaction/locking, SQL validity, recovery, backend/process and real Git/network behavior need
