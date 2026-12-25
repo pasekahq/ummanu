@@ -1,9 +1,8 @@
 """Retained/red worker continuation and its bounded delivery recovery.
 
-This module owns the durable red intent, board transition, continuation delivery and
-confirmed-stop replacement handoff. Models remain in worker_lifecycle; launches remain in
-worker_launch. Gate/review decisions and shared wait/vitality policy retain their owners.
-The runtime is a collaborator, not an implementation facade, as in worker_report.
+Owns the durable red intent, the board transition, continuation delivery and the confirmed-stop replacement
+handoff. Models live in worker_lifecycle and launches in worker_launch; the runtime is a collaborator, as in
+worker_report.
 """
 
 from __future__ import annotations
@@ -79,17 +78,17 @@ def recover_worker_continuation(
     *,
     marker: str | None,
 ) -> dict[str, Any] | None:
-    """Recover delivery after report lookup, before report consumption or shared wait policy.
+    """Recover delivery after the report lookup, before report consumption or shared wait policy.
 
-    A terminal marker can prove delivery. Red-transition replay has a separate entry point
-    because it must run before looking up a report from the newly reserved generation.
+    A terminal marker can prove delivery. Red-transition replay is a separate entry point: it must run
+    before a report of the newly reserved generation is looked up.
     """
     ref = task["ref"]
     continuation = record.worker_continuation
     if continuation.delivery_pending:
         if marker in WORKER_REPORT_MARKERS:
-            # A report after the resume phase opened proves the continuation reached the retained
-            # conversation: do not rewrite TASK.md or replay the prompt over a completed turn.
+            # A report after the resume phase opened proves the continuation arrived: never rewrite TASK.md
+            # or replay the prompt over a completed turn.
             continuation.confirm_delivery()
             records[ref] = record
             runtime.save_records(payload, records)
@@ -103,12 +102,12 @@ def recover_worker_continuation(
                 phase=continuation.phase or "gate",
             )
         if _production_authority(runtime, record) and continuation.retained:
-            # A production pass owns this delivery as a resumable handoff, whatever stage it is at.
+            # A production pass owns this delivery as a resumable handoff, whatever its stage.
             return _production_continuation(
                 runtime, task, record, records, payload, attempt_id, phase=continuation.phase or "gate"
             )
-        # Progress is sampled before the persisted readiness backoff is interpreted. A new
-        # provider cursor beats a busy pane and resets only that ladder, never the HeadRun.
+        # Sample progress before reading the persisted backoff: a new provider cursor beats a busy pane and
+        # resets only that ladder, never the HeadRun.
         now = time.time()
         provider_observation = _observe_retained_continuation_progress(runtime, task, record, now=now)
         blocked = _block_unadmitted_continuation_liveness(
@@ -154,14 +153,13 @@ def recover_worker_continuation(
             )
         if not continuation.busy_retry_due(time.time()):
             return _retained_worker_busy_deferred(ref, record, attempt_id, continuation.phase or "gate")
-        # Nothing is woken from here: the suspension is a fact of the tick that died, and
-        # re-entering the transition is what asks the heartbeat again before reopening.
+        # Nothing is woken from here: re-entering the transition asks the heartbeat again before reopening.
         return _deliver_red_continuation(
             runtime, task, record, records, payload, attempt_id, phase=continuation.phase or "gate"
         )
     if continuation.delivery_confirmed:
-        # The delivery was checkpointed and the tick died before the round it opened was
-        # recorded; finishing it again keeps the rework off the round the verdict closed.
+        # The tick died before the round this delivery opened was recorded: finishing again keeps the
+        # rework off the round the verdict closed.
         return _finish_retained_worker_resume(
             runtime, task, record, records, payload, attempt_id, phase=continuation.phase or "gate"
         )
@@ -185,19 +183,17 @@ def begin_red_transition(
 ) -> dict[str, Any]:
     """The only way a card goes back to In progress for rework.
 
-    The order lives here and nowhere else: the intent is on disk, with its phase, the report
-    baseline it was opened against and the reason the card is moving, before anything observable
-    moves; the board moves; and only then is it decided whether the round's own session takes the
-    continuation or a replacement does. Holding a session is deliberately not a precondition.
+    The order is fixed: the intent is on disk with its phase, report baseline and move reason; the board
+    moves; only then is it decided whether the held session or a replacement takes the continuation.
+    Holding a session is not a precondition.
     """
     ref = task["ref"]
     baseline = len(task.get("comments") or [])
     if not decision:
         record.report_decision_id = ""
-    # The round this transition opens is reserved here, with the intent and before the move:
-    # completion must read that generation rather than compute it, or a re-entered completion
-    # hands one rework round two generations. The observer's instruction is frozen in the same
-    # write, so what the round is for cannot be re-read from a newer decision comment.
+    # Reserved with the intent, before the move: a completion that computed its generation would, when
+    # re-entered, hand one rework round two. The observer's instruction is frozen in the same write, so a
+    # newer decision comment cannot replace it.
     record.worker_continuation.begin_red_transition(
         phase,
         baseline,
@@ -225,16 +221,14 @@ def complete_red_transition(
 ) -> dict[str, Any]:
     """Finish the open red transition from the board as it is now.
 
-    The move is keyed on the baseline the intent was opened against, so the tick that already moved
-    the card and the tick recovering from a crash before that move run the same call and the card
-    moves once. Nothing here re-reads the verdict: the transition carries its own reason.
+    The move is keyed on the baseline the intent was opened against, so a replay after a crash moves the
+    card once. The verdict is not re-read: the transition carries its own reason.
     """
     continuation = record.worker_continuation
     phase = continuation.phase or "gate"
     baseline = continuation.report_baseline
     if not continuation.decision:
-        # A transition performing a decision is the second half of a round whose verdict was
-        # already recorded at the park; recording it again would overwrite that outcome.
+        # A decision's verdict was already recorded at the park; recording it again would overwrite it.
         runtime._record_verdict_routing(ref, record, continuation.verdict_outcome)
     attempt_accounting.terminal_effect(
         runtime,
@@ -242,8 +236,7 @@ def complete_red_transition(
         record,
         target="in_progress",
         reason=continuation.move_reason,
-        # The board refuses to take a card out of Assessment without a decision; a red gate
-        # moving out of Validate carries none and is refused nothing.
+        # The board takes a card out of Assessment only with a decision; a red gate has and needs none.
         decision=continuation.decision,
         request_id=_attempt_request_id(record.attempt_id or attempt_id, f"{phase}-red", ref, str(baseline)),
         terminal_state="in_progress",
@@ -263,9 +256,7 @@ def complete_red_transition(
     record.comment_baseline = max(len(moved.get("comments") or []), baseline)
     # Where the next verdict is scanned from, so the one just acted on is not read again.
     record.review_baseline = record.comment_baseline
-    # The rework's generation is the one this transition reserved before the move: assigned,
-    # never advanced. A legacy transition without a reservation falls back to the advance it
-    # was written with.
+    # Assigned from the reservation, never advanced; only a legacy transition without one advances.
     previous_generation = record.report_generation
     record.report_generation = continuation.reserved_generation or record.report_generation + 1
     if continuation.retained:
@@ -277,9 +268,8 @@ def complete_red_transition(
                 record.report_generation,
                 record.worker_local_run_snapshot,
             )
-    # And the instruction that round is opened on, from the same transition. Always assigned,
-    # never merged: a red gate has no decision, and inheriting the prior round's would hand a
-    # worker an adjudication of review findings its code has already answered.
+    # Always assigned with the round: a red gate has no decision, and an inherited one would hand the
+    # worker an adjudication of findings its code has already answered.
     record.report_decision = continuation.decision_body
     record.report_protocol_prerequisites = continuation.decision_protocol_prerequisites
     record.gate_attestation = PersistedGateReceipt()
@@ -305,9 +295,8 @@ def _deliver_red_continuation(
 ) -> dict[str, Any]:
     """Hand a red verdict back to the session that wrote the code, or to one replacement.
 
-    The order is the same for the gate and for the review: the suspension is re-confirmed at the
-    moment of use, the delivery boundary is durable before the worker is woken, and every way out
-    that cannot reuse the session goes through a confirmed stop first.
+    The suspension is re-confirmed at the moment of use, the delivery boundary is durable before the worker
+    is woken, and every way out that cannot reuse the session goes through a confirmed stop first.
     """
     ref = task["ref"]
     continuation = record.worker_continuation
@@ -370,8 +359,8 @@ def _deliver_red_continuation(
             runtime.save_records(payload, records)
     if continuation.retained:
         try:
-            # The suspension was confirmed on a past tick; a SIGCONT from terminal recovery or
-            # an operator since makes this a second writer. Ask the heartbeat again here.
+            # A SIGCONT since the suspension was confirmed would make this a second writer: ask the
+            # heartbeat again.
             runtime.host.confirm_worker_retained(record)
         except HostError as exc:
             reason = scrub_host_output(str(exc))
@@ -390,8 +379,8 @@ def _deliver_red_continuation(
                 worker_stopped=True,
             )
         if opening_delivery:
-            # Persist the delivery boundary before waking the worker, or a tick that dies after
-            # delivery replays with the old done marker read as the new round's completion.
+            # Durable before the worker is woken: a tick that died after delivery would otherwise replay
+            # with the old done marker read as the new round's completion.
             continuation.begin_delivery(phase, time.time())
             record.worker_continuation_liveness = WorkerContinuationLiveness.begin(record.worker_head_run)
             # Establish the provider cursor before SIGCONT: the first observation is a baseline.
@@ -431,18 +420,18 @@ def _deliver_red_continuation(
             records[ref] = record
             runtime.save_records(payload, records)
         try:
-            # A restarted dispatcher has no process-local ingress. Install from the durable run
-            # with the runtime's usual persist/stop/block callbacks before this delivery.
+            # A restarted dispatcher has no process-local ingress: install it from the durable run, with the
+            # runtime's usual persist/stop/block callbacks, before this delivery.
             runtime.bind_codex_provider_ingress(record, records, payload, role="worker", reference=ref)
             runtime.host.resume_worker(task, record)
         except HostError as exc:
             if _delivery_readiness_state(exc) == READINESS_BUSY:
-                # The boundary saw an owned pane working before it sent anything: neither
-                # acknowledgement nor a dead-head vote, so keep the continuation and retry.
+                # The owned pane was working before anything was sent: neither acknowledgement nor a
+                # dead-head vote, so keep the continuation and retry.
                 _record_worker_delivery_evidence(record, exc)
                 liveness = record.worker_continuation_liveness
-                # The pre-read provider cursor is the precedence rule: a fresh rollout keeps this
-                # HeadRun and only restarts its no-progress ladder. A busy `tui-idle` does not.
+                # Fresh provider progress outranks a busy pane: it keeps this HeadRun and only restarts the
+                # no-progress ladder.
                 if fresh_provider_progress:
                     continuation.busy_attempts = liveness.busy_attempts
                     continuation.busy_next_at = time.time() + BUSY_RETRY_INITIAL_SECONDS
@@ -456,8 +445,8 @@ def _deliver_red_continuation(
                         delay=BUSY_RETRY_INITIAL_SECONDS,
                     )
                 if liveness.state != ContinuationLivenessState.STALLED:
-                    # The first exact-source cursor is a persisted baseline, not evidence of a
-                    # stall: keep the head and schedule, spending no no-progress attempt.
+                    # The first exact-source cursor is a baseline, not a stall: retry later and spend no
+                    # no-progress attempt.
                     continuation.busy_next_at = time.time() + BUSY_RETRY_INITIAL_SECONDS
                     records[ref] = record
                     runtime.save_records(payload, records)
@@ -472,8 +461,7 @@ def _deliver_red_continuation(
                 liveness.note_busy(time.time())
                 continuation.busy_attempts = max(0, liveness.busy_attempts - 1)
                 delay = continuation.defer_busy(time.time())
-                # `defer_busy` owns the persisted retry deadline, liveness owns the bounded
-                # episode count: keep them in sync, never beyond this HeadRun's evidence.
+                # `defer_busy` owns the persisted retry deadline, liveness the bounded episode count.
                 continuation.busy_attempts = liveness.busy_attempts
                 records[ref] = record
                 runtime.save_records(payload, records)
@@ -508,8 +496,8 @@ def _deliver_red_continuation(
         return _finish_retained_worker_resume(
             runtime, task, record, records, payload, attempt_id, phase=phase
         )
-    # Same reservation as the retained branch: the rework round is fixed on disk with the
-    # intent, so adoption resumes it rather than the round the verdict closed.
+    # The restart fixes the rework round on disk with its launch intent, so adoption resumes that round
+    # and not the one the verdict closed.
     return _restart_red_worker(
         runtime,
         task,
@@ -523,8 +511,8 @@ def _deliver_red_continuation(
 
 
 def _production_authority(runtime: Any, record: DispatcherRecord) -> bool:
-    """Whether this continuation is a production handoff: inside a production pass, to a worker
-    whose head takes handoffs (`CommandHostRuntime.worker_handoffs`). Nowhere else is the flow changed."""
+    """Whether this continuation is a production handoff: inside a production pass, to a worker whose head
+    takes handoffs (`CommandHostRuntime.worker_handoffs`)."""
     if active_budget() is None:
         return False
     handoffs = getattr(runtime.host, "worker_handoffs", None)
@@ -543,23 +531,16 @@ def _production_continuation(
 ) -> dict[str, Any]:
     """The retained continuation inside a production pass: one resumable handoff (`runtime.head.handoff`).
 
-    The order, every pass, is the precedence the card set (ummanu-142):
+    Opening confirms the suspension, then makes the delivery boundary, the liveness episode with its
+    provider baseline and the handoff's journal floor durable before anything is woken or typed. Without a
+    floor nothing is woken and the delivery stays pending.
 
-    1. Opening (no delivery yet): the suspension is confirmed, the delivery boundary and the liveness
-       episode are opened, the exact-source provider baseline is read and the handoff's floor is
-       taken from the worker's supervisor, inside the allowance. All of that is written before
-       anything is woken or typed. A floor the supervisor did not give leaves the delivery pending
-       with no handoff: nothing is woken, and no blocking flow runs in its place.
-    2. Pending (every later pass, whatever its stage): exact-source provider liveness first, with
-       the existing bounded ladder and its terminal outcomes (`_production_liveness_step`); then
-       whether the handoff has written to the worker. One that has not is preceded by the
-       suspension check, as before; one that has is continued from the worker's own status and
-       journal, and nothing it already did is done again.
-    3. The delivery itself runs inside the pass's allowance and may stop at any stage: that is
-       pending, not busy and not a failure, and it spends nothing.
+    A pending pass settles liveness first (`_production_liveness_step`). A handoff that has written nothing
+    to the worker needs its suspension confirmed again; one that has is continued from the worker's own
+    journal, repeating nothing. Running out of the allowance is pending, neither busy nor a failure, and
+    spends nothing.
 
-    The record is written only when something durable changed (`_durable_view`), and always before
-    the effect that change precedes; an unchanged pending pass writes nothing.
+    The record is written only when something durable changed, always before the effect that follows it.
     """
     ref = task["ref"]
     continuation = record.worker_continuation
@@ -574,13 +555,13 @@ def _production_continuation(
 
     if not continuation.delivery_pending:
         try:
-            # The suspension was confirmed on a past tick; a SIGCONT from terminal recovery or an
-            # operator since makes this a second writer. Ask the heartbeat again here.
+            # A SIGCONT since the suspension was confirmed would make this a second writer: ask the
+            # heartbeat again.
             runtime.host.confirm_worker_retained(record)
         except HostError as exc:
             return _stop_and_restart(runtime, task, record, records, payload, attempt_id, phase, exc)
-        # Persist the delivery boundary before waking the worker, or a tick that dies after delivery
-        # replays with the old done marker read as the new round's completion.
+        # Durable before the worker is woken: a tick that died after delivery would otherwise replay with
+        # the old done marker read as the new round's completion.
         continuation.begin_delivery(phase, time.time())
         record.worker_continuation_liveness = WorkerContinuationLiveness.begin(record.worker_head_run)
         # Establish the provider cursor before SIGCONT: the first observation is a baseline.
@@ -600,8 +581,7 @@ def _production_continuation(
         if outcome is not None:
             return outcome
         if not continuation.busy_retry_due(time.time()):
-            # A busy refusal's backoff: the pane said it was working, so nothing is tried before it
-            # is due. A pending handoff never sets it.
+            # The backoff of a busy refusal; a pending handoff never sets it.
             persist()
             return _retained_worker_busy_deferred(ref, record, attempt_id, phase)
         started = (
@@ -624,21 +604,20 @@ def _production_continuation(
             liveness.recovery_rung == ContinuationRecoveryRung.SAFE_RECOVERY_RESUME_ONCE
             and not liveness.recovery_resume_used
         ):
-            # The recovery's one return to delivery is taken, durably (`persist` below, before the
-            # delivery), by the first pass that goes on to deliver. Once taken it stays taken: the
-            # handoff it allowed continues, and the next exhaustion ends the episode
-            # (`_advance_no_progress_continuation`) rather than minting another safe recovery.
+            # The recovery's one return to delivery is spent, durably (`persist` below), before the
+            # delivery. The handoff it allowed continues, and the next exhaustion ends the episode instead
+            # of minting another safe recovery.
             liveness.allow_safe_recovery_resume_once()
         if started == HANDOFF_NOT_STARTED:
             try:
-                # Nothing of this delivery is on the worker: it must still be the suspended head the
-                # verdict left, or this would be a second writer.
+                # Nothing of this delivery is on the worker: it must still be the suspended head the verdict
+                # left, or this would be a second writer.
                 runtime.host.confirm_worker_retained(record)
             except HostError as exc:
                 persist()
                 return _stop_and_restart(runtime, task, record, records, payload, attempt_id, phase, exc)
-            # A delivery opened by a dispatcher before handoffs, or whose floor was not given on an
-            # earlier pass, opens its handoff here, still before anything is woken or typed.
+            # A delivery stored without a handoff (no floor on an earlier pass, or an older dispatcher)
+            # opens it here, still before anything is woken or typed.
             _open_continuation_handoff(runtime, record)
     if continuation.handoff is None:
         persist()
@@ -652,8 +631,8 @@ def _production_continuation(
         )
     persist()
     try:
-        # A restarted dispatcher has no process-local ingress. Install from the durable run with the
-        # runtime's usual persist/stop/block callbacks before this delivery.
+        # A restarted dispatcher has no process-local ingress: install it from the durable run, with the
+        # runtime's usual persist/stop/block callbacks, before this delivery.
         runtime.bind_codex_provider_ingress(record, records, payload, role="worker", reference=ref)
         runtime.host.resume_worker(task, record, handoff_started=started)
     except HostError as exc:
@@ -697,25 +676,15 @@ def _production_liveness_step(
     phase: str,
     persist: Callable[[], None],
 ) -> dict[str, Any] | None:
-    """The worker's pending-recovery boundary: every pending production pass is decided here first.
+    """Decide a pending production pass from its persisted recovery episode; None lets the handoff go on.
 
-    The next action is read off the persisted episode on every pass, not off this pass's events.
-    `recover_worker_continuation` reaches it after a new report (which wins); `_production_continuation`
-    reaches it before its busy backoff, its started/deferred/floor answers and any delivery.
+    Runs after a new report, which wins, and before the busy backoff and any delivery. In order:
 
-    1. Recovery debt already recorded is paid before anything is observed
-       (`_recorded_recovery_debt`): a provider observation could not clear it, and nothing else
-       runs behind it.
-    2. Only then the shared pending-handoff liveness rule (`handoff_liveness`): the exact-source
-       cursor and its no-progress schedule. An unavailable or mismatched source takes the existing
-       terminal outcome at once (the worker was baselined before it was woken). Legitimate progress
-       resets what is uncommitted: the schedule's count, or an exhaustion no rung was taken for yet.
-    3. The response window, from its persisted deadline, with the progress seen since it opened.
-    4. Exhaustion, whether this pass counted it or an earlier one did and died before acting on it,
-       enters the existing ladder (`_advance_no_progress_continuation`), which makes its safe-recovery
-       intent durable before it calls the capability.
-
-    None means the durable state permits the ordinary handoff to go on.
+    1. Recorded recovery debt is paid before any observation, which could not clear it.
+    2. The shared pending-handoff rule reads the exact-source cursor. An unavailable or mismatched source
+       takes the terminal outcome at once; progress resets only a count or exhaustion not yet acted on.
+    3. The response window is honored from its persisted deadline.
+    4. Exhaustion, counted now or by a pass that died before acting on it, enters the ladder.
     """
     owed = _recorded_recovery_debt(
         runtime, task, record, records, payload, attempt_id, phase=phase, persist=persist
@@ -774,17 +743,12 @@ def _recorded_recovery_debt(
     phase: str,
     persist: Callable[[], None],
 ) -> dict[str, Any] | None:
-    """What a pending continuation already owes by its persisted episode, before any observation.
+    """Pay what the persisted episode already owes, before any observation; None when it owes nothing.
 
-    - A terminal outcome (`replacement`, `identity_fenced`), or a safe recovery found unavailable:
-      the identity-fenced replacement route, which stops the exact worker first and opens one
-      replacement only after a confirmed stop. An unconfirmed stop leaves the debt recorded, and the
-      next pass takes the same route again; neither moving progress nor a pending handoff resumes
-      ordinary delivery behind it.
-    - A safe-recovery intent with no answer recorded (`SAFE_RECOVERY_PENDING`): the capability may
-      have acted, so it is never called again; the conservative replacement, as above.
-
-    None for every other episode: what remains is decided with this pass's observation.
+    A terminal outcome or an unavailable safe recovery takes the replacement route: a confirmed stop, then
+    one replacement. An unconfirmed stop keeps the debt for the next pass, and neither progress nor a
+    pending handoff resumes delivery behind it. An unanswered `SAFE_RECOVERY_PENDING` owes the same: the
+    capability may have acted, so it is never called again.
     """
     liveness = record.worker_continuation_liveness
     rung = liveness.recovery_rung
@@ -819,11 +783,10 @@ def _production_busy(
     exc: HostError,
     persist: Callable[[], None],
 ) -> dict[str, Any]:
-    """A pane the delivery found working: the busy schedule, with the ladder the liveness step owns.
+    """Schedule the busy retry for a pane the delivery found working.
 
-    Neither acknowledgement nor a dead-head vote. The retry waits for the busy backoff; the
-    no-progress attempts are spent by `_production_liveness_step` alone, so a refusal here never
-    counts one twice.
+    Neither acknowledgement nor a dead-head vote. `_production_liveness_step` alone spends no-progress
+    attempts, so a refusal here never counts one twice.
     """
     _record_worker_delivery_evidence(record, exc)
     continuation = record.worker_continuation
@@ -869,10 +832,10 @@ def _stop_and_restart(
 
 
 def _open_continuation_handoff(runtime: Any, record: DispatcherRecord) -> None:
-    """Fix this delivery's production handoff at the worker journal's current sequence.
+    """Fix this delivery's handoff, once, at the worker journal's current sequence.
 
-    Only once per delivery. A worker whose supervisor does not answer within the allowance gets
-    none this pass, and the caller acts on nothing until a later pass gives it one.
+    A supervisor that does not answer within the allowance gives no floor, and the caller acts on nothing
+    until a later pass gets one.
     """
     continuation = record.worker_continuation
     if continuation.handoff is not None:
@@ -905,7 +868,7 @@ def _observe_retained_continuation_progress(
     *,
     now: float,
 ) -> str:
-    """Persist provider progress before a continuation interprets `tui-idle`."""
+    """Record provider progress before a continuation interprets `tui-idle`; the caller saves the record."""
     evidence = _retained_provider_evidence(runtime, task, record)
     liveness = record.worker_continuation_liveness
     if not liveness.bound and record.worker_continuation.busy_attempts:
@@ -938,7 +901,11 @@ def _block_unadmitted_continuation_liveness(
     phase: str,
     observation: str,
 ) -> dict[str, Any] | None:
-    """Take the explicit safe outcome when the liveness trust boundary is unprovable."""
+    """Take the safe outcome when provider liveness is unprovable; None when it is proven.
+
+    A legacy-unbound source takes the replacement route; anything else blocks the card and keeps the exact
+    HeadRun.
+    """
     if observation in {"baseline", "stalled", "progressed"} and record.worker_continuation_liveness.admitted:
         return None
     if observation == ContinuationProviderCondition.LEGACY_UNBOUND_V1.value:
@@ -999,13 +966,13 @@ def _continuation_recovery_window(
 ) -> dict[str, Any] | None:
     """Honor the recorded safe-recovery response window before another pane interaction.
 
-    `persist` writes the record only when it changed (a production pass); without it, as always.
+    `persist` writes the record only when it changed; without it the wait saves unconditionally.
     """
     liveness = record.worker_continuation_liveness
     ref = task["ref"]
     if liveness.terminal_outcome == "identity_fenced":
-        # The stop path is the only component allowed to resolve this: it either confirms the
-        # old HeadRun stopped and launches one replacement, or refuses. Neither takes a pane.
+        # Only the stop path may resolve this: it confirms the old HeadRun stopped and launches one
+        # replacement, or refuses.
         return _restart_red_worker(
             runtime,
             task,
@@ -1085,8 +1052,8 @@ def _advance_no_progress_continuation(
         else:
             return None
     if liveness.recovery_rung == ContinuationRecoveryRung.SAFE_RECOVERY_PENDING:
-        # The intent was durable before the capability was called, and after a crash there we
-        # cannot tell whether the provider acted. Spend the safe rung rather than retry it.
+        # The intent is durable before the capability is called, so after a crash the provider may have
+        # acted: spend the rung rather than retry it.
         liveness.terminalize(
             "replacement", "safe recovery response was unconfirmed after dispatcher recovery"
         )
@@ -1115,8 +1082,8 @@ def _advance_no_progress_continuation(
             and str(result.get("head_run_id") or "") == liveness.head_run_id
         )
         if valid_recovery:
-            # The only extension point for a future provider API: its response is recorded
-            # before waiting, and it cannot tunnel a raw interrupt through a terminal command.
+            # The only extension point for a provider API: its response is recorded before waiting, and it
+            # must not tunnel a raw interrupt through a terminal command.
             liveness.safe_recovery_response_window(time.time(), 30.0)
             records[task["ref"]] = record
             runtime.save_records(payload, records)
@@ -1208,17 +1175,16 @@ def _restart_red_worker(
     continuation = "replacement"
     if record.worker_continuation_liveness.bound and not record.worker_continuation_liveness.terminal:
         record.worker_continuation_liveness.terminalize("replacement", continuation_reason)
-    # Unconditional on purpose: a record written by an older dispatcher, or adopted after a
-    # crash, may lack the retained timestamp while its worker lives. Ambiguity is no permission.
+    # Unconditional: a record may lack the retained timestamp while its worker lives, and ambiguity is no
+    # permission.
     if not worker_stopped:
         unconfirmed = runtime._stop_worker_confirmed(record, ref, step=step, attempt_id=attempt_id)
         if unconfirmed is not None:
             return unconfirmed
     rework_round = record.attempt_round + 1
-    # The launch intent takes the transition over from here: it is durable, reserves the rework
-    # round, and recovery adopts or relaunches exactly one head. Hand it over in the same write,
-    # or both can owe this card a worker. The handover is real only on disk: restoring the held
-    # transition after a failed intent write keeps In progress from having no durable worker debt.
+    # The durable launch intent takes the transition over: it reserves the rework round, and recovery adopts
+    # or relaunches exactly one head. Clear the transition in the same write, or both would owe a worker;
+    # restore it if the write fails, so In progress never lacks a durable worker debt.
     held_transition = replace(record.worker_continuation)
     record.worker_continuation.clear()
     failure = _write_worker_relaunch_intent(

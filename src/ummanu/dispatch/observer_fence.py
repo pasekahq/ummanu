@@ -1,24 +1,14 @@
 """The pre-advance observer fence: a sprint's cards stop before they move, not after.
 
-A declared observer is load-bearing, so this runs before records are reconciled or cards
-advanced, and it is pure: it reads the sprint board, the head registry and the observer records,
-decides which sprints cannot currently be observed, and returns that set. It launches nothing,
-probes nothing and mutates no card.
+It runs before records are reconciled or cards advanced. It launches no head and mutates no card; it writes
+only its own state in the payload and its raise and clear events in the audit.
 
-What a fence excludes is the affected sprint's own work: its reservations, the projects of its
-linked cards, and the cards themselves. A card with no sprint at all is nobody's to fence.
+A fence covers the sprint's linked cards and every card in a project it reserves. A sprint that declares
+`none` passes. An unreadable sprint board is not a healthy sprint: the fence falls back to the reservations
+each open sprint had at the last readable pass.
 
-`{kind: none}` passes: a sprint that declares no observer is not a sprint whose observer is
-missing.
-
-A sprint board that cannot be read is not a healthy sprint. The two boards are separate board
-reads and fail separately, so the fence keeps a durable snapshot of each open sprint's
-reservations and falls back to it rather than letting a blind tick advance those cards.
-
-The fence clears on confirmed adoption, and confirmed means a record for that sprint naming
-exactly the declared profile, with a pid on disk that is alive. A pid that has not been written
-yet is not adoption — the lifecycle grace window exists to decide whether to relaunch a head, not
-to release another role's cards.
+A declared observer clears the fence only when its record names exactly that profile and the pid on disk is
+alive. The launch grace window decides whether to relaunch a head, never whether to release cards.
 """
 
 from __future__ import annotations
@@ -41,27 +31,19 @@ EVENT_FENCED = "observer_fence_raised"
 EVENT_CLEARED = "observer_fence_cleared"
 
 FENCE_STATE = "observer_fence"
-# Each open sprint's reserved projects as of the last pass that could read the sprint board. It is
-# what a blind pass fences from, so an unreadable declaration stops the same work a dead observer
-# would rather than waving it through.
+# Each open sprint's reserved projects at the last readable sprint board; a blind pass fences from it.
 FENCE_SNAPSHOT = "observer_fence_snapshot"
-# How many fence episodes each sprint has had. It is the identity of the current episode, and the
-# only reason it exists is that two episodes of one sprint must not share a request id: the audit
-# dedupes on that id, so a second fence raised for the same reason used to be swallowed into the
-# first whenever both fell in the same wall-clock second — losing the record of a sprint that could
-# not be observed, and making the test that checks a reappeared sprint's second lifecycle depend on
-# where a second boundary landed. A counter answers it without a clock, and it is the whole answer:
-# it advances only with the durable state, so a tick that dies after committing the event and before
-# saving its state mints the same id again on the retry and is deduped on purpose. That retry is the
-# one case the id is load-bearing for, and it is why no timestamp may enter the id — a clock reading
-# taken again on the retry is a *different* id exactly when the two passes straddle a second.
+# Fence episodes per sprint: the identity of the current one in its audit request id. It advances only with
+# the durable state, so a tick that dies after committing the event and before saving mints the same id on the
+# retry and is deduped. No clock reading may enter the id: it would differ on that retry, and two real
+# episodes may share a second.
 FENCE_EPISODES = "observer_fence_episodes"
 
-# Why the sprint cannot be observed right now. `observer_*` reasons come from the metadata itself
-# and are corruption; the rest describe a declared head that is not there.
+# Why a declared head cannot observe its sprint right now. Corrupt metadata carries its own reason
+# (`ObserverMetadataError`).
 REASON_NO_RECORD = "observer_not_launched"
-# The head was launched but has not written its pid, so nothing has confirmed it came up. Distinct
-# from a dead pid: the repair is to wait a tick, not to look at a head that failed.
+# No pid written yet, so nothing has confirmed the head came up. Unlike a dead pid, the repair is to wait a
+# tick.
 REASON_NOT_ADOPTED = "observer_not_adopted"
 REASON_DEAD = "observer_head_dead"
 REASON_MISMATCH = "observer_head_mismatch"
@@ -70,10 +52,8 @@ REASON_ABANDONED = "observer_handle_abandoned"
 REASON_UNREACHABLE = "observer_unreachable"
 REASON_BOARD_UNAVAILABLE = "sprint_board_unavailable"
 
-# A launch that has not been attempted is not a failure: the sprint stays fenced, with the outcome
-# status `deferred` instead of `critical`. Unpaused, the observer pass later in the same tick makes
-# it; a pause claims nothing new and launches no observer, so under one it waits for the resume. A
-# launch that was due and failed is still critical.
+# A launch nobody has attempted fences as `deferred`, not `critical`: under these pause modes it waits for the
+# resume, otherwise this tick's observer pass makes it. A launch that was due and failed is critical.
 PAUSED_LAUNCH_MODES = frozenset({"drain", "freeze"})
 STATUS_DEFERRED = "deferred"
 
@@ -81,14 +61,8 @@ STATUS_DEFERRED = "deferred"
 def observer_fence(runtime: Any, payload: dict[str, Any], *, pause_mode: str = "") -> dict[str, Any]:
     """Decide which sprints are fenced this tick, before any card is touched.
 
-    Returns the fenced sprint refs, the projects those sprints hold, the card refs to leave alone,
-    and the outcomes to report.
-
-    A sprint board that cannot be read fences the sprints it last saw: the tick can perfectly well
-    read the cards of a sprint whose declaration it cannot read, and advancing those cards is exactly
-    "mutating a card whose declared observer is unavailable". Every successful pass records each open
-    sprint's reservations in the durable production state, so the blind tick fences the same projects
-    the last sighted one would have.
+    Returns the fenced sprint refs, the projects they hold, the card refs to leave alone and the outcomes to
+    report. An unreadable sprint board fences what the last readable pass saw (`_blind_fence`).
     """
     snapshot = _snapshot(payload)
     try:
@@ -122,8 +96,7 @@ def observer_fence(runtime: Any, payload: dict[str, Any], *, pause_mode: str = "
     else:
         payload.pop(FENCE_STATE, None)
 
-    # Refreshed on every pass that could read the board, so the next one that cannot has something
-    # true to fall back on rather than a guess.
+    # What the next pass that cannot read the board falls back on.
     _put_snapshot(payload, open_sprints)
 
     projects: set[str] = set()
@@ -143,26 +116,23 @@ def _blind_fence(
     snapshot: dict[str, list[str]],
     reason: str,
 ) -> dict[str, Any]:
-    """Fence every open sprint the last successful pass saw, plus every sprint-linked card.
+    """Fence every open sprint the last readable pass saw, plus every sprint-linked card.
 
-    Two sources, because neither alone is complete: the snapshot names the reservations, and the live
-    card metadata names the sprint each card is linked to, which catches a sprint opened since. A tick
-    with no snapshot still fences every sprint-linked card; cards belonging to no sprint keep running.
+    The snapshot names the reservations; the live card links catch a sprint opened since. A card with neither
+    a sprint nor a held project keeps running.
     """
     sprints = set(snapshot)
     projects = {project for projects in snapshot.values() for project in projects}
     refs = _fenced_card_refs(runtime, sprints, projects)
     linked = _sprint_linked_cards(runtime)
-    # Keys are card refs and values are the sprints they name: the fenced sets are keyed by
-    # sprint, so the sprint each card belongs to is what joins them, not the card's own ref.
+    # The fenced sets are keyed by sprint, so what joins them is each card's sprint, not its own ref.
     fenced_sprints = sprints | set(linked.values())
     return {
         "sprints": fenced_sprints,
         "projects": projects,
         "refs": refs | set(linked),
-        # Not a fence the durable log carries a reason for: it is one tick's read failure, it
-        # clears by itself as soon as the board answers, and writing an event per tick of a
-        # board outage would bury the fences that are about an actual observer.
+        # One tick's read failure, so no audit event: one per tick of a board outage would bury the fences
+        # that are about an actual observer.
         "outcomes": [
             {
                 "status": "critical",
@@ -180,10 +150,10 @@ def _blind_fence(
 
 
 def _sprint_linked_cards(runtime: Any) -> dict[str, str]:
-    """Every card that names a sprint, from the Pipeline board. Card ref -> sprint ref.
+    """Every Pipeline card that names a sprint, as card ref to sprint ref.
 
-    Raises rather than answering `{}`: this is the blind path's only view of which cards belong to a
-    sprint, and an empty answer would read as "no card belongs to one".
+    Raises rather than answering `{}`: to the blind path an empty answer would read as "no card belongs to a
+    sprint".
     """
     cards = select_cards(runtime.reader)
     return {
@@ -221,9 +191,8 @@ def _sprint_verdict(
 ) -> dict[str, Any] | None:
     """Why this sprint is fenced, or None when it is free to run.
 
-    `critical: False` marks a launch nobody has attempted yet: no record, which this tick's observer
-    pass launches unless a pause holds it back, or the deferral the drain itself wrote. Every failed
-    launch leaves a record, so a launch that was due and failed stays critical.
+    `critical: False` marks a launch nobody has attempted yet: no record, or the deferral the drain itself
+    wrote. Every failed launch leaves a record, so it stays critical.
     """
     try:
         decision = observer_decision(runtime, sprint)
@@ -251,9 +220,7 @@ def _sprint_verdict(
             "critical": False,
         }
     if record.head != head:
-        # A blank head is a record that never got one, and it is a mismatch like any other: what
-        # the fence needs is a record naming *this* profile, not merely one that does not
-        # contradict it.
+        # A blank head is a mismatch too: the record must name this profile, not merely not contradict it.
         return {
             "reason": REASON_MISMATCH,
             "message": (
@@ -295,11 +262,9 @@ def _sprint_verdict(
     status = observer_head_status(record)
     liveness = observer_alive(record, end=observer_head_end(runtime, record, status), status=status)
     if not liveness["pid_known"]:
-        # The lifecycle grace window reads a head that has not written its pid yet as alive, and
-        # that is right for deciding whether to relaunch it. It is not proof of adoption, and this
-        # is the check that releases card mutations: the head may have died before it ever reached
-        # the observer prompt. The fence holds until the pid is on disk, which is the "confirmed
-        # adoption, normally on a later tick" this check exists to mean.
+        # The grace window reads an unwritten pid as alive, which is right only for deciding a relaunch. This
+        # check releases cards, and the head may have died before it reached its prompt, so the fence holds
+        # until the pid is on disk.
         return {
             "reason": REASON_NOT_ADOPTED,
             "message": (
@@ -324,10 +289,9 @@ def _raise(
     sprint: dict[str, Any],
     verdict: dict[str, Any],
 ) -> dict[str, Any]:
-    """Open or keep the fence on one sprint, writing the fact once per reason.
+    """Open or keep the fence on one sprint, writing one audit event per reason.
 
-    Critical, unless the verdict is a launch not yet attempted: then `deferred`, and the cards are
-    fenced all the same.
+    A launch not yet attempted is `deferred` instead of `critical`; its cards are fenced all the same.
     """
     ref = str(sprint.get("ref") or "")
     status = "critical" if verdict.get("critical", True) else STATUS_DEFERRED
@@ -347,8 +311,8 @@ def _raise(
     since = now_rfc3339()
     episode = _next_episode(payload, ref)
     request_id = _fence_request_id(ref, str(verdict["reason"]), _episode_stamp(since, episode))
-    # Durable before the cards are held back, in the order every other dispatcher effect uses: the
-    # log carries why a sprint stopped even if this tick does not live to save its state.
+    # Staged before the cards are held back: the log carries why a sprint stopped even if this tick does not
+    # live to save its state.
     event = stage_event(
         runtime,
         EVENT_FENCED,
@@ -386,7 +350,10 @@ def _raise(
 
 
 def _clear(runtime: Any, state: dict[str, Any], ref: str) -> list[dict[str, Any]]:
-    """Drop a fence whose sprint has an adopted observer again. Nothing when it was never up."""
+    """Drop the fence of a sprint that is observed again, no longer open or declares no observer.
+
+    Nothing when it was never up.
+    """
     previous = state.pop(ref, None)
     if not isinstance(previous, dict):
         return []
@@ -417,7 +384,7 @@ def _clear(runtime: Any, state: dict[str, Any], ref: str) -> list[dict[str, Any]
 
 
 def _next_episode(payload: dict[str, Any], ref: str) -> int:
-    """The number of this sprint's fence episode, advanced durably as the fence goes up."""
+    """The number of this sprint's new fence episode, advanced in the state the tick saves."""
     counters = payload.get(FENCE_EPISODES)
     counters = dict(counters) if isinstance(counters, dict) else {}
     try:
@@ -432,10 +399,7 @@ def _next_episode(payload: dict[str, Any], ref: str) -> int:
 def _episode_stamp(since: str, episode: Any) -> str:
     """Identity of one fence episode, for the raise and its matching clear.
 
-    The counter alone, without the timestamp beside it. `since` is minted fresh by every pass that
-    raises, so a tick that committed the event and then died before saving its state would mint a
-    different id on the retry and write a second `observer_fence_raised` for one episode. The counter
-    is durable, so it is the same across such a retry and different across two real episodes.
+    The durable counter alone (see `FENCE_EPISODES`); a state recorded without one falls back to its `since`.
     """
     try:
         number = int(episode)
@@ -445,7 +409,7 @@ def _episode_stamp(since: str, episode: Any) -> str:
 
 
 def _fence_request_id(ref: str, reason: str, stamp: str) -> str:
-    """`stamp` is `_episode_stamp`'s answer, never a raw clock reading: see why there."""
+    """The audit id of one raise or clear; `stamp` comes from `_episode_stamp`, never a new clock reading."""
     digest = hashlib.sha256(f"{ref}\n{reason}\n{stamp}".encode()).hexdigest()[:32]
     return f"dispatcher-observer-fence-{digest}"
 
@@ -457,9 +421,8 @@ def _sprint_projects(sprint: dict[str, Any]) -> set[str]:
 def _fenced_card_refs(runtime: Any, sprints: set[str], projects: set[str]) -> set[str]:
     """Every card the fenced sprints hold, by their link and by their reserved projects.
 
-    Read once and in full rather than per sprint, because the set has to be complete: the tick hands
-    it to reconciliation, and a card missing from here would have its heads settled while the fence
-    is up. A read that fails is therefore not an empty set — it raises, and the tick ends fail-closed.
+    The set must be complete: reconciliation would settle the heads of a card missing here. A failed read
+    therefore raises and the tick ends fail-closed.
     """
     if not sprints and not projects:
         return set()
@@ -476,11 +439,7 @@ def _fenced_card_refs(runtime: Any, sprints: set[str], projects: set[str]) -> se
 
 
 def fenced_task(fence: dict[str, Any], task: dict[str, Any]) -> bool:
-    """Whether one card belongs to a fenced sprint.
-
-    Two ways in, because a card can be linked to the sprint by reference or merely sit in one of the
-    projects that sprint reserved. Both are the fenced sprint's work.
-    """
+    """Whether one card is fenced: by its ref, its sprint or a project that sprint reserved."""
     if not fence.get("sprints"):
         return False
     if str(task.get("ref") or "") in fence.get("refs", set()):

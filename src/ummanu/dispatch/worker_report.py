@@ -1,9 +1,6 @@
 """Worker report acceptance, stale-result handling and one-shot report prompting.
 
-Claim/launch, retained continuation, shared wait/vitality policy, and the gate/review/merge
-state machines keep their existing owners. The runtime is a collaborator, as in worker_launch;
-board documents and tick results remain compatibility boundaries. This module never imports
-the dispatcher facade, and the durable save/effect ordering is unchanged.
+The runtime is a collaborator, as in worker_launch: this module never imports the dispatcher facade.
 """
 
 from __future__ import annotations
@@ -111,17 +108,16 @@ def worker_report_marker(
 ) -> str | None:
     """Find this round's report and durably bind its terminal path before recovery."""
     ref = task["ref"]
-    # The round the dispatcher is holding, not merely the card's last report marker: a marker is
-    # attributed to a round through the request id its command carried, which the audit keeps.
+    # The round the dispatcher holds, not the card's last report marker: the audit attributes a marker to
+    # a round through the request id its command carried.
     marker = _round_report_marker(
         runtime.audit,
         ref,
         _round_report_ids(record.workspace, record.attempt_id or attempt_id, ref, record.report_generation),
     )
     if marker in WORKER_REPORT_MARKERS:
-        # Persist the terminal path before looking up the source handoff.
-        # A failed lookup must not turn every later Validate, gate or
-        # reviewer effect into a path that claims no report was consumed.
+        # Persisted before the source handoff is looked up: a failed lookup must not make every later
+        # effect claim that no report was consumed.
         record.outcome_terminal_path = OutcomeTerminalPath.FOLLOWS_ACCEPTED_REPORT
         records[ref] = record
         runtime.save_records(payload, records)
@@ -165,9 +161,8 @@ def handle_worker_report(
             records.pop(ref, None)
             return _advanced(ref, attempt_id, "blocked", reason="worker result is not durable")
         if continuation.validation_move_pending:
-            # Frozen and recorded before a tick died mid-move; the replay never wakes the worker.
-            # The phase this report closed is the same one the dying tick accepted, so its
-            # usage occurrence is finished here rather than lost with that tick.
+            # Frozen and recorded before a tick died mid-move; the replay never wakes the worker. It also
+            # finishes the usage occurrence of the phase this report closed.
             attempt_accounting.record_attempt_usage(
                 runtime, ref, record, role=WORKER_ROLE, attempt_id=attempt_id
             )
@@ -213,12 +208,12 @@ def handle_worker_report(
         record.rejected_done_reports = 0
         # The report is accepted: whatever the head owed, it has answered.
         record.worker_answer_owed_since = 0.0
-        # The report is accepted from here on. Account the worker phase it closes while the
-        # head that wrote it is still on the record with its bound provider session.
+        # Account the phase this report closes while its head is still on the record with its bound
+        # provider session.
         attempt_accounting.record_attempt_usage(runtime, ref, record, role=WORKER_ROLE, attempt_id=attempt_id)
         record.review_baseline = len(task.get("comments") or [])
-        # Freeze before moving the board. A later tick may finish the idempotent move, but it
-        # never leaves a completed worker writing while CI or a reviewer owns this checkout.
+        # Freeze before moving the board, so a completed worker never writes while CI or a reviewer owns
+        # this checkout. A later tick may finish the idempotent move.
         unconfirmed = _hold_worker(runtime, record, ref, attempt_id)
         if unconfirmed is not None:
             return unconfirmed
@@ -321,9 +316,8 @@ def _record_infra_completion(
 ) -> dict[str, Any] | None:
     """Copy an accepted infra done report into the card's completion record.
 
-    The report writer refuses a body without both sections, so a malformed body here got past
-    it (a replayed legacy record, a hand-written marker). It is not accepted into Validate: the
-    card is Blocked with the reason the worker would have been given.
+    The report writer refuses a body without both sections, so a malformed one here got past it (a replayed
+    legacy record, a hand-written marker): the card is Blocked with that refusal, never validated.
     """
     if task.get("type") != "infra":
         return None
@@ -381,9 +375,8 @@ def _accept_stale_infrastructure_done(
 ) -> dict[str, Any]:
     """Let an infra-red SHA retry the gate without opening a no-op worker round.
 
-    This is deliberately beside ``_reject_stale_done``: that safeguard remains intact for a
-    red review and a substantive gate.  The class was persisted from the gate result, so this
-    branch neither parses a card comment nor trusts a manual flag.
+    A red review or a substantive gate goes to `_reject_stale_done`. The class was persisted from the gate
+    result, so this neither parses a card comment nor trusts a manual flag.
     """
     ref = task["ref"]
     if record.rejected_done_reports:
@@ -396,15 +389,13 @@ def _accept_stale_infrastructure_done(
             attempt_id,
             sha,
         )
-    # The report is accepted here, for the same round the first one opened: the occurrence
-    # that round already owns is what a repeated report returns, not a second account.
+    # The round owns one usage occurrence: a repeated report returns it, never a second one.
     attempt_accounting.record_attempt_usage(runtime, ref, record, role=WORKER_ROLE, attempt_id=attempt_id)
     unconfirmed = _hold_worker(runtime, record, ref, attempt_id)
     if unconfirmed is not None:
         return unconfirmed
-    # A legacy/recovered record can still hand the worker an infra-classified stale SHA.  One
-    # report is enough to return it to the real gate rerun path; another identical report has
-    # no new evidence and must not reuse the same request id as a silent no-op tick.
+    # One repeated report returns the SHA to the gate rerun path. Another identical one has no new evidence
+    # and must not reuse this request id as a silent no-op tick.
     record.rejected_done_reports = 1
     _reset_gate_observation(record)
     _reset_wait(record, "worker")
@@ -530,16 +521,15 @@ def _reject_stale_done(
         runtime.save_records(payload, records)
         return _advanced(ref, attempt_id, "blocked", reason="worker repeatedly reported rejected SHA")
 
-    # The rework worker opens in this same checkout, so the head that reported the stale done has
-    # to be confirmed gone first; a refusal ends the tick before the comment and the relaunch.
+    # The rework worker opens in this same checkout, so the reporting head must be confirmed gone before
+    # the comment and the relaunch.
     unconfirmed = runtime._stop_worker_confirmed(record, ref, step="advance", attempt_id=attempt_id)
     if unconfirmed is not None:
         return unconfirmed
     # Counted only once the bounce happens; a tick stopped at the refusal rejected nothing.
     record.rejected_done_reports = rejected
-    # The head now owes the dispatcher an answer. Stamped here so the vitality reduction can
-    # read the pair "rejected report, then a turn that ended" as an explicit stall signal
-    # rather than leaving it to the outer report ceiling (secretary-1543).
+    # The worker now owes an answer: a turn that ends without one is an explicit stall signal to the
+    # vitality reduction.
     record.worker_answer_owed_since = time.time()
     runtime.writer.comment(
         role="dispatcher",
@@ -557,12 +547,11 @@ def _reject_stale_done(
     )
     record.comment_baseline = len(runtime.reader.show(ref).get("comments") or [])
     record.review_baseline = record.comment_baseline
-    # The bounce restarts this attempt with a new TASK.md, so it is a new report round: without a
-    # new generation the next done report would be deduped against the stale one just rejected.
-    # The routing round does not move here, so this generation cannot be `attempt_round`.
+    # The bounce is a new report round: without a new generation the next done report would be deduped
+    # against the one just rejected. The routing round does not move, so this cannot be `attempt_round`.
     record.report_generation += 1
-    # Nobody adjudicated this round: it was opened by the bounce, not an observer. The decision
-    # that opened the previous one goes with it, or the document names a review this is not about.
+    # The bounce opened this round, not an observer: an inherited decision would name a review it is not
+    # about.
     record.report_decision = ""
     record.report_decision_id = ""
     record.report_protocol_prerequisites = ()
@@ -616,14 +605,11 @@ def prompt_worker_report(
     *,
     trigger: str,
 ) -> tuple[dict[str, Any] | None, str]:
-    """Spend this round's one report prompt on a confirmed-idle worker, or decline to.
+    """Spend this round's one report prompt on a live, stalled worker, or decline to.
 
-    Hands back the tick's outcome and the trigger the caller carries on with. A `None` outcome
-    means the watchdog carries on into its stop-and-replace path.
-
-    The order is the durability contract: intent on disk, then the send, then the confirmation. A
-    tick that dies in the middle leaves an intent that reads as spent, which is what stops a
-    restart from typing the same prompt twice.
+    Returns the tick's outcome and the trigger to carry on with; a `None` outcome leaves the next step to
+    the watchdog. The order is the durability contract: intent on disk, the send, the confirmation. A tick
+    that dies in between leaves an intent that reads as spent, so a restart never types the prompt twice.
     """
     ref = task["ref"]
     nudge = record.worker_report_nudge
@@ -644,18 +630,9 @@ def prompt_worker_report(
         runtime.save_records(payload, records)
         return None, f"{trigger}, and the report prompt was refused: {scrub_host_output(str(exc))}"
     nudge.confirm()
-    # The prompted head owns a fresh idle window AND a fresh stall episode: charging it
-    # with the episode that produced the prompt would escalate on the next tick before
-    # the worker could have answered. The episode restarts its quiet reference at now,
-    # keeping the run identity and history, so the ladder must re-earn suspicion from
-    # the moment the worker was actually asked. That restart is ``quiet_since``, not
-    # ``started_at`` alone: the reducer measures quiet from the LATER of the last
-    # observed progress and the last restart, so for an episode that ever saw the
-    # provider advance, rewriting only ``started_at`` bought the head no grace at all
-    # and the next tick re-confirmed immediately -- removing the one conversational
-    # rung that stands between a quiet head and a respawn (secretary-1543). The
-    # progress history itself is left alone: an operator still reads when this head
-    # last actually moved.
+    # The prompted head owns a fresh idle window and stall episode, or the next tick would escalate before
+    # it could answer. The reducer measures quiet from the later of the last progress and `quiet_since`, so
+    # restarting `started_at` alone would buy no grace. Run identity and progress history stay.
     _reset_idle(record, "worker")
     episode = record.worker_vitality_episode
     if episode is not None:
@@ -712,15 +689,12 @@ def deliver_worker_comments(
 ) -> dict[str, Any] | None:
     """Point a live worker at PO, owner and observer comments that landed during its round.
 
-    A comment is pending when neither the worker's TASK.md was rendered with it nor the record says
-    it was already pointed at. Nothing is sent to a worker that is not running a round right now —
-    paused, suspended, retained for validation, between rounds or gone — and nothing is recorded
-    for it either: the next round's TASK.md carries every comment (secretary-1768).
+    A comment is pending when the worker's TASK.md was not rendered with it and the record does not say it
+    was pointed at. A worker not running a round right now gets and records nothing: the next round's
+    TASK.md carries every comment.
 
-    The order is `prompt_worker_report`'s durability contract: the keys go on the record and to
-    disk before the send, so a tick that dies in the middle reads them as delivered rather than
-    typing the same comment twice. The TASK.md is rewritten before the pointer goes out, so the
-    section it points at already holds the new comment.
+    The keys are on disk before the send, so a tick that dies in between never types a comment twice, and
+    TASK.md is rewritten before the pointer goes out.
     """
     if (
         record.state != "claimed"

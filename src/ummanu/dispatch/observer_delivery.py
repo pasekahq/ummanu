@@ -106,8 +106,7 @@ def _new_delivery_intent(
     delivery.resume_cursor = resume_cursor
     delivery.resume_cursor_known = True
     delivery.sent_at = now
-    # A fresh send is a fresh turn: the head is being asked again, so the ceiling on how long it
-    # may hold this batch without going idle starts over here too.
+    # A fresh send is a fresh turn, so the turn ceiling starts over too.
     delivery.held_since = now
     delivery.deadline = now + observer_ack_deadline_seconds()
     delivery.next_at = delivery.deadline
@@ -136,8 +135,7 @@ def _set_delivery_waiting(delivery: ObserverDelivery, event: dict[str, Any], *, 
     if delivery.stage == DeliveryStage.IDLE:
         delivery.stage = DeliveryStage.WAITING_FOR_IDLE
         delivery.pending_from = str(event.get("pending_from") or event.get("event_id") or "")
-        # A batch waiting for a busy head is held by it, so the turn ceiling runs from here even
-        # though no prompt has been delivered yet.
+        # The turn ceiling runs from here even though no prompt has been delivered yet.
         delivery.held_since = time.time()
     delivery.reason = reason
 
@@ -151,10 +149,10 @@ def _evidence_of(carrier: Any) -> dict[str, Any]:
 
 
 def _delivery_subject(method: str) -> str:
-    """Which delivery this is, in the words the sprint's evidence keeps it under.
+    """The name sprint evidence keeps a delivery under.
 
-    A wake is a prompt sent into an observer head already up; a launch delivery is the prompt a
-    replacement head is brought up with. Neither is a reviewer bring-up, which belongs to a card.
+    A wake is a prompt sent into a head already up; a launch delivery is the prompt a replacement head is
+    brought up with.
     """
     return "observer-launch" if method == "launch" else "observer-wake"
 
@@ -175,8 +173,7 @@ def _count_delivery_failure(
 ) -> None:
     """Record one delivery that did not reach the head, as sprint evidence rather than as state.
 
-    An attempt is counted with it: a delivery that failed before the pane was touched at all was
-    still a turn the observer was owed and did not get.
+    An attempt is counted with it, even when the pane was never touched: the observer was owed that turn.
     """
     _count_delivery_attempt(delivery, method)
     if method == "launch":
@@ -198,7 +195,7 @@ def _defer_delivery(
     method: str = "",
     evidence: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Persist bounded external-delivery retry state without creating a busy loop."""
+    """Count one failed delivery and put its batch on a capped exponential backoff."""
 
     delivery = record.delivery
     _count_delivery_failure(delivery, method or delivery.method or "nudge", reason, evidence)
@@ -234,9 +231,8 @@ def _wait_for_busy_delivery(
 ) -> dict[str, Any]:
     """Keep an observed-working observer and its exact undelivered batch intact.
 
-    The intent was already durable before the nudge. A `tui-idle` timeout with a busy body says the
-    prompt was not sent, so it must not consume a failed-wake retry or arm an acknowledgement
-    deadline; `WAITING_FOR_IDLE` puts it under the turn ceiling instead.
+    The prompt was never sent, so this consumes no failed-wake retry and arms no acknowledgement deadline;
+    `WAITING_FOR_IDLE` puts the batch under the turn ceiling instead.
     """
     delivery = record.delivery
     delivery.stage = DeliveryStage.WAITING_FOR_IDLE
@@ -260,7 +256,7 @@ def _wait_for_busy_delivery(
 
 
 def observer_unreachable(record: ObserverRecord) -> bool:
-    """Whether the last head one unacknowledged batch may replace has refused its wakes too."""
+    """Whether the last replacement one unacknowledged batch may cost has refused its wakes too."""
     delivery = record.delivery
     return (
         delivery.stage != DeliveryStage.IDLE
@@ -274,8 +270,8 @@ def _hold_unreachable_observer(
 ) -> dict[str, Any]:
     """Keep the head and the fence instead of another replacement.
 
-    The wakes keep retrying on their capped backoff, so a head that takes the batch after all is
-    acknowledged and released the ordinary way.
+    The wakes keep retrying on their capped backoff, so a head that takes the batch after all is released the
+    ordinary way.
     """
     delivery = record.delivery
     evidence = (
@@ -305,11 +301,10 @@ def _wake_pending(ref: str, record: ObserverRecord) -> dict[str, Any]:
 
 
 def _redelivery_reason(status: dict[str, Any], delivery: ObserverDelivery, *, now: float) -> str:
-    """Return the reason to redeliver, or empty text while awaiting acknowledgement.
+    """Why to redeliver now, or empty text while awaiting acknowledgement.
 
-    An observed idle head with readable activity may receive a known-sent batch
-    again immediately. A pending DELIVERY_INTENT may never have reached the pane;
-    its deadline, not idle state alone, controls retry.
+    An idle head with readable activity gets a known-sent batch again at once. A DELIVERY_INTENT may never
+    have reached the pane, so its deadline, not idleness, controls the retry.
     """
     if now >= delivery.deadline:
         return (

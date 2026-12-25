@@ -59,8 +59,8 @@ def _bind_codex_provider_ingress(
             raise OSError("observer provider event state could not be durably saved")
 
     def stop(updated: head_ops.HeadRun, reason: str) -> None:
-        # ``stop_observer_head`` asks the host to identity-fence the run before it signals or
-        # removes the worktree.  A foreign heartbeat is kept on the record and never signalled.
+        # The run's identity is fenced before any signal; a foreign heartbeat stays on the record,
+        # unsignalled.
         stop_observer_head(runtime, record)
 
     def block(evidence: dict[str, Any]) -> None:
@@ -93,22 +93,19 @@ def _poll_codex_provider_ingress(
     record: ObserverRecord,
 ) -> dict[str, Any] | None:
     if _precontract_unbound_observer_source(record):
-        # This record predates the descriptor/baseline contract.  In particular, do not install
-        # an ingress which would scan the workspace and bind a journal retroactively; the pending
-        # event path replaces this exact old HeadRun under its normal identity fence.
+        # Install no ingress here: it would scan the workspace and bind a journal retroactively. The pending
+        # event path replaces this exact HeadRun under its normal identity fence.
         return None
     _bind_codex_provider_ingress(runtime, payload, observers, ref, record)
     if not isinstance(record.head_run, dict) or not record.head_run.get("run_id"):
-        # A record from before runtime HeadRuns cannot be identified as Codex from this field.
-        # It is not promoted to an allowed policy state, but it remains on its established
-        # non-provider lifecycle path rather than being misclassified as a Codex source failure.
+        # Without a HeadRun the adapter is unknown, which is no Codex source failure: the record stays on the
+        # non-provider lifecycle path.
         return None
     try:
         run = head_ops.HeadRun.from_json(record.head_run)
     except (head_ops.HeadRunError, head_ops.TaskRefError):
-        # Older launch intents had a run id before the full HeadRun was returned by the host.
-        # They cannot be identified as an attested Codex source, so leave their existing launch
-        # recovery path intact.  Current Codex preflight records a complete source-bearing run.
+        # An intent may hold only a run id. It names no attested Codex source, so its launch recovery path
+        # stays intact.
         return None
     if run.spec.adapter != "codex" or not isinstance(run.fanout_policy.get("provider_source"), dict):
         return None

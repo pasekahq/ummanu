@@ -42,21 +42,21 @@ from ummanu.sprint_observer import (
     executable_observer,
 )
 
-# The deferral a drain writes on an open sprint's record. Nothing failed: the launch waits for the
-# resume, and the fence reads exactly this reason to tell that apart from a failed bring-up.
+# The deferral a drain writes on an open sprint's record. The fence reads exactly this reason to tell a launch
+# that waits for the resume from a failed bring-up.
 DRAIN_DEFERRED_REASON = "pipeline is draining"
 
 
 def _bring_up_request_id(ref: str, generation: str, attempt: int) -> str:
-    """The id `_launch_observer` gave attempt number `attempt`. The first one is a launch."""
+    """The request id of bring-up attempt `attempt`: the first is a launch, every later one a relaunch."""
     return observer_request_id("relaunch" if attempt > 1 else "launch", ref, generation, attempt)
 
 
 def _abandon_launch_intent(runtime: Any, ref: str, record: ObserverRecord) -> None:
     """Settle an intent whose head cannot be found alive.
 
-    An already committed attempt is spent; a pending-only attempt retries under
-    its original identity. Close possible workspace residue before relaunch.
+    An already committed attempt is spent; any other retries under its original identity. A terminal or
+    workspace it may have left stays on the record for the relaunch to stop first.
     """
     attempt = record.pending_launch
     record.state = "pending"
@@ -77,10 +77,9 @@ def _abandon_launch_intent(runtime: Any, ref: str, record: ObserverRecord) -> No
 
 
 def observer_decision(runtime: Any, sprint: dict[str, Any]) -> dict[str, Any]:
-    """Resolve the observer profile declared by this sprint.
+    """Resolve the observer this sprint declares: a registered head or an explicit `none`.
 
-    Accept an existing registered head or an explicit 'none'. Never fall back to
-    role defaults; reject absent, unreadable, provenance-only or unknown metadata.
+    Never falls back to a role default: absent, unreadable, provenance-only or unknown metadata raises.
     """
     value = executable_observer(sprint)
     if value["kind"] == KIND_NONE:
@@ -98,10 +97,7 @@ def observer_decision(runtime: Any, sprint: dict[str, Any]) -> dict[str, Any]:
 
 
 def _role_default_observer_head(runtime: Any) -> str:
-    """The registry's observer default, for a record filled in without a sprint to read.
-
-    Empty when the registry cannot answer; the launch path reports the same failure properly.
-    """
+    """The registry's observer default for a record filled in without a sprint; "" when it has none."""
     try:
         return runtime.catalog.observer_head()
     except HostError:
@@ -109,10 +105,9 @@ def _role_default_observer_head(runtime: Any) -> str:
 
 
 def _observer_head_or_blank(runtime: Any, sprint: dict[str, Any] | None = None) -> str:
-    """The head to fill a record with, without deciding anything the launch has to decide again.
+    """The head to fill a record with, or "" when it cannot be resolved.
 
-    Corruption is not reported here: the fence and the launch path are where an unusable observer
-    is answered for.
+    Corruption is not reported here: the fence and the launch path answer for an unusable observer.
     """
     if sprint is not None:
         try:
@@ -124,11 +119,10 @@ def _observer_head_or_blank(runtime: Any, sprint: dict[str, Any] | None = None) 
 
 
 def observer_skill_delivery(runtime: Any, head: str) -> dict[str, Any]:
-    """Whether the observer skill is in the shell this head runs in.
+    """Whether the observer skill is in the shell of this head's own adapter.
 
-    The shell is the head's own adapter, read from the same registry the launch command is rendered
-    from. A registry that cannot name the adapter reads as undelivered — a head brought up without
-    its instructions is worse than a sprint that waits for the next tick.
+    An adapter the registry cannot name reads as undelivered: a head brought up without its instructions is
+    worse than a sprint that waits a tick.
     """
     try:
         shell = str(runtime.catalog.observer_run(head).adapter or "")
@@ -173,11 +167,11 @@ def _write_launch_intent(
     *,
     launch_head: str = "",
 ) -> str | None:
-    """Persist the observer launch intent before calling the host.
+    """Persist the launch intent before the host is called; None, or why it could not be written.
 
-    Keep the declared profile and the actual fallback launch profile separate.
-    Bind the provider episode to the profile that will run; compute workspace/pid
-    identity before the host responds so interrupted launches remain recoverable.
+    `head` is the declared profile; the provider preflight attests `launch_head`, which actually runs.
+    Workspace and pid file are fixed before the host responds, so an interrupted launch stays recoverable. A
+    failed write restores the record.
     """
     previous = record.to_json()
     now = time.time()
@@ -185,8 +179,7 @@ def _write_launch_intent(
         workspace = record.workspace or str(runtime.host.observer_workspace(ref))
         pid_file = record.pid_file or str(runtime.host.observer_pid_file(ref))
     except Exception as exc:  # noqa: BLE001 - observer bookkeeping never fails the tick
-        # Without the workspace the head could not be found again, and without the pid file its
-        # liveness could not be read: an intent that names neither is not worth launching against.
+        # An intent without a workspace or pid file could neither find its head again nor read its liveness.
         return f"{type(exc).__name__}: {exc}"
     run_id = uuid.uuid4().hex
     preflight_run: dict[str, Any] | None = None
@@ -210,16 +203,14 @@ def _write_launch_intent(
     record.pid_file = pid_file
     record.head_run = preflight_run or {"run_id": run_id}
     if record.delivery.stage != DeliveryStage.IDLE and record.wake_liveness.terminal:
-        # The old episode remains readable as evidence, but never participates in decisions for
-        # the replacement.  Opening the new episode in this launch-intent write means a crash
-        # cannot expose the new HeadRun with the retired run's baseline or recovery ladder.
+        # The retired episode is evidence only. The new one opens in this same write, so a crash cannot expose
+        # the new HeadRun with the retired run's baseline or recovery ladder.
         record.retired_wake_liveness = record.wake_liveness.to_json()
         record.wake_liveness = ObserverWakeLiveness.begin(record.head_run)
     record.pending_launch = attempt
     record.head_possible = True
     record.workspace_live = True
-    # The identity is rendered into the command this intent is written for, so a head adopted from
-    # the intent is a bound head: the flag belongs to the launch, not to its confirmation.
+    # The command this intent is written for carries the identity, so a head adopted from the intent is bound.
     record.bound = True
     record.state = "launching"
     record.state_reason = ""
@@ -242,7 +233,7 @@ def _write_launch_intent(
                 record.wake_liveness = ObserverWakeLiveness.from_json(value)
             else:
                 setattr(record, name, value)
-        # Written only when set, so a previous record without it had none.
+        # `to_json` omits an empty fallback, so the loop above does not restore it.
         record.fallback_head = str(previous.get("fallback_head") or "")
         return f"{type(exc).__name__}: {exc}"
     return None
@@ -259,9 +250,8 @@ def _clear_launch_intent(record: ObserverRecord, *, head_possible: bool) -> None
 def _hold_dead_head_bringup(record: ObserverRecord, *, attempts: int) -> None:
     """Stamp the cooldown a successful replacement of a dead head leaves on its record.
 
-    The same two fields every other deferral uses, so there is one bound and one clock, but the
-    state is left alone: this head *is* up, and calling it deferred would fence its own sprint's
-    cards behind `REASON_DEFERRED` for as long as the cooldown lasts.
+    The state is left alone: this head is up, and calling it deferred would fence its own sprint's cards for
+    as long as the cooldown lasts.
     """
     delay = _observer_launch_backoff(attempts)
     record.launch_attempts = attempts
@@ -286,10 +276,10 @@ def _defer(
     keep_state: bool = False,
     retry: bool = True,
 ) -> dict[str, Any]:
-    """Defer launch while preserving the current sprint and intent.
+    """Defer a launch, keeping the record and any intent it carries.
 
-    Change only deferral fields (or preserve state entirely with keep_state).
-    Failed launches back off exponentially; deliberate drains retry after drain.
+    A failed launch backs off exponentially; `retry=False` (a drain) sets no deadline. A fan-out policy
+    refusal blocks the record instead. `keep_state` leaves the state alone.
     """
     record = record or ObserverRecord(sprint=ref)
     policy_refusal = reason.startswith("codex-fanout-policy:")

@@ -60,9 +60,8 @@ def _fail_delivery(
 ) -> dict[str, Any]:
     """Refuse one wake, retry it a bounded number of times, then replace the head.
 
-    Once the retries are spent the delivery takes the replacement path: it stops this head before it
-    opens the next one, and carries the same `delivery_id` and `through_event` into the new launch,
-    so a resume still acknowledges exactly the batch that was owed.
+    The new launch carries the same `delivery_id` and `through_event`, so a resume still acknowledges exactly
+    the batch that was owed. Past `OBSERVER_MAX_REPLACEMENTS` the head is held instead.
     """
     outcome = _defer_delivery(record, ref, reason, method="nudge", evidence=evidence)
     if record.delivery.attempts < observer_wake_max_attempts():
@@ -70,13 +69,11 @@ def _fail_delivery(
     attempts = record.delivery.attempts
     if record.delivery.replacements >= OBSERVER_MAX_REPLACEMENTS:
         return _hold_unreachable_observer(runtime, ref, record, outcome)
-    # The replacement opens its own delivery attempt count: the next failing batch gets the same
-    # bounded retries before it costs the sprint another head.
+    # The replacement gets the same bounded retries before the batch costs the sprint another head.
     record.delivery.attempts = 0
     record.delivery.replacements += 1
-    # An emergency replacement. The head has refused every wake it was given, so it is stuck or
-    # gone; a stop that refused because it looked busy would leave the sprint on the head that is
-    # not working and park the replacement behind a bounded backoff for as long as it stays stuck.
+    # An emergency replacement: a head that refused every wake is stuck or gone, and a stop that refused
+    # because it looked busy would leave the sprint on it.
     replaced = _launch_observer(
         runtime,
         payload,
@@ -114,8 +111,7 @@ def _replace_observer_for_no_progress(
             head=record.head,
             reason="observer provider-progress terminal outcome could not be persisted",
         )
-    # An emergency replacement too: the head is up and showing no provider progress, so it is
-    # being taken down for being stuck rather than for being finished.
+    # An emergency replacement too: this head is taken down for being stuck, not for being finished.
     replaced = _launch_observer(
         runtime,
         payload,
@@ -141,8 +137,8 @@ def _replace_observer_for_provider_failure(
 ) -> dict[str, Any]:
     """Record the refusing resource red, then replace the observer through the emergency path.
 
-    The replacement walks the declared profile's chain (`_launch_observer`), so it lands on the
-    other family while this resource is red, and it carries the same pending batch, if any.
+    The launch walks the declared profile's fallback chain, so it avoids the red resource, and it carries the
+    same pending batch, if any.
     """
     from ummanu.head_health import failure_status, failure_until, until_text
 
@@ -238,10 +234,10 @@ def _wake_for_event(
     record: ObserverRecord,
     event: dict[str, Any],
 ) -> dict[str, Any]:
-    """Deliver an immutable event batch to the observer queue.
+    """Deliver the pending event batch to the live observer, or replace a head that cannot take it.
 
-    Repeat a sent delivery only when the head is demonstrably idle without an
-    acknowledgement or its acknowledgement deadline expired; event age is not a trigger.
+    A sent batch repeats only when the head is demonstrably idle without acknowledging it or its deadline
+    expired; event age is not a trigger.
     """
     now = time.time()
     delivery = record.delivery
@@ -253,9 +249,8 @@ def _wake_for_event(
         return _adopt_precontract_unbound_observer(runtime, payload, observers, ref, record, event, now=now)
     provider_observation = _observe_observer_wake_progress(record, runtime, now=now)
     if provider_observation != "disabled":
-        # The cursor and its admission are durable before a pane read can cause delivery,
-        # replacement or a return that leaves this process.  A fresh cursor is stronger than an
-        # idle screen and means this exact observer is already making progress on the same batch.
+        # Durable before a pane read can cause a delivery or replacement. A fresh cursor is stronger than an
+        # idle screen: this exact observer is already making progress on the batch.
         observers[ref] = record
         if not _persist_quietly(runtime, payload, observers):
             return reconcile_outcome(
@@ -274,13 +269,10 @@ def _wake_for_event(
                 event_id=delivery.through_event or event_id,
                 reason="an admitted exact-HeadRun provider cursor advanced",
             )
-        # Every other observation — a baseline, a stall, an unbound, rejected or unreadable
-        # source — carries on to the pane read.  An observation which cannot prove progress is
-        # not a verdict about the head: it decides which of the two bounded no-progress ladders
-        # below ends the wait, never whether the wait ends at all.
-    # A last turn that ended on a provider refusal is not a busy or quiet head (ummanu-108): the
-    # resource goes red until its reset and the observer is replaced on the next head of its chain,
-    # with the same pending batch, before any nudge or ceiling reads the silence.
+        # Any other observation is no verdict about the head: it only decides which of the two bounded
+        # no-progress ladders below ends the wait.
+    # A provider refusal is not a busy or quiet head: replace it with the same pending batch before any nudge
+    # or ceiling reads the silence.
     refused = _observer_provider_failure(runtime, record)
     if refused is not None:
         return _replace_observer_for_provider_failure(
@@ -301,8 +293,8 @@ def _wake_for_event(
         status = getattr(runtime.host, "observer_status", lambda _record: {})(record)
     except (HostError, OSError, TypeError, ValueError) as exc:
         if active and now < delivery.deadline:
-            # A terminal that could not be read says nothing about the head either way, and this
-            # delivery's acknowledgement deadline is still running: waiting costs it nothing.
+            # An unreadable terminal says nothing about the head, and the acknowledgement deadline is still
+            # running.
             return _wake_pending(ref, record)
         if delivery.stage == DeliveryStage.WAITING_FOR_IDLE:
             _new_delivery_intent(
@@ -380,8 +372,8 @@ def _wake_for_event(
             "observer-wake-waiting",
             head=record.head,
             event_id=delivery.through_event or event_id,
-            # What the provider source answered for this wait, so a head held by unprovable
-            # telemetry is not read back as an ordinary busy observer.
+            # The provider source's answer, so a head held by unprovable telemetry does not read as an
+            # ordinary busy observer.
             admission=provider_observation,
             reason=delivery.reason,
         )
@@ -389,8 +381,8 @@ def _wake_for_event(
     if active and not redelivery:
         return _wake_pending(ref, record)
     if active:
-        # A repeat keeps the original high-water mark. A newer B may be visible to the observer,
-        # but a resume for this turn still acknowledges only the unconfirmed A batch.
+        # A repeat keeps the original high-water mark: newer events may be visible to the observer, but its
+        # resume acknowledges only this unconfirmed batch.
         _new_delivery_intent(
             delivery,
             method="nudge",
@@ -401,9 +393,8 @@ def _wake_for_event(
     elif delivery.stage == DeliveryStage.RETRY_DEFERRED or (
         delivery.stage == DeliveryStage.WAITING_FOR_IDLE and delivery.delivery_id
     ):
-        # A direct delivery wait saw this same live pane busy before any send. Keep its marker and
-        # high-water mark when it eventually becomes idle; a fresh id would make a later resume
-        # unable to acknowledge the intent that was already written before that busy observation.
+        # Keep the marker and high-water mark of the intent already written: a fresh id would leave a later
+        # resume unable to acknowledge it.
         _new_delivery_intent(
             delivery,
             method="nudge",
@@ -424,14 +415,12 @@ def _wake_for_event(
     if not _persist_quietly(runtime, payload, observers):
         return _defer_delivery(record, ref, "observer wake intent could not be persisted")
     try:
-        # Delivery acceptance is a terminal concern. The causal acknowledgement is deliberately
-        # out of band: the next normal reconciliation reads the observer's durable resume once,
-        # instead of polling the complete audit stream while the prompt-delivery loop runs.
+        # Acceptance is the terminal's answer only. The acknowledgement is the observer's durable resume, read
+        # once by the next reconciliation instead of polling the audit here.
         accepted = runtime.host.nudge_observer(
             record,
-            # `_observer_event_state` made this authoritative full read before delivery intent was
-            # entered. Carry that exact snapshot to the document boundary: a second board read here
-            # could fail after intent persistence and needlessly list the whole Pipeline again.
+            # The exact snapshot the batch was read with: a second board read could fail after the intent is
+            # persisted.
             sprint=event["sprint"],
             change=str(event.get("change") or "linked-card"),
             post_merge=list(event.get("post_merge") or []),

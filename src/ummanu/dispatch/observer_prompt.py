@@ -19,10 +19,10 @@ def render_observer_prompt(
     skill_path: str = "",
     delivery: ObserverDelivery | None = None,
 ) -> str:
-    """The observer's launch document: the sprint entity, and the skill that says what to do.
+    """The observer's launch document: the sprint entity, and a pointer to the skill that says what to do.
 
-    Data and one pointer. How a sprint is led belongs to the role skill alone, because two texts
-    about the same job drift apart and the head then follows the stale one.
+    How a sprint is led belongs to the role skill alone: two texts about one job drift apart and the head then
+    follows the stale one.
     """
     ref = str(sprint.get("ref") or "")
     repositories = [str(repo) for repo in (sprint.get("repositories") or [])]
@@ -34,8 +34,7 @@ def render_observer_prompt(
         if delivery is not None and delivery.delivery_id and delivery.through_event
         else ("", "")
     )
-    # Counted, never charged: the host failing to bring a card up is not the card spending the
-    # sprint's restart budget, and the observer still has to see how often it happened.
+    # Shown but never charged: a failed host bring-up does not spend the sprint's restart budget.
     uncharged = budget.get("uncharged") if isinstance(budget.get("uncharged"), dict) else {}
     infrastructure = int(uncharged.get("infrastructure_blocked") or 0)
     sections = [
@@ -118,9 +117,8 @@ def render_observer_prompt(
         )
     evidence = delivery_evidence_summary(delivery) if delivery is not None else ""
     if evidence:
-        # A replacement head has no memory of the wakes its predecessor never received, and the
-        # closing resume is written by whichever head is up at the end. The counts come with the
-        # document so that head can report them instead of reporting zero.
+        # A replacement head has no memory of its predecessor's lost wakes, and whichever head is up at the
+        # end has to report them in the closing resume.
         sections.extend(
             [
                 "## Delivery evidence",
@@ -135,7 +133,7 @@ def render_observer_prompt(
 
 
 def _observer_sprint_context(sprint: dict[str, Any]) -> list[str]:
-    """Render all live comments in board order, then the subordinate saved resume."""
+    """Render the owner decisions, all live comments in board order, then the subordinate saved resume."""
     comments = _observer_comments(sprint)
     lines = [
         "## Standing owner decisions",
@@ -219,11 +217,10 @@ def _production_lines(sprint: dict[str, Any]) -> list[str]:
 
 
 def _executor_lines(sprint: dict[str, Any]) -> list[str]:
-    """What the owner fixed about who runs this sprint's cards, and where the choice is yours.
+    """What the owner fixed about who runs this sprint's cards, and where the choice is the observer's.
 
-    Both roles are always printed, and the unpinned one is printed as the freedom it is. A section
-    that simply left the role out would read to the head as "there is no reviewer here", which is
-    the one thing the absent field never means.
+    Both roles are always printed: a missing one would read as "there is no reviewer here", which an unpinned
+    role never means.
     """
     lines = []
     for role in EXECUTOR_FIELDS:

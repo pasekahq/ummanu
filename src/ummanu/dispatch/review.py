@@ -1,4 +1,4 @@
-"""Review launch recovery helpers for dispatcher runtimes."""
+"""Reviewer launch, delivery retry and recovery, and head liveness for the dispatcher."""
 
 from __future__ import annotations
 
@@ -92,8 +92,8 @@ def prompt_review_verdict(
 ) -> tuple[dict[str, Any] | None, str]:
     """Spend this review head's one verdict reminder on a quiet reviewer, or decline to.
 
-    A `None` outcome means the watchdog carries on with the trigger it is handed back. The run is
-    marked spent before the send, so a tick that dies mid-send never types the reminder twice.
+    A `None` outcome hands the trigger back to the watchdog. The run is marked spent before the send, so a
+    tick that dies mid-send never types the reminder twice.
     """
     ref = task["ref"]
     run_id = str(record.review_head_run.get("run_id") or "")
@@ -111,8 +111,8 @@ def prompt_review_verdict(
         records[ref] = record
         runtime.save_records(payload, records)
         return None, f"{trigger}, and the verdict prompt was refused: {scrub_host_output(str(exc))}"
-    # The reminded head owns a fresh quiet clock, as a reminded worker does: the episode that
-    # produced the reminder must not confirm a stall before the head could have answered it.
+    # The reminded head gets a fresh quiet clock: the episode that caused the reminder must not confirm a
+    # stall before the head could answer.
     _reset_idle(record, "review")
     now = time.time()
     episode = record.review_vitality_episode
@@ -157,7 +157,7 @@ def prompt_review_verdict(
 
 
 def candidate_sha(record: DispatcherRecord) -> str:
-    """The checkout the green gate attested, as the typed receipt itself recorded it."""
+    """The checkout SHA the green gate's receipt validated, or "" without one."""
     receipt = record.gate_attestation.receipt
     return receipt.validated_sha if receipt is not None else ""
 
@@ -172,18 +172,14 @@ def review_infrastructure_retry(
     payload: dict[str, Any],
     reason: str,
 ) -> dict[str, Any] | None:
-    """Hold a green candidate over a reviewer that could not be started. None past the ceiling.
+    """Hold a green candidate over a reviewer that could not be started.
 
-    A reviewer pane that will not split says nothing about the code, and the candidate behind it is
-    still the one a green exact-SHA gate accepted. Nothing here decides anything about the candidate:
-    the record stays exactly as the green gate left it and the state goes back to `review_starting`,
-    which is the one state whose recovery launches a reviewer and only a reviewer. Only the count
-    moves, and past the ceiling the caller blocks the card for an operator.
+    None without a green gate or past the retry ceiling: the caller then blocks the card. A failed launch
+    says nothing about the candidate, so gate, report and held worker stay, and `review_starting` relaunches
+    only the reviewer.
     """
     ref = task["ref"]
     if record.gate_state != "green":
-        # No green candidate to preserve. Whatever failed here belongs to the ordinary failure
-        # path, which is where the caller goes when this answers None.
         return None
     attempts = record.review_infra_failures + 1
     limit = _review_infra_retry_attempts()
@@ -218,10 +214,8 @@ def review_infrastructure_blocked_reason(
 ) -> str:
     """What the operator reads when a reviewer bring-up will not be retried.
 
-    The green candidate's own sentence is the reviewer-specific half and stays: the card was never
-    reworked and its receipt still stands, so it is the reviewer that gets relaunched. The class,
-    the cause and the evidence beneath it come from the shared classifier, in the same words the
-    worker path writes and the same words this tick's outcome carries.
+    Over a green candidate it says that the receipt still stands and only the reviewer is relaunched. Class,
+    cause and evidence come from the shared classifier, as in this tick's outcome.
     """
     if not failure.infrastructure:
         return f"review bring-up failed: {reason}\n{failure.clause()}"
@@ -246,13 +240,11 @@ def review_infrastructure_failure(
     outcome_reason: str,
     exc: BaseException | None = None,
 ) -> dict[str, Any]:
-    """One bounded path for a proven-headless reviewer bring-up failure over a green candidate.
+    """Hold or block a reviewer bring-up failure that provably left no head.
 
-    The classification is the worker path's, made by the same call: `exc` is the failure as the host
-    raised it where there is one, and the preflight cases that have no exception (a head resource
-    that is not ready, a launch intent that could not be written) pass their `reason` as evidence.
-    Only an infrastructure outcome is held for another launch — a card whose own bring-up contract
-    is broken is not made whole by relaunching a reviewer over it.
+    `exc` is the host's failure; a preflight refusal has none and passes `reason` as evidence. Only an
+    infrastructure failure is held for another launch: relaunching a reviewer cannot repair a card's own
+    broken bring-up contract.
     """
     ref = task["ref"]
     failure = classify_bring_up_failure(
@@ -300,13 +292,10 @@ def review_infrastructure_failure(
 def command_terminal_status(
     host: Any, task: dict[str, Any], record: DispatcherRecord, *, kind: str
 ) -> dict[str, Any]:
-    """Return one role's liveness, read from its pid heartbeat and its exact-run provider cursor.
+    """One role's liveness, from its pid heartbeat and the evidence channels of its exact run.
 
-    No pane is read: every head the dispatcher raises is supervised and owns none, and a legacy
-    Orca record (`head_runtime_backends.is_legacy_record`) is read through the same pid heartbeat
-    and never through a pane inventory (A20 step 6, secretary-1723). The reason words are the ones
-    the wait watchdog and the vitality reduction already read: `pid` for a proved process,
-    `missing-terminal` for one the heartbeat does not prove, whatever the runtime.
+    No pane is ever read, for a legacy Orca record either. `pid` names a proved process and
+    `missing-terminal` one the heartbeat does not prove, whatever the runtime.
     """
     if host.mode == "noop":
         return {"known": True, "live": True, "reason": "noop"}
@@ -330,9 +319,8 @@ def command_terminal_status(
             "pid_confirmed": False,
         }
     if _heartbeat_is_live_match(pid_status):
-        # The classification rides along (a suspended head must be seen as Suspended, never aged
-        # as Unverifiable), and the pid answers the process axis alone: no pane flag exists on
-        # this shape.
+        # The pid status rides along so a suspended head is seen as Suspended, never aged as
+        # Unverifiable.
         status = {
             "known": True,
             "live": True,
@@ -341,17 +329,10 @@ def command_terminal_status(
             "pid_status": dict(pid_status),
         }
         if _supervised(run):
-            # A local-pty head's provider cursor is an exact-run file read, and without it the
-            # episode had no channel that sees the head work: it aged on the pid alone and was
-            # held healthy only by child processes, inside their ceiling (secretary-1703's working
-            # worker read `suspected_stall`, then `confirmed_stall`, secretary-1719). A legacy
-            # record keeps the provider-less shape, whose darkness the episode records
-            # (secretary-1543).
+            # Without the provider cursor and the journal a working head would age on its pid alone. A
+            # legacy record has neither.
             status["provider_progress"] = _provider_progress_for_status(host, task, record, kind)
-            # The head's own supervisor journal answers the Turn axis (secretary-1739): whether a
-            # turn is open, since when the head has been at its prompt, and whether new screen
-            # content was journalled. Without it a head that ended its turn and sat idle was held
-            # healthy by child processes and aged only on the provider's quiet.
+            # The supervisor journal answers whether a turn is open and since when the head sits idle.
             journal = _supervisor_journal_for_status(host, task, record, kind, run)
             if journal is not None:
                 status["supervisor_journal"] = journal
@@ -360,8 +341,7 @@ def command_terminal_status(
             status["child_activity"] = child_activity
         return status
     if _heartbeat_is_dead(pid_status):
-        # The heartbeat names a gone process: the reclaim is evidence-backed, so the
-        # classification rides along and the reduction sees Dead.
+        # The pid status rides along so the reduction sees Dead on evidence.
         death = {
             "known": True,
             "live": False,
@@ -379,17 +359,12 @@ def command_terminal_status(
                     death["head_loss_reason"] = loss_reason
         return death
     if not pid_status.get("known"):
-        # `pid_file_path`'s own contract: the dispatcher clears the pid file before every fresh
-        # launch and the new head writes it "the moment it starts", so a respawn opens a window in
-        # which the heartbeat has not been written yet. The observer
-        # path already grants a launch grace window for exactly this reading (`observer_alive`); the
-        # worker/reviewer path did not, so a watchdog tick landing in that window read a live,
-        # just-(re)launched head as missing-terminal and, being the second such tick, escalated
-        # straight to Blocked (secretary-1158).
+        # The pid file is cleared before every launch and written by the new head as it starts, so a
+        # missing heartbeat within the launch grace is a head just (re)launched, not a dead one.
         started_at = record.review_started_at if kind == "review" else record.worker_started_at
         if started_at and time.time() - started_at <= _initial_output_stall_seconds():
             return {"known": True, "live": True, "reason": "pid-not-written-yet", "pid_confirmed": False}
-    # An unproven heartbeat is observation failure, not death.
+    # An unproven heartbeat is an observation failure, not death.
     return {
         "known": True,
         "live": bool(pid_status.get("alive")) if pid_status.get("known") else False,
@@ -399,11 +374,10 @@ def command_terminal_status(
 
 
 def _head_child_activity(host: Any, pid_status: Any) -> dict[str, Any] | None:
-    """The head's child processes, for a pid the heartbeat proved is this run (secretary-1692).
+    """The head's child processes, only for a pid the heartbeat proved is this run.
 
-    Asked only of an exact live match -- a foreign or dead pid has no children of this run -- and
-    only of a host that can answer. A read that fails is left out of the status entirely: the
-    child source is extra evidence of work, and its absence changes no other channel's meaning.
+    An unanswered read is None: the children are extra evidence of work, and their absence changes no other
+    channel.
     """
     if not isinstance(pid_status, dict) or not _heartbeat_is_live_match(pid_status):
         return None
@@ -438,10 +412,9 @@ def _provider_progress_for_status(
 def _supervisor_journal_for_status(
     host: Any, task: dict[str, Any], record: DispatcherRecord, kind: str, run: Any
 ) -> dict[str, Any] | None:
-    """This role's journal reading, bound to the run on the record; `None` from a host with none.
+    """This role's supervisor journal reading, or None from a host without one.
 
-    A reading that names another run is not this head's: it is handed on as unavailable, never as
-    an answer, and a probe that raised is a channel that did not answer.
+    A failed probe, or a reading that names another run, is unavailable and never an answer.
     """
     probe = getattr(host, "supervisor_journal", None)
     if probe is None:
@@ -459,7 +432,7 @@ def _supervisor_journal_for_status(
 
 
 def _supervised(run: Any) -> bool:
-    """Whether a record's persisted HeadRun is held by a local-pty supervisor rather than a pane."""
+    """Whether the persisted HeadRun is held by a local-pty supervisor rather than a pane."""
     try:
         return head_runtime_name(HeadRun.from_json(run)) == LOCAL_PTY_RUNTIME
     except (HeadRunError, AttributeError, KeyError, TypeError, ValueError):
@@ -467,10 +440,9 @@ def _supervised(run: Any) -> bool:
 
 
 def _admitted_provider_progress_for_status(value: Any, run: Any) -> dict[str, Any]:
-    """Keep shared worker/reviewer liveness inside the same exact-HeadRun admission fence.
+    """Admit a provider-progress reading only when it names the persisted HeadRun.
 
-    The generic status seam receives a host response as data, so it must verify the response's run
-    binding before it lets an opaque cursor renew either role's watchdog.
+    The host's response is untrusted data: its binding is checked before its cursor may renew a watchdog.
     """
     if not isinstance(value, dict):
         return {"state": "unavailable", "reason": "invalid provider-progress shape"}
@@ -518,16 +490,10 @@ def _admitted_provider_progress_for_status(value: Any, run: Any) -> dict[str, An
 
 
 def end_review_pane(host: Any, record: DispatcherRecord, initiator: str = STOPPED_BY_DISPATCHER) -> None:
-    """Close the reviewer's pane and forget it. Used wherever the reviewer's lifecycle ends on its own
-    — a red verdict, a respawn after a silent reviewer — so the next bring-up cannot mistake a stale
-    handle for a live pane, and so the worker's workspace survives untouched.
+    """Stop the reviewer and drop its pane pointers and judged commit; the worker's workspace is untouched.
 
-    `initiator` is who is ending it and every caller names one. The pane pointers are dropped
-    afterwards; the run itself stays on the record, because the initiator it carries is what makes
-    the stop readable after the head is gone.
-
-    A stop the host will not confirm raises, and the record keeps pointing at that reviewer: every
-    caller opens something in the same checkout right after.
+    `initiator` names who ends it and stays readable on the run. A stop the host will not confirm raises and
+    keeps the pointers, because every caller opens something in the same checkout right after.
     """
     host.stop_review(record, initiator)
     record.review_handle = ""
@@ -547,16 +513,15 @@ def recover_review_launch(
 ) -> dict[str, Any]:
     ref = task["ref"]
     if record.review_provider_hold:
-        # The held reviewer was stopped, confirmed, before the hold was written, and nothing has
-        # been launched since: there is no head whose liveness could say otherwise.
+        # A held card has no reviewer whose liveness could be read.
         return start_review(
             runtime, task, records, record, attempt_id, action="review-restarted", payload=payload
         )
     try:
         status = runtime.host.review_status(task, record)
     except Exception as exc:  # noqa: BLE001 — preserve ambiguous launches after any host failure
-        # Inventory silence cannot prove the reviewer is absent. Preserve launch ambiguity and ask
-        # the same liveness question next tick; never launch beside a possibly-live head.
+        # Silence cannot prove the reviewer absent: ask again next tick, never launch beside a
+        # possibly live head.
         return {
             "status": "degraded",
             "step": "review",
@@ -566,8 +531,7 @@ def recover_review_launch(
             "reason": scrub_host_output(str(exc)),
         }
     if status.get("identity_mismatch"):
-        # A readable live heartbeat can still name a foreign process.  Do not adopt it into the
-        # review state or reset the launch episode; this record remains the un-attributed run.
+        # A live heartbeat can name a foreign process: neither adopt it nor reset the launch episode.
         return {
             "status": "degraded",
             "step": "review",
@@ -578,9 +542,7 @@ def recover_review_launch(
         }
     if status.get("live"):
         record.state = "reviewing"
-        # A reviewer is on the checkout: whatever stuck launches came before belong to an episode
-        # that is over, so the abort ceiling starts fresh for the next one (issue:aa9a8ae4), and so
-        # does the infrastructure hold this card may have been retrying under (secretary-1401).
+        # A reviewer is on the checkout, so the abort ceiling and the infrastructure hold start afresh.
         record.review_launch_aborts = 0
         record.review_infra_failures = 0
         record.review_infra_error = ""
@@ -607,21 +569,17 @@ def _reviewer_launch_aborted(
     *,
     payload: dict[str, Any],
 ) -> dict[str, Any]:
-    """The ambiguous reviewer bring-up: its pane is open and nothing can say the head is gone.
+    """Keep the intent of a reviewer bring-up whose pane is open, since its head cannot be ruled out.
 
-    "No reviewer exists" is exactly what cannot be claimed here, so the intent stays on disk with
-    what the failure knew of that head. Blocking the card and dropping the record instead would leave
-    a live reviewer with nothing pointing at it.
+    Dropping the record instead would leave a live reviewer with nothing pointing at it.
     """
     evidence = getattr(exc, "evidence", None)
     if hasattr(evidence, "to_json"):
         evidence = evidence.to_json()
     stage = handoff_pending_stage(exc)
     if stage:
-        # The reviewer is up and nothing has been typed into it yet: the intent keeps this exact
-        # head, and the next tick continues the handoff before anything adopts it. The host made the
-        # writer fence before raising this, and checks it again before it types (`start_review`,
-        # `nudge_review_delivery`).
+        # Nothing has been typed yet: the intent keeps this exact head and the next tick continues the
+        # handoff before anything adopts it.
         mark_launch_aborted(runtime, payload, records, ref, record, exc)
         # The host raises a pending launch only after its writer fence held (`start_review`).
         defer_pending_launch_delivery(
@@ -633,9 +591,8 @@ def _reviewer_launch_aborted(
         return _review_handoff_pending(record, ref, attempt_id, "review", stage, exc)
     busy = delivery_readiness_state(exc) == READINESS_BUSY
     if busy:
-        # The pane was observed working before any document nudge was sent.  Its live heartbeat is
-        # not launch confirmation, so retain the exact run and schedule the delivery retry on the
-        # intent before it reaches launch recovery.
+        # Busy before any document nudge: its live heartbeat is not launch confirmation, so the retry is
+        # scheduled on the intent before launch recovery can read it.
         defer_busy_launch_delivery(record, evidence if isinstance(evidence, dict) else {})
     mark_launch_aborted(runtime, payload, records, ref, record, exc)
     record.state = "review_starting"
@@ -657,10 +614,8 @@ def _reviewer_launch_aborted(
                 f"intent is retained and retry is due in {delay}s"
             ),
         }
-    # Count this abort and, once it has repeated past the ceiling, pull an operator in once.
-    # The record and its intent are untouched — a head may still be running, so this never
-    # blocks or drops the card — but a launch that cannot freeze its worker for this many ticks
-    # is no longer a transient the steward's degraded line covers on its own (issue:aa9a8ae4).
+    # A head may still be running, so repeated aborts never block or drop the card; past the ceiling
+    # an operator is asked to look, once.
     record.review_launch_aborts += 1
     _escalate_stuck_review_launch(runtime, task, record, attempt_id)
     records[ref] = record
@@ -683,24 +638,17 @@ def reviewer_pending_liveness(
     intent: dict[str, Any],
     step: str,
 ) -> dict[str, Any] | None:
-    """A reviewer launch whose production handoff is pending, under the shared liveness rule.
+    """Settle a reviewer launch whose production handoff is pending; None to go on with recovery.
 
-    Reached from `resolve_launch_intent` before its heartbeat grace, the retry's backoff, a pending
-    receipt or adoption can return in its place, whatever stage the handoff stopped at and whether
-    or not its supervisor answered. In the card's precedence:
+    `resolve_launch_intent` asks this before heartbeat grace, backoff, a pending receipt or adoption can
+    answer in its place. In order:
 
-    1. A verdict this round's reviewer already posted is the authoritative completion: the delivery
-       is confirmed by it and the launch goes on to adoption, over any stale pending stage.
-    2. The exact-source provider cursor of the reviewer's own HeadRun (`review_head_run`), on the
-       shared rule (`handoff_liveness.observe_pending_handoff`). The episode lives on the launch's
-       delivery record, so a restart neither resets nor repeats its schedule. A head raised for this
-       handoff has no provider record before it takes its prompt, so an unavailable source counts as
-       no progress on the same schedule; a source naming another HeadRun is unprovable.
-    3. No-progress exhausted, or an unprovable source: the existing bounded end of an undeliverable
-       launch, a confirmed stop through the intent and a relaunch (`stop_undeliverable_launch`). It
-       spends no delivery attempt, and nothing of the handoff is retried or replayed.
-
-    Returns the tick's outcome when this settles the launch, None to go on. Writes only what changed.
+    1. A verdict this round's reviewer posted confirms the delivery, over any stale pending stage.
+    2. The provider cursor of the reviewer's own HeadRun is read on the shared handoff rule. The episode
+       lives on the delivery record, so a restart neither resets nor repeats its schedule. An unavailable
+       source counts as no progress; one that names another run is unprovable.
+    3. Exhausted progress or an unprovable source ends in a confirmed stop and a relaunch. It spends no
+       delivery attempt and replays nothing of the handoff.
     """
     delivery = undelivered_launch_delivery(intent)
     if not delivery or not delivery.get("handoff"):
@@ -782,24 +730,18 @@ def retry_busy_reviewer_launch_delivery(
     intent: dict[str, Any],
     step: str,
 ) -> dict[str, Any] | None:
-    """Retry an unaccepted reviewer nudge, over its exact live launch, before it can be adopted.
+    """Retry an unaccepted reviewer document nudge over its exact live launch, before adoption.
 
-    "Unaccepted" is wider than "busy": a pane that was held in a dialog, one still starting its MCP
-    servers and one that left the pointer sitting in its composer are the same fact here — the
-    reviewer has not received the document — and they retry the *same* immutable pointer, at the
-    same path, over the same run, rather than a rebuilt or duplicated one.
-
-    A launch heartbeat only proves that the pane exists. Until the document nudge is confirmed it
-    does not permit the adoption side effects: freezing the worker, recording routing, clearing the
-    intent or setting the review lifecycle. The intent is also the retry's durable cursor.
+    Whatever kept the document out (busy, dialog, starting, left in the composer), the same pointer goes to
+    the same run; nothing is rebuilt. A heartbeat proves only the pane: until the nudge is confirmed the
+    worker is not frozen, routing not recorded and the intent not cleared. None once confirmed or when
+    launch recovery owns the head.
     """
     delivery = undelivered_launch_delivery(intent)
     if not delivery:
         return None
     if int(delivery.get("attempts") or 0) >= LAUNCH_DELIVERY_MAX_ATTEMPTS:
-        # The retry is bounded like everything else here. Past the ceiling the launch-recovery path
-        # owns the head: it refuses the adoption and replaces the reviewer rather than nudging a
-        # pane that has not taken a pointer in five attempts.
+        # Past the ceiling launch recovery refuses the adoption and replaces the reviewer.
         return None
     ref = task["ref"]
     now = time.time()
@@ -811,9 +753,7 @@ def retry_busy_reviewer_launch_delivery(
             "step": step,
             "pilot_ref": ref,
             "attempt_id": record.attempt_id,
-            # The outcome says which state is holding the pointer. A pane that was working and a
-            # pane that never accepted the document are both deferred here and are not the same
-            # fact, so they are not reported under the same word.
+            # A working pane and one that never accepted the document are different facts.
             "action": ("review-launch-busy" if state == READINESS_BUSY else "review-launch-undelivered"),
             "head": str(intent.get("head") or record.review_head),
             "readiness": state,
@@ -836,8 +776,8 @@ def retry_busy_reviewer_launch_delivery(
             evidence = {}
         stage = handoff_pending_stage(exc)
         if stage:
-            # Written only when the pending delivery changed: an unchanged handoff costs no write.
-            # `nudge_review_delivery` raises a pending one only behind its writer fence.
+            # An unchanged handoff costs no write. The host raises a pending nudge only behind its
+            # writer fence.
             if defer_pending_launch_delivery(record, evidence, worker_fenced=True):
                 records[ref] = record
                 runtime.save_records(payload, records)
@@ -862,11 +802,8 @@ def retry_busy_reviewer_launch_delivery(
                     f"exact launch intent is retained and retry {attempts} waits {delay}s"
                 ),
             }
-        # Do not silently convert an unavailable, malformed or stale probe into busy.  The intent
-        # stays on disk with the typed evidence; on the following tick the existing live-launch
-        # recovery path owns its conservative stop/adoption decision.  The attempt is counted and
-        # backed off under the same schedule, so an unreachable pane is bounded rather than retried
-        # every tick until somebody notices.
+        # An unavailable, malformed or stale probe is not busy. The typed evidence stays on the intent for
+        # launch recovery, and the attempt is counted and backed off, so an unreachable pane is bounded.
         defer_launch_delivery(record, evidence, state=state or READINESS_BLOCKED, now=now)
         records[ref] = record
         runtime.save_records(payload, records)
@@ -885,9 +822,8 @@ def retry_busy_reviewer_launch_delivery(
         raise HostError("reviewer delivery retry returned no durable result")
     evidence = retried.get("delivery_evidence")
     head_run = retried.get("head_run")
-    # A started turn with the document still in the composer is not a reviewer receipt, and it is
-    # not an ambiguity either: the pointer was looked for and found sitting there. It is recorded
-    # as the determinate refusal it is rather than as a pane that was busy.
+    # A started turn with the document still in the composer is a determinate refusal, neither a receipt
+    # nor a busy pane.
     if (
         isinstance(evidence, dict)
         and bool(evidence.get("turn_confirmed"))
@@ -917,7 +853,7 @@ def retry_busy_reviewer_launch_delivery(
         raise HostError("reviewer delivery retry returned without the launched head run")
     if evidence:
         record.review_delivery_evidence = dict(evidence)
-    # Persist accepted delivery with exact run before reviewer adoption.
+    # The accepted delivery and its exact run are durable before the reviewer is adopted.
     confirmed = {
         **delivery,
         "state": "confirmed",
@@ -958,9 +894,8 @@ def _review_handoff_pending(
 def _record_review_delivery_failure(record: DispatcherRecord, exc: Exception) -> None:
     """Keep a reviewer prompt that did not land as durable card telemetry.
 
-    Only a failure the delivery boundary evidenced counts: a split that would not open is a bring-up
-    failure, not a prompt that was refused. What is kept is what the boundary saw, and it is never
-    reset by a later reviewer, so a card cannot report that every prompt landed once one finally does.
+    Only a failure with delivery evidence counts; a pane that would not open is a bring-up failure. The
+    count is never reset by a later reviewer, so a card cannot claim that every prompt landed.
     """
     evidence = getattr(exc, "evidence", None)
     if hasattr(evidence, "to_json"):
@@ -968,11 +903,11 @@ def _record_review_delivery_failure(record: DispatcherRecord, exc: Exception) ->
     if not isinstance(evidence, dict) or not evidence:
         return
     if handoff_pending_stage(evidence):
-        # A handoff still in progress is no refused prompt; its intent carries it (`retry_busy_...`).
+        # A handoff still in progress is no refused prompt; its intent carries it.
         return
     record.review_delivery_evidence = dict(evidence)
     typed = record.review_delivery_evidence.evidence
-    # Preserve a successful receipt when a later reviewer-launch step aborts.
+    # A turn that was confirmed stays a success when a later launch step aborts.
     if typed is not None and not typed.turn_confirmed and delivery_readiness_state(typed) != READINESS_BUSY:
         record.review_delivery_failures += 1
 
@@ -983,17 +918,15 @@ def _escalate_stuck_review_launch(
     record: DispatcherRecord,
     attempt_id: str,
 ) -> None:
-    """Comment once when a reviewer launch has aborted past the stuck ceiling.
+    """Leave one operator note per stuck episode once a reviewer launch has aborted past the ceiling.
 
-    The abort keeps the record on purpose, which is also what makes the loop silent. Past the ceiling
-    this leaves one durable, operator-addressed note on the card. The request id is stable within the
-    stuck episode and distinct across episodes, so the board carries one note per episode.
+    The abort keeps the record, so nothing else on the card would show the loop.
     """
     ceiling = _review_launch_abort_stuck_ticks()
     if record.review_launch_aborts < ceiling:
         return
     ref = task["ref"]
-    # Keep idempotent abort-comment bodies stable across ticks.
+    # The body is stable across ticks because the request id is.
     runtime.writer.comment(
         role="dispatcher",
         actor=runtime.owner,
@@ -1022,11 +955,9 @@ def _walk_review_provider_hold(
     *,
     payload: dict[str, Any],
 ) -> dict[str, Any] | None:
-    """A reviewer held for a provider: the head it launches on now, or the hold outcome (secretary-1799).
+    """Resolve a reviewer held for a provider: None releases the hold onto a launchable head.
 
-    The card stays in Validate with no reviewer and nothing is counted while no head of the
-    reviewer's chain can run; the first tick one can, the hold is released onto that head and the
-    ordinary launch below proceeds. None means "launch now".
+    While no head of the reviewer's chain can run the card stays in Validate and nothing is counted.
     """
     from ummanu.dispatch.provider_failure import review_hold_choice
 
@@ -1070,11 +1001,10 @@ def _walk_review_provider_hold(
 def _review_chain_switch(
     runtime: Any, task: dict[str, Any], record: DispatcherRecord, attempt_id: str, readiness: Any
 ) -> Any:
-    """Move the reviewer onto the head its role's chain resolves to now; the readiness to launch on.
+    """Move the reviewer onto the head its role's chain resolves to; returns the readiness to launch on.
 
-    The walk starts from the role's preferred head (the card's override or the role default), so a
-    fallback reviewer returns to the primary when that is launchable again. A walk with nothing
-    launchable leaves the record alone and answers with the reason naming every refused resource.
+    The walk starts from the preferred head, so a fallback reviewer returns to the primary once that is
+    launchable. With nothing launchable the record stays and the reason names every refused resource.
     """
     from ummanu.dispatch.provider_failure import resolve_role_chain, same_family_review_note
 
@@ -1142,9 +1072,8 @@ def start_review(
             exc=exc,
         )
     if not readiness.launch_allowed or record.preferred_review_head:
-        # The claimed reviewer is only the first one to try (ummanu-108): a red resource walks the
-        # role's chain to the other family, and a reviewer that was substituted goes back to the
-        # primary once its resource is green again. Decided per launch, never mid-run.
+        # A red resource walks the role's chain, and a substituted reviewer returns to the primary once
+        # that is green. Decided per launch, never mid-run.
         readiness = _review_chain_switch(runtime, task, record, attempt_id, readiness)
     if not readiness.launch_allowed:
         record.state = "review_starting"
@@ -1168,12 +1097,11 @@ def start_review(
             "readiness": readiness.to_json(),
             "reason": readiness.reason,
         }
-    # Persist reviewer intent before pane split to prevent a crash-era duplicate.
+    # The intent is durable before the pane opens, so a crash cannot lead to a second reviewer.
     intent_kwargs: dict[str, Any] = {}
     prompt_document_path = getattr(runtime.host, "_prompt_document_path", None)
     if callable(prompt_document_path):
-        # The real host writes the review packet outside the checkout. Its preflight descriptor
-        # must carry that same pointer, not the historical in-worktree placeholder.
+        # The review packet lives outside the checkout; the intent must carry that same pointer.
         intent_kwargs["document"] = str(prompt_document_path(REVIEW_ROLE, ref, record.review_baseline))
     failure = write_launch_intent(
         runtime,
@@ -1243,14 +1171,14 @@ def start_review(
     except Exception as exc:  # noqa: BLE001 — classify every host launch refusal
         if isinstance(exc, OwnershipChanged):
             return {"status": "skipped", "step": "review", "pilot_ref": ref, "reason": str(exc)}
-        # Normalize and persist prompt evidence once; infrastructure failures carry none.
+        # Persist prompt evidence once; a failure without a prompt carries none.
         _record_review_delivery_failure(record, exc)
         if isinstance(exc, HeadLaunchAborted):
             return _reviewer_launch_aborted(
                 runtime, task, records, ref, record, attempt_id, exc, payload=payload
             )
         if launch_left_a_head(record):
-            # A live exact heartbeat preserves intent for adoption or fenced stop.
+            # A live exact heartbeat preserves the intent for adoption or a fenced stop.
             mark_launch_aborted(
                 runtime,
                 payload,
@@ -1269,7 +1197,7 @@ def start_review(
             )
         clear_launch_intent(record)
         if record.gate_state == "green":
-            # No-head reviewer failures share one infrastructure transition and counter.
+            # Reviewer failures that left no head share one infrastructure transition and counter.
             return review_infrastructure_failure(
                 runtime,
                 task,
@@ -1284,8 +1212,7 @@ def start_review(
         unconfirmed = stop_card_heads(runtime, record, ref, step="review", attempt_id=attempt_id)
         if unconfirmed is not None:
             return unconfirmed
-        # No green candidate to hold. The classification is the same call the worker path makes,
-        # so the card's reason, transition class and tick outcome are one statement.
+        # No green candidate to hold.
         failure = classify_bring_up_failure(
             exc,
             record,
@@ -1318,7 +1245,7 @@ def start_review(
             "reason": "host review failed",
             **failure.outcome_fields(blocked_reason),
         }
-    # Persist reviewer pane, launch snapshot, and HeadRun together before record adoption.
+    # Pane, launch snapshot and HeadRun are durable together before the record adopts them.
     confirm_launch_intent(
         runtime,
         payload,
@@ -1334,27 +1261,19 @@ def start_review(
     record.review_leaf = launch.leaf
     record.review_commit = launch.commit
     if launch.delivery_evidence:
-        # Successful and refused reviewer launches use the same durable, metadata-only receipt.
-        # A later recovery therefore sees the actual transport version and submit count instead
-        # of assuming the pane received the review because the split succeeded.
+        # Recovery then sees the actual receipt instead of assuming the pane received the review.
         record.review_delivery_evidence = dict(launch.delivery_evidence)
-    # The verdict this pane issues belongs to this head, so the round records it now, from the
-    # launcher's own snapshot (secretary-716). The intent is spent only once that has landed: a
-    # journal that refuses here leaves the reviewer adoptable, and the adoption writes the routing
-    # event the round would otherwise never get for it.
+    # Routing is recorded before the intent is spent: a journal that refuses here leaves the reviewer
+    # adoptable, and the adoption writes the routing event.
     runtime.record_review_routing(task, record, launch.run)
     clear_launch_intent(record)
     record.review_started_at = record.review_progress_at = time.time()
-    # The reviewer took the checkout, so any stuck-launch episode before it is over and its abort
-    # ceiling starts fresh for the next one (issue:aa9a8ae4), as does any infrastructure hold the
-    # card was retrying under (secretary-1401).
+    # The reviewer took the checkout, so the abort ceiling and the infrastructure hold start afresh.
     record.review_launch_aborts = 0
     record.review_infra_failures = 0
     record.review_infra_error = ""
-    # A retained worker is suspended, not gone: it keeps its pane and its heartbeat so a red
-    # verdict can continue that same conversation, and the reviewer still judges a checkout
-    # nothing is editing. Without retention the worker head was shut down for the reviewer, and
-    # the record must stop naming a pane that no longer exists.
+    # A retained worker is suspended and keeps its pane and heartbeat for a red verdict to continue.
+    # Without retention it was shut down, so the record must stop naming its pane.
     if not record.worker_continuation.retained:
         forget_role_head(record, WORKER_ROLE)
     record.state = "reviewing"

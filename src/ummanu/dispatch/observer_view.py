@@ -32,13 +32,12 @@ def observer_snapshot(payload: dict[str, Any]) -> list[dict[str, Any]]:
                 "alive": liveness["alive"],
                 "pid_known": liveness["pid_known"],
                 "heartbeat_state": liveness["reason"],
-                # A head adopted from a launch intent is watching its sprint, but its terminal handle
-                # died with the tick that started it: it is stopped by workspace, not by handle.
+                # False on a head adopted from a launch intent whose pane was never recorded: it is stopped by
+                # workspace, not by handle.
                 "handle_known": bool(record.handle),
                 "abandoned_handle": record.abandoned_handle,
-                # Whether the head that is up was launched with its sprint binding. False on a head
-                # from before the binding: it is alive and every write of its role is refused, which
-                # reads as a watched sprint from every other field.
+                # False on a head launched without its sprint binding: it is alive and every write of its role
+                # is refused, which no other field shows.
                 "bound": record.bound,
                 "last_action": record.last_action,
                 "last_action_at": record.last_action_at,

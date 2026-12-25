@@ -1,32 +1,9 @@
 """A head whose turn ended on a provider error is a provider verdict, not a stall.
 
-secretary-1799, 2026-09-25: a Codex reviewer's first turn ended 35 s after launch on a 401; the wait
-tick aged it into a stall, respawned it into the same dead provider and blocked the card while its
-fallback head was healthy. ummanu-108, 2026-10-06: the same happened to a reviewer whose Codex
-subscription was spent (`codex_error_info: usage_limit_exceeded`, "try again at Oct 9th, 2026 9:11
-PM"), because a spent quota was not classified at all, and the openai-sub probe kept answering
-`pong`.
-
-This module is the verdict that path was missing, and it runs ahead of the stall path on every wait
-tick (`wait_vitality.wait_watchdog`):
-
-* **Detection** (`provider_failure_for_run`, run-bound and read-only): the head's own session says
-  its last completed turn ended on a provider error -- a spent usage limit, 401/403, 429, 5xx, or a
-  connection its client gave up on -- and the head produced no report or verdict (the wait tick
-  only runs while it owes one). Any turn, not only the first: a head that ran into its limit after
-  an hour of work is as refused as one refused at launch. For Codex the source is the run's bound
-  rollout journal, for Claude the run's bound session transcript and, when no transcript can be
-  bound, the text at the bottom of the idle head's PTY screen. A head held on its login screen
-  since launch has no turn; its screen counts once it has been quiet for the supervisor's window.
-* **Handling** (`provider_failure_outcome`), in this order: the head's resource is recorded red in
-  `resource_health.json` until the reset the provider named (else a bounded backoff, then a fresh
-  probe), the head is stopped, the same role is relaunched on the next launchable head of the
-  card's chain (`resolve_head_chain` from the card's head override or the role default) with the
-  same inputs, and one card comment plus the tick outcome name the head, the resource, the error,
-  its expiry and the head switched to. No round, respawn, red-review count or sprint budget is
-  charged. A reviewer that lands in the worker's own family says so on the card; that is allowed.
-* **Empty chain**: every provider of the chain is down. The card is Blocked once, for the
-  operator, with every resource and its reset time in the reason; never a stall verdict.
+Every wait tick asks this before the stall path. Detection is read-only and bound to the exact run: its
+Codex rollout or Claude transcript, else its PTY screen. Handling records the head's resource red, stops
+the head and relaunches the role on the next launchable head of its chain, charging no round, respawn, red
+review or sprint budget. With no launchable head the card is Blocked for the operator.
 """
 
 from __future__ import annotations
@@ -59,16 +36,15 @@ from ummanu.runtime.provider_errors import (
     screen_turn_failure,
 )
 
-#: The action token of a worker card sent back to Ready because no head of its chain can run. The
-#: sprint budget reads it off the move's request id and charges nothing for it
-#: (`production._budget_event_type`): the card is waiting for a provider, not being restarted.
+#: The action token that marks a recorded Ready move as a wait for a provider. The sprint budget reads it off
+#: the request id and charges nothing for it (`production._budget_event_type`).
 PROVIDER_UNAVAILABLE_READY_ACTION = "provider-unavailable-ready"
-#: The status a detected failure records on the head's resource.
+#: The resource status named when a detected failure's evidence carries none.
 PROVIDER_FAILURE_STATUS = "unavailable"
 
 
 def is_provider_unavailable_return(request_id: str) -> bool:
-    """Whether a Ready move was this module's empty-chain return, read back off its request id."""
+    """Whether a Ready move was a wait for a provider, read back off its request id."""
     return f"-{PROVIDER_UNAVAILABLE_READY_ACTION}-" in f"{request_id}-"
 
 
@@ -97,22 +73,19 @@ def _failed(run: HeadRun, error: ProviderError) -> dict[str, Any]:
 
 
 def provider_failure_for_run(run: HeadRun, *, local_pty_root: Path | None = None) -> dict[str, Any]:
-    """Whether this exact run's last completed turn ended on a provider error. Never raises, writes nothing.
+    """Whether this exact run's last completed turn ended on a provider error. Read-only.
 
-    `{"state": "failed", ...}` carries the classified, secret-free error; `none` is a source that
-    answered and shows no such failure; `unavailable` is a source that could not answer, which is
-    no evidence either way.
+    `failed` carries the classified, secret-free error; `none` is a source that answered and shows no such
+    failure; `unavailable` could not answer, which is no evidence either way.
     """
-    # Imported here: `tui` owns the run-bound source verification and imports the dispatcher's
-    # lifecycle modules, which import this one.
+    # `tui` imports the dispatcher's lifecycle modules, which import this one.
     from ummanu.dispatch.tui import _claude_bound_source, _codex_bound_source
 
     adapter = run.spec.adapter
     if adapter == "codex":
         bound = _codex_bound_source(run)
         if isinstance(bound, dict):
-            # A head with no bound rollout (a standing automation) still shows its refusal on its
-            # screen, in the same words.
+            # A head with no bound rollout still shows its refusal on its screen, in the same words.
             return _screen_failure(
                 run, local_pty_root, str(bound.get("reason") or "Codex provider source is unavailable")
             )
@@ -130,8 +103,7 @@ def provider_failure_for_run(run: HeadRun, *, local_pty_root: Path | None = None
             data = path.read_bytes()
         except OSError:
             return _screen_failure(run, local_pty_root, "Claude session transcript cannot be read")
-        # The error record is the rare case; a transcript that holds none is answered without
-        # parsing the rest of it.
+        # The error record is rare: a transcript without one is answered without being parsed.
         if b'"isApiErrorMessage":true' not in data and b'"isApiErrorMessage": true' not in data:
             return _none()
         failure = claude_turn_failure(_json_lines(data))
@@ -156,10 +128,9 @@ _SCREEN_READ_TIMEOUT_SECONDS = 2.0
 def _screen_failure(run: HeadRun, local_pty_root: Path | None, why: str) -> dict[str, Any]:
     """The PTY fallback for a head with no readable transcript or rollout.
 
-    While the supervisor journal says a turn is over (idle), any refusal on the screen counts. A head
-    whose journal names no turn (one held on its login screen since launch) counts only on a login
-    refusal, once it has printed nothing for the supervisor's quiet window. The screen of a head
-    still at work answers nothing.
+    Once the supervisor journal says a turn is over, any refusal on the screen counts. A head whose journal
+    names no turn counts only on a login refusal, once quiet for the supervisor's window. A head still at
+    work answers nothing.
     """
     from ummanu.runtime.local_pty_head import head_run_screen_lines, head_run_turn_reading
 
@@ -189,7 +160,7 @@ def _screen_failure(run: HeadRun, local_pty_root: Path | None, why: str) -> dict
 
 
 def provider_failure_for_persisted_run(run: Any, *, local_pty_root: Path | None = None) -> dict[str, Any]:
-    """The same reading for a record's persisted HeadRun payload."""
+    """The same reading for a record's persisted HeadRun payload; a reader fault is `unavailable`."""
     try:
         head_run = HeadRun.from_json(run)
     except (HeadRunError, AttributeError, KeyError, TypeError, ValueError):
@@ -215,10 +186,9 @@ def provider_failure_outcome(
     *,
     kind: str,
 ) -> dict[str, Any] | None:
-    """This tick's provider-failure outcome for the head the wait watches, or None to carry on.
+    """This tick's provider-failure outcome for the watched head, or None for the ordinary wait path.
 
-    None whenever the host has no reader, the reader could not answer, or it answered about
-    another run: the ordinary wait path then decides exactly as before.
+    None whenever the host has no reader, the reader could not answer, or it answered about another run.
     """
     probe = getattr(runtime.host, "provider_failure", None)
     if not callable(probe):
@@ -292,11 +262,9 @@ def _fall_back(
     evidence["resource_status"] = status
     evidence["resource_until"] = until
 
-    # 1. The resource is recorded red until the reset the provider named (else a bounded backoff),
-    # replacing its cached probe verdict, so the walk below and every claim before that expiry goes
-    # past it, whatever a cheap probe says meanwhile. Without that write the walk would hand
-    # the role straight back to the provider that just refused it, so a refused write ends the tick
-    # and the next one tries again from the same evidence.
+    # 1. The resource is recorded red until the reset the provider named (else a bounded backoff), over any
+    # cached probe verdict. Without that write the walk below would hand the role back to the provider that
+    # just refused it, so a refused write ends the tick and the next one retries from the same evidence.
     if resource:
         try:
             runtime.head_health.record(
@@ -335,8 +303,8 @@ def _fall_back(
     # 3. The same role, on the next launchable head of the card's chain.
     choice = resolve_role_chain(runtime, task, kind=kind)
     if choice.resolved and choice.head == head:
-        # The walk can only land here when the head's resource could not be named or recorded, so
-        # no resource verdict stands between it and the provider that refused it.
+        # Possible only when the head's resource could not be named or recorded, so no verdict keeps the
+        # walk off the provider that refused it.
         choice = HeadChoice(choice.preferred, "", choice.readiness, choice.rejected)
     owe_head_change(
         record,
@@ -396,10 +364,9 @@ def _adapter(runtime: Any, head: str) -> str:
 
 
 def same_family_review_note(runtime: Any, record: DispatcherRecord, reviewer: str) -> str:
-    """The card's record of a fallback that put the reviewer in the worker's own family, or "".
+    """The card's note that a fallback put the reviewer in the worker's own family, or "".
 
-    Allowed (ummanu-108): a review on the same family is the price of the other family being down,
-    not a defect, and the card says so rather than hiding it.
+    That is allowed: it is the price of the other family being down, so the card says it.
     """
     family = _adapter(runtime, reviewer)
     if not family or family != _adapter(runtime, record.head):
@@ -573,11 +540,10 @@ def _empty_chain(
     evidence: dict[str, Any],
     choice: HeadChoice,
 ) -> dict[str, Any]:
-    """Both families are down: one Blocked for the operator, naming every resource and its reset.
+    """Block the card for the operator, once, when no head of the role's chain can be launched.
 
-    Not a stall verdict and not a respawn (ummanu-108): the role's own head was refused by its
-    provider and no head of its chain can be launched. The candidate, gate receipt and workspace stay
-    as they are for whoever moves the card back once a provider resets.
+    Not a stall verdict and not a respawn. The gate receipt and workspace stay for whoever moves the card
+    back once a provider resets.
     """
     from ummanu.dispatch import attempt_accounting
 
@@ -586,7 +552,7 @@ def _empty_chain(
     role = head_role(card_kind(kind))
     reason = both_down_reason(choice, evidence)
     if kind == "review":
-        # Review starts over a retained worker: settle that role before dropping the record.
+        # Review runs over a retained worker: settle that role before dropping the record.
         unconfirmed = runtime._stop_worker_confirmed(record, ref, step=step, attempt_id=attempt_id)
         if unconfirmed is not None:
             return unconfirmed
@@ -620,10 +586,9 @@ def _empty_chain(
 
 
 def review_hold_choice(runtime: Any, task: dict[str, Any], record: DispatcherRecord) -> HeadChoice | None:
-    """For a reviewer held on an empty chain, the head it may launch on now; None while none can.
+    """The head a held reviewer may launch on, or None while no head of its chain can run.
 
-    Walked again on every attempt, so a resource that recovers (its recorded verdict ages out and
-    its probe answers) is found without anyone moving the card.
+    Walked again on every attempt, so a recovered resource is found without anyone moving the card.
     """
     choice = resolve_role_chain(runtime, task, kind="review")
     return choice if choice.resolved else None

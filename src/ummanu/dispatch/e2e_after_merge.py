@@ -1,64 +1,13 @@
-"""The e2e stage after the merge: one run on `main` for every card merged since the last (secretary-1807).
+"""The e2e stage after the merge: one run on `main` for every card merged since the last.
 
-A project whose e2e workflow can only run on a commit whose releases the post-merge CI of `main`
-published declares `validation.e2e.placement: after_merge` (`dispatch/e2e.py`). Its cards never run the
-before-merge stage (`dispatch/e2e_stage.py`): they go through review, Assessment and release as a
-project with no e2e. This module runs the workflow afterwards.
+For projects that declare `placement: after_merge`. A card whose merge commit has green post-merge CI
+joins its project's pending set; one run at a time covers the newest pending merge SHA and its pending
+ancestors, on a branch the dispatcher owns, since `main` may have moved past that SHA. The newest covered
+card, the carrier, holds the run record. The queues live in the dispatcher's production state, but the
+board's marks and run records are authoritative and rebuild them.
 
-Queueing. When the post-merge watch (`dispatch/post_merge.py`) records a card's merge commit green, the
-card joins its project's pending set (:func:`enqueue`), with its merge SHA. The watch is dropped only once
-the card is queued, or its project is established not to be `after_merge`; while the adapter or its
-declaration cannot be read the watch stays, and each pass retries the enqueue alone. A red, absent or timed-out
-post-merge CI queues nothing. The pending sets live in the dispatcher's production state
-(:data:`AFTER_MERGE_KEY`), beside the post-merge watches, one per project:
-`{pending: [...], run: {...} | None, budget_waits: [...], cleanup: [...]}`. Each card also carries its
-place on the board (`e2e.after_merge`, `board/e2e_record.py`).
-
-One run in flight per project, coalesced. While a project has a run in flight its pending cards wait.
-When none is and the set is not empty, the target is the newest pending merge SHA (every pending card
-already has green post-merge CI), and the run covers every pending card whose merge SHA is the target
-or one of its ancestors (GitHub's compare). Cards merged later, or off that line, stay pending. The run
-record, with the covered cards and the SHA, is the intent, written on every covered card in the
-transaction that charges it (`TaskWriter.record_after_merge_intent`), before anything reaches GitHub;
-its *carrier* is the newest covered card, which holds the record. Other projects never wait on it.
-
-Exact SHA. `workflow_dispatch` takes a branch, not a SHA, and `main` may have moved past the target. So
-the dispatcher creates a branch it owns, `pipeline-e2e/<dispatch id>` (codegen's `ci.yml` runs on a push
-to `main` only, so the branch triggers nothing), pointed at the target, and dispatches on it. The run's
-`head_sha` is checked against the target; a run on anything else is never attached. The branch is
-deleted once the run's result was acted on, and a branch whose delete got no answer stays in the
-project's `cleanup` list until it is gone. The dispatch is sent only in the tick that wrote the intent,
-unless the branch create got no answer: that is recorded, and each pass repeats the create, then
-dispatches once, for up to `e2e.E2E_REF_RETRY_SECONDS`. A dispatcher that died between the intent (or
-the branch) and the dispatch finds the run by the recovery rule of the before-merge stage (event, branch,
-SHA, creation time, the settle and the ambiguity rules), and never dispatches it a second time.
-
-Budget. The run is charged at the intent, exactly as a before-merge run: to the carrier's sprint when
-that sprint is open, otherwise to every covered card's own cap, all together or none. When nothing is
-left nothing is dispatched, and the batch is the unit: one decision card owns every covered card. In a
-sprint it is the sprint's budget decision of the before-merge stage, cut or joined; outside one it is the
-batch's own decision (`e2e_budget.batch_decision_request_id`), naming every covered card with its cap and
-authorizing a raise of each spent one. Each covered card shows `e2e: budget spent, waiting on
-<decision>`, and a card queued later joins the same decision. A raise lets the next pass attempt the whole
-batch; the decision completed without one declines every card waiting on it. A batch without a real
-PO origin has explicit durable execution assignment to a dedicated native PO service session.
-
-Waiting. A `wait` card on the run, with the adapter's deadline, returning to `card:<carrier>`, created
-once under a request id derived from the dispatch id. Its frozen result is read each tick.
-
-Outcomes:
-
-- conclusion `success`: one `## E2E after merge — green` comment on every covered card;
-- conclusion `failure`: one `code` hotfix card, idempotent per run, with the run, its conclusion, the
-  failed jobs and steps, the bounded `--log-failed` fragment, the SHA and every covered card with its
-  merge SHA: in the carrier's sprint when it is open (a `hotfix` budget event, and the sprint observer
-  wakes on it as on a Blocked card); otherwise outside every sprint with the carrier's PO origin; with
-  neither, created and Blocked at once, with a per-run PO operation owning return-route assignment;
-- anything else (a `failure` the gate's log classification reads as `infrastructure`, another
-  conclusion, a wait outcome other than `target_reached`, a refused dispatch, a run never identified,
-  several candidates, a run on another SHA): no hotfix, a comment on every covered card. Planned
-  cancellation/time-limit outcomes requeue through budget admission; an infrastructure failure and
-  unconfirmed dispatch/SHA/source evidence get one PO operation before any further paid run.
+The intent and its charge commit before anything reaches GitHub, and a dispatch is never repeated. Queue
+shape, budget, recovery and outcomes are in docs/protocols/e2e.md, "After merge".
 """
 
 from __future__ import annotations
@@ -170,10 +119,9 @@ def _outcome(
 class Enqueued:
     """What :func:`enqueue` made of a resolved post-merge watch.
 
-    `settled`: the watch may be dropped, because its card is queued (now or before) or its project is
-    established not to run its e2e after the merge. False when that could not be established (the adapter
-    or its e2e declaration could not be read, or the card could not): the watch is kept, with its
-    published CI fact, and the next pass asks again. `outcome` is what the tick reports, if anything.
+    `settled` allows dropping the watch: its card is queued or owes no after-merge run. When that could not
+    be established the watch is kept with its published CI fact and the next pass asks again. `outcome` is
+    what the tick reports, if anything.
     """
 
     settled: bool
@@ -181,12 +129,10 @@ class Enqueued:
 
 
 def enqueue(runtime: Any, payload: dict[str, Any], watch: dict[str, Any]) -> Enqueued:
-    """Queue the card of a post-merge watch whose merge commit's CI is recorded green, when its project
-    declares `placement: after_merge`.
+    """Queue the card of a green post-merge watch when its project declares `placement: after_merge`.
 
-    Idempotent per card and merge SHA: a card already pending, covered by the run in flight, or already
-    marked on the board for this merge SHA (it was queued, and has moved on) is not added again, so a
-    replay after a save that kept both the queued card and the watch queues it once.
+    Idempotent per card and merge SHA, across pending, the run in flight and the board's mark, so a replay
+    after a save that kept both the queued card and the watch queues it once.
     """
     result = watch.get("result") if isinstance(watch.get("result"), dict) else {}
     if result.get("result") != "green":
@@ -281,8 +227,8 @@ def reconcile_after_merge(
 ) -> list[dict[str, Any]]:
     """Advance every project's after-merge queue once: a project never waits on another."""
     outcomes: list[dict[str, Any]] = []
-    # The board, including drained queues, is authoritative. Isolate each carrier:
-    # one unreadable released run must not starve any other disposition.
+    # The board is authoritative even for drained queues. Each carrier is isolated: one unreadable run must
+    # not starve another's disposition.
     try:
         snapshot = current_snapshot(runtime.reader)
         if snapshot is not None and snapshot.archive_error is not None:
@@ -301,7 +247,7 @@ def reconcile_after_merge(
             outcomes.append(
                 _outcome("", "e2e-after-merge-route-unread", status="degraded", reason=str(active_exc))
             )
-    # Released 0024 hotfix creates can name a carrier outside the active listing.
+    # A hotfix create can name a carrier outside the active listing.
     carriers = {card["ref"] for card in cards if e2e_record.e2e_state(card).after_merge_runs}
     for hotfix in cards:
         if (
@@ -385,7 +331,7 @@ def _advance(
 ) -> list[dict[str, Any]]:
     queue = _queue(payload, project)
     outcomes = _progress(runtime, payload, records, project, queue)
-    # Last: every dispatcher-owned branch whose run was acted on, this tick's included.
+    # Last, so a branch whose run was acted on this tick is included.
     return outcomes + _cleanup_refs(runtime, payload, records, project, queue)
 
 
@@ -418,7 +364,7 @@ def _progress(
 def _mark_queued(
     runtime: Any, payload: dict[str, Any], records: dict[str, Any], queue: dict[str, Any]
 ) -> None:
-    """Every newly queued card shows it is pending; a card that is not a code card leaves the queue."""
+    """Mark every newly queued card pending on the board; one without a live obligation leaves the queue."""
     changed = False
     for entry in list(queue["pending"]):
         task = runtime.reader.show(str(entry["ref"]))
@@ -435,8 +381,8 @@ def _mark_queued(
             continue
         state = e2e_record.e2e_state(task)
         previous = state.after_merge
-        # The released native post-merge CI event binds a new merge. Read it again
-        # under the writer's locks; a queue alone cannot replace a current merge.
+        # A new merge is bound by its post-merge CI event, reread under the writer's locks: a queue alone
+        # cannot replace a current merge.
         if previous and previous.merge_sha == entry["merge_sha"]:
             admitted = e2e_disposition.pending_mark(task, superseded=superseded, merge_sha=entry["merge_sha"])
         else:
@@ -468,7 +414,7 @@ def _mark_queued(
 def _reconcile_disposition(
     runtime: Any, payload: dict[str, Any], records: dict[str, Any], carrier_ref: str, dispatch_id: str
 ) -> dict[str, Any] | None:
-    """All producers converge here: uncertain ends, closing recovery and 0024 routes."""
+    """Rebuild a run's queue and cleanup entries, then apply its PO disposition; None when nothing changed."""
     carrier = runtime.reader.show(carrier_ref)
     project = str(carrier["project"])
     state = e2e_record.e2e_state(carrier)
@@ -524,8 +470,8 @@ def _reconcile_disposition(
         role="dispatcher", actor=runtime.owner, carrier=carrier_ref, dispatch_id=dispatch_id
     )
     changed = effect.pop("changed")
-    # Board receipt and marks commit first. Save failures/deleted queues recover
-    # from the same pending marks next pass, without a second completion or charge.
+    # The board receipt and marks commit first: a lost save or queue recovers from the same pending marks
+    # next pass, without a second completion or charge.
     publication = {key: value for key, value in effect.items() if key != "covered"}
     for item in run.covered:
         ref = item["ref"]
@@ -569,13 +515,12 @@ def _recover_pending(
     cards: list[dict[str, Any]],
     settled: set[str] | frozenset[str] = frozenset(),
 ) -> list[dict[str, Any]]:
-    """Pending marks survive queue deletion and committed-transition/save crashes."""
+    """Requeue cards whose pending marks outlived a lost queue or an unsaved transition."""
     changed = False
     outcomes = []
     for card in cards:
-        # The snapshot row already carries the mark: only a pending or budget-waiting one, or a
-        # card a disposition of this pass covers, earns the per-card show and supersession reads.
-        # Any other mark that turns pending after the snapshot is picked up next tick.
+        # Only a pending or budget-waiting mark, or a card a disposition of this pass covers, earns the
+        # per-card reads. A mark that turns pending after the snapshot is picked up next tick.
         listed = e2e_record.e2e_state(card).after_merge
         if card["ref"] not in settled and (
             listed is None or listed.state not in {AM_PENDING, AM_BUDGET_WAIT}
@@ -639,7 +584,7 @@ def _recover_pending(
 
 
 def _recover_budget_wait(runtime: Any, task: dict[str, Any], mark: AfterMergeMark) -> dict[str, Any]:
-    """Recover the released budget generation from its actual dispatcher create ID."""
+    """Rebuild a budget wait and its generation from the decision card's own create request id."""
     decision = runtime.reader.show(mark.decision)
     for event in runtime.audit.events(mark.decision, kind="created"):
         if (event.get("actor") or {}).get("role") != "dispatcher":
@@ -772,8 +717,7 @@ def _start(
     target = pending[-1]
     try:
         repo = _repo(runtime, project, pending)
-        # Reconstructed queues need not retain merge timestamps. Select the
-        # newest descendant by current GitHub ancestry, then compute coverage.
+        # Rebuilt queues may lack merge timestamps, so the newest descendant is chosen by ancestry.
         for candidate in pending:
             if is_ancestor(runtime.host, repo, str(target["merge_sha"]), str(candidate["merge_sha"])):
                 target = candidate
@@ -782,11 +726,10 @@ def _start(
             for entry in pending
             if is_ancestor(runtime.host, repo, str(entry["merge_sha"]), str(target["merge_sha"]))
         ]
-        # The actual target is also the budget/question carrier. Reconstructed
-        # queue timestamps need not be in ancestry order.
+        # The target is also the budget and question carrier, so it goes last.
         covered = [entry for entry in covered if entry is not target] + [target]
     except HostError as exc:
-        # Nothing is written and nothing dispatched yet: the next tick asks again.
+        # Nothing is written or dispatched yet: the next tick asks again.
         return _outcome(
             project,
             "e2e-after-merge-picking",
@@ -830,8 +773,8 @@ def _start(
             charged=charged if sprint else [*charged, dispatch_id],
         )
     carrier_state.after_merge_runs.append(run)
-    # Board intent/charge are authoritative. A lost projection save is recovered
-    # from the actual carrier run; it cannot manufacture a paid queue-only run.
+    # The board's intent and charge are authoritative: a lost queue save is recovered from the carrier's
+    # run, and a queue alone never makes a paid run.
     charged = runtime.writer.record_after_merge_intent(
         role="dispatcher",
         actor=runtime.owner,
@@ -866,8 +809,8 @@ def _push_and_dispatch(
 ) -> None:
     """Point the dispatcher-owned branch at the target, then dispatch on it once.
 
-    A create that got no answer leaves the run `REF_UNANSWERED` for :func:`_retry_ref`. The recorded
-    `created` precedes the dispatch, so a run without it was never dispatched.
+    A create that got no answer leaves the run `REF_UNANSWERED` for :func:`_retry_ref`. `created` is
+    recorded before the dispatch, so a run without it was never dispatched.
     """
     try:
         create_ref(runtime.host, run.repo, run.git_ref, run.sha)
@@ -902,7 +845,7 @@ def _push_and_dispatch(
             f"{run.dispatch_detail}. No run started.",
         )
     except HostError as exc:
-        # No answer, or a rate limit: the run is looked up from here on; never dispatched again.
+        # No answer, or a rate limit: the run is looked up from here on and never dispatched again.
         run.dispatch_detail = f"unconfirmed: {safe_one_line(scrub_host_output(str(exc)), limit=500)}"
     else:
         run.dispatch = SENT
@@ -933,8 +876,10 @@ def _ref_retry_outcome(project: str, carrier_ref: str, run: E2eRun, reason: str)
 def _retry_ref(
     runtime: Any, project: str, carrier_ref: str, state: E2eState, run: E2eRun
 ) -> dict[str, Any] | None:
-    """Repeat an unanswered branch create and dispatch on it; the tick's outcome while it is still
-    unanswered, None once the run was dispatched or closed."""
+    """Repeat an unanswered branch create and dispatch on it.
+
+    The tick's outcome while it stays unanswered, None once the run was dispatched or closed.
+    """
     refusal = _standing_refusal(runtime, run.charged_to if run.charged_to != "cards" else "")
     try:
         declaration = declared_e2e(runtime.host, project)
@@ -959,7 +904,7 @@ def _retry_ref(
 
 
 def _close(run: E2eRun, reason: str) -> None:
-    """The run is not attached to the covered cards: they go back to the pending set."""
+    """End the run without a result for its covered cards; a PO disposition decides what follows."""
     run.closing = stage_request_id("e2e-am-closed", run.dispatch_id)
     run.closing_reason = reason
 
@@ -970,15 +915,17 @@ def _close(run: E2eRun, reason: str) -> None:
 def _settle(
     runtime: Any, payload: dict[str, Any], records: dict[str, Any], project: str, queue: dict[str, Any]
 ) -> tuple[dict[str, Any] | None, bool]:
-    """Take the run in flight as far as it goes this tick: `(outcome, done)`; done once it is acted on
-    and the project may start its next run."""
+    """Take the run in flight as far as it goes this tick: `(outcome, done)`.
+
+    `done` once it is acted on and the project may start its next run.
+    """
     inflight = queue["run"]
     carrier_ref = str(inflight["carrier"])
     entries = list(inflight.get("entries") or [])
     state = e2e_record.e2e_state(runtime.reader.show(carrier_ref))
     run = state.after_merge_run(str(inflight["dispatch_id"]))
     if run is None:
-        # The intent never reached the board: nothing was charged or dispatched; the cards wait again.
+        # The intent never reached the board, so nothing was charged or dispatched.
         queue["pending"] = [*entries, *queue["pending"]]
         queue["run"] = None
         runtime.save_records(payload, records)
@@ -1063,8 +1010,10 @@ def _settle(
 def _identify(
     runtime: Any, project: str, carrier_ref: str, state: E2eState, run: E2eRun
 ) -> dict[str, Any] | None:
-    """:func:`identify_run` for a run on the dispatcher's own branch, counted from that branch's creation;
-    a confirmed run is named on every covered card."""
+    """:func:`identify_run` on the dispatcher's own branch, counted from that branch's creation.
+
+    A confirmed run is named on every covered card.
+    """
     dispatched_at = run.git_ref_at or run.intent_at
 
     def titled() -> bool:
@@ -1120,7 +1069,7 @@ def _create_wait(runtime: Any, project: str, carrier_ref: str, state: E2eState, 
             f"returns to {carrier_ref}, the newest covered card, whose e2e record names this card."
         ),
         sprint=sprint,
-        # The item names a DoD line of the carrier's sprint only; another sprint's item is not guessed.
+        # The item names a DoD line of the carrier's own sprint only.
         dod_item=carrier.get("dod_item") if sprint and carrier.get("sprint") == sprint else None,
         persist=lambda: _persist_run(runtime, carrier_ref, state, run),
     )
@@ -1142,8 +1091,11 @@ def _act(
     entries: list[dict[str, Any]],
     queue: dict[str, Any],
 ) -> dict[str, Any]:
-    """What the run's end does to the covered cards; the resolution is recorded before any effect, and
-    every effect is idempotent, so a replay after a crash repeats them under the same ids."""
+    """Apply the run's end to the covered cards.
+
+    The resolution is recorded before any effect, and every effect is idempotent, so a replay after a crash
+    repeats them under the same ids.
+    """
     result = run.result or {}
     if not run.resolution:
         if run.closing:
@@ -1311,8 +1263,10 @@ def _red_marked(runtime: Any, run: E2eRun) -> bool:
 
 
 def _hotfix(runtime: Any, project: str, carrier_ref: str, run: E2eRun) -> str:
-    """Create the run's one hotfix card, owned by the carrier's open sprint, else its PO origin, else
-    an explicit PO return-route operation (code stays Blocked). A committed create is read back."""
+    """The run's one hotfix card: in the carrier's open sprint, else with its PO origin, else Blocked.
+
+    A committed create is read back.
+    """
     request_id = stage_request_id("e2e-am-hotfix", run.dispatch_id)
     known = runtime.audit.committed_event(request_id)
     carrier = runtime.reader.show(carrier_ref)
@@ -1362,7 +1316,7 @@ def _hotfix(runtime: Any, project: str, carrier_ref: str, run: E2eRun) -> str:
 
 
 def _disposition(runtime: Any, project: str, carrier_ref: str, run: E2eRun, action: str) -> str:
-    """One PO operation per run, including committed-but-not-linked recovery."""
+    """The run's one PO operation, linked under the ownership lock; "" when ownership was replaced."""
     with runtime.writer.after_merge_disposition_admission(
         role="dispatcher", actor=runtime.owner, carrier=carrier_ref, run=run
     ) as owned:
@@ -1376,7 +1330,7 @@ def _disposition(runtime: Any, project: str, carrier_ref: str, run: E2eRun, acti
 
 
 def _create_disposition(runtime: Any, project: str, carrier_ref: str, run: E2eRun, action: str) -> str:
-    """Only called while covered ownership is locked by _disposition."""
+    """Create or read back the PO operation; call only while `_disposition` holds the ownership lock."""
     request_id = stage_request_id("e2e-am-disposition", run.dispatch_id)
     known = runtime.audit.committed_event(request_id)
     if known is not None and known.get("ref"):
@@ -1469,7 +1423,7 @@ def _requeue(
     entries: list[dict[str, Any]],
     queue: dict[str, Any],
 ) -> None:
-    """No hotfix: planned waits retry through budget admission; uncertain outcomes belong to the PO."""
+    """End a run that judged no code: a safe retry returns the cards to pending, the rest goes to the PO."""
     result = run.result or {}
     if run.closing:
         what = run.closing_reason
@@ -1487,8 +1441,8 @@ def _requeue(
             f"({result.get('summary') or ''})."
         )
     note = safe_one_line(what, limit=500)
-    # Released cancellation/time-limit outcomes safely retry under normal budget admission.
-    # Unknown dispatch/SHA/source evidence needs PO disposition before another paid attempt.
+    # A cancellation or time limit retries under normal budget admission. Unknown dispatch, SHA or source
+    # evidence needs a PO disposition before another paid attempt.
     retry = _safe_retry(run)
     if not retry:
         run.disposition = _disposition(
@@ -1501,8 +1455,8 @@ def _requeue(
         )
         _persist_run(runtime, carrier_ref, state, run)
         if not run.disposition:
-            # Ownership was replaced while this paid effect ended. Keep its
-            # historical evidence/cleanup, without rewriting current obligations.
+            # Ownership was replaced while this paid effect ended: its evidence and cleanup stay, and
+            # current obligations are not rewritten.
             return
     for item in run.covered:
         runtime.writer.comment(
@@ -1556,8 +1510,11 @@ def _safe_retry(run: E2eRun) -> bool:
 def _cleanup_refs(
     runtime: Any, payload: dict[str, Any], records: dict[str, Any], project: str, queue: dict[str, Any]
 ) -> list[dict[str, Any]]:
-    """Delete every dispatcher-owned branch whose run is over. An entry leaves `cleanup` only once the
-    branch is deleted or confirmed absent (`e2e.delete_ref`); every other answer is asked again next pass."""
+    """Delete every dispatcher-owned branch whose run is over.
+
+    An entry leaves `cleanup` only once `delete_ref` confirms the branch is gone; any other answer is asked
+    again next pass.
+    """
     outcomes: list[dict[str, Any]] = []
     for item in list(queue["cleanup"]):
         try:
@@ -1599,9 +1556,9 @@ def _budget_spent(
     sprint: str,
     charged: dict[str, Any],
 ) -> dict[str, Any]:
-    """Nothing left to charge the run to: the decision card(s), the marks, and the cards wait."""
+    """Nothing left to charge: every covered card waits on one decision, or a standing refusal declines it."""
     by_ref = {str(entry["ref"]): entry for entry in covered}
-    # `covered` is in merge order: its last card is the target's, the carrier.
+    # The last covered card is the target's, the carrier.
     carrier_ref = str(covered[-1]["ref"])
     waiting = [
         (
@@ -1712,8 +1669,10 @@ def _batch_decision(
     request_id: str,
     origin: dict[str, str] | None,
 ) -> str:
-    """The one decision an out-of-sprint batch with spent caps needs: every covered card named with its cap,
-    cut once under `request_id`, which authorizes a raise of each spent card's cap."""
+    """The one decision of an out-of-sprint batch with spent caps, cut once under `request_id`.
+
+    It names every covered card with its cap and authorizes a raise of each spent one.
+    """
     known = runtime.audit.committed_event(request_id)
     if known is not None and known.get("ref"):
         decision = str(known["ref"])
@@ -1822,7 +1781,7 @@ def _batch_decision(
 
 
 def _decline(runtime: Any, queue: dict[str, Any], ref: str, text: str, *, decision: str) -> None:
-    """The card leaves the pending set: no after-merge run will cover it."""
+    """Drop the card from the pending set: no after-merge run will cover it."""
     runtime.writer.comment(
         role="dispatcher",
         actor=runtime.owner,
@@ -1867,7 +1826,7 @@ def _standing_declines(
     project: str,
     queue: dict[str, Any],
 ) -> dict[str, Any] | None:
-    """Decline pending cards before joining/creating a decision or picking a batch. Paid runs settle first."""
+    """Decline pending cards of sprints with a standing refusal, before any decision or batch is made."""
     budgets: dict[str, Any] = {}
     declined = []
     for entry in list(queue["pending"]):
@@ -1960,7 +1919,7 @@ def _join(
     queue: dict[str, Any],
     wait: dict[str, Any],
 ) -> None:
-    """A card queued while a budget decision is open joins it, is listed on it, and shows the mark."""
+    """A card queued while a budget decision is open joins it with one comment and shows the mark."""
     cards = list(wait.get("cards") or [])
     for entry in queue["pending"]:
         ref = str(entry["ref"])

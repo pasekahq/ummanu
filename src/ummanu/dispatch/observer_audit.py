@@ -1,6 +1,7 @@
-"""Observer audit staging, commitment, reconcile outcomes and event/cursor lookup helpers.
+"""Observer audit staging and commit, reconcile outcomes, and event and cursor lookups.
 
-Keep request IDs, serialized events, and commit/repair ordering unchanged.
+Request ids, serialized events and the stage-before-append order are durable contracts: retry and repair match
+on them.
 """
 
 from __future__ import annotations
@@ -41,9 +42,8 @@ _OBSERVER_SLICE_ATTEMPTS = 3
 def _cursor_refs(audit: Any, event_ids: set[str]) -> set[str]:
     """The refs of the committed records these cursor ids name, each found by its own key.
 
-    A cursor carries an event's id, which is its request id or its typed `event_id`; the first is
-    the primary key and the second is `event_id_owner`'s index. An id neither finds adds nothing,
-    and the caller's existing refusal of an unavailable cursor stands.
+    A cursor id is a request id or a typed `event_id`. An id neither finds adds nothing, and the caller's
+    refusal of an unavailable cursor stands.
     """
     refs: set[str] = set()
     for event_id in event_ids:
@@ -88,9 +88,8 @@ def stage_event(
 ) -> dict[str, Any] | None:
     """Put one lifecycle event on durable disk before the host call it describes.
 
-    Returns the staged event for `commit_event`, or None when there is nothing to commit. Raises
-    OSError when the pending copy cannot be written, which the caller answers by not touching the
-    host.
+    None when there is nothing to commit. OSError when the pending copy cannot be written: the caller must
+    then not touch the host.
     """
     audit = getattr(runtime, "audit", None)
     if audit is None or audit.committed_event(request_id) is not None:
@@ -113,10 +112,10 @@ def stage_event(
 
 
 def commit_staged_event(runtime: Any, request_id: str) -> bool:
-    """Append an event that was staged by a tick which did not live to commit it.
+    """Append an event staged by a tick that did not live to commit it.
 
-    False when the log has neither a committed nor a pending copy, or refuses the append: the
-    outcome then says `audit: pending` rather than claiming a line that is not in the log.
+    False when the log has no committed or pending copy, or refuses the append: the outcome then says `audit:
+    pending`.
     """
     audit = getattr(runtime, "audit", None)
     if audit is None:
@@ -134,19 +133,17 @@ def commit_staged_event(runtime: Any, request_id: str) -> bool:
 
 
 def commit_event(runtime: Any, event: dict[str, Any] | None) -> bool:
-    """Move a staged event into the log. False means the pending copy is what carries it now.
+    """Move a staged event into the log. False means the pending copy is what carries it.
 
-    A refused commit is never raised at the caller: the effect the event describes has already
-    happened, and the stale-staged settlement (`SqlTaskAudit.settle_stale_staged`) commits the
-    pending copy on a later tick.
+    Never raised at the caller: the effect has already happened, and `SqlTaskAudit.settle_stale_staged`
+    settles the pending copy on a later tick.
     """
     audit = getattr(runtime, "audit", None)
     if audit is None or event is None:
         return True
     request_id = str(event["request_id"])
     try:
-        # Re-staged first: the pending copy then carries the post-effect payload too, so a repair
-        # pass writes the same line this commit would have.
+        # Re-staged first: a repair pass then writes the same post-effect payload this commit would have.
         audit.stage(request_id, event)
         audit.append(request_id, event)
     except Exception:  # noqa: BLE001 - observer bookkeeping never fails the tick
@@ -177,8 +174,8 @@ def record_event(runtime: Any, kind: str, reference: str, request_id: str, paylo
 def reconcile_outcome(status: str, ref: str | None, action: str, **facts: Any) -> dict[str, Any]:
     """One reconcile outcome, as tick telemetry persists it and the CLI prints it.
 
-    `facts` follow the common keys in the order given, and a fact not given is an absent key. A `ref`
-    of None is an outcome of the whole pass, which carries no `sprint`.
+    `facts` follow the common keys in the order given. A `ref` of None is an outcome of the whole pass and
+    carries no `sprint`.
     """
     sprint = {} if ref is None else {"sprint": ref}
     return {"status": status, "step": "observer-reconcile", **sprint, "action": action, **facts}

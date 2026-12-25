@@ -98,12 +98,8 @@ HEALTHY_TICK_STATUSES = frozenset({"ok", "skipped"})
 DEGRADED_ACTION_STATUSES = frozenset({"degraded", "failed", "critical"})
 
 
-#: Where the clock of the tick currently being served lives. Every terminal record a tick makes is
-#: written somewhere down its own call tree — the working tick's own save, the frozen tick's, the
-#: fence refusal's, and the recovery write of a tick that died on an exception — and threading a
-#: start time through all four would put the same parameter on a dozen signatures that have no other
-#: reason to know the time. A context variable is set once, at the top of `production_tick`, and read
-#: back by `record_tick_telemetry`, which is the one place every one of those records is built.
+#: The clock of the tick being served. `tick_clock` sets it once and `record_tick_telemetry`, which builds
+#: every terminal record, reads it back wherever down the call tree the tick ended.
 _TICK_STARTED: contextvars.ContextVar[float | None] = contextvars.ContextVar("tick_started", default=None)
 _TICK_PHASES: contextvars.ContextVar[dict[str, float] | None] = contextvars.ContextVar(
     "tick_phases", default=None
@@ -147,10 +143,10 @@ def tick_clock() -> Iterator[None]:
 
 @contextlib.contextmanager
 def tick_phase(name: str) -> Iterator[None]:
-    """Accumulate exclusive elapsed milliseconds, including a phase interrupted by an exception.
+    """Accumulate a phase's exclusive elapsed milliseconds, also when an exception interrupts it.
 
-    Board snapshots can occur inside launches. Subtract nested spans from their parent so each
-    millisecond belongs to one phase. Outside a tick this helper has no clock or side effects.
+    Nested spans (a board snapshot inside a launch) are subtracted from their parent, so each millisecond
+    belongs to one phase. Outside a tick this does nothing.
     """
     phases = _TICK_PHASES.get()
     stack = _TICK_PHASE_STACK.get()
@@ -171,12 +167,11 @@ def tick_phase(name: str) -> Iterator[None]:
 
 @contextlib.contextmanager
 def tick_card(ref: str, records: int) -> Iterator[None]:
-    """Attribute one card's advance time (inclusive) and the writes it made, inside its phase.
+    """Attribute one card's inclusive advance time and the writes it made, inside its phase.
 
-    `records` is how many dispatcher records the advance was handed, apart from how many times it
-    flushed them (the `save_records` delta). A breakdown of `advance_active`, not a phase of its
-    own: it adds nothing to the phase sum. `stages` splits the same inclusive `ms` by where it was
-    spent (`tick_stage`), the unattributed rest as `unclassified`.
+    `records` is how many dispatcher records the advance was handed, not how often it flushed them. The
+    entry breaks down `advance_active` and adds nothing to the phase sum; `stages` splits the same `ms`
+    (`tick_stage`), with the unattributed rest as `unclassified`.
     """
     cards = _TICK_CARDS.get()
     before = tick_counter_values()
@@ -202,9 +197,8 @@ def tick_card(ref: str, records: int) -> Iterator[None]:
                 "ms": ms,
                 "records": records,
                 **{name: after[name] - before[name] for name in after},
-                # What this card's head handoffs really cost (waits and supervisor requests
-                # alike), and each stage with its own cost; `ms` less this is the rest. The
-                # handoffs are spent inside the stages below, never subtracted from them.
+                # What this card's head handoffs cost, waits and supervisor requests alike. They are spent
+                # inside the stages below, never subtracted from them.
                 **({"handoff_ms": handoff_ms} if handoffs or handoff_ms else {}),
                 **({"handoffs": handoffs} if handoffs else {}),
                 "stages": stage_breakdown(stages, ms),
@@ -236,11 +230,9 @@ def note_tick_cleanup(report: Any) -> None:
 
 
 def tick_duration_ms() -> float | None:
-    """How long the tick being served has run, in milliseconds, or None outside a tick.
+    """How long the tick being served has run, in milliseconds.
 
-    None is the honest answer for a record built outside `production_tick` — a test that folds an
-    outcome in by hand has no tick and so has no duration, and a zero there would read as a tick
-    that cost nothing.
+    None outside a tick: a zero would read as a tick that cost nothing.
     """
     started = _TICK_STARTED.get()
     return None if started is None else round((time.perf_counter() - started) * 1000.0, 3)
@@ -266,10 +258,9 @@ def _counter(value: Any) -> int:
 def record_tick_telemetry(payload: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
     """Fold one terminal tick outcome into `payload["tick_telemetry"]` and return it.
 
-    Called with the result the tick is about to return, right before the state is saved, so the
-    durable record and the returned outcome cannot disagree. A tick that never reaches a save
-    deliberately records nothing: taking the state file would write outside the lock or across an
-    ownership fence, and both leave their own evidence already.
+    The result must be the one the tick is about to return, folded in right before the save, so record and
+    outcome cannot disagree. A tick that reaches no save records nothing: a write would escape the lock or
+    cross an ownership fence, and both leave their own evidence.
     """
     telemetry = payload.get("tick_telemetry")
     telemetry = dict(telemetry) if isinstance(telemetry, dict) else {}
@@ -292,10 +283,8 @@ def record_tick_telemetry(payload: dict[str, Any], result: dict[str, Any]) -> di
         phases["other"] = round(max(0.0, duration - sum(phases.values())), 3)
     counters = tick_counter_values()
     if counters is not None:
-        # Every caller saves this payload right after folding the entry in, and the entry is only
-        # ever read from that save, so a readable entry was carried by exactly one more successful
-        # state save than the seam had counted when it was built: its own. A failed terminal save
-        # leaves no entry, and the recovery record that replaces it counts its own save instead.
+        # Count the save that carries this entry too: callers save right after folding it in, and an entry
+        # whose save failed is never read.
         counters["production_state_saves"] += 1
     cards = sorted(_TICK_CARDS.get() or [], key=lambda card: -card["ms"])[:TICK_CARDS_KEPT]
     entry = {
@@ -304,15 +293,12 @@ def record_tick_telemetry(payload: dict[str, Any], result: dict[str, Any]) -> di
         "status": status,
         "step": str(result.get("step") or ""),
         "healthy": status in HEALTHY_TICK_STATUSES and not degradations,
-        # How long this tick ran, beside the outcome it ran to. The record is made right before the
-        # save, so it covers everything the tick did up to the moment it became durable.
+        # Taken right before the save, so it covers the tick up to the moment it became durable.
         "duration_ms": duration,
         "phases": phases,
         "counters": counters,
         "cards": cards,
-        # The head handoff allowance of the advance pass, and what it really cost.
         **({"handoff": dict(handoff)} if (handoff := _TICK_HANDOFF.get()) else {}),
-        # The cleanup phase's allowance, what it spent, and what it attempted, skipped and wrote.
         **({"cleanup": dict(cleanup)} if (cleanup := _TICK_CLEANUP.get()) else {}),
         "reason": str(result.get("reason") or ""),
         "actions": len(result.get("actions") or []),
@@ -360,15 +346,11 @@ def record_tick_telemetry(payload: dict[str, Any], result: dict[str, Any]) -> di
 
 
 def _record_failed_tick(runtime: Any, exc: BaseException) -> None:
-    """Record a tick that died on an exception instead of returning a result.
+    """Record a tick that died on an exception as a terminal unhealthy tick.
 
-    The tick that raises never reaches its own save, and a board outage raises on the very first
-    read, so without this the pipeline keeps reporting the last healthy tick for the whole freshness
-    window while nothing is moving. Written as a terminal unhealthy tick, in the same shape as a
-    degraded one.
-
-    The state is re-read rather than reused, because the payload the failed tick was mutating is half
-    applied. Recording is best effort: the tick's own exception is the one that must reach the caller.
+    Otherwise the last healthy tick would stand for the whole freshness window while nothing moves. The
+    state is re-read, because the failed tick's payload is half applied. Best effort: the tick's own
+    exception is the one that must reach the caller.
     """
     try:
         payload = runtime.production_state.load()
@@ -381,8 +363,7 @@ def _record_failed_tick(runtime: Any, exc: BaseException) -> None:
                 "errors": [
                     {
                         "ref": "",
-                        # TaskError carries the backend's own code (backend_unavailable and friends), which
-                        # is the one thing that tells an operator a board outage from a product bug.
+                        # The backend's own code tells an operator a board outage from a product bug.
                         "code": str(getattr(exc, "code", "") or "") or "unexpected_error",
                         "message": type(exc).__name__,
                     }
@@ -497,8 +478,8 @@ def production_tick(runtime: Any) -> dict[str, Any]:
 def _committing_records(runtime: Any, payload: dict[str, Any], records: dict[str, DispatcherRecord]):
     """Lend the host a flush of this tick's records, for the span the tick holds them.
 
-    A head lifecycle transition has to be durable *before* the host call it describes, and the host
-    is the one object that has the record in hand and not the file it lives in.
+    A head lifecycle transition must be durable before the host call it describes, and the host has the
+    record in hand but not the file it lives in.
     """
     return runtime.host.committing(lambda: runtime.save_records(payload, records))
 
@@ -546,22 +527,17 @@ def _production_tick_with_snapshot(
     payload.setdefault("owner_acquired_at", now_rfc3339())
     payload["last_tick_started_at"] = now_rfc3339()
 
-    # Nothing in this tick precedes the usage obligations already staged in the audit. Each one is
-    # a phase that finished and was accounted for but whose account was never appended, and the card
-    # it belongs to may be Blocked or Done by now — outside `ACTIVE_STATES`, outside the records,
-    # outside everything below. Publishing them from the pending set is the only pass that reaches
-    # those, and it runs before the fence, the cycle, reconciliation and any claim, because all of
-    # them read a journal these records belong in.
+    # First publish the usage obligations staged in the audit. A finished phase whose account was never
+    # appended may belong to a card already Blocked or Done, which nothing below reaches, and the fence,
+    # the cycle, reconciliation and claims all read the journal it belongs in.
     usage_outcomes = attempt_accounting.publish_pending_attempt_usage(runtime)
-    # Outcome recovery is journal-only and reports its own degradation.  It
-    # cannot delay the fence or any lifecycle work below.
+    # Journal-only and reporting its own degradation: it cannot delay the fence or any lifecycle work.
     outcome_outcomes = attempt_accounting.publish_pending_attempt_outcomes(runtime)
     cleanup_outcomes = []
     if isinstance(runtime.host, CommandHostRuntime) and runtime.host.mode == "real":
         with tick_phase("cleanup"):
-            # A few intents per tick, within one elapsed allowance under the phase bound: each replay
-            # reads and replaces only its own intent file, and `replay_cursor` carries the rest, the
-            # due intents the allowance did not admit included, to later ticks.
+            # A few intents per tick, within one elapsed allowance under the phase bound. Each replay
+            # replaces only its own intent file, and `replay_cursor` carries the rest to later ticks.
             cleanup_outcomes = [
                 {
                     "step": "owned-cleanup",
@@ -601,14 +577,10 @@ def _production_tick_with_snapshot(
         reconcile_outcomes = _reconcile_production(
             runtime, records, payload, active_refs, fenced_refs=fenced_refs, fence=fence
         )
-        # Distinct from `last_tick_started_at`/`last_tick_finished_at`, which existed before
-        # reconciliation did: those are stamped by every tick regardless of code version, so a
-        # pre-deployment host with an old dispatcher would otherwise read as "reconciliation ran"
-        # on the strength of a field that predates the reconciliation pass itself.
+        # Unlike `last_tick_started_at`/`last_tick_finished_at`, proves that reconciliation itself ran.
         payload["last_reconciled_at"] = now_rfc3339()
-    # Every head handoff this pass makes shares one allowance, each card its fair share of what is
-    # left: a handoff that needs more stays pending at its stage and the next tick continues it
-    # (`runtime.head.handoff`).
+    # Every head handoff of this pass shares one allowance, each card a fair share of what is left. One
+    # that needs more stays pending at its stage and the next tick continues it (`runtime.head.handoff`).
     with (
         tick_phase("advance_active"),
         handoff_budget(cards=sum(1 for task in active_tasks if not is_steward_report(task))) as handoff,
@@ -623,7 +595,7 @@ def _production_tick_with_snapshot(
     with tick_phase("after-merge"):
         with _recorded_step(errors):
             outcomes += reconcile_post_merge_watches(runtime, payload, records)
-        # Right after the watches that queue them: each project's after-merge e2e run (secretary-1807).
+        # Right after the watches that queue them: each project's after-merge e2e run.
         with _recorded_step(errors):
             outcomes += reconcile_after_merge(runtime, payload, records)
     with _recorded_step(errors):
@@ -651,8 +623,8 @@ def _production_tick_with_snapshot(
         outcomes += notice_stalled_sprints(runtime, payload, pause_mode=str(pause.get("mode") or ""))
     with _recorded_step(errors):
         outcomes += reconcile_github_issue_claims(runtime, payload)
-    # Last, after every move this tick made (a claim can Block a decision/operation card): every
-    # return the origin-return outbox holds undelivered goes to the PO session that cut its card.
+    # After every move this tick made (a claim can Block a decision/operation card): each undelivered
+    # return of the outbox goes to the PO session that cut its card.
     with _recorded_step(errors):
         outcomes += reconcile_origin_returns(runtime)
     # After every step that records owner events, so an event this tick wrote leaves this tick.
@@ -700,32 +672,27 @@ def _frozen_tick(runtime: Any, pause: dict[str, Any], auto_resume: dict[str, Any
     try:
         return _frozen_tick_body(runtime, payload, result)
     except Exception as exc:
-        # Same rule as the working tick: past the guard, a raise still leaves a durable record,
-        # or broken frozen-tick work would read as a healthy pipeline.
+        # Past the guard a raise still leaves a durable record, or broken frozen-tick work would read as a
+        # healthy pipeline.
         _record_failed_tick(runtime, exc)
         raise
 
 
 def _frozen_tick_body(runtime: Any, payload: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
-    # Reconciliation does not run while frozen, so this is the only place a stop the host refused
-    # during the freeze is retried. Nothing else about an observer or a card is touched here.
+    # Reconciliation does not run while frozen, so stops the host refused are retried only here.
     try:
         observer_stops = retry_pending_observer_stops(runtime, payload)
     except Exception as exc:  # noqa: BLE001 - one step's failure is recorded, never ends the tick
         observer_stops = []
-        # A freeze itself is healthy; a retry that raised inside it is not, and telemetry keys
-        # health off the status. Say so in both places rather than reporting the frozen tick as a
-        # clean one that happens to carry an error field nobody reads.
+        # A freeze is healthy, a retry that raised inside it is not, and telemetry keys health off the
+        # status.
         result["observer_stop_error"] = _unexpected_error("", exc)
         result["errors"] = [result["observer_stop_error"]]
         result["status"] = "degraded"
     if observer_stops:
         result["observer_stops"] = observer_stops
-        # The retried stops are this tick's action outcomes, so a stop the host refused again is
-        # read like any other degraded action: it turns the terminal tick degraded and its reason
-        # reaches the durable record. Before that the row was classified by nobody and a freeze
-        # sitting on a head it could not take down recorded itself healthy, leaving health OK and
-        # the steward without a signal (secretary-833 review, round 4).
+        # The retried stops are this tick's action outcomes: one refused again degrades the tick, and its
+        # reason reaches the durable record.
         result["actions"] = observer_stops
         if degraded_actions(observer_stops):
             result["status"] = "degraded"
@@ -746,9 +713,8 @@ def _frozen_tick_body(runtime: Any, payload: dict[str, Any], result: dict[str, A
         if degraded_actions(published):
             result["status"] = "degraded"
     payload["last_frozen_tick_at"] = now_rfc3339()
-    # A freeze is a deliberate stop, so this tick is recorded as a healthy terminal one — and it
-    # is saved even when nothing else about this tick changed the state, or a long freeze would
-    # age the last healthy tick out and report the pipeline as dead instead of frozen.
+    # A freeze is a deliberate stop, so the tick is recorded as healthy, and always saved: otherwise a long
+    # freeze would age out the last healthy tick and read as a dead pipeline.
     record_tick_telemetry(payload, result)
     runtime.production_state.save(payload)
     return result
@@ -794,8 +760,8 @@ class _ProbeWriter:
 class _ProbeHost:
     """Stands in for the command host. Path arithmetic passes; effects abort.
 
-    ``gate_check`` is listed as an effect even though it mostly reads: it runs the project's setup
-    and test commands, far too expensive for a health probe a timer may call every minute.
+    `gate_check` is an effect though it mostly reads: it runs the project's setup and test commands, far too
+    expensive for a health probe a timer may call every minute.
     """
 
     EFFECTS = (
@@ -803,16 +769,13 @@ class _ProbeHost:
         "prepare_observer",
         "stop_observer",
         "restart_worker",
-        # Settling an unresolved launch intent ends heads (a worker frozen for its adopted reviewer,
-        # a workspace stopped because its launch left nothing running). A probe that walked those
-        # paths for real would kill live heads while reporting what the tick "would" do.
+        # Settling an unresolved launch intent ends heads: a probe that did it would kill live ones.
         "stop_workspace",
         "stop_review",
         "freeze_worker",
         "retain_worker",
         "resume_worker",
-        # Typing into a live head is an effect even though it stops nothing: a probe that ran it
-        # would interrupt a working worker with a prompt about a round the probe is only modelling.
+        # Typing into a live head stops nothing but would interrupt a working worker.
         "prompt_worker_report",
         # The same for a mid-round comment pointer, which also rewrites the worker's TASK.md.
         "deliver_worker_comments",
@@ -899,9 +862,8 @@ class _ProbeCleanup:
 def _probe_runtime(runtime: Any) -> Any:
     """The real runtime with only its writers swapped out.
 
-    A wrapper object would not work: the tick's own methods are bound to the real runtime, so
-    ``self.writer`` inside them would still reach the live board. A shallow copy shares every
-    collaborator by reference and rebinds those methods to an object that cannot write.
+    A shallow copy, not a wrapper: the tick's methods are bound to the runtime, so inside a wrapper
+    `self.writer` would still reach the live board.
     """
     probe = copy.copy(runtime)
     probe.writer = _ProbeWriter(runtime.writer)
@@ -914,11 +876,11 @@ def _probe_runtime(runtime: Any) -> Any:
 
 
 def production_probe(runtime: Any) -> dict[str, Any]:
-    """Run a real tick with every write replaced by an abort.
+    """Run the tick's per-card decisions with every write replaced by an abort.
 
-    This is the health gate, so it fails for the same reasons the real tick fails: same singleton
-    lock, same mutation guards, same task states, same ``_tick_task`` decision. The only difference
-    is that the first write per task raises instead of landing.
+    The health gate: it takes the real tick's singleton lock and mutation guard and runs the same
+    `_tick_task` and claim decisions, except that the first write per task raises instead of landing. It
+    evaluates neither the observer fence nor reconciliation.
     """
     with try_file_lock(runtime.production_state.tick_lock) as acquired:
         if not acquired:
@@ -929,8 +891,7 @@ def production_probe(runtime: Any) -> dict[str, Any]:
             }
         pause = runtime.pause.summary()
         if pause.get("mode") == "freeze":
-            # A frozen pipeline is stopped on purpose, so the health gate reports it as such
-            # instead of as a dispatcher that cannot move cards.
+            # A frozen pipeline is stopped on purpose, not a dispatcher that cannot move cards.
             return {
                 "status": "ok",
                 "step": "production-probe",
@@ -958,14 +919,9 @@ def production_probe(runtime: Any) -> dict[str, Any]:
             would.append(_probe_one(probe, task, dict(records), dict(payload)))
 
         ready = [task for task in _production_tasks(runtime, {"ready"}) if not is_steward_report(task)]
-        # The claim path is the one a health gate most needs to exercise: it is
-        # where capacity, predecessors and per-project concurrency are decided,
-        # and none of that is visible from the active scan. The real tick skips
-        # it when an active task blocks, but an aborted probe cannot know that a
-        # task would have blocked, so this is always evaluated and reported as
-        # its own entry rather than as a prediction of the next tick's one move.
-        # Under a drain the tick would not reach the claim path at all, so probing it would report
-        # a move the next tick is not going to make.
+        # Capacity, predecessors and per-project concurrency are decided only on the claim path, so it is
+        # always probed and reported as its own entry: an aborted probe cannot know whether an active task
+        # would have closed a scope to claims. Under a drain the tick does not reach this path.
         if pause.get("mode") != "drain":
             would.append(_probe_ready(probe, dict(records), dict(payload)))
         for entry in would:
@@ -1094,9 +1050,8 @@ def _advance_active(
 ) -> tuple[list[dict[str, Any]], list[dict[str, str]], dict[str, set[str]]]:
     """Advance every active card, and report which scopes a blocked card closed for claims.
 
-    The scopes are the blocked card's sprint and its project: a blocked card says nothing about the
-    work of another sprint in another project, so the claim suppression it causes is keyed by those
-    two rather than installation-wide.
+    The scopes are the blocked card's sprint and project: it says nothing about another sprint's work in
+    another project, so claims are not suppressed installation-wide.
     """
     outcomes: list[dict[str, Any]] = []
     errors: list[dict[str, str]] = []
@@ -1134,10 +1089,8 @@ def _fence_failed_tick(
 ) -> dict[str, Any]:
     """End the tick without touching a card, and leave a durable record of why.
 
-    The state is still saved: the fence may have opened or cleared fences and refreshed its snapshot
-    before it raised, and those are what the next tick reads. The usage obligations settled before
-    the fence ran are reported too: they were published, and a tick that reported nothing about them
-    would read as if they were still owed.
+    The state is still saved: before it raised, the fence may have opened or cleared fences that the next
+    tick reads. Usage obligations already published are reported, or they would read as still owed.
     """
     result = {
         "status": "critical",
@@ -1171,15 +1124,13 @@ def _reconcile_production(
 ) -> list[dict[str, Any]]:
     """Reconcile records and controlled divergences against the current board.
 
-    `_advance_active` only looks at cards the board currently reports as in_progress/validate, so a
-    record whose card left that cycle from outside the dispatcher is invisible to it forever. A record
-    owns every head launched for the card, so reconciliation must settle those heads before it can
-    remove the record.
+    `_advance_active` sees only cards in `ACTIVE_STATES`, so a record whose card left them from outside the
+    dispatcher is settled only here. A record owns every head launched for its card: those heads are
+    settled before the record is removed.
     """
     outcomes: list[dict[str, Any]] = []
     state_cache: dict[str, str | None] = {}
-    # A fenced sprint's records are left exactly as they are. Reconciliation stops heads and
-    # removes records, and both are mutations of work the fence exists to hold still.
+    # Reconciliation stops heads and removes records, which would mutate the work a fence holds still.
     fenced_refs = fenced_refs or set()
     fence = fence or {}
     task_cache: dict[str, dict[str, Any] | None] = {}
@@ -1198,9 +1149,8 @@ def _reconcile_production(
     def fenced(ref: str) -> bool:
         """Whether this record's card belongs to a fenced sprint, decided a second way.
 
-        `fenced_refs` is the fence's own inventory. This asks the card the tick has just read, by its
-        sprint link and its project, so a card missing from that inventory is still not settled while its
-        sprint is fenced.
+        Beside the fence's own inventory this asks the card itself, by sprint link and project, so a card
+        missing from that inventory is still not settled.
         """
         if ref in fenced_refs:
             return True
@@ -1240,17 +1190,15 @@ def _reconcile_production(
     for ref in sorted(ref for ref in records if ref not in active_refs):
         if fenced(ref):
             continue
-        # `active_refs` is a snapshot taken before this pass; the board can move the card back
-        # into the active cycle between that snapshot and this loop (a PO race). The snapshot is
-        # only ever a reason to look, never proof of anything: only the live state fetched right
-        # here, immediately before removal, decides whether the record is actually orphaned.
+        # `active_refs` is only a reason to look: the board can move the card back after that snapshot, so
+        # the state read from the board in this pass decides whether the record is orphaned.
         state = card_state(ref)
         if state is None or state in ACTIVE_STATES:
             continue
         record = records[ref]
         if record.activation_recovery is not None:
-            # A terminal source can retain the record after its move committed but the tick died
-            # before the final state save. Finish the exact board requests before orphan removal.
+            # The tick can die between the committed terminal move and the final state save. Finish the
+            # exact board requests before orphan removal.
             task = card(ref)
             assert task is not None
             outcomes.append(runtime._tick_task(task, records, payload, record.attempt_id))
@@ -1261,9 +1209,8 @@ def _reconcile_production(
             and record.state == "review_starting"
             and record.review_infra_failures > 0
         ):
-            # The infrastructure ceiling deliberately hands this exact candidate to an operator.
-            # Stopping its retained worker and dropping its receipt one tick later would make the
-            # instruction to relaunch only the reviewer impossible to follow.
+            # The infrastructure ceiling hands this exact candidate to an operator. Stopping its held worker
+            # or dropping its receipt would make relaunching only the reviewer impossible.
             continue
         intent_action = str(launch_intent(record).get("action") or "")
         if state != "ready" and isinstance(runtime.host, CommandHostRuntime) and runtime.host.mode == "real":
@@ -1291,8 +1238,8 @@ def _reconcile_production(
         if stopped is not None:
             outcomes.append(stopped)
             continue
-        # Keep the settled record for `_claim`: its workspace is the checkout the next attempt
-        # must reuse, while every head and unresolved intent it used to own is now confirmed gone.
+        # Keep the settled record: its workspace is the checkout the next claim must reuse, and every head
+        # and unresolved intent it owned is confirmed gone.
         if state == "ready":
             continue
         records.pop(ref)
@@ -1368,17 +1315,15 @@ def _stop_record_heads(
                 "record_state": record.state,
                 "card_state": card_state,
             }
-        # `stop_launch_intent` either settled the role through its saved identity or used the
-        # legacy workspace fallback itself. Do not turn the former back into a workspace-wide
-        # stop after it has just closed the one named head.
+        # `stop_launch_intent` settled the role by its saved identity or used the workspace fallback itself:
+        # never widen the former into a workspace-wide stop.
         record.workspace_settled = True
     if not record.needs_settling():
         return None
     try:
-        # A recorded pane identity is narrower than the workspace. In particular a create-time
-        # handle can alias to another head, so the host resolves a saved leaf to its current handle
-        # before closing it. Keep the workspace-wide stop only for legacy records that never got
-        # any role identity at all: there is no other safe way to settle an unnamed possible head.
+        # Stop by role identity: a create-time handle can alias another head, so the host resolves a saved
+        # leaf to its current handle. The workspace-wide stop is only for legacy records that never got a
+        # role identity, where nothing else settles an unnamed possible head.
         if record.owns_head(REVIEW_ROLE):
             runtime.host.stop_head(record, REVIEW_ROLE, STOPPED_BY_RECONCILIATION)
         if record.owns_head(WORKER_ROLE):
@@ -1420,9 +1365,8 @@ def _close_divergences_for_ref(payload: dict[str, Any], ref: str, card_state: st
 def _current_card(runtime: Any, ref: str) -> dict[str, Any] | None:
     """The card as the board has it right now, or None when it could not be asked.
 
-    A `None` here means "skip this ref this tick", never "treat as gone": a transient backend error
-    must not look like the card left the cycle. A card the board says is gone comes back as a
-    `not_found` state.
+    None means "skip this ref this tick", never "gone": a transient backend error must not look like the
+    card left the cycle. A card the board says is gone comes back as a `not_found` state.
     """
     try:
         return runtime.reader.show(ref)
@@ -1433,11 +1377,10 @@ def _current_card(runtime: Any, ref: str) -> dict[str, Any] | None:
 
 
 def _production_mutation_guard(runtime: Any, payload: dict[str, Any]) -> dict[str, Any] | None:
-    """Whether this tick may write the production state at all.
+    """The refusal of a tick that may not write the production state, or None.
 
-    Two fences, both read off the production state itself: another owner holds the pipeline, or the
-    state is in a phase this dispatcher does not write. An installation with no production state yet
-    reads as phase `new` and passes, which is how the first tick takes ownership.
+    Another owner holds the pipeline, or the state is in a phase this dispatcher does not write. A missing
+    state reads as phase `new` and passes, which is how the first tick takes ownership.
     """
     owner = str(payload.get("owner") or "")
     if owner and owner != runtime.owner:
@@ -1513,8 +1456,7 @@ def _production_active_mismatch(
         request_id=_attempt_request_id(record.attempt_id, "active-mismatch-blocked", task["ref"]),
         terminal_state="blocked",
         disposition="blocked",
-        # A durable claim/record disagreement is source evidence in its own
-        # right, not an uncharged head bring-up infrastructure failure.
+        # A claim/record disagreement is not an uncharged head bring-up infrastructure failure.
         blocked_reason="other",
     )
     divergence = record_divergence(
@@ -1577,8 +1519,7 @@ def _production_claim_ready(
             continue
         sprint_ref = str(task.get("sprint") or "")
         project = str(task.get("project") or "")
-        # A card that went blocked this cycle closes its own sprint and its own project to new
-        # claims, and nothing beyond them: another sprint working on other projects keeps moving.
+        # A card blocked in this cycle closes its own sprint and project to new claims, nothing beyond.
         if sprint_ref and sprint_ref in blocked_sprints:
             skipped.append(
                 {
@@ -1633,10 +1574,8 @@ def _production_claim_ready(
                 skipped.append({"ref": task["ref"], "reason": exc.message})
                 continue
             raise
-        # Every claim-skip, not one of them: the pass moves to the next Ready card whatever made
-        # this one unclaimable. A skip the scan does not recognise falls through to the return
-        # below and ends the pass, which stops cards that had somewhere to go — see
-        # CLAIM_SKIP_ACTIONS for the registry a new skip has to join.
+        # Any registered claim skip moves the pass on to the next Ready card. One missing from
+        # `CLAIM_SKIP_ACTIONS` falls through to the return below and ends the pass.
         if is_claim_skip(outcome):
             reason = str(outcome.get("reason") or "head resource is not ready")
             skip: dict[str, Any] = {"ref": task["ref"], "reason": reason}
@@ -1678,19 +1617,16 @@ def _unexpected_error(reference: str, exc: Exception) -> dict[str, str]:
     }
 
 
-#: How many uncharged budget candidates one tick resolves at most. The set is empty between ticks in
-#: steady state; a backlog (the first pass after a deployment, a board outage) drains a page a tick.
+#: The most uncharged budget candidates one tick resolves; a backlog drains a page a tick.
 BUDGET_CANDIDATE_PAGE = 200
 
 
 def _reconcile_sprint_budget(runtime: Any) -> list[dict[str, Any]]:
     """Charge each durable card event once, using its audit identity as the budget request id.
 
-    The pass reads a page of the uncharged candidate set (`ummanu.board.budget_candidates`), not
-    the audit's history: committed events that may be budget events and whose charge id has no
-    committed record. Every candidate it reads leaves the set exactly once, by a charge or by a
-    terminal marker under the charge id: unlinked card, no budget type, or an invalid taxonomy. Only a
-    failed card lookup leaves it in the set, for a later tick; nothing records a position to pass it.
+    Reads one page of the uncharged candidates (`ummanu.board.budget_candidates`). A candidate leaves that
+    set by a charge or by a terminal marker under the same charge id: unlinked card, no budget type or an
+    invalid taxonomy. A failed card lookup keeps it for a later tick; there is no cursor to pass it by.
     """
     instance = getattr(runtime.catalog, "instance", {})
     thresholds = budget_thresholds(instance if isinstance(instance, dict) else None)
@@ -1710,9 +1646,8 @@ def _reconcile_sprint_budget(runtime: Any) -> list[dict[str, Any]]:
         try:
             event_type = _budget_event_type(event)
         except TerminalTaxonomyValidationError as exc:
-            # A corrupt observation is not a lifecycle concern and must not
-            # prevent later durable events from reaching their budget seam.
-            # The record cannot change, so it is reported once and marked.
+            # A corrupt record must not keep later events from their budget charge. It cannot change, so it
+            # is reported once and marked.
             outcomes.append(
                 {
                     "status": "degraded",
@@ -1725,14 +1660,14 @@ def _reconcile_sprint_budget(runtime: Any) -> list[dict[str, Any]]:
             _record_unclassified_budget_event(runtime, event, request_id, identity, str(exc))
             continue
         if event_type is None:
-            # The candidate predicate is a superset of the classifier (a forward Blocked record whose
-            # taxonomy owns no budget type); the answer is as final as the record it was read from.
+            # The candidate predicate is wider than the classifier, and this answer is as final as the
+            # record it was read from.
             _record_unclassified_budget_event(runtime, event, request_id, identity, "no budget event type")
             continue
         sprint = _event_sprint(runtime, event, sprint_cache)
         if sprint is None:
-            # A transient board failure must remain eligible for the next tick.  Only a successful
-            # lookup that proves the card is unlinked gets a durable terminal marker below.
+            # A failed lookup stays eligible for the next tick: only a successful one that proves the card
+            # unlinked gets a terminal marker.
             continue
         if not sprint:
             _record_unlinked_budget_event(runtime, event, request_id, identity, event_type)
@@ -1783,8 +1718,8 @@ def _record_unlinked_budget_event(
 ) -> None:
     """Durably remember that a budget-shaped card event has no sprint to charge.
 
-    The audit request id is deliberately the same one a charge would use. A card's sprint link is
-    assigned at creation and cannot appear later, so this is a terminal result.
+    Written under the request id a charge would use. A card's sprint link is assigned at creation and
+    cannot appear later, so this is terminal.
     """
     runtime.audit.append(
         request_id,
@@ -1813,8 +1748,8 @@ def _record_unclassified_budget_event(
 ) -> None:
     """Durably remember that a budget candidate is no budget event, under its charge id.
 
-    `_budget_event_type` reads only the committed record, so its answer cannot change; the marker
-    takes the candidate out of the uncharged set instead of it being classified again every tick.
+    `_budget_event_type` reads only the committed record, so its answer cannot change: the marker keeps the
+    candidate from being classified again every tick.
     """
     runtime.audit.append(
         request_id,
@@ -1850,27 +1785,25 @@ def _budget_event_type(event: dict[str, Any]) -> str | None:
     else:
         target = source = ""
     if target and payload.get(WAIT_OUTCOME_KEY):
-        # A wait card's outcome, or a dependent it Blocked: not a pipeline restart (secretary-1790).
+        # A wait card's outcome, or a dependent it Blocked, is not a pipeline restart.
         return None
     if target:
         request_id = str(event.get("request_id") or "")
         if target == "blocked":
             if payload.get("terminal_taxonomy") is None:
-                # Taxonomy did not exist when this transition committed. Keep
-                # its durable action-token accounting rather than inventing a
-                # forward classification from prose or current state.
+                # Committed without a taxonomy: keep its durable action-token accounting rather than
+                # inventing a classification from prose or current state.
                 return (
                     "infrastructure_blocked"
                     if bring_up_failure_class(request_id) == FAILURE_CLASS_INFRASTRUCTURE
                     else "blocked"
                 )
-            # A committed forward record owns its disposition. In particular,
-            # an assessment reslice can target Blocked without becoming a
-            # blocked taxonomy disposition during budget recovery.
+            # A committed taxonomy owns its disposition: an assessment reslice can target Blocked without
+            # being a blocked disposition.
             return budget_event_type(read_terminal_taxonomy(payload, disposition=None))
         if target == "ready" and source in ACTIVE_STATES:
-            # A worker whose provider failed with no launchable head in its chain waits in Ready
-            # for that provider (secretary-1799): not a restart, so nothing is charged for it.
+            # A worker whose provider failed with no launchable head waits in Ready for that provider: not a
+            # restart, so nothing is charged.
             return None if is_provider_unavailable_return(request_id) else "preempt"
         if target == "in_progress" and "gate-red" in request_id:
             return "red_ci"

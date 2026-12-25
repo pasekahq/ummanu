@@ -53,10 +53,7 @@ def _conversation_addressable(handle: str, run: Any) -> bool:
 
 class HeadLifecycleMixin:
     def stop_workspace(self, record: DispatcherRecord) -> None:
-        """Stop every head of this workspace and let a refusal reach the caller.
-
-        Propagate stop refusal before any replacement.
-        """
+        """Stop every recorded head of this workspace and confirm each gone; a refusal reaches the caller."""
         if self.mode == "noop" or not record.workspace:
             return
         self._refuse_legacy_record(record, "stop the heads of")
@@ -64,8 +61,8 @@ class HeadLifecycleMixin:
         for kind in ("worker", "review"):
             run = record.role_head_run(kind)
             heartbeats.append((record.role_head_pid_file(kind), run, kind, record.role_head_leaf(kind)))
-        # A workspace stop kills every pane it contains. Fence every recorded head before the first
-        # destructive call, not afterwards when a live process may already have lost its pane.
+        # Fence every recorded head before the first stop: a foreign process must refuse while nothing has
+        # been stopped yet.
         for pid_file, run, kind, leaf in heartbeats:
             self._guard_head_run(run, kind, pid_file=pid_file, leaf=leaf)
         self._stop_recorded_heads(record.workspace, [(run, kind) for _, run, kind, _ in heartbeats])
@@ -81,8 +78,8 @@ class HeadLifecycleMixin:
         """Take one workspace's heads down, each by its own run's stop on the backend holding it."""
         for run, role in ((_durable_head_run(run), role) for run, role in runs):
             if run is None:
-                # Head exit and scope cleanup are separate. Even a settled HeadRun can
-                # still have a durable scope owner that must be checked before removal.
+                # Only an absent run is skipped: a settled one can still have a durable scope owner that
+                # must be checked before removal.
                 continue
             receipt = self.head_runtime_for(run).stop(
                 run,
@@ -100,8 +97,7 @@ class HeadLifecycleMixin:
         recorded_only: bool = False,
         remaining: Callable[[], float] | None = None,
     ) -> None:
-        """Read scope ownership through the runtime's supported boundary, its native observations cut
-        to a caller's `remaining`."""
+        """Read scope ownership through the runtime's supported boundary, within a caller's `remaining`."""
         from ummanu.runtime.local_pty_head import fence_cleanup_scopes
 
         try:
@@ -139,14 +135,14 @@ class HeadLifecycleMixin:
             ),
         )
         if not receipt.ok:
-            # A preflight mismatch is intentionally uncommitted: that foreign process was never this run.
+            # A preflight mismatch is not committed: that foreign process was never this run.
             raise HostError(receipt.reason)
         self._commit_role_run(record, kind, receipt.run)
 
     def _confirm_settled_head(self, run: head_ops.HeadRun, role: str) -> None:
-        """A stop of a head whose end was already confirmed keeps that receipt as the record.
+        """Confirm that a head recorded as ended is still gone, keeping that receipt as the record.
 
-        Reuse confirmed-stop evidence; never mint a replacement identity.
+        Never mints a replacement identity.
         """
         self._guard_head_run(run, role)
         self._confirm_head_process_gone(run.pid_file, run=run, role=role)
@@ -163,7 +159,7 @@ class HeadLifecycleMixin:
     def commit_gate_pr_authorship(
         self, record: DispatcherRecord, entry: GatePrAuthorship | dict[str, Any]
     ) -> None:
-        """Write down that the github gate wrote a known text on a known pull request."""
+        """Persist that the github gate wrote a known text on a known pull request."""
         record.gate_pr_authorship = entry.to_json() if isinstance(entry, GatePrAuthorship) else dict(entry)
         if self.commit_state is not None:
             self.commit_state()
@@ -202,8 +198,8 @@ class HeadLifecycleMixin:
             except (head_ops.HeadRunError, head_ops.TaskRefError):
                 run = None
         if run is None:
-            # A record with no run at all was written before runs were recorded, and carries the
-            # record rule: a legacy one. A settled run is kept: it is the truthful stop receipt.
+            # No readable run: a legacy record, described by an identity nothing launched. A settled run is
+            # kept above, because it is the truthful stop receipt.
             profile = record.review_head if review else record.head
             snapshot = record.review_run if review else record.worker_run
             unknown = "unknown-reviewer" if review else "unknown-worker"
@@ -211,8 +207,8 @@ class HeadLifecycleMixin:
                 run_id=head_ops.new_run_id(),
                 spec=HeadSpec(profile_id=profile, adapter=self._prompt_adapter(snapshot, profile)),
                 workspace=record.workspace,
-                # No card reference reaches this call, but the worker id carries one: `<ref>-<slug>`
-                # is what the claim built it from. Inventing a card reference would not be truthful.
+                # No card reference reaches this call and inventing one would be untruthful; the worker id
+                # (`<ref>-<slug>`) carries it.
                 task_ref=head_ops.TaskRef.card(record.worker or profile or unknown),
             )
         return replace(
@@ -278,8 +274,8 @@ class HeadLifecycleMixin:
         for signal_number in (signal.SIGTERM, signal.SIGKILL):
             if self._head_process_gone(pid_file, **identity):
                 return
-            # SIGTERM and SIGHUP stay pending for a SIGSTOPed retained worker: wake its group before
-            # the graceful signal, or the green handoff waits out the grace period and then kills it.
+            # A SIGSTOPed retained worker keeps SIGTERM and SIGHUP pending: wake its group before the
+            # graceful signal, or the green handoff waits out the grace period and then kills it.
             if signal_number == signal.SIGTERM:
                 self._signal_head(pid_file, signal.SIGCONT, **identity)
             self._signal_head(pid_file, signal_number, **identity)
@@ -288,7 +284,10 @@ class HeadLifecycleMixin:
             raise HostError(f"head process from {pid_file} is still running after stop")
 
     def _head_process_gone(self, pid_file: str, **identity: Unpack[HeadIdentity]) -> bool:
-        """Whether nothing runs behind a heartbeat, clearing one that proved a dead head."""
+        """Whether a heartbeat names no live process, clearing one that proved a dead head.
+
+        A missing or unreadable heartbeat counts as gone.
+        """
         status = self._head_status(pid_file, **identity)
         if _heartbeat_is_mismatch(status):
             raise HostError(f"head heartbeat from {pid_file} has a mismatching launch identity")
@@ -304,9 +303,8 @@ class HeadLifecycleMixin:
             return
         pid = int(status["pid"])
         try:
-            # The terminal gives an interactive head its own foreground process group, so this
-            # reaches helpers without detaching the head from its controlling terminal. Old launches
-            # and focused tests can share our group: never turn that into a signal to the dispatcher.
+            # An interactive head has its own foreground process group, so the signal reaches its helpers.
+            # A head sharing our group is signalled alone: never turn that into a signal to the dispatcher.
             group = os.getpgid(pid)
             if group != os.getpgrp():
                 os.killpg(group, signal_number)
@@ -332,7 +330,7 @@ class HeadLifecycleMixin:
         self._freeze_worker(record)
 
     def _freeze_worker(self, record: DispatcherRecord) -> None:
-        """Shut the worker head down now that the reviewer is up, leaving the workspace untouched."""
+        """Shut the worker head down for its reviewer, leaving the workspace untouched."""
         if self.mode == "noop" or not (record.handle or record.worker_leaf or record.worker_pid_file):
             return
         self.stop_head(record, "worker", STOPPED_BY_REVIEW_FREEZE)

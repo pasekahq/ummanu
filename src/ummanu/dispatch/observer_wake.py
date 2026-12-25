@@ -52,9 +52,8 @@ def _observer_provider_source(
 def _observer_has_provider_liveness_contract(record: ObserverRecord) -> bool:
     """Whether this wake must use run-bound provider progress.
 
-    Current bound runs retain this contract even when their telemetry breaks;
-    never fall back to screen liveness after losing a previously bound source.
-    Legacy runs without a provider binding take the separate unbound path.
+    A run that names a source keeps this contract even when its telemetry breaks: it never falls back to
+    screen liveness. A run without one takes the turn ceiling path.
     """
     _run, _source, source_present = _observer_provider_source(record)
     if source_present:
@@ -63,11 +62,10 @@ def _observer_has_provider_liveness_contract(record: ObserverRecord) -> bool:
 
 
 def _precontract_unbound_observer_source(record: ObserverRecord) -> bool:
-    """Recognise, but never repair, the pre-rollout unbound Codex source shape.
+    """Recognise, but never repair, an unbound source without this run's descriptor and pre-pane baseline.
 
-    A current preflight source carries the run descriptor and the exact pre-pane baseline that makes
-    later binding safe. Accepting a journal from the workspace now would be a retroactive identity
-    claim.
+    Those make a later binding safe; accepting a workspace journal without them would be a retroactive
+    identity claim.
     """
     run, source, _source_present = _observer_provider_source(record)
     if run is None or not source or source.get("state") != "unbound":
@@ -86,10 +84,10 @@ def _precontract_unbound_observer_source(record: ObserverRecord) -> bool:
 
 
 def _begin_observer_wake_liveness(record: ObserverRecord) -> None:
-    """Open one episode only at a new event-delivery boundary.
+    """Open one episode, only at a new event-delivery boundary of a run with a provider source.
 
-    An old terminal episode is replaced only after a later acknowledged batch opens a new delivery
-    on the new HeadRun, never on an observation from an arbitrary same-workspace source.
+    It replaces the previous or missing episode. An unbound one that is unknown for any other reason stays, so
+    a malformed record never acquires a source.
     """
     if not _observer_has_provider_liveness_contract(record):
         return
@@ -156,10 +154,9 @@ def _observer_provider_failure(runtime: Any, record: ObserverRecord) -> dict[str
 
 
 def _observer_wake_ceiling_seconds(record: ObserverRecord) -> int:
-    """Allowed hold time for a head never observed ready for input.
+    """How long a head never seen ready for input may hold a batch; zero means no ceiling.
 
-    An admitted provider cursor uses the bounded no-progress policy instead.
-    Other heads use the appropriate clock for unavailable or unbound telemetry.
+    An admitted provider cursor is bounded by the no-progress policy instead.
     """
     if record.wake_liveness.admitted:
         return 0
@@ -169,16 +166,12 @@ def _observer_wake_ceiling_seconds(record: ObserverRecord) -> int:
 
 
 def _turn_ceiling_overrun(delivery: ObserverDelivery, ceiling: int, *, now: float) -> str:
-    """Return why an unready head has held a batch too long, or empty text.
-
-    This ceiling covers a busy-looking head; it is longer than the acknowledgement
-    deadline for a head standing at its prompt.
-    """
+    """Why an unready head has held a batch too long, or empty text."""
     if delivery.stage == DeliveryStage.IDLE:
         return ""
     if not delivery.held_since:
-        # A record written before this ceiling existed. It runs from the first tick that sees the
-        # head busy, never retroactively over a hold nobody was measuring.
+        # No start was recorded: count from the first tick that sees the head busy, never retroactively over a
+        # hold nobody was measuring.
         delivery.held_since = now
         return ""
     held = now - delivery.held_since

@@ -39,24 +39,18 @@ from ummanu.tasks import is_significant_observer_event
 
 
 def _observer_event_state(runtime: Any, ref: str, record: ObserverRecord) -> dict[str, Any]:
-    """Read semantic sprint work and acknowledge only the active delivery batch.
+    """The sprint's unacknowledged semantic events, after resumes have acknowledged the active batch.
 
-    A resume acknowledges only when its audit payload carries the active delivery's immutable
-    marker, so an older turn cannot credit work it never received.
+    A resume acknowledges only when its audit payload carries the active delivery's immutable marker, so an
+    older turn cannot credit work it never received.
     """
     try:
-        # Observer reconciliation needs cards and the event stream, but not the independently
-        # rendered resume-freshness field. The event boundary comes before the entity snapshot:
-        # every committed comment event follows its board mutation, so the subsequent snapshot
-        # contains everything in this batch. A comment committed after the audit read belongs to
-        # the next batch.
+        # The audit is read before the sprint snapshot: a comment event follows its board mutation, so the
+        # snapshot contains everything in this batch and a later comment belongs to the next one.
         #
-        # The read is narrowed to this sprint and its cards (secretary-1658), and nothing under
-        # the tick reads the whole stream: the cards are listed once to name the slice before it
-        # is read, and a card linked between that listing and the snapshot widens the slice and
-        # the read is taken again. Links still moving after that leave this tick's state
-        # unestablished, and the next tick reads again. A cursor the slice does not hold is looked
-        # up by its own id and its ref joins the slice.
+        # Only this sprint and its cards are read, never the whole stream. A card linked meanwhile widens the
+        # slice and the read is taken again; links still moving after that leave this tick unestablished. A
+        # cursor outside the slice is looked up by its own id.
         refs = _linked_refs(runtime.sprints.show(ref, include_resume_freshness=False))
         for _attempt in range(_OBSERVER_SLICE_ATTEMPTS):
             events = runtime.audit.events(references=refs | {ref})
@@ -90,9 +84,8 @@ def _observer_event_state(runtime: Any, ref: str, record: ObserverRecord) -> dic
         if str(event.get("ref") or "") == ref and str(event.get("kind") or "") == "resume_recorded":
             resumes.append(event)
     _acknowledge_delivery_from_resume(record.delivery, resumes)
-    # Cursors written before semantic wakes were narrowed may name claim/report/routing telemetry.
-    # Resolve that id in the complete stream first, then filter only later events; filtering first
-    # makes the cursor disappear and replays the whole sprint forever.
+    # A cursor may name an event that is no longer semantic (claim, report, routing). Place it in the complete
+    # stream before filtering: filtering first would lose the cursor and replay the whole sprint forever.
     cursor = record.delivery.acknowledged_through
     cursor_at = _event_index(events, cursor)
     if cursor and cursor_at < 0:
@@ -109,8 +102,8 @@ def _observer_event_state(runtime: Any, ref: str, record: ObserverRecord) -> dic
         event for event in following if is_significant_observer_event(event, linked_refs=refs, sprint_ref=ref)
     ]
     if active_legacy_at >= 0:
-        # Retire the obsolete batch without skipping semantic work which arrived after the prior
-        # acknowledged cursor. Only an empty semantic range permits advancing across the noise.
+        # Retire a batch that ends on such an event. Its cursor is adopted only when no semantic event
+        # followed the acknowledged one, so none is skipped.
         preserved_cursor = cursor if significant else record.delivery.through_event
         _reset_delivery_to_idle(
             record.delivery,
@@ -130,7 +123,7 @@ def _observer_event_state(runtime: Any, ref: str, record: ObserverRecord) -> dic
         "event_id": latest_id,
         "change": "sprint-entity" if str(latest.get("ref") or "") == ref else "linked-card",
         "sprint": sprint,
-        # The post-merge CI results in this batch, stated in the wake itself (secretary-1736).
+        # The batch's post-merge CI results, stated in the wake itself.
         "post_merge": wake_facts(significant),
         "stale_round": stale_wake_facts(significant),
         "pending_from": _event_id(significant[0]),
@@ -151,9 +144,7 @@ def render_observer_wake_context(
 ) -> str:
     """Wake text with the same live owner-decision context a replacement launch receives.
 
-    A post-merge CI result in the batch is stated first, as the fact it is: `green`, `red`,
-    `absent` or `timeout`, with the run and, for a red one, the failed checks and classification.
-    A stale worker round is stated the same way, with its card and round facts.
+    The batch's post-merge CI results come first, then its stale worker rounds, each stated as facts.
     """
     changed = "The sprint entity changed." if change == "sprint-entity" else "A linked card changed."
     stale = [render_stale_fact(fact) for fact in stale_round or []]

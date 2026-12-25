@@ -1,9 +1,6 @@
-"""Mechanical validation gate lifecycle and bounded recovery.
+"""The mechanical gate's effect on a card: green, red, pending, unanswered and infrastructure outcomes.
 
-This module owns the dispatcher state machine from asking the mechanical gate through
-green/red/pending/transport/infrastructure outcomes. Review and Assessment remain separate;
-release/merge terminal blocking is package-owned by dispatch.release_lifecycle, and shared
-head vitality remains owned by dispatch.wait_vitality.
+Terminal blocking belongs to dispatch.release_lifecycle, head vitality to dispatch.wait_vitality.
 """
 
 from __future__ import annotations
@@ -70,9 +67,10 @@ def run_gate(
     payload: dict[str, Any],
     attempt_id: str,
 ) -> dict[str, Any] | None:
-    """Run the mechanical gate before the reviewer. Returns None (gate green: fall through to
-    review this same tick) or a tick outcome (red bounced the card to the worker, pending is
-    waiting on CI, or the gate infra failed and the card is Blocked)."""
+    """Run the mechanical gate before the reviewer.
+
+    None means green: the same tick falls through to review. Any other answer is the tick's outcome.
+    """
     ref = task["ref"]
     if record.worker_continuation.validation_move_pending:
         # The move committed but the checkpoint did not; close it before a red gate acts.
@@ -144,11 +142,10 @@ def accept_green_gate(
     review_outcome: ReviewOutcome | None,
     e2e_reconciliation: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
-    """Validate and persist every green gate through one exact-SHA policy boundary.
+    """Validate and persist every green gate through one exact-SHA policy boundary; None once accepted.
 
     `review_outcome` is the caller's fresh post-review outcome, `unchanged`, and None before review.
-    `e2e_reconciliation` is the base-only move that carries a green e2e run from the SHA it ran on to
-    this one (`dispatch/e2e_stage.py`); the attestation records it.
+    `e2e_reconciliation` is the base-only move that carries a green e2e run to this SHA, for the attestation.
     """
     ref = task["ref"]
     accepted = AcceptedGreenGate.accept(
@@ -193,8 +190,8 @@ def accept_green_gate(
         try:
             identity, effect = gate_attestation.select_effect(runtime, record, accepted.receipt, context)
             record.gate_attestation_effects[identity] = effect
-            # Write ahead of the strict comment effect, including legacy adoption. A crash
-            # after commit can only replay these bytes; admission above remains mandatory.
+            # Persisted before the comment, legacy adoption included: a crash after the commit can only
+            # replay these bytes.
             runtime.save_records(payload, records)
             try:
                 runtime.writer.comment(
@@ -229,10 +226,10 @@ def _attestation_failed(
     stage: str,
     refusal: gate_attestation.AttestationRefusal,
 ) -> dict[str, Any]:
-    """The existing stuck-effect convention: persist, escalate once, keep heads and board.
+    """Persist an attestation refusal and escalate once, keeping heads and board as they are.
 
-    Three identical refusals across persisted ticks earn one idempotent operator comment.
-    No blocked move, stop, resume or replacement is authorized by a payload conflict.
+    Identical refusals up to the limit earn one idempotent operator comment. A payload conflict authorizes
+    no blocked move, stop, resume or replacement.
     """
     detail = {
         "ref": ref,
@@ -289,10 +286,9 @@ def _block_missing_gate_receipt(
     payload: dict[str, Any],
     attempt_id: str,
 ) -> dict[str, Any]:
-    """A configured broad gate cannot turn green without exact-SHA evidence to hand on.
+    """Block a local or github gate that turned green without a valid exact-SHA receipt.
 
-    Deliberately separate from ``ci:none``: local/github promised to execute a check and therefore
-    fail closed if the SHA/base/check receipt cannot be materialized.
+    Unlike `ci: none`, these modes promised a check, so a missing receipt fails closed.
     """
     ref = task["ref"]
     unconfirmed = stop_card_heads(runtime, record, ref, step="gate", attempt_id=attempt_id)
@@ -328,15 +324,14 @@ def gate_red_to_worker(
     *,
     phase: str,
 ) -> dict[str, Any]:
-    """A red mechanical gate sends the card back to the worker (In progress) with a scrubbed
-    comment, mirroring the review-red rework path. `phase` distinguishes the pre-review gate
-    from the pre-merge re-check in the request-id and the log line."""
+    """Return a red gate's card to the worker, unless its cause is topology or infrastructure.
+
+    `phase` tells the pre-review gate from the pre-merge re-check in the request id and the outcome.
+    """
     ref = task["ref"]
     if result.failure_class == "topology":
-        # The candidate was never offered to CI, and no round of rework could change that: the
-        # pull request's base or the project's triggers are what is wrong (secretary-1541).
-        # Sending the worker back over its own code would spend a round on the wrong file, so
-        # this goes to a human with the cause named instead.
+        # No check could run and no rework changes that: the PR's base or the project's triggers are
+        # wrong, so a human gets the card with the cause named.
         return release_lifecycle.block_merge_path(
             runtime,
             task,
@@ -367,22 +362,20 @@ def gate_red_to_worker(
             phase=phase,
         )
     record.rejected_sha = runtime.host.head_commit(record)
-    # `publication` is carried through instead of flattened to `substantive`: the candidate was
-    # never offered to CI, and the record has to say so where a later tick reads the class.
+    # `publication` is kept apart from `substantive`: the candidate was never offered to CI.
     record.rejected_failure_class = "publication" if result.failure_class == "publication" else "substantive"
     record.rejected_failure_reason = result.failure_reason
     record.rejected_gate_evidence = [dict(entry) for entry in result.suite_evidence]
     record.rejected_done_reports = 0
     detail = scrub_host_output(result.summary)
     log = scrub_host_output(result.log).strip()
-    # A GateResult built without `fingerprint` (the review-freeze drift check) still gets a
-    # SHA-independent identity here rather than losing repeat detection outright.
+    # Without a fingerprint of its own (the review-freeze drift check) the result still needs a
+    # SHA-independent identity for repeat detection.
     fingerprint = result.fingerprint or _gate_fingerprint("fallback", log or detail)
     repeat = _gate_red_repeat_count(task, fingerprint)
     prefix = f"Repeat return (round {repeat + 1}, the reason has not changed). " if repeat else ""
     if result.failure_class == "publication":
-        # The distinction the card has to show: nothing was validated, so this is not a red CI
-        # run and rerunning it changes nothing until the branch itself is dealt with.
+        # Nothing was validated, so the card must not read as a red CI run that a rerun could fix.
         body = (
             f"{prefix}The mechanical validation gate never reached CI: the candidate branch "
             f"could not be published — {detail}. No check ran. The card is back in In progress; "
@@ -398,11 +391,11 @@ def gate_red_to_worker(
         body += f"\n{label}:\n```\n{log}\n```"
     body += f"\n<!-- gate-fingerprint: {fingerprint} -->"
     if result.suite_evidence:
-        # Where the rendered evidence came from, so a later reader can fetch the same artifacts.
+        # Where the evidence came from, so a later reader can fetch the same artifacts.
         reference = json.dumps(result.suite_evidence, separators=(",", ":"))
         body += f"\n<!-- gate-suite-evidence: {reference} -->"
-    # The reviewer must be gone before a retained worker resumes, but the worker stays
-    # suspended until the continuation is delivered or falls back to a replacement.
+    # The reviewer must be gone before a retained worker resumes; the worker stays suspended until the
+    # continuation is delivered or falls back to a replacement.
     unconfirmed = runtime._end_review_pane_confirmed(
         record,
         records,
@@ -414,7 +407,7 @@ def gate_red_to_worker(
     )
     if unconfirmed is not None:
         return unconfirmed
-    # The round ends with no reviewer verdict: the outcome names the gate, not a reviewer.
+    # The round has no reviewer verdict, so the outcome names the gate.
     return _begin_red_transition(
         runtime,
         task,
@@ -441,10 +434,8 @@ def retry_infrastructure_gate(
 ) -> dict[str, Any]:
     """Rerun an enumerated CI-service outage without opening a worker rework round.
 
-    The worker has already reported done and is retained at this point.  Moving back to In
-    progress would manufacture a round with no code action, and its ``gate-red`` request id
-    would charge the sprint.  No board move here means neither happens.  A local gate reruns
-    by running again on a later tick.
+    The card keeps its column: a move to In progress would open a round with no code action and charge the
+    sprint. A local gate reruns by running again on a later tick.
     """
     ref = task["ref"]
     sha = runtime.host.head_commit(record)
@@ -513,9 +504,8 @@ def retry_infrastructure_gate(
     record.rejected_failure_class = "infrastructure"
     record.rejected_failure_reason = result.failure_reason
     record.rejected_gate_evidence = []
-    # `_accept_stale_infrastructure_done` records one accepted stale report as a guard against
-    # a later duplicate.  Do not erase that guard when the rerun itself returns red again.
-    # Fresh worker reports and substantive reds reset it at their own state transitions.
+    # `rejected_done_reports` is kept: it guards against a later duplicate of an accepted stale report
+    # even when the rerun is red again. Fresh reports and substantive reds reset it.
     record.gate_infrastructure_reruns += 1
     record.gate_infrastructure_rerun_run_id = result.failed_run_id
     record.gate_infrastructure_rerun_reason = result.failure_reason
@@ -540,7 +530,7 @@ def retry_infrastructure_gate(
         body += f"\n{label}:\n```\n{log}\n```"
     body += f"\n<!-- gate-fingerprint: {fingerprint} -->"
     if result.suite_evidence:
-        # Where the rendered evidence came from, so a later reader can fetch the same artifacts.
+        # Where the evidence came from, so a later reader can fetch the same artifacts.
         reference = json.dumps(result.suite_evidence, separators=(",", ":"))
         body += f"\n<!-- gate-suite-evidence: {reference} -->"
     runtime.writer.comment(
@@ -605,8 +595,8 @@ def _block_infrastructure_reruns_exhausted(
         ),
         terminal_state="blocked",
         disposition="blocked",
-        # A failed Actions run is the terminal cause and its runner outage explains only the
-        # reruns.  A local gate that kept timing out on a worker-green tree judged no code.
+        # For Actions the failed run is the terminal cause and the outage explains only the reruns. A
+        # local gate that kept timing out on a worker-green tree judged no code.
         blocked_reason="infrastructure" if local else "gate",
     )
     records.pop(ref, None)
@@ -654,8 +644,7 @@ def _block_infrastructure_rerun_unavailable(
         ),
         terminal_state="blocked",
         disposition="blocked",
-        # A rerun that cannot be requested leaves a gate obligation
-        # unresolved; it is not a head bring-up infrastructure outcome.
+        # A rerun that cannot be requested leaves a gate obligation, not a head bring-up failure.
         blocked_reason="gate",
     )
     records.pop(ref, None)
@@ -700,8 +689,7 @@ def gate_unanswered(
     action: str,
     prefix: str = "",
 ) -> dict[str, Any]:
-    """A gate question that got no answer: asked again until the retry budget is spent, then Blocked
-    under `action`, with `prefix` before the reason."""
+    """Ask an unanswered gate question again until its retry budget is spent, then Block under `action`."""
     retry = gate_transport_retry(runtime, task, record, records, payload, attempt_id, exc, step=step)
     if retry is not None:
         return retry
@@ -721,11 +709,10 @@ def gate_transport_retry(
     *,
     step: str,
 ) -> dict[str, Any] | None:
-    """Count one unanswered gate question and, while the budget lasts, keep the card as it is.
+    """Count one unanswered gate question; None once the budget is spent and the caller must block.
 
-    Returns the tick outcome of a deferred retry, or None once the attempts are spent and the
-    caller must block the card. Nothing about the card moves here: no board move, no head stopped,
-    no verdict or decision spent. A rate limit is bounded by its duration instead of the count.
+    The card stays as it is: no board move, no head stopped, no verdict or decision spent. A rate limit is
+    bounded by its duration instead of the count.
     """
     ref = task["ref"]
     if rate_limited(str(exc)):
@@ -801,11 +788,9 @@ def _gate_rerun_transport_retry(
     *,
     step: str,
 ) -> dict[str, Any] | None:
-    """Retry the answered-red recovery POST with the ordinary gate transport ceiling.
+    """Count one unanswered rerun request under the gate transport ceiling; None once it is spent.
 
-    The red check-run is a valid answer, but the subsequent rerun POST is a separate question.
-    Its count cannot share the read's counter because the next red check-run would reset that
-    counter before retrying the unanswered POST.
+    Its counter is separate from the gate read's, which the next answered red would reset.
     """
     ref = task["ref"]
     record.gate_rerun_transport_failures += 1
@@ -844,7 +829,7 @@ def block_gate_transport(
     action: str,
     prefix: str = "",
 ) -> dict[str, Any]:
-    """The gate backend stayed unreachable for the whole retry budget: Blocked, saying so."""
+    """Block a card whose gate backend stayed unreachable for the whole retry budget."""
     attempts = record.gate_transport_failures or GATE_TRANSPORT_MAX_ATTEMPTS
     last = record.gate_transport_error or "(no error text)"
     spent = f"could not reach its backend on {attempts} consecutive attempts"
@@ -882,25 +867,11 @@ def gate_pending(
     step: str = "gate",
     action: str = "gate-pending",
 ) -> dict[str, Any]:
-    """CI is non-terminal (a check still running, or none posted yet). Wait, tracking how long the
-    rollup has sat non-terminal; past GATE_PENDING_STALL_SECONDS escalate once to Blocked so a
-    required check nothing ever posts does not leave the card unwatched forever.
+    """Wait on a non-terminal CI rollup, and Block the card once past GATE_PENDING_STALL_SECONDS.
 
-    Since S1-5 the wait is no longer blind to the worker head it is waiting beside
-    (issue fe04011b: a worker sat in `T (stopped)` for 27 minutes while every tick
-    wrote ``gate-pending ok`` and only the six-hour ceiling applied). Each pending
-    tick runs the same vitality reduction + recovery policy for the worker that the
-    report-wait tick runs, so a suspended head sees its SIGCONT within one tick and an
-    expired response window reaches the operator in minutes. The gate's own clock
-    stays as the OUTER escalation ceiling for the CI rollup itself -- non-destructive
-    per S1-4 semantics -- but it is no longer the first thing to notice a stopped
-    process.
-
-    What that watchdog may NOT do is undo the gate's own retention (secretary-1539).
-    A worker parked by ``retain_worker`` on ``report:done`` is stopped on purpose and
-    for exactly as long as this wait lasts; the reduction is told so, reports
-    ``Retained`` rather than ``Suspended``, and this tick then leaves it alone. The
-    ladder above stays in force for a head stopped by anyone else.
+    The worker head is watched meanwhile as in the report wait, so a head stopped by anyone else is
+    recovered within a tick. A worker this card retained on `report:done` is stopped on purpose and left
+    alone until the gate's verdict. The ceiling bounds only the CI rollup.
     """
     ref = task["ref"]
     now = time.time()
@@ -912,21 +883,13 @@ def gate_pending(
         record.gate_pending_since = now
         runtime.save_records(payload, records)
         return waiting
-    # The worker head's vitality, observed and acted on exactly as the report wait does.
-    # A reduction failure or an unobservable head degrades to None here, which leaves
-    # this method on its ordinary path: the gate ceiling remains the outer bound for a
-    # CI rollup nobody can see through, and no head is touched on a maybe.
+    # An unobservable head reads as None and is not touched on a maybe; the ceiling below still applies.
     vitality = _worker_vitality_for_gate(runtime, task, record, records, payload)
     if vitality is not None:
         episode = vitality
         if episode.verdict is VitalityVerdict.RETAINED:
-            # The worker is stopped because THIS card stopped it on `report:done`, and it
-            # stays stopped until the gate's own verdict resumes or replaces it. Running the
-            # recovery ladder here is what woke retained workers out from under a pending CI
-            # rollup and then, on the red, cost them their session -- the reviewer's
-            # `confirm_worker_retained` found the head running and the continuation fell back
-            # to `replacement` (secretary-1539, codegen-orchestrator-1248). The gate's own
-            # ceiling below is untouched: it bounds the CI rollup, not the head.
+            # Stopped by this card on `report:done` until the gate's verdict. Waking it here would
+            # cost the continuation its session: a running head falls back to `replacement`.
             pass
         elif episode.verdict is VitalityVerdict.SUSPENDED:
             return _execute_recovery_intent(
@@ -941,8 +904,8 @@ def gate_pending(
                 now=now,
             )
         else:
-            # Any other verdict still rides the policy once: a deterministic refusal on
-            # file escalates fast even mid-gate, and a recovered suspension resets its rung.
+            # A deterministic refusal on file escalates fast even mid-gate, and a recovered
+            # suspension resets its rung.
             outcome = _recovery_policy_outcome(
                 runtime,
                 task,
@@ -1007,16 +970,9 @@ def _worker_vitality_for_gate(
     records: dict[str, DispatcherRecord],
     payload: dict[str, Any],
 ) -> Any:
-    """Reduce this tick's worker-head vitality while the card waits on the gate.
+    """This tick's persisted vitality episode of the worker head, or None when it was not observed.
 
-    The gate-pending path never called ``_wait_watchdog``, so it never built the status
-    shape the reduction consumes; asking the host directly would duplicate
-    ``command_terminal_status``. Instead the same seam the wait tick uses
-    (``host.worker_status``) is probed here, guarded so ANY failure degrades to
-    ``None`` -- the gate must keep working over an unobservable head exactly as it did
-    before this card, with the gate ceiling as the outer bound. The returned episode
-    (persisted by ``_reduce_and_store_vitality_episode``) is what the caller feeds the
-    policy; the verdict table itself stays owned by the caller.
+    Any probe or reduction failure is None: an unobservable head must never break the gate tick.
     """
     if getattr(runtime.host, "mode", "real") == "noop":
         return None
@@ -1025,9 +981,7 @@ def _worker_vitality_for_gate(
     except Exception:  # noqa: BLE001 - a blind probe must never break the gate tick
         return None
     if not status_has_vitality_observation(status):
-        # Nothing was observed this tick. Do not feed a previous episode back
-        # into recovery policy as fresh evidence (it may describe an old run).
-        # The persisted episode remains available to identity/destructive guards.
+        # A previous episode may describe an old run, so it is never fed back as fresh evidence.
         return None
     try:
         return _reduce_and_store_vitality_episode(

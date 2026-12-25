@@ -1,47 +1,8 @@
-"""The e2e check a project adapter declares, and the GitHub calls that dispatch and identify its run.
+"""The adapter's `validation.e2e` declaration, and the GitHub calls that dispatch and identify its run.
 
-A project declares one e2e check in its adapter, beside its mechanical gate (secretary-1795):
-
-    validation:
-      ci: github
-      e2e:
-        workflow: e2e.yml         # the workflow file name, or its numeric id, in the project's repository
-        inputs: {suite: mega}     # optional static `workflow_dispatch` inputs
-        deadline: 6h              # optional; how long the run may take, 6h when absent
-        candidate_input: sha      # optional; the input that receives the candidate SHA
-        dispatch_id_input: sid    # optional; the input that receives the dispatch id
-        placement: before_merge   # optional; `after_merge` runs it on main after the merge
-
-`parse_e2e` is the one reading of it, and a malformed declaration raises
-:class:`AdapterE2eDeclarationError`, a typed adapter error: the adapter read fails (`InstanceCatalog.
-adapter`), so the card's gate fails with the reason, instead of the stage being skipped. An adapter
-with no `e2e` key reads as None and nothing changes. `e2e` needs `ci: github`: only the github gate
-publishes the candidate branch the workflow is dispatched on.
-
-`placement` is `before_merge` (the default: the stage runs on the card's candidate, `dispatch/e2e_stage.py`)
-or `after_merge` (secretary-1807): for a project whose e2e workflow can only run on a commit whose releases
-the post-merge CI of `main` published, the card merges with no e2e, and the dispatcher runs the workflow on
-`main` afterwards, once for every card merged since the last run (`dispatch/e2e_after_merge.py`). Such a run
-is dispatched on a branch the dispatcher owns, `pipeline-e2e/<dispatch id>`, pointed at the exact target
-SHA (:func:`create_ref`) and deleted when the run is over (:func:`delete_ref`).
-
-The run is identified by **GitHub's own answer**: the dispatch is sent with `return_run_details: true`
-(REST, explicitly, so it does not depend on the host's `gh` version), and the 200 answer names the
-run (`workflow_run_id`, `html_url`). The workflow needs no contract for that.
-
-A dispatcher that lost that answer (it died after the POST, or the POST got no answer) finds the run
-again among the workflow's runs by all of: `event == workflow_dispatch`, branch `pipeline/<ref>`,
-`head_sha ==` the candidate, and `created_at` at or after the intent less
-:data:`E2E_CLOCK_MARGIN_SECONDS` (GitHub's clock against the dispatcher's). The stage looks only once
-the window has settled (:data:`E2E_RECOVERY_SETTLE_SECONDS` after that), and takes a match only when it
-is the only one; more than one is ambiguous and is never guessed (:func:`matching_runs` returns them
-all). When the adapter declares `dispatch_id_input`, that input carries the dispatch id and recovery
-takes only a run whose title carries it, which is exact for a workflow that puts the input in its
-`run-name`. Without it no extra input is sent.
-
-Everything here is host I/O through the gate's `_backend_call`/`_gh_api`, so a question that got no
-answer is a `GateTransportError`, never a verdict. The stage (`dispatch/e2e_stage.py`) decides what
-each answer does to the card.
+The declaration, its placements and the recovery rules are in docs/protocols/e2e.md. A malformed declaration
+fails the adapter read, so the gate fails with the reason and the stage is never skipped. A question
+GitHub did not answer is a `GateTransportError`, never a verdict; the stages decide what an answer means.
 """
 
 from __future__ import annotations
@@ -67,15 +28,14 @@ from ummanu.dispatch.helpers import _tail
 from ummanu.dispatch.types import GateTransportError, HostError
 
 DEFAULT_DEADLINE = "6h"
-#: How far before the intent a recovered run's `created_at` may lie: GitHub's clock against ours.
+#: How far before the intent a recovered run's `created_at` may lie: GitHub's clock against the host's.
 E2E_CLOCK_MARGIN_SECONDS = 120
-#: How long after the margin recovery waits before it takes a match, so a second run in the window
-#: has appeared in the listing by then.
+#: How long after the margin recovery waits, so a second run in the window is listed before a match is taken.
 E2E_RECOVERY_SETTLE_SECONDS = max(0, int(os.environ.get("UMMANU_E2E_RECOVERY_SETTLE_SECONDS", str(3 * 60))))
 #: How long after its intent a dispatched run may stay unidentified before the card is Blocked.
 E2E_IDENTIFY_SECONDS = max(60, int(os.environ.get("UMMANU_E2E_IDENTIFY_SECONDS", str(15 * 60))))
-#: How long after its intent an after-merge run's unanswered branch create is repeated: longer than
-#: GitHub's hourly rate limit window.
+#: How long after its intent an unanswered after-merge branch create is repeated: GitHub's hourly rate
+#: limit window fits inside.
 E2E_REF_RETRY_SECONDS = 75 * 60
 
 _KEYS = frozenset({"workflow", "inputs", "deadline", "candidate_input", "dispatch_id_input", "placement"})
@@ -119,7 +79,7 @@ class E2eDeclaration:
         return self.placement == AFTER_MERGE
 
     def dispatch_inputs(self, dispatch_id: str, sha: str) -> dict[str, str]:
-        """Every input one dispatch sends: the static ones, and the SHA and the id where declared."""
+        """Every input one dispatch sends: the static ones, plus the SHA and the id where declared."""
         inputs = dict(self.inputs)
         if self.candidate_input:
             inputs[self.candidate_input] = sha
@@ -213,7 +173,7 @@ def parse_e2e(validation: Any, *, adapter: str = "") -> E2eDeclaration | None:
 
 
 def declared_e2e(host: Any, project: str) -> E2eDeclaration | None:
-    """This project's e2e declaration as its adapter is read now."""
+    """The e2e declaration of the project's current adapter."""
     adapter_fn = getattr(host.catalog, "adapter", None)
     adapter = adapter_fn(project) if callable(adapter_fn) else None
     if not isinstance(adapter, Mapping):
@@ -235,14 +195,11 @@ class DispatchedRun:
 def dispatch_workflow(
     host: Any, repo: str, declaration: E2eDeclaration, *, branch: str, dispatch_id: str, sha: str
 ) -> DispatchedRun:
-    """`POST .../workflows/{workflow}/dispatches` on the candidate branch, asking for the run it starts.
+    """Dispatch the workflow on `branch`; return the run GitHub named, or an empty one when it named none.
 
-    `return_run_details: true` is sent explicitly, so the answer is the same whatever `gh` the host
-    runs. Returns the run GitHub named, or an empty :class:`DispatchedRun` when it accepted the dispatch
-    without naming one (the run is then looked up as after a crash). :class:`DispatchRefused` when
-    GitHub answered with a refusal; `GateTransportError` when no answer came back (which says nothing
-    about whether it was accepted), and for a rate limit, which is GitHub declining to answer now rather
-    than refusing the workflow.
+    `return_run_details` is sent explicitly, so the answer does not depend on the host's `gh` version.
+    `DispatchRefused` is an answered refusal. `GateTransportError` is no answer, which leaves open whether
+    the dispatch was accepted, or a rate limit, which refuses nothing.
     """
     args = [
         "gh",
@@ -283,12 +240,10 @@ def matching_runs(
     since: datetime,
     dispatch_id: str = "",
 ) -> list[dict[str, Any]]:
-    """The workflow's runs that can be this dispatch's: every one of them, never a guess among them.
+    """Every run of the workflow that can be this dispatch's; the caller never guesses among several.
 
-    A match is a `workflow_dispatch` run on `branch` at `head_sha == sha`, created at or after `since`
-    less :data:`E2E_CLOCK_MARGIN_SECONDS`. `dispatch_id` (only when the adapter declares a
-    `dispatch_id_input`) is required in the run's title too: a run without it is never a match.
-    `GateTransportError` when GitHub did not answer; `HostError` when it answered with an error.
+    A match ran on `branch` at `sha`, was created no earlier than `since` less the clock margin and, when
+    `dispatch_id` is given, carries it in its title.
     """
     path = (
         f"repos/{repo}/actions/workflows/{workflow}/runs"
@@ -323,7 +278,7 @@ def matching_runs(
 
 
 def run_head_sha(host: Any, repo: str, run_id: int) -> str:
-    """The SHA a run ran on. `GateTransportError` for no answer, `HostError` for an answered error."""
+    """The SHA a run ran on; an answer without one is a `GateTransportError`."""
     run = _gh_api(host, f"repos/{repo}/actions/runs/{run_id}", jq="{head_sha}")
     head = run.get("head_sha") if isinstance(run, dict) else None
     if not head:
@@ -339,11 +294,9 @@ def _gh_status(completed: Any) -> tuple[str, str]:
 
 
 def create_ref(host: Any, repo: str, name: str, sha: str) -> None:
-    """Point the dispatcher-owned branch `name` at `sha` (`POST .../git/refs`).
+    """Point the dispatcher-owned branch `name` at `sha`.
 
-    A branch that already exists is accepted only when it already points at `sha` (the same intent
-    repeated after a crash); anything else is a :class:`HostError`. `GateTransportError` when GitHub did
-    not answer.
+    An existing branch is accepted only at `sha`: the same intent repeated after a crash.
     """
     completed = _backend_call(
         host,
@@ -379,17 +332,10 @@ REF_ABSENT = "absent"
 
 
 def delete_ref(host: Any, repo: str, name: str) -> str:
-    """Delete the dispatcher-owned branch `name`: :data:`REF_DELETED` or :data:`REF_ABSENT`, else raise.
+    """Delete the dispatcher-owned branch `name`, or raise so the caller keeps it recorded and asks again.
 
-    Three answers, and only two of them mean the branch is gone:
-
-    - deleted: GitHub answered the `DELETE` with success (204);
-    - absent: the `DELETE` answered 422 or 404, and a follow-up `GET git/ref/heads/<name>` answered 404.
-      GitHub also answers 422 for a delete it refused (validation, a protected or default branch, spam
-      limiting), so a 422 alone proves nothing;
-    - not deleted: anything else, a 422 whose read still finds the branch or whose read failed included.
-      `GateTransportError` when GitHub did not answer, `HostError` otherwise; the caller keeps the branch
-      recorded and asks again.
+    GitHub answers 422 both for a missing branch and for a refused delete, so after a 404 or 422 the
+    branch is `REF_ABSENT` only when a read of it answers 404.
     """
     completed = _backend_call(
         host,
@@ -416,7 +362,7 @@ def delete_ref(host: Any, repo: str, name: str) -> str:
 
 
 def is_ancestor(host: Any, repo: str, ancestor: str, descendant: str) -> bool:
-    """Whether `ancestor` is `descendant` or one of its ancestors, by GitHub's compare of the two."""
+    """Whether `ancestor` is `descendant` or one of its ancestors, by GitHub's compare."""
     if ancestor == descendant:
         return True
     answer = _gh_api(host, f"repos/{repo}/compare/{ancestor}...{descendant}", jq="{status}")
@@ -435,14 +381,14 @@ class RedEvidence:
     jobs: tuple[tuple[str, tuple[str, ...]], ...]
     fragment: _LogFragment
     note: str = ""
-    #: The gate's class of the red: `infrastructure` only when every failed job read is.
+    #: `infrastructure` only when every failed job read is.
     failure_class: str = "substantive"
 
 
 def red_evidence(host: Any, repo: str, run_id: int, run_url: str) -> RedEvidence:
-    """The failed jobs and steps of a concluded run, and the gate's `--log-failed` fragment of the first.
+    """The failed jobs and steps of a concluded run, and the failed-log fragment of the first.
 
-    Never raises: evidence that cannot be read degrades to a note, it does not undo the red verdict.
+    An unreadable job list becomes a note and never undoes the red verdict.
     """
     note = ""
     jobs: list[tuple[str, tuple[str, ...]]] = []

@@ -66,10 +66,9 @@ def _adopt_launch_intent(
     ref: str,
     record: ObserverRecord,
 ) -> dict[str, Any] | None:
-    """Recover an interrupted observer launch.
+    """Adopt the live head of an interrupted launch, or hold while its first heartbeat may still come.
 
-    Adopt a readable live pid with the reserved attempt. Wait through the initial
-    heartbeat grace period; otherwise clean up intent residue before relaunch.
+    None when the intent has no live head: the caller then abandons it.
     """
     status = observer_head_status(record)
     liveness = observer_alive(record, end=observer_head_end(runtime, record, status), status=status)
@@ -84,8 +83,7 @@ def _adopt_launch_intent(
     if not liveness["alive"]:
         return None
     if not liveness["pid_known"]:
-        # Left exactly as it is, intent and all: the next tick resolves it once the grace window
-        # has either produced a pid or run out.
+        # Left as it is, intent and all, until the grace window yields a pid or runs out.
         return reconcile_outcome(
             "skipped",
             ref,
@@ -133,30 +131,26 @@ def _launch_observer(
     pending_event: dict[str, Any] | None = None,
     head: str = "",
 ) -> dict[str, Any]:
-    """Launch the sprint's declared observer profile.
+    """Launch the sprint's declared observer, first stopping any head its record may still have.
 
-    For ordinary rotation use the captured activity-epoch/liveness judgement to
-    conditionally stop the predecessor; any new work defers replacement.
-    Emergency replacement stops unconditionally. A conditional stop without its
-    judgement is a programming error.
+    A rotation stops conditionally on the captured judgement, so new work defers the replacement; an emergency
+    replacement stops unconditionally. A conditional stop without its judgement is a programming error.
     """
     if conditional_stop and judgement is None:
         raise TypeError("a conditional stop is made on the judgement that asked for it")
     record = record or ObserverRecord(sprint=ref)
     relaunch = record.launches > 0
     if not head:
-        # The replacement path after a batch of refused wakes gets here without one. It resolves
-        # the sprint's declaration again rather than reusing `record.head`: a re-pointed sprint
-        # must move its head at the replacement, not keep the profile the first launch picked.
+        # An emergency replacement comes without a head. The declaration is resolved again, never
+        # `record.head`: a re-pointed sprint must move its head at the replacement.
         try:
             head = _declared_head(runtime, ref)
         except ObserverMetadataError as exc:
             return _defer(runtime, payload, observers, ref, record, head="", reason=exc.message)
         except HostError as exc:
             return _defer(runtime, payload, observers, ref, record, head="", reason=str(exc))
-    # The declared profile is only the first one to try (ummanu-108): a red resource walks the
-    # profile's fallback chain to the other family. `head` stays the declared profile on the record
-    # (the fence and the declaration compare against it); `launch_head` is what actually runs.
+    # A red resource walks the declared profile's fallback chain. `head` stays the declared profile on the
+    # record, which the fence compares against; `launch_head` is what actually runs.
     choice = runtime.resolve_head(head)
     readiness = choice.readiness
     if not choice.resolved:
@@ -175,9 +169,8 @@ def _launch_observer(
             readiness=readiness.to_json(),
         )
     launch_head = choice.head
-    # A head whose shell has no observer skill would come up with a prompt pointing at a file it
-    # cannot open, and would improvise a sprint from the entity alone. The launch waits instead,
-    # and the record says exactly which file is missing.
+    # Without the skill file a head would improvise the sprint from the entity alone, so the launch waits and
+    # the record names the missing file.
     delivery = observer_skill_delivery(runtime, launch_head)
     if not delivery["delivered"]:
         return _defer(
@@ -190,9 +183,8 @@ def _launch_observer(
             reason=f"observer role skill is not available to this head: {delivery['reason']}",
         )
     if pending_event is not None and record.wake_liveness.bound and not record.wake_liveness.terminal:
-        # Every replacement closes the old exact-run episode before the old process is touched.
-        # The launch intent below will move this terminal value to audit-only storage and open a
-        # fresh episode for the replacement HeadRun in the same durable write as that new binding.
+        # The old exact-run episode is closed durably before its process is touched. The launch intent below
+        # archives it and opens the replacement's in one write.
         record.wake_liveness.terminalize(
             "replacement", "observer HeadRun was replaced while its event delivery was pending"
         )
@@ -206,18 +198,12 @@ def _launch_observer(
                 reason="retiring observer wake-liveness outcome could not be persisted",
             )
     if _head_may_be_running(record):  # noqa: SIM102 - the inner stop is commented on its own
-        # The pid is dead but the pane it ran in can still be there, the shell left behind that
-        # `with_pid_heartbeat` exists to tell apart from a live head. Close it before opening the
-        # next one, or every respawn leaves a ghost pane in the observer's workspace. A pane that
-        # refuses to close parks the relaunch: two heads on one sprint is worse than none.
+        # A dead pid can leave its pane up, so close that pane first. One that refuses to close parks the
+        # relaunch: two heads on one sprint is worse than none.
         #
-        # Which stop that is belongs to the caller. The rotation's is conditional: the head is
-        # being replaced because it was judged finished, and a delivery that reached it after that
-        # judgement would be typed into a pane this line is about to take away, so the head runtime
-        # compares the judgement's epoch, and — only for a head the judgement found alive — the turn
-        # it may still be holding, under its own lock, and a head that is not quiet after all parks
-        # the relaunch instead. An emergency replacement's is not: it is here because the head is
-        # stuck, which is exactly the state a conditional stop refuses in.
+        # A rotation's stop is conditional: a delivery that reached the head after it was judged finished
+        # would be typed into a pane about to go. An emergency stop is not: a stuck head is exactly what a
+        # conditional stop refuses.
         if not stop_observer_head(
             runtime,
             record,
@@ -237,8 +223,8 @@ def _launch_observer(
                 ),
             )
     try:
-        # The prompt is rendered from the sprint as it reads right now, never from a copy taken
-        # when the sprint was created: goal, DoD, repositories and current card all move.
+        # Read live, never from a copy taken when the sprint was created: goal, DoD, repositories and current
+        # card all move.
         sprint = runtime.sprints.show(ref, include_resume_freshness=False)
         _observer_comments(sprint)
     except (HostError, TaskError) as exc:
@@ -256,12 +242,12 @@ def _launch_observer(
     request_id = _bring_up_request_id(ref, record.generation, attempt)
     delivery_event_id = ""
     if pending_event is not None:
-        # The lifecycle launch is also this event's only permitted observer turn. The delivery
-        # intent is saved by `_write_launch_intent` before `prepare_observer` reaches the host.
+        # The launch is also this event's only permitted observer turn. `_write_launch_intent` saves the
+        # delivery intent before `prepare_observer` reaches the host.
         delivery_event_id = _prepare_launch_delivery(record, pending_event)
     try:
-        # Staged before the host is asked for anything, so a head that comes up while the process
-        # dies mid-launch still has its event staged for the stale-staged settlement to pick up.
+        # Staged before the host call, so a head that comes up while this process dies still has its event for
+        # the stale-staged settlement.
         event = stage_event(
             runtime,
             kind,
@@ -298,8 +284,7 @@ def _launch_observer(
         runtime, payload, observers, ref, record, head, attempt, launch_head=launch_head
     )
     if intent is not None:
-        # State that cannot be written means no head: a launch nobody can record is exactly how a
-        # sprint ends up with two of them.
+        # No durable intent, no head: a launch nobody can record is how a sprint ends up with two.
         discard_event(runtime, request_id)
         if delivery_event_id:
             _defer_delivery(record, ref, "observer launch delivery intent could not be persisted")
@@ -322,19 +307,16 @@ def _launch_observer(
                 skill_path=_first_path(delivery),
                 delivery=record.delivery,
             ),
-            # The identity of the head being launched, read off its record: the sprint it is the
-            # observer of and the generation that tells this lifecycle of that reference from the
-            # previous one. Not `ref` and not the sprint document, so nothing between the record
-            # and the head can hand it another sprint's name.
+            # Read off the record: the generation tells this lifecycle of the sprint from the previous one,
+            # and nothing in between can hand the head another sprint's name.
             identity=observer_binding(record.sprint or ref, record.generation),
             heartbeat_run_id=str(record.head_run.get("run_id") or ""),
             # The path the intent above fixed on disk: a record that already names one keeps it.
             recorded_workspace=record.workspace,
         )
     except ObserverLaunchAborted as exc:
-        # The bring-up failed with its terminal still up. The staged event is dropped, because no
-        # observer was launched, but the handle is kept so the next tick closes that terminal
-        # first and only then opens the replacement.
+        # No observer was launched, so the staged event is dropped. A returned handle is kept, so the next
+        # tick closes that terminal before it opens the replacement.
         discard_event(runtime, request_id)
         _clear_launch_intent(record, head_possible=bool(exc.handle))
         if delivery_event_id:
@@ -346,8 +328,8 @@ def _launch_observer(
                 evidence=dict(exc.evidence),
             )
         elif exc.evidence:
-            # No batch was owed, so there is no retry state to write — but a prompt was delivered
-            # to that head and did not land, and that is the sprint's evidence either way.
+            # No batch was owed, so there is no retry state to write, but the lost launch prompt is still the
+            # sprint's evidence.
             _count_delivery_failure(
                 record.delivery,
                 "launch",
@@ -371,9 +353,8 @@ def _launch_observer(
             reason=f"observer bring-up failed: {exc}",
         )
     except (HostError, TaskError) as exc:
-        # Nothing came up, so the staged event describes a launch that never happened. A host that
-        # got as far as opening a terminal reports it as `ObserverLaunchAborted` above, so there is
-        # nothing left to close here either.
+        # Nothing came up and nothing is left to close: a host that opened a terminal raises
+        # `ObserverLaunchAborted`.
         discard_event(runtime, request_id)
         _clear_launch_intent(record, head_possible=False)
         if delivery_event_id:
@@ -405,13 +386,11 @@ def _launch_observer(
         dict(launched["head_run"]) if isinstance(launched.get("head_run"), dict) else record.head_run
     )
     if delivery_event_id and not record.wake_liveness.bound:
-        # Non-Codex/fake hosts may only return the complete immutable HeadRun after launch.  Bind
-        # the pending delivery now, before this result can be persisted or any next-tick probe can
-        # run. Production Codex normally did this in the preflight launch intent above.
+        # Some hosts return the full HeadRun only after launch: bind the pending delivery before this result
+        # is persisted or probed.
         record.wake_liveness = ObserverWakeLiveness.begin(record.head_run)
-    # The host has answered, so the create-time pane identity belongs on the durable launch intent
-    # before the ordinary state commit below.  A crash in the rest of this branch then adopts this
-    # exact pane rather than falling back to the create-time handle or another inventory lookup.
+    # Put the pane identity on the durable intent before the commit below: a crash in between then adopts this
+    # exact pane.
     observers[ref] = record
     _persist_quietly(runtime, payload, observers)
     record.abandoned_handle = False
@@ -431,9 +410,8 @@ def _launch_observer(
     record.stopped_reason = ""
     record.paused_at = 0.0
     if launched.get("prompt_delivered"):
-        # Every launch prompt is one launch delivery, batch or no batch. The first launch of a
-        # sprint carries no pending event and still puts a prompt in front of a head; a sprint
-        # that lost that prompt has to be able to say so at closeout.
+        # Every launch prompt counts, batch or no batch: a sprint that lost its first prompt has to be able to
+        # say so at closeout.
         _count_delivery_attempt(record.delivery, "launch")
         evidence = launched.get("delivery_evidence")
         if isinstance(evidence, dict) and evidence:
@@ -459,8 +437,8 @@ def _launch_observer(
     if delivery_event_id:
         outcome["delivery_id"] = record.delivery.delivery_id
         outcome["event_id"] = delivery_event_id
-    # A failure here is not a lost head: the intent on disk still names this launch, and the next
-    # tick adopts the head it started instead of opening a second one.
+    # A failure here is not a lost head: the intent on disk still names this launch, and the next tick adopts
+    # its head instead of opening a second one.
     if not _persist_quietly(runtime, payload, observers):
         outcome["state"] = "pending"
         outcome["status"] = "degraded"

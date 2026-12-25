@@ -1,8 +1,4 @@
-"""Shared GitHub checks, statuses, Actions logs/reruns and backend transport.
-
-E2e, post-merge and wait consumers use this owner directly. All gate backend
-questions pass through the single backend_call implementation here.
-"""
+"""GitHub checks, statuses, Actions logs and reruns, and the one transport of every gate backend question."""
 
 from __future__ import annotations
 
@@ -29,20 +25,17 @@ _RUN_URL_RE = re.compile(r"github\.com/([\w.-]+/[\w.-]+)/actions/runs/(\d+)")
 # `gh run view --log[-failed]` emits one line per log entry as `<job>\t<step>\t<content>`.
 _ERROR_MARK_RE = re.compile(r"##\[error\]")
 _RUNNER_BOILERPLATE_RE = re.compile(r"(?i)process completed with exit code \d+")
-# CI-service signatures distinguish infrastructure from code/test failures.
-# Only explicit CI service unavailable/5xx signatures classify infrastructure reds.
+# Only the explicit CI-service signatures below class a red as infrastructure.
 _ACTION_DOWNLOAD_5XX_RE = re.compile(
-    # The runner prints its preparation notice and the failed download on separate entries.  The
-    # fragment, not a source line, is the unit of adjacency because `failed_log` joins entries
-    # with newlines.  Requiring the action-download wording on the 5xx entry keeps an unrelated
-    # setup failure from borrowing the preparation notice above it.
+    # The runner logs its preparation notice and the failed download as separate entries, which
+    # `failed_log` joins with newlines. Requiring the download wording on the 5xx entry keeps an
+    # unrelated setup failure from borrowing the notice above it.
     r"(?im)\bgetting action download info\b(?:[^\n]*\n){0,3}[^\n]*"
     r"(?:failed to download action|response status code does not indicate success)[^\n]*\b5\d\d\b"
 )
 _REGISTRY_UNAVAILABLE_RE = re.compile(
-    # A named registry plus a service-unavailable response is explicit evidence.  Docker/Buildx
-    # daemon messages are explicit too even when they omit the registry name: they name an HTTP
-    # boundary and a 5xx themselves.  The caller still binds this to one of the container steps.
+    # A named registry with a service-unavailable response, or a Docker/Buildx message that names an
+    # HTTP 5xx itself. The caller also binds the match to a container step.
     r"(?im)(?:"
     r"(?:registry(?:[./][\w./:-]+)?|ghcr\.io|docker\.io|quay\.io|image manifest|pulling fs layer)"
     r"[^\n]{0,240}?(?:http(?:/\d(?:\.\d)?)?\s*(?:status\s*)?[: ]?5\d\d|"
@@ -51,38 +44,26 @@ _REGISTRY_UNAVAILABLE_RE = re.compile(
     r")"
 )
 _RUNNER_UNAVAILABLE_RE = re.compile(
-    # These are runner-service diagnostics, not arbitrary setup-script prose that happens to use
-    # the word "runner".  Keep the vocabulary enumerable with the fixture corpus below.
+    # Runner-service diagnostics only, not setup-script prose that happens to say "runner". Keep the
+    # vocabulary in step with the test fixtures.
     r"(?i)(?:the hosted runner failed to start|the runner has (?:received a shutdown signal|"
     r"lost communication with the server)|the job was cancelled because the runner was not started)"
 )
-# How a failed backend command says that an answer *did* arrive.
+# How a failed command shows that an answer did arrive. A question counts as answered only on one of the
+# shapes below; anything else is no answer, because a wrong "no answer" costs a few retries and a wrong
+# "answer" an immediate Blocked. The shapes come from gh 2.45.0 and git 2.43.0; the tests hold captures.
 #
-# The rule is positive and the default is silence: a question counts as answered only when the
-# tool prints one of the shapes below, and anything else it prints is a question that got no
-# answer. Guessing "no answer" costs a few retries; guessing "answer" costs an immediate wrong
-# Blocked on a moment of bad network. The shapes were taken from the binaries this gate runs
-# (gh 2.45.0, git 2.43.0); the captures are in the tests next to them.
-#
-# 1. An HTTP status the tool quotes: only the backend can produce one. A 5xx and a rate limit are
-#    the exceptions: the backend did not serve an answer, and that counts as transport.
-#      gh api        -> gh: Not Found (HTTP 404)
-#      git over HTTPS-> fatal: unable to access '...': The requested URL returned error: 503
+# 1. An HTTP status the tool quotes, as only the backend can produce one. A 5xx and a rate limit are
+#    exceptions: the backend served no answer.
 HTTP_STATUS_RE = re.compile(r"(?i)\bhttp(?:/\d(?:\.\d)?)?[ /](\d{3})\b|returned error:\s*(\d{3})\b")
-# 2. A GraphQL error: gh rendering an API response body it parsed. A raw response body reaching
-#    the text counts for the same reason.
-#      gh repo view  -> GraphQL: Could not resolve to a Repository with the name '...'
-# 3. git's push report, which exists only because the remote answered: the per-ref status table
-#    it prints from the server's report-status, and any line the server itself sent.
-#      git push      ->  ! [rejected]        main -> main (fetch first)
-#                        remote: policy: branch is protected
+# 2. A GraphQL error or a raw API response body reaching the text.
+# 3. git's push report: the per-ref status table and any `remote:` line the server sent.
 _ANSWERED_RE = re.compile(
     r"(?im)(\bgraphql:\s|^\s*remote:\s|!\s*\[(?:rejected|remote rejected|deleted|no match)\]"
     r'|^\s*\{\s*"(?:errors|message)")'
 )
-# 4. `git fetch` reporting that the requested remote ref does not exist. This is a terminal
-# answer from the named remote, but git gives it neither an HTTP status nor the push report shape
-# above. Keep it coupled to the fetch invocation: `fatal` by itself remains unclassified silence.
+# 4. `git fetch` reporting a missing remote ref: a terminal answer without a status or a push report. Bound
+# to the fetch invocation, since `fatal` alone proves no answer.
 _GIT_FETCH_MISSING_REF_RE = re.compile(r"(?im)^fatal: couldn't find remote ref [^\r\n]+$")
 
 
@@ -98,7 +79,7 @@ def _http_status(text: str) -> str:
 def rate_limited(text: str) -> bool:
     """Whether a failed GitHub command's text says GitHub declined to answer for now.
 
-    Any other 403 is a refusal of access, and stays an answer.
+    Any other 403 is a refusal of access, which is an answer.
     """
     code = _http_status(text)
     if code == "403":
@@ -109,8 +90,7 @@ def rate_limited(text: str) -> bool:
 def _backend_answered(text: str, args: list[str]) -> bool:
     """Whether the remote backend answered a failed command.
 
-    A rate limit or a 5xx HTTP answer may still signal transport failure; a determinate backend
-    rejection must remain distinct from an unanswered request.
+    A rate limit, a 5xx and text of no known shape are not answers.
     """
     text = (text or "").strip()
     if not text:
@@ -126,7 +106,7 @@ def _backend_answered(text: str, args: list[str]) -> bool:
 
 
 def answer(completed) -> str:
-    """What a finished command said: its stderr, else its stdout, stripped."""
+    """What a finished command said: its stderr, else its stdout."""
     return (completed.stderr or completed.stdout or "").strip()
 
 
@@ -140,12 +120,11 @@ def backend_call(
     extra_env: dict[str, str] | None = None,
     timeout: float | None = None,
 ):
-    """Invoke the gate backend and classify unanswered remote calls.
+    """Run a gate backend command; return a success or an answered refusal.
 
-    Keep a determinate non-zero response as a response. Raise GateTransportError
-    only for failures to reach the backend. Project Git access refusals propagate
-    as ProjectGitAccessError rather than retryable silence. `extra_env` reaches only
-    a project remote Git child; `timeout` bounds only a command that is not one.
+    No answer, a rate limit and a 5xx raise GateTransportError. A project Git access refusal propagates as
+    ProjectGitAccessError, which is not retried. `extra_env` reaches only a project remote Git child;
+    `timeout` bounds only a command that is not one.
     """
     try:
         if project:
@@ -160,8 +139,7 @@ def backend_call(
     except ProjectGitAccessError:
         raise
     except HostError as exc:
-        # The command never finished: it timed out waiting for the backend, or could not be run
-        # at all. Either way no answer exists, and the tool's own text travels with it.
+        # The command timed out or could not run at all: no answer exists.
         raise GateTransportError(f"{label} got no answer: {exc}") from None
     if completed.returncode == 0:
         return completed
@@ -173,7 +151,7 @@ def backend_call(
 
 @dataclass
 class LogFragment:
-    """What `failed_log` recovered from a failed CI job, or why it couldn't."""
+    """What `failed_log` recovered from a failed CI job, or why it could not."""
 
     available: bool
     step: str = ""
@@ -194,8 +172,8 @@ class _SuiteLog:
 def suite_log(host, repo: str, item: dict, fragment: LogFragment, sha: str) -> _SuiteLog:
     """Replace an aggregate red's tail with the evidence of every failed suite job of its run.
 
-    The aggregate tail stays only when no suite evidence could be rendered, with the reason
-    for each missing artifact. Other reds and infrastructure reds keep their fragment.
+    The tail stays when no suite evidence could be rendered, with the reason for each missing artifact.
+    Other reds and infrastructure reds keep their fragment.
     """
     tail = fragment.text if fragment.available else f"log unavailable: {fragment.reason}"
     aggregate = check_name(item) == _AGGREGATE_JOB or fragment.step == _AGGREGATE_STEP
@@ -270,9 +248,7 @@ def project_validation(host, task: dict) -> dict:
 
 
 def required_checks(host, task: dict) -> list[str]:
-    """Declared names of the checks the github gate judges by (`validation.required_checks`).
-    Empty list means the adapter has not migrated yet: the gate then judges by every check on the
-    sha, as it did before secretary-841."""
+    """The adapter's `validation.required_checks`; empty means the gate judges by every check on the SHA."""
     declared = project_validation(host, task).get("required_checks")
     if not isinstance(declared, list):
         return []
@@ -306,7 +282,7 @@ def rerun_failed_ci(host, result: GateResult) -> None:
 
 
 def rerun_status(host, repo: str, run_id: str) -> tuple[str, str]:
-    """Read the rerun's current attempt, not the terminal check-runs from its prior attempt."""
+    """Status and conclusion of the run's current attempt; its check-runs may be a prior attempt's."""
     completed = backend_call(
         host,
         ["gh", "run", "view", run_id, "-R", repo, "--json", "status,conclusion"],
@@ -332,8 +308,6 @@ def name_with_owner(host, workspace: str) -> str:
     )
     name = (completed.stdout or "").strip()
     if completed.returncode != 0 or not name:
-        # The answer travels with the failure: a message that drops the tool's own words leaves
-        # nothing behind to say what the backend said.
         detail = _tail(answer(completed)) or "(no output)"
         raise HostError(f"gate could not resolve the repository name: {detail}")
     return name
@@ -342,8 +316,10 @@ def name_with_owner(host, workspace: str) -> str:
 def poll_ci(
     host, repo: str, sha: str, required: list[str] | None = None
 ) -> tuple[str, dict | None, list[dict]]:
-    """Combined CI rollup for `sha` over every page of check-runs and commit statuses, narrowed to
-    `required`. A cancelled `workflow_dispatch` run is auxiliary, so its check runs are left out."""
+    """Combined rollup of every check-run and commit status of `sha`, narrowed to `required`.
+
+    A cancelled `workflow_dispatch` run is auxiliary: its check runs are left out.
+    """
     runs = _gh_api_pages(host, f"repos/{repo}/actions/runs?head_sha={sha}", "workflow_runs")
     auxiliary = {
         str(run.get("id"))
@@ -367,11 +343,10 @@ def poll_ci(
 def without_superseded(items: list[dict], runs: list[dict]) -> list[dict]:
     """The check runs of one sha without those a cancelled run left behind and a newer run settled.
 
-    Only an interrupted check of a cancelled run can go, never one that failed by itself. A cancelled
-    `workflow_dispatch` run is auxiliary and needs no successor. For any other, a newer run is a later
-    one of the same workflow, event and branch: while one is unfinished the interrupted check reads as
-    pending; once all have completed it goes if one of them posted a success under the same name, and
-    stays a failure otherwise.
+    Only a check the cancel interrupted can go, never one that failed by itself. A cancelled
+    `workflow_dispatch` run needs no successor. For any other, a newer run is a later one of the same
+    workflow, event and branch: while one is unfinished the check reads as pending, and once all completed
+    it goes only if one of them posted a success under the same name.
     """
     cancelled = {str(run.get("id")): run for run in runs if run.get("conclusion") == "cancelled"}
     checks: dict[str, list[dict]] = {}
@@ -411,8 +386,8 @@ def _newer_runs(run: dict, runs: list[dict]) -> list[dict]:
 
 
 def _interrupted(item: dict, own: list[dict]) -> bool:
-    """Whether a check of a cancelled run ended by the cancel: it says so, or it is the aggregate
-    (which runs even then and fails) over suites that were cancelled, with no other failure."""
+    """Whether the cancel ended this check of a cancelled run: it says so, or it is the aggregate, which
+    runs even then and fails, over suites that were cancelled with no other failure."""
     if str(item.get("conclusion") or "").upper() == "CANCELLED":
         return True
     others = [other for other in own if check_result(other) == "fail" and check_name(other) != _AGGREGATE_JOB]
@@ -425,7 +400,7 @@ def _interrupted(item: dict, own: list[dict]) -> bool:
 
 
 def selected_checks(items: list[dict], required: list[str]) -> list[dict]:
-    """The exact checks the gate judged, in stable order, for an attestation receipt."""
+    """The exact checks the gate judged, in stable order for the attestation receipt."""
     selected = [item for item in items if not required or check_name(item) in required]
     return sorted(
         selected, key=lambda item: (check_name(item), str(item.get("id") or item.get("context") or ""))
@@ -503,8 +478,11 @@ def _gh_api_pages(host, path: str, key: str) -> list[dict]:
 
 
 def check_result(item: dict) -> str:
-    """One check run or commit status -> 'pass' | 'fail' | 'pending'. A check run is terminal once it
-    has a conclusion and is `completed` or has `completed_at`; an unknown conclusion stays pending."""
+    """One check run or commit status as 'pass', 'fail' or 'pending'.
+
+    A check run is terminal once it has a conclusion and is `completed` or has `completed_at`; an unknown
+    conclusion stays pending.
+    """
     if "state" in item and "status" not in item:
         state = str(item.get("state", "")).upper()
         if state in ("FAILURE", "ERROR"):
@@ -524,8 +502,7 @@ def check_result(item: dict) -> str:
 
 
 def check_name(item: dict) -> str:
-    """Declared-name key of a rollup entry: the Actions check-run `name`, or the legacy commit
-    status `context`."""
+    """Declared-name key of a rollup entry: a check run's `name` or a commit status's `context`."""
     return str(item.get("name") or item.get("context") or "").strip()
 
 
@@ -536,13 +513,12 @@ def check_rollup(
     runs_settled: bool = False,
     runs_unfinished: bool = False,
 ) -> tuple[str, dict | None]:
-    """Combine CI checks into an overall status.
+    """Combine CI checks into (status, failed check); NONE when nothing was posted or required.
 
-    PENDING while any selected check runs. Once every posted check is terminal a failure is FAILURE
-    even if a required check was never posted; a required check still absent is PENDING, or a
-    FAILURE with conclusion MISSING_CONCLUSION when `runs_settled` says every workflow run completed.
-    Without `required`, passed checks are PENDING while `runs_unfinished`: GitHub creates a job's check
-    only once the jobs it needs are done, so the posted checks may not be all of them.
+    PENDING while any selected check runs. Once all are terminal a failure is FAILURE even if a required
+    check was never posted; a required check still absent is PENDING, or a FAILURE with conclusion
+    MISSING_CONCLUSION when `runs_settled`. Without `required`, passed checks stay PENDING while
+    `runs_unfinished`: GitHub creates a job's check only once the jobs it needs are done.
     """
     missing: list[str] = []
     if required:
@@ -577,9 +553,10 @@ def check_rollup(
 
 
 def _parse_job_log(text: str) -> list[tuple[str, str, str]]:
-    """Split `gh run view --log[-failed]` output into (job, step, content) triples. A line that
-    doesn't carry the tab-separated job/step prefix (unexpected gh output) still surfaces with
-    empty job/step rather than being dropped."""
+    """Split `gh run view --log[-failed]` output into (job, step, content) triples.
+
+    A line without the job/step prefix is kept with both empty.
+    """
     entries = []
     for line in text.splitlines():
         parts = line.split("\t", 2)
@@ -591,11 +568,10 @@ def _parse_job_log(text: str) -> list[tuple[str, str, str]]:
 
 
 def failed_log(host, repo: str, item: dict, lines: int = GATE_LOG_FRAGMENT_LINES) -> LogFragment:
-    """Extract a failed GitHub Actions job/step and its relevant log fragment.
+    """The bounded log fragment of a failed Actions job, attributed to its job and step and classified.
 
-    gh run view --log-failed interleaves steps; keep the selected failure
-    bounded and attributed to the appropriate job and step. The closing step of the
-    aggregate job only repeats other jobs' results, so its class comes from them.
+    An unavailable log is a fragment with a reason, never an error. The aggregate job's closing step only
+    repeats other jobs' results, so its class comes from them.
     """
     run_id = actions_run_id(item)
     if not run_id:
@@ -605,7 +581,7 @@ def failed_log(host, repo: str, item: dict, lines: int = GATE_LOG_FRAGMENT_LINES
             host, ["gh", "run", "view", run_id, "-R", repo, "--log-failed"], "gate failed log"
         )
     except GateTransportError as exc:
-        # Failed-log silence degrades the excerpt; it does not reopen an answered red verdict.
+        # A missing excerpt does not reopen an answered red verdict.
         return LogFragment(available=False, reason=f"the log could not be fetched: {exc}")
     if completed.returncode != 0:
         return LogFragment(available=False, reason="`gh run view --log-failed` returned an error")
@@ -625,8 +601,8 @@ def _aggregate_outage(
 ) -> LogFragment | None:
     """The infrastructure failure behind an aggregate red, or None when any job may have failed on its own.
 
-    Every other failed job of the run must have a log that classifies as infrastructure. A failed or
-    cancelled job without one, or an unreadable job list, leaves the red as it is.
+    Every other failed or cancelled job of the run must have a log that classifies as infrastructure; an
+    unreadable job list proves nothing.
     """
     logged: dict[str, list[tuple[str, str, str]]] = {}
     for entry in entries:
@@ -680,12 +656,9 @@ def _job_fragment(scoped: list[tuple[str, str, str]], lines: int) -> LogFragment
 
 
 def _classify_failed_step(step: str, text: str) -> tuple[str, str]:
-    """Classify an Actions red from its failed step and service evidence.
+    """Class and reason of an Actions red, from its failed step and logged service evidence.
 
-    This is intentionally an allowlist.  In particular, a failing ``Set up job`` does not become
-    infra merely because of its name: the logged failure must show an action-download 5xx, or an
-    unavailable runner.  The return value is persisted by the dispatcher before a card comment is
-    rendered, so card prose cannot affect a later retry decision.
+    An allowlist: a step name alone proves nothing, its log must show the matching service outage.
     """
     step = step.strip()
     lowered_step = step.casefold()

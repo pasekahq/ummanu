@@ -25,7 +25,6 @@ from ummanu.runtime.local_pty_head import RunEnd
 OBSERVER_ROLE = "observer"
 OBSERVER_PID_KIND = "observer"
 
-# Pane readiness is the positive signal for the next durable event delivery.
 OBSERVER_ACK_DEADLINE_DEFAULT_SECONDS = 30 * 60
 # Compatibility ceiling for records without an attested provider-progress source.
 OBSERVER_TURN_CEILING_DEFAULT_SECONDS = 3 * 60 * 60
@@ -52,9 +51,8 @@ def observer_pid_file(reference: str) -> str:
 class ObserverLaunchAborted(HostError):
     """A bring-up that failed after the head's terminal had already been created.
 
-    An empty `handle` means nothing of that head is left running. A non-empty one means the host
-    could not close the terminal it opened, so the head is assumed alive: the caller keeps the
-    handle in the record and retries the stop.
+    An empty `handle` means nothing of that head is left running. Otherwise the host could not close the
+    terminal: the head is assumed alive, and the caller keeps the handle and retries the stop.
     """
 
     def __init__(
@@ -78,10 +76,9 @@ class ObserverLaunchAborted(HostError):
 
 
 def observer_head_status(record: ObserverRecord) -> dict[str, Any]:
-    """Read this observer's launch identity once, retaining its liveness classification.
+    """Read this observer's launch identity once, keeping its liveness classification.
 
-    A missing or unreadable identity is not positive evidence of death; only a
-    confirmed-dead process permits a replacement.
+    A missing or unreadable identity is not evidence of death.
     """
     return head_run_process_status(
         record.pid_file or observer_pid_file(record.sprint),
@@ -101,8 +98,8 @@ def observer_alive(
 ) -> dict[str, Any]:
     """Observer liveness with its evidence.
 
-    A proven run end (`observer_head_end`) is death; an unreadable pid file alone is
-    inconclusive; a new head is alive during its grace period. Reuse a supplied status.
+    A proven run end (`observer_head_end`) is death. A head without a readable pid file is alive during its
+    launch grace; after it the answer is inconclusive (`pid_known` False).
     """
     now = time.time() if now is None else now
     status = observer_head_status(record) if status is None else status
@@ -179,23 +176,22 @@ def _set_observer_state(record: ObserverRecord, state: str, *, reason: str = "")
 def _head_may_be_running(record: ObserverRecord) -> bool:
     """Whether a terminal of this record's head may still be up.
 
-    A launch intent counts: it is written before the host is called, so a record that carries one
-    may well have a head behind it, and the workspace is where that head is, handle or no handle.
+    A launch intent counts without a handle: it is written before the host is called, and the workspace is
+    where such a head is found.
     """
     return bool(record.handle) or (record.head_possible and bool(record.workspace))
 
 
 def _needs_teardown(record: ObserverRecord) -> bool:
-    """Whether the stop still has something of this record to give back to Orca.
+    """Whether a stop still has a possible head or a registered workspace of this record to take down.
 
-    A head that may be up is one such thing, a workspace the bring-up may have registered is the
-    other, and they do not arrive or leave together.
+    The two do not arrive or leave together.
     """
     return _head_may_be_running(record) or (record.workspace_live and bool(record.workspace))
 
 
 def _observer_launch_backoff(attempts: int) -> int:
-    """The persisted delay one bring-up attempt of an observer head buys. One series, one place."""
+    """The one backoff series of observer bring-ups: seconds to wait after this many attempts."""
     return min(
         OBSERVER_WAKE_RETRY_INITIAL_SECONDS * (2 ** (max(attempts, 1) - 1)),
         OBSERVER_WAKE_RETRY_MAX_SECONDS,
@@ -205,18 +201,15 @@ def _observer_launch_backoff(attempts: int) -> int:
 def stop_observer_head(
     runtime: Any, record: ObserverRecord, *, judgement: QuietStopJudgement | None = None
 ) -> bool:
-    """Stop an observer; return false when the host cannot confirm removal.
+    """Stop an observer; False when its removal is not confirmed, and the record then stays as it was.
 
-    Ordinary rotation supplies a judgement with activity epoch and pid liveness:
-    the runtime checks the same head is still quiet under its lock. Emergency,
-    operator, freeze and policy stops are unconditional. Preserve the record for
-    any refused stop, including a live or indeterminate head.
+    An ordinary rotation supplies a judgement, and the runtime checks under its lock that the head is still
+    quiet. Emergency, operator, freeze and policy stops are unconditional.
     """
     if not _needs_teardown(record):
         return True
     if observer_alive(record).get("identity_mismatch"):
-        # The recorded PID is a live foreign process.  Keep the record and let an operator resolve
-        # the owned pane rather than signalling or replacing over it.
+        # A live foreign process: never signal it or launch over it, an operator resolves the owned pane.
         return False
     try:
         if judgement is None:
@@ -236,10 +229,10 @@ def stop_observer_head(
 
 
 def _persist_quietly(runtime: Any, payload: dict[str, Any], observers: dict[str, ObserverRecord]) -> bool:
-    """Flush the observer records mid-tick. False means only the tick's own save carries them now.
+    """Flush the observer records mid-tick. False means only the tick's own save carries them.
 
-    Never raised at the caller: the head this record describes is already up or already gone, and
-    the launch intent that precedes every bring-up keeps that decision recoverable.
+    Never raised: the head this record describes is already up or gone, and the launch intent that precedes
+    every bring-up keeps that recoverable.
     """
     put_observers(payload, observers)
     try:

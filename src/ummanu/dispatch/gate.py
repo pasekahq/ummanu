@@ -1,7 +1,7 @@
-"""Mechanical gate mode, candidate preflight and local/base orchestration.
+"""The mechanical gate: mode selection, candidate preflight, and the local and GitHub verdicts.
 
-GitHub API, publication and workflow trigger analysis have explicit lower owners.
-Gate lifecycle state transitions remain separate from review and merge policy.
+GitHub API, publication and workflow trigger analysis have their own modules; what a verdict does to the
+card is gate lifecycle policy.
 """
 
 from __future__ import annotations
@@ -53,14 +53,12 @@ def reset_gate_observation(record: DispatcherRecord) -> None:
 
 
 def gate_check(host, task: dict, record) -> GateResult:
-    """Run the mechanical gate for this task in the worker checkout.
+    """Judge the candidate in the worker checkout.
 
-    Raise GateTransportError for unanswered backend calls; determinate red
-    verdicts stay ordinary GateResult outcomes.
+    An unanswered backend call raises GateTransportError; a determinate red is an ordinary GateResult.
     """
     if getattr(host, "mode", "real") == "noop":
-        # A noop proves no command ran.  It may preserve dispatcher control flow, but must never
-        # look like reusable validation evidence.
+        # No command ran, so the result carries no attestation that could be reused as evidence.
         return GateResult("green", "noop gate")
     ci = github_ci.project_validation(host, task).get("ci") or "none"
     workspace = record.workspace
@@ -75,7 +73,7 @@ def gate_check(host, task: dict, record) -> GateResult:
             f"workspace and report done again",
             fingerprint=_fingerprint("base-conflict", base),
         )
-    # Candidate trailer preflight precedes every gate mode and publication.
+    # Precedes every gate mode and every publication.
     history = _candidate_history_gate(host, workspace, base)
     if history is not None:
         return history
@@ -90,10 +88,9 @@ def gate_check(host, task: dict, record) -> GateResult:
 
 
 def _candidate_history_gate(host, workspace: str, base: str) -> GateResult | None:
-    """Reject forbidden AI attribution in commit messages within base..HEAD.
+    """Reject forbidden AI attribution in the commit messages of base..HEAD, whatever the gate mode.
 
-    Check before publishing even for the none gate. Read commits individually
-    to prevent untrusted message framing; unreadable history fails closed.
+    Commits are read one by one so an untrusted message cannot forge framing; unreadable history raises.
     """
     try:
         listing = host.run_capture(
@@ -134,10 +131,9 @@ def _candidate_history_gate(host, workspace: str, base: str) -> GateResult | Non
 
 
 def _history_range(host, workspace: str, base: str) -> str:
-    """Resolve the candidate's base..HEAD using a locally available base ref.
+    """The candidate's base..HEAD range, preferring the remote-tracking ref over a local base branch.
 
-    Prefer the fetched remote-tracking ref when present; reject ranges with
-    unresolvable provenance rather than silently checking a different base.
+    An unresolvable base raises: the candidate's own commits cannot be identified.
     """
     for ref in (f"origin/{base}", base):
         resolved = host.run_capture(
@@ -153,20 +149,20 @@ def _history_range(host, workspace: str, base: str) -> str:
 
 
 def validation_ci(host, task: dict) -> str:
-    """The project's declared mechanical-gate mode: "local" | "github" | "none". Read by the
-    dispatcher's merge step to pick a github PR merge over the local fast-forward."""
+    """The project's declared mechanical-gate mode: "local", "github" or "none"."""
     return github_ci.project_validation(host, task).get("ci") or "none"
 
 
 def _recover_base(host, workspace: str, base: str, project: str) -> str:
-    """Fast-forward the worker branch onto the latest base. Returns "clean" (already current),
-    "recovered" (merged base in), or "conflict" (a textual conflict, aborted)."""
+    """Merge the latest base into the worker branch: "clean" (already current), "recovered" or "conflict".
+
+    A conflicting merge is aborted.
+    """
     fetch = github_ci.backend_call(
         host, ["git", "-C", workspace, "fetch", "origin", base], "gate base fetch", project=project
     )
     if fetch.returncode != 0:
-        # An answered refusal (a base branch the remote does not have, a rejected credential) is
-        # a determinate gate failure, exactly as it was before this call moved here.
+        # An answered refusal (no such base branch, a rejected credential) is a determinate failure.
         raise HostError(f"gate base fetch (git fetch) refused: {_tail(github_ci.answer(fetch))}")
     behind = host._run(
         ["git", "-C", workspace, "rev-list", "--count", f"HEAD..origin/{base}"],
@@ -259,8 +255,8 @@ def _local_gate(host, task: dict, record, workspace: str) -> GateResult:
 def _local_gate_timed_out(
     host, task: dict, record, workspace: str, sha: str, exc: HostCommandTimeout
 ) -> GateResult:
-    """Class a local gate timeout as infrastructure only when the worker's admitted green broad
-    receipt names the candidate's tree; otherwise it stays a charged gate failure."""
+    """The verdict on a timed-out local gate: infrastructure only when the worker's admitted green broad
+    receipt names the candidate's tree. Otherwise it raises, a charged gate failure."""
     tree = _rev_parse(host, workspace, "HEAD^{tree}", "gate candidate tree")
     admission = (
         host.worker_admission(task, record)
@@ -368,10 +364,8 @@ def _github_verdict(
             attestation=receipt,
         )
     if not checked:
-        # Zero checks on the candidate. Either they have not appeared yet, or nothing can ever
-        # post them for this base — and those two must not read the same on the card, because the
-        # second one otherwise burns the whole pending ceiling before anybody learns anything
-        # (secretary-1541, issue:a858c044707de792a10f and issue:2c82ba8f5d1c3bf5b8cc).
+        # Checks that have not appeared yet and checks nothing can ever post for this base must read
+        # differently, or the second case waits out the whole pending ceiling.
         impossible = gate_workflows._impossible_trigger_reason(workspace, base)
         if impossible:
             return GateResult(
@@ -390,7 +384,7 @@ def _github_verdict(
 
 
 def _closing_issue_links(host, task: dict) -> list[GitHubIssueLink]:
-    """The GitHub links of the Issues the card closes; a failed Issue read propagates and fails the tick."""
+    """The GitHub links of the Issues the card closes; a failed Issue read propagates."""
     refs = task.get("closes_issues") or []
     if not refs:
         return []

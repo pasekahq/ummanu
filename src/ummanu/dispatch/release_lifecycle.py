@@ -50,7 +50,7 @@ from ummanu.state_repo import StateRepoError
 
 
 def released_verdict(task: dict[str, Any], record: DispatcherRecord) -> str:
-    """The verdict a decided release carries: the parked one, or `missing` when no reviewer ran."""
+    """The verdict a decided release carries: `missing` when no reviewer ran, else `green`."""
     return (
         "missing"
         if not review_required(task) or record.worker_continuation.verdict_outcome == "missing"
@@ -65,7 +65,7 @@ BASE_ONLY_REFUSALS = ("paths_changed:", "merge_not_clean:")
 def review_outcome(
     runtime: Any, task: dict[str, Any], record: DispatcherRecord, attestation: object
 ) -> ReviewOutcome | None:
-    """The post-review outcome from the reviewed SHA, HEAD and `origin/<base>` read now.
+    """The post-review outcome, from the reviewed SHA, HEAD and `origin/<base>` read now.
 
     None before any review pinned a commit. `attestation` is the green gate evidence for HEAD.
     """
@@ -103,7 +103,7 @@ def review_outcome(
 
 
 def reconcile_retry(task: dict[str, Any], attempt_id: str, facts: str, *, step: str) -> dict[str, Any]:
-    """The tick outcome of an `unanswered` post-review outcome, given its facts: the card is untouched."""
+    """The tick outcome of an `unanswered` post-review outcome: the card is untouched."""
     return {
         "status": "degraded",
         "step": step,
@@ -152,13 +152,10 @@ def merge_readiness(
 ) -> tuple[str, GateResult | None, str]:
     """Everything that must hold before this checkout may be merged, read once.
 
-    Returns one of "drift", "targeted", "unanswered", "transport", "failed", "pending", "red" or
-    "green". Both sides of the seam ask it: Validate before parking a green verdict, and the release
-    again immediately before the merge. "drift", "targeted" and "unanswered" are the post-review
-    outcomes `rework`, `targeted_review` (detail: its label) and `unanswered`, read after the gate's
-    base refresh. "transport" is deliberately not "failed":
-    a backend that could not be reached says nothing about the checkout, so the caller retries
-    rather than deciding the card on silence. "unanswered" is the same for a git step.
+    Asked before a green verdict is parked and again right before the merge. "drift", "targeted" and
+    "unanswered" are the post-review outcomes, read after the gate's base refresh. "transport" and
+    "unanswered" say nothing about the checkout, so the caller retries instead of deciding on silence;
+    "failed", "pending", "red" and "green" are the gate's.
     """
     try:
         result = runtime.host.gate_check(task, record)
@@ -198,7 +195,7 @@ def block_merge_path(
     request_id: str = "",
     rejected_candidate: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """A merge path that cannot finish leaves the card Blocked with its heads down."""
+    """Block a card whose merge path cannot finish, once its heads are confirmed down."""
     ref = task["ref"]
     with tick_stage("release_teardown"):
         unconfirmed = stop_card_heads(runtime, record, ref, step=step, attempt_id=attempt_id)
@@ -236,15 +233,11 @@ def transfer_research_report(
     *,
     step: str,
 ) -> dict[str, Any] | None:
-    """Move a research card's report directory into knowledge and link it; None when done.
+    """Move a research card's report directory into knowledge and link it; None when done or not research.
 
-    The report of `<workspace>/.ummanu-report/` and its small text attachments replace
-    `state/knowledge/reports/<ref>/` through the knowledge
-    directory writer (files only, no Git; the next checkpoint carries them), then one
-    `[completion:research]` comment keyed on the report generation is written, so a replayed tick
-    writes nothing new and no second link. A refused or failed
-    transfer Blocks the card with the cause named, keeps the workspace and writes no link. Any
-    other kind answers None at once.
+    The link comment follows the write and is keyed on the report generation, so a replayed tick adds no
+    second link. A refused or failed transfer Blocks the card with its cause, keeps the workspace and
+    writes no link.
     """
     if task.get("type") != "research":
         return None
@@ -319,8 +312,8 @@ def _transfer_research_report(
 def _stage_research_report(source: Path, staging: Path) -> list[str]:
     """Copy the report and its small text attachments into `staging`; return the files left behind.
 
-    `report.md` always goes; another regular file goes when its suffix is a text one and it fits
-    the per-file and total caps. What stays is listed at the end of the staged `report.md`.
+    `report.md` always goes; another regular file goes when its suffix is a text one and it fits the
+    per-file and total caps. What stays is listed at the end of the staged `report.md`.
     """
     report = source / RESEARCH_REPORT_FILE
     shutil.copyfile(report, staging / RESEARCH_REPORT_FILE)
@@ -358,8 +351,7 @@ def _stage_research_report(source: Path, staging: Path) -> list[str]:
 def research_report_archived(instance_dir: Path, ref: str, workspace: Path) -> bool:
     """Whether `<workspace>/.ummanu-report/` stages, whole, to exactly what its knowledge directory holds.
 
-    A report the transfer would refuse, cannot read, or would leave any file of in the workspace is not
-    archived: the archived report names those files as kept there.
+    A report the transfer would refuse, cannot read or would leave any file of is not archived.
     """
     with tempfile.TemporaryDirectory(prefix="ummanu-research-") as staging:
         try:
@@ -388,9 +380,8 @@ def release_parked(
     """Perform an accept decision: re-check the mechanical state, then merge."""
     ref = task["ref"]
     if not has_candidate(task):
-        # Nothing to re-check or merge: the release goes to the completion evidence check. A
-        # research card parked by a red verdict reaches here without a transfer, and one parked
-        # green has already made it, which this repeats as a no-op.
+        # Nothing to re-check or merge. A research card parked by a red verdict has made no transfer yet;
+        # for one parked green the transfer repeats as a no-op.
         refused = transfer_research_report(
             runtime, task, record, records, payload, attempt_id, step="assessment"
         )
@@ -453,9 +444,8 @@ def _admit_release_gate(
     """The release's own e2e stage, gate read and post-review outcome; None once the merge is admitted."""
     from ummanu.dispatch import gate_lifecycle
 
-    # The release audit's e2e stage reads the gate itself and binds to the SHA it validated: a SHA with
-    # a green run (or one reconciled to it by a base-only move) is not dispatched again, and one without
-    # waits for its own run first. The gate result it read is accepted below, once.
+    # The e2e stage reads the gate itself and binds to the SHA it validated; the result it read is accepted
+    # below, once.
     def gate() -> tuple[dict[str, Any] | None, GateResult | None]:
         with tick_stage("release_gate"):
             return read_release_gate(runtime, task, record, records, payload, attempt_id)
@@ -554,7 +544,7 @@ def read_release_gate(
             runtime, task, record, records, payload, attempt_id, GateTransportError(detail)
         ), None
     if kind != "drift":
-        # Only a result handed back to this path clears the transport retry budget.
+        # Any answer but drift, which ends this path, restarts the transport retry budget.
         gate_lifecycle.gate_answered(runtime, ref, record, records, payload)
     if kind == "pending":
         if result is None:
@@ -736,8 +726,7 @@ def release_effect(
             # Its runtime fence, delivery, refresh and landed-commit read are each their own stage.
             landing = None if watch is not None else runtime.host.complete_green(task, record)
         except ProductionActivationRefused as exc:
-            # Delivered to the remote, not activated on production: its own reason, one operation
-            # for the PO, and the card Blocked (secretary-1824).
+            # Delivered to the remote, not activated on production: the PO gets one operation to run.
             with tick_stage("release_terminal"):
                 return release_activation.block_refused_activation(
                     runtime, task, record, records, payload, attempt_id, exc, step=step
@@ -773,8 +762,7 @@ def release_effect(
                 outcome="merge unanswered",
             )
         except HostError as exc:
-            # A rejected merge must land the card in Blocked rather than escape the tick: an
-            # escaping error leaves the verdict standing and every later tick retries the merge.
+            # An escaping error would leave the verdict standing and retry the merge every tick.
             return block_merge_path(
                 runtime,
                 task,
@@ -824,10 +812,9 @@ def release_effect(
         with tick_stage("release_teardown"):
             cleanup_receipt = runtime.host.teardown(record)
     except HostError as exc:
-        # Cleanup is a provenance boundary, not best effort. A mismatch keeps the checkout and
-        # prevents Done so the next tick cannot repeatedly run an already-failed release path.
-        # The move carries no decision: an accept decision moves a card to Done and nowhere else,
-        # so the board refuses a Blocked move that names it, and the card would stay in Assessment.
+        # Cleanup is a provenance boundary, not best effort: a mismatch keeps the checkout and prevents
+        # Done. The move carries no decision, because the board refuses an accept that moves to Blocked and
+        # the card would stay in Assessment.
         return block_merge_path(
             runtime,
             task,
@@ -879,11 +866,10 @@ def require_completion_evidence(
     *,
     step: str,
 ) -> dict[str, Any] | None:
-    """Completion evidence for kind: the one check between a release and Done.
+    """The one completion evidence check between a release and Done, per card kind.
 
-    A code card's evidence is the merge `complete_green` has just made. A research or infra card
-    is read fresh from the board, because its evidence is a marked comment written since the
-    tick's snapshot; without it the card is Blocked, naming the missing marker, and not torn down.
+    A code card's evidence is the merge just made. A research or infra card is read fresh, because its
+    marked comment may be newer than the tick's snapshot; without it the card is Blocked and not torn down.
     """
     if has_candidate(task):
         return None
