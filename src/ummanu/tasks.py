@@ -1684,14 +1684,14 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
             # Only a fresh request is admitted, and every rule binds: from Ready, held by nobody, within
             # the predecessor and capacity rules. A failed attempt leaves no claim, so a retry with a new
             # request passes the same checks.
-            if task["state"] != "ready":
+            if task["state"] != CardState.READY:
                 raise TaskError("claim_conflict", "claim requires a Ready task", 3)
             if task["claim"]["worker"] is not None:
                 raise TaskError("claim_conflict", "task is already claimed", 3)
             blocked_by = task.get("blocked_by")
             if blocked_by:
                 predecessor = self.reader.show(str(blocked_by))
-                if predecessor["state"] != "done":
+                if predecessor["state"] != CardState.DONE:
                     raise TaskError("predecessor_open", "blocked_by task is not Done", 3)
             # A decision, operation or wait card runs no head: it neither takes nor counts against the
             # capacity, which is the number of heads running at once.
@@ -1777,10 +1777,10 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
         if release_merge is not None and (
             not isinstance(release_merge, dict)
             or role != "dispatcher"
-            or target not in {"done", "post_merge_ci"}
+            or target not in {CardState.DONE, CardState.POST_MERGE_CI}
         ):
             raise TaskError("validation", "a release merge marker belongs on a dispatcher release", 2)
-        if release_claim and (role != "dispatcher" or target != "blocked"):
+        if release_claim and (role != "dispatcher" or target != CardState.BLOCKED):
             raise TaskError("validation", "a claim release belongs on a dispatcher Blocked", 2)
         if rejected_candidate is not None and role != "dispatcher":
             raise TaskError("role_forbidden", "only the dispatcher ledgers a rejected candidate", 3)
@@ -1850,14 +1850,16 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
             )
             source = task["state"]
             _check_execution_record(task)
-            if source == "post_merge_ci" or (target == "post_merge_ci" and source != "assessment"):
+            if source == CardState.POST_MERGE_CI or (
+                target == CardState.POST_MERGE_CI and source != CardState.ASSESSMENT
+            ):
                 raise TaskError(
                     "transition_forbidden",
                     "the post-merge watch owns this transition; a non-green "
                     "result is closed only by `task dispose-post-merge`",
                     3,
                 )
-            if target == "post_merge_ci":
+            if target == CardState.POST_MERGE_CI:
                 if task.get("type") != "code" or release_merge is None:
                     raise TaskError("transition_forbidden", "Post-merge CI requires a code release merge", 3)
                 self._check_release_merge(release_merge)
@@ -2065,7 +2067,7 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
                     card = self.reader.show(reference)
                     state = e2e_record.e2e_state(card)
                     if state.budget_decline and (
-                        target != "blocked" or state.budget_decline.get("request_id") != request_id
+                        target != CardState.BLOCKED or state.budget_decline.get("request_id") != request_id
                     ):
                         state.budget_decline = None
                         self.client.call(

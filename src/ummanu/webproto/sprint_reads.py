@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from ummanu.board.backend import PRODUCT_ISSUE, SPRINT, board_client
+from ummanu.board.models import CardState
 from ummanu.board.sprint_read import public_current_tasks
 from ummanu.config import InstanceReport, validate_instance
 from ummanu.dispatch.headless import headless_cards
@@ -768,7 +769,7 @@ def _in_work(refs: list[str], linked: list[dict[str, Any]] | None) -> list[str]:
     ended = {
         str(card.get("ref") or "")
         for card in linked or []
-        if isinstance(card, dict) and (card.get("closed") or str(card.get("state") or "") == "done")
+        if isinstance(card, dict) and (card.get("closed") or str(card.get("state") or "") == CardState.DONE)
     }
     return [ref for ref in refs if ref not in ended]
 

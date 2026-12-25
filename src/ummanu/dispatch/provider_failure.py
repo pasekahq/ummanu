@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from ummanu.board.head_changes import CAUSE_PROVIDER_FAILOVER
+from ummanu.board.models import CardState
 from ummanu.dispatch.card_roles import card_kind, head_role
 from ummanu.dispatch.head_changes import owe_head_change, role_run
 from ummanu.dispatch.helpers import safe_one_line
@@ -563,7 +564,7 @@ def _empty_chain(
         runtime,
         task,
         record,
-        target="blocked",
+        target=CardState.BLOCKED,
         reason=f"{reason}. The {role} head was refused by its provider, not stalled; blocked for the operator",
         request_id=request_id,
         terminal_state="blocked",
@@ -580,7 +581,7 @@ def _empty_chain(
         "action": f"{kind}-provider-blocked",
         **evidence,
         "switched_to": "",
-        "to": "blocked",
+        "to": CardState.BLOCKED.value,
         "reason": reason,
     }
 

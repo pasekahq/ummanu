@@ -12,6 +12,7 @@ import json
 from typing import Any
 
 from ummanu.board import po_origin as origin_field
+from ummanu.board.models import CardState
 from ummanu.board.production_rights import ACTIVATION_OPERATION_REQUEST_PREFIX
 from ummanu.board.release_migrations import (
     DESTRUCTIVE_PENDING,
@@ -65,7 +66,7 @@ def block_refused_activation(
                 "task_type": "operation",
                 "title": f"Recover the production activation of {ref} ({facts['reason']})",
                 "description": _description(task, facts),
-                "target": "ready",
+                "target": CardState.READY.value,
                 "sprint": sprint,
                 **({"dod_item": task["dod_item"]} if sprint and task.get("dod_item") else {}),
                 "touches_production": project,

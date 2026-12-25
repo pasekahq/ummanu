@@ -25,6 +25,7 @@ from ummanu.board import (
 )
 from ummanu.board.completion_evidence import has_candidate
 from ummanu.board.e2e_record import FAILURE, REFUSED, SENT, SUCCESS, BudgetWait, E2eRun, E2eState
+from ummanu.board.models import CardState
 from ummanu.dispatch import attempt_accounting
 from ummanu.dispatch.e2e import (
     E2E_CLOCK_MARGIN_SECONDS,
@@ -425,7 +426,7 @@ def create_run_wait(
         task_type="wait",
         title=title,
         description=description,
-        target="ready",
+        target=CardState.READY,
         sprint=sprint,
         **({"dod_item": dod_item} if dod_item else {}),
         wait={"run": run.run_url, "deadline": run.deadline, "returns": [wait_card.CARD_PREFIX + ref]},
@@ -767,7 +768,7 @@ def _block(
         runtime,
         task,
         record,
-        target="blocked",
+        target=CardState.BLOCKED,
         reason=reason,
         request_id=request_id,
         terminal_state="blocked",
@@ -1031,7 +1032,7 @@ def _decision_card(
                 charges=charges,
                 waiting=waiting,
             ),
-            target="ready",
+            target=CardState.READY,
             sprint=sprint_route,
             **({"dod_item": task["dod_item"]} if sprint_route and task.get("dod_item") else {}),
             origin=origin,
@@ -1213,7 +1214,7 @@ def _budget_recheck(
         if exc.code != "not_found":
             raise
         decision = None
-    if decision is not None and decision.get("state") != "done":
+    if decision is not None and decision.get("state") != CardState.DONE:
         return _budget_waiting(task, state, attempt_id, step=step, sha="")
     said = _decision_text(runtime, waiting.decision) if decision is not None else ""
     # The wait brings the next tick back here, so it is cleared only once the block can land.
@@ -1248,7 +1249,7 @@ def _decision_text(runtime: Any, decision: str) -> str:
     """The reason of the decision card's move into Done: the PO's completion record."""
     for event in reversed(runtime.audit.events(decision)):
         transition = event.get("transition") if isinstance(event.get("transition"), dict) else {}
-        if transition.get("target") == "done":
+        if transition.get("target") == CardState.DONE:
             return str(event.get("reason") or "").strip()
     return ""
 

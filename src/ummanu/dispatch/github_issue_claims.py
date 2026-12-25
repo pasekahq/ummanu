@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ummanu.board.models import EntityKind, GitHubIssueLink
+from ummanu.board.models import CardState, EntityKind, GitHubIssueLink
 from ummanu.board.tick_snapshot import select_sprints
 from ummanu.dispatch import github_ci
 from ummanu.dispatch.helpers import _tail
@@ -135,7 +135,7 @@ def _release(runtime: Any, ref: str, held: dict[str, dict[str, dict[str, Any]]])
 
 def _fixed_issues(runtime: Any, ref: str) -> set[str]:
     """The Issues a Done card of the sprint closes, archived cards included."""
-    cards = runtime.reader.list(sprint=ref, states={"done"}, include_archived=True)
+    cards = runtime.reader.list(sprint=ref, states={CardState.DONE}, include_archived=True)
     return {str(issue) for card in cards for issue in card.get("closes_issues") or []}
 
 

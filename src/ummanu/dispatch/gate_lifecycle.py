@@ -9,6 +9,7 @@ import json
 import time
 from typing import Any
 
+from ummanu.board.models import CardState
 from ummanu.dispatch import attempt_accounting, gate_attestation, release_lifecycle
 from ummanu.dispatch.gate import (
     GATE_INFRASTRUCTURE_RERUN_MAX_ATTEMPTS,
@@ -99,7 +100,7 @@ def run_gate(
             runtime,
             task,
             record,
-            target="blocked",
+            target=CardState.BLOCKED,
             reason=f"validation gate failed: {scrub_host_output(str(exc))}",
             request_id=_attempt_request_id(record.attempt_id or attempt_id, "gate-blocked", ref),
             terminal_state="blocked",
@@ -298,7 +299,7 @@ def _block_missing_gate_receipt(
         runtime,
         task,
         record,
-        target="blocked",
+        target=CardState.BLOCKED,
         reason=(
             "validation gate reported green but did not provide a valid exact-SHA receipt "
             "(SHA, base SHA and terminal checks); blocked rather than treating it as attested"
@@ -585,7 +586,7 @@ def _block_infrastructure_reruns_exhausted(
         runtime,
         task,
         record,
-        target="blocked",
+        target=CardState.BLOCKED,
         reason=reason,
         request_id=_attempt_request_id(
             record.attempt_id or attempt_id,
@@ -637,7 +638,7 @@ def _block_infrastructure_rerun_unavailable(
         runtime,
         task,
         record,
-        target="blocked",
+        target=CardState.BLOCKED,
         reason=reason,
         request_id=_attempt_request_id(
             record.attempt_id or attempt_id, f"{phase}-infrastructure-rerun-blocked", ref
@@ -928,7 +929,7 @@ def gate_pending(
         runtime,
         task,
         record,
-        target="blocked",
+        target=CardState.BLOCKED,
         reason=(
             f"Mechanical gate: {scrub_host_output(result.summary)}. CI has been hanging with "
             f"no terminal result for longer than the threshold "
@@ -941,7 +942,13 @@ def gate_pending(
     )
     records.pop(ref, None)
     runtime.save_records(payload, records)
-    return {"status": "ok", "step": step, "pilot_ref": ref, "attempt_id": attempt_id, "to": "blocked"}
+    return {
+        "status": "ok",
+        "step": step,
+        "pilot_ref": ref,
+        "attempt_id": attempt_id,
+        "to": CardState.BLOCKED.value,
+    }
 
 
 def _comment_gate_deferred(

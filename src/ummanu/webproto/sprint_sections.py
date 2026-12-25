@@ -8,6 +8,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+from ummanu.board.models import CardState
 from ummanu.board.sprint_read import public_current_task, public_current_tasks
 from ummanu.dispatch.observer_state import ObserverDelivery
 from ummanu.dispatch.ready_skips import ready_skip_reasons
@@ -357,7 +358,7 @@ class SprintSections(SectionSet):
                         "items": {
                             ref: skip
                             for ref, skip in ready_skip_reasons(production.payload).items()
-                            if ref in (sprint[1].get("cards") or {}).get("ready", ())
+                            if ref in (sprint[1].get("cards") or {}).get(CardState.READY, ())
                         }
                     }
                 ),
@@ -538,7 +539,7 @@ class SprintSections(SectionSet):
             sprint: _Sprint, linked: dict[str, list[dict[str, Any]]], events: list[dict[str, Any]]
         ) -> dict[str, Any] | None:
             current, card = _card_of(sprint, linked)
-            if current is None or card is None or str(card.get("state") or "") != "post_merge_ci":
+            if current is None or card is None or str(card.get("state") or "") != CardState.POST_MERGE_CI:
                 return None
             fact = _merge_ci_result(events, current)
             if fact is None or fact["result"] == "green":

@@ -30,6 +30,7 @@ from typing import Any, Protocol
 
 from ummanu.board import po_execution as execution_field, po_origin as origin_field
 from ummanu.board.completion_evidence import missing_completion_evidence
+from ummanu.board.models import CardState
 from ummanu.board.owner_handover import (
     OWNER_ANSWER,
     attention_record,
@@ -549,9 +550,9 @@ def advance_po_card(
     """One tick of a decision/operation card, whatever column it stands in."""
     ref = task["ref"]
     state = str(task.get("state") or "")
-    if state == "ready":
+    if state == CardState.READY:
         return claim_po_card(runtime, task, records, payload, attempt_id)
-    if state != "in_progress":
+    if state != CardState.IN_PROGRESS:
         record = records.pop(ref, None)
         if record is not None:
             runtime.save_records(payload, records)
@@ -809,7 +810,7 @@ def _episode_outcome(
     superseded = getattr(runtime.writer, "_card_superseded", None)
     if (
         current.get("closed")
-        or current.get("state") != "in_progress"
+        or current.get("state") != CardState.IN_PROGRESS
         or (superseded is not None and superseded(ref))
     ):
         records.pop(ref, None)
@@ -1199,7 +1200,7 @@ def _block(
     superseded = getattr(runtime.writer, "_card_superseded", None)
     if (
         current.get("closed")
-        or (task.get("state") == "in_progress" and current.get("state") != "in_progress")
+        or (task.get("state") == CardState.IN_PROGRESS and current.get("state") != CardState.IN_PROGRESS)
         or (superseded is not None and superseded(ref))
     ):
         records.pop(ref, None)
@@ -1214,7 +1215,7 @@ def _block(
         role="dispatcher",
         actor=runtime.owner,
         reference=ref,
-        target="blocked",
+        target=CardState.BLOCKED,
         reason=reason,
         request_id=_attempt_request_id(attempt_id, PO_BLOCKED_ACTION, ref),
         terminal_taxonomy=normalize_terminal_taxonomy(

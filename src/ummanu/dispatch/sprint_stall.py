@@ -13,6 +13,7 @@ from typing import Any
 
 from ummanu.board import owner_events
 from ummanu.board.audit_contract import is_protocol_event
+from ummanu.board.models import CardState
 from ummanu.board.roles import Role
 from ummanu.board.sql_rows import parse_rfc3339, rfc3339
 from ummanu.board.task_protocol.rows import is_significant_observer_event, recorded_card_transition
@@ -129,14 +130,14 @@ def _stall_text(
     record: ObserverRecord | None,
     skips: dict[str, dict[str, str]],
 ) -> str:
-    waiting = [card for card in cards if card["state"] != "done"]
+    waiting = [card for card in cards if card["state"] != CardState.DONE]
     lines = [
         f"{ref} has not moved for {minutes} minutes; its last movement was at {moved_at}.",
         "Cards not in Done: "
         + (", ".join(f"{card['ref']} ({card['state']})" for card in waiting) or "none")
         + ".",
     ]
-    blocked = [str(card["ref"]) for card in waiting if card["state"] == "blocked"]
+    blocked = [str(card["ref"]) for card in waiting if card["state"] == CardState.BLOCKED]
     if blocked:
         lines.append("Blocked: " + ", ".join(blocked) + ".")
     skipped = [f"{card['ref']}: {skips[card['ref']]['reason']}" for card in waiting if card["ref"] in skips]

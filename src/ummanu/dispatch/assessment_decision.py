@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ummanu.board.models import CardState
 from ummanu.board.observer_routing import automatic_assessment_origin
 from ummanu.board.protocol_artifacts import (
     ArtifactOwnershipViolation,
@@ -273,7 +274,7 @@ def reslice_parked(
         runtime,
         task,
         record,
-        target="blocked",
+        target=CardState.BLOCKED,
         reason=decision_pointer(runtime, task, "reslice"),
         decision="reslice",
         request_id=_attempt_request_id(record.attempt_id or attempt_id, "assessment-reslice", ref),
@@ -293,6 +294,6 @@ def reslice_parked(
         "step": "assessment",
         "pilot_ref": ref,
         "attempt_id": attempt_id,
-        "to": "blocked",
+        "to": CardState.BLOCKED.value,
         "decision": "reslice",
     }

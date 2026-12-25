@@ -256,12 +256,12 @@ def _cancel_held(
         record = records.get(reference)
         if record is not None:
             _stop_heads(runtime, task, record, reference, state, payload, records, progress)
-        if task["state"] in {"ci", "review"}:
+        if task["state"] in {CardState.CI, CardState.REVIEW}:
             writer.move(
                 role=role.value,
                 actor=actor,
                 reference=reference,
-                target="blocked",
+                target=CardState.BLOCKED,
                 reason=reason,
                 request_id=f"{request_id}-withdrawal",
                 sprint_override=role is Role.PO,

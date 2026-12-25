@@ -18,6 +18,7 @@ from typing import Any
 
 from ummanu.board import wait_card
 from ummanu.board.completion_evidence import is_wait
+from ummanu.board.models import CardState
 from ummanu.board.production_rights import WAIT_KIND, WAIT_OUTCOME_INPUT, card_facts
 from ummanu.board.task_routing import ACTIVE_STATES
 from ummanu.board.terminal_taxonomy import normalize_terminal_taxonomy
@@ -64,7 +65,7 @@ WAIT_MALFORMED_ACTION = "wait-malformed-blocked"
 _RUN_JQ = "{status, conclusion, html_url, created_at, updated_at, run_started_at}"
 _RUN_COMPLETED = "completed"
 #: The cards a wait's outcome can still reach: every column but Done.
-_DEPENDENT_STATES = ACTIVE_STATES | {"issues", "ready", "blocked"}
+_DEPENDENT_STATES = ACTIVE_STATES | {CardState.ISSUES, CardState.READY, CardState.BLOCKED}
 
 
 def utcnow() -> datetime:
@@ -101,7 +102,11 @@ def pending_wait_blockers(
             except TaskError:
                 cache[ref] = None
         blocker = cache[ref]
-        if blocker is not None and is_wait(blocker) and blocker.get("state") in {"ready", "in_progress"}:
+        if (
+            blocker is not None
+            and is_wait(blocker)
+            and blocker.get("state") in {CardState.READY, CardState.IN_PROGRESS}
+        ):
             pending.append(ref)
     return pending
 
@@ -146,11 +151,11 @@ def advance_wait_card(
     """One tick of a wait card, whatever column it stands in. It keeps no dispatcher record."""
     ref = task["ref"]
     column = str(task.get("state") or "")
-    if column == "ready":
+    if column == CardState.READY:
         return claim_wait_card(runtime, task, records, payload, attempt_id)
     if records.pop(ref, None) is not None:
         runtime.save_records(payload, records)
-    if column != "in_progress":
+    if column != CardState.IN_PROGRESS:
         return _outcome(ref, attempt_id, "wait-closed", state=column, wait=wait_card.wait_view(task))
     spec = wait_card.wait_spec(task)
     if spec is None:
@@ -159,7 +164,7 @@ def advance_wait_card(
             role="dispatcher",
             actor=runtime.owner,
             reference=ref,
-            target="blocked",
+            target=CardState.BLOCKED,
             reason=reason,
             request_id=_attempt_request_id(attempt_id, WAIT_MALFORMED_ACTION, ref),
             terminal_taxonomy=normalize_terminal_taxonomy(
@@ -470,7 +475,7 @@ def _deliver(
         role="dispatcher",
         actor=runtime.owner,
         reference=ref,
-        target="done" if closed else "blocked",
+        target=CardState.DONE if closed else CardState.BLOCKED,
         reason=record,
         request_id=delivery_request_id(ref, TERMINAL_MOVE, wait_card.OBSERVER, str(result.get("key") or "")),
         **(
@@ -490,7 +495,7 @@ def _deliver(
         "wait-target-reached" if reached else "wait-ended",
         outcome=outcome,
         summary=result.get("summary"),
-        state="done" if closed else "blocked",
+        state=CardState.DONE.value if closed else CardState.BLOCKED.value,
     )
 
 
@@ -571,12 +576,12 @@ def _deliver_dependents(runtime: Any, task: dict[str, Any], result: dict[str, An
                 body=body,
                 request_id=delivery_request_id(ref, DEPENDENT_COMMENT, other, key),
             )
-            if outcome != TARGET_REACHED and dependent.get("state") == "ready":
+            if outcome != TARGET_REACHED and dependent.get("state") == CardState.READY:
                 runtime.writer.move(
                     role="dispatcher",
                     actor=runtime.owner,
                     reference=other,
-                    target="blocked",
+                    target=CardState.BLOCKED,
                     reason=f"blocked by wait card {ref}, which ended {outcome}: {result.get('summary') or ''}",
                     request_id=delivery_request_id(ref, DEPENDENT_BLOCKED, other, key),
                     terminal_taxonomy=normalize_terminal_taxonomy(

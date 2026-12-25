@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Self
 
+from ummanu.board.models import CardState
 from ummanu.dispatch.types import DispatcherError
 from ummanu.dispatch.worker_lifecycle import (
     StaleRound,
@@ -1289,7 +1290,7 @@ def claim_mismatch(
     resolved_review_head: str,
 ) -> list[str]:
     mismatches = []
-    if task.get("state") != "in_progress":
+    if task.get("state") != CardState.IN_PROGRESS:
         mismatches.append("state")
     if task.get("claim", {}).get("worker") != worker:
         mismatches.append("worker")
