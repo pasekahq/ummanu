@@ -1,28 +1,13 @@
 """What a card of each kind must leave behind before it may be Done.
 
-A `code` card's evidence is its merged candidate and is produced by the merge itself. A `research`
-or `infra` card has no candidate: no branch is published, no pull request is opened and no CI runs
-for it, so its completion is proved by a marked dispatcher comment on the card instead.
+A `code` card's evidence is its merge. The other kinds have no candidate; a marked comment proves them:
 
-- `infra`: the worker's `report:done` body carries `## What was done` and `## How to verify`; the
-  dispatcher copies both into one `[completion:infra]` comment when it accepts the report.
-- `research`: the worker leaves its report in `.ummanu-report/` of its workspace, with a non-empty
-  `report.md`. After the report is accepted and any review is done, and before the card parks in
-  Assessment or is released, the dispatcher copies that directory to
-  `state/knowledge/reports/<card ref>/` through the knowledge directory writer and writes one
-  `[completion:research]` comment naming it. A refused or failed transfer Blocks the card.
+- `infra`: a dispatcher comment with the two sections of the accepted done report.
+- `research`: a dispatcher comment naming the report directory it copied to `state/knowledge/reports/`.
+- `decision` and `operation`: the PO's own `task complete` comment.
+- `wait`: nothing; its terminal move carries the outcome (`board/wait_card.py`).
 
-Both markers are read only from comments the dispatcher wrote, so a worker or reviewer comment that
-happens to contain the marker line proves nothing.
-
-A `decision` or `operation` card has no candidate and no head either: the dispatcher submits it to
-its sprint's PO session, and the PO completes it inside that turn with `task complete`, which writes
-one `[completion:decision]` (`## Decision`, `## How to verify`) or `[completion:operation]`
-(`## What was done`, `## How to verify`) comment and moves the card to Done in one transition. That
-record is read only from comments the PO wrote, the same way.
-
-A `wait` card (secretary-1790, `board/wait_card.py`) has no candidate, no head and no completion
-record to prove: the dispatcher advances it, and its terminal move carries its outcome.
+A marker counts only in a comment of the role that writes it, so one quoted by a worker proves nothing.
 """
 
 from __future__ import annotations
@@ -34,7 +19,7 @@ from typing import Any
 
 from ummanu.board.task_routing import PO_EXECUTED_TYPES, TaskReview, TaskType
 
-#: The kinds the PO service executes (`decision`, `operation`); they are no-candidate kinds too.
+#: The kinds the PO service executes instead of a head.
 PO_EXECUTED_KINDS = frozenset(kind.value for kind in PO_EXECUTED_TYPES)
 WAIT_KIND = TaskType.WAIT.value
 NO_CANDIDATE_KINDS = frozenset({TaskType.RESEARCH.value, TaskType.INFRA.value, WAIT_KIND}) | PO_EXECUTED_KINDS
@@ -43,7 +28,7 @@ INFRA_COMPLETION_MARKER = "completion:infra"
 RESEARCH_COMPLETION_MARKER = "completion:research"
 INFRA_REPORT_SECTIONS = ("What was done", "How to verify")
 PARTIAL_REPORT_SECTIONS = ("Done", "Not working", "Propose to extract")
-#: A PO-executed card's completion record: its marker and its two sections, by kind.
+#: A PO-executed card's completion record by kind: its marker and its two sections.
 PO_COMPLETION_MARKERS = {
     TaskType.DECISION.value: "completion:decision",
     TaskType.OPERATION.value: "completion:operation",
@@ -52,15 +37,14 @@ PO_COMPLETION_SECTIONS = {
     TaskType.DECISION.value: ("Decision", "How to verify"),
     TaskType.OPERATION.value: ("What was done", "How to verify"),
 }
-#: The role whose comments carry a PO-executed card's completion record.
 PO_COMPLETION_ROLE = "po"
-# Optional machine-readable disposition, preserved by native task complete. Missing
-# or malformed records may still complete the operation but never permit paid retry.
+# Optional section of an operation's record. A missing or malformed one still completes the operation but
+# never permits a paid e2e retry.
 E2E_DISPOSITION_SECTION = "E2E disposition"
 # The research report directory, relative to the worker's workspace, and the file it must hold.
 RESEARCH_REPORT_DIR = ".ummanu-report"
 RESEARCH_REPORT_FILE = "report.md"
-#: What of `.ummanu-report/` besides `report.md` goes to knowledge: small text attachments only.
+#: Only small text files of the report directory go to knowledge.
 RESEARCH_TRANSFER_SUFFIXES = frozenset({".md", ".txt", ".csv"})
 RESEARCH_TRANSFER_FILE_CAP_BYTES = 256 * 1024
 RESEARCH_TRANSFER_TOTAL_CAP_BYTES = 2 * 1024 * 1024
@@ -69,27 +53,27 @@ _HEADING_RE = re.compile(r"^(#{1,6})[ \t]+(.*?)[ \t#]*$")
 
 
 def is_po_executed(task: Mapping[str, Any]) -> bool:
-    """Whether the PO service executes this card (`decision`, `operation`) instead of a head."""
+    """Whether the PO service executes this card instead of a head."""
     return str(task.get("type") or "") in PO_EXECUTED_KINDS
 
 
 def is_wait(task: Mapping[str, Any]) -> bool:
-    """Whether this is a `wait` card, which the dispatcher advances itself with no head."""
+    """Whether this is a `wait` card, which the dispatcher advances itself."""
     return str(task.get("type") or "") == WAIT_KIND
 
 
 def is_headless(task: Mapping[str, Any]) -> bool:
-    """Whether no head ever runs this card: it takes no claim capacity and no head or reviewer."""
+    """Whether no head ever runs this card, so it takes no claim capacity."""
     return is_po_executed(task) or is_wait(task)
 
 
 def has_candidate(task: Mapping[str, Any]) -> bool:
-    """Whether this card delivers a candidate branch. A card of unknown kind is treated as code."""
+    """Whether this card delivers a candidate branch; a card of unknown kind counts as code."""
     return str(task.get("type") or "") not in NO_CANDIDATE_KINDS
 
 
 def review_required(task: Mapping[str, Any]) -> bool:
-    """The stored review choice. A card written before the choice was stored reads as required."""
+    """Whether the card needs a review; a card with no stored choice does."""
     return str(task.get("review") or "") != TaskReview.SKIPPED.value
 
 
@@ -98,7 +82,7 @@ def research_report_path(reference: str) -> str:
 
 
 def research_report_refusal(workspace: Path) -> str:
-    """Why this workspace holds no research report (`""` when `.ummanu-report/report.md` is non-empty)."""
+    """Why this workspace holds no research report, or `""` when it holds a non-empty one."""
     report = Path(workspace) / RESEARCH_REPORT_DIR / RESEARCH_REPORT_FILE
     try:
         empty = report.is_symlink() or not report.is_file() or not report.read_text(encoding="utf-8").strip()
@@ -133,7 +117,7 @@ def _sections(body: str) -> dict[str, str]:
 def _required_sections(
     body: str, names: tuple[str, ...], what: str, hint: str = " (a command or an observation)"
 ) -> tuple[dict[str, str], str]:
-    """The named non-empty level-2 sections of `body`, and why it lacks some (`""` when it has all)."""
+    """The named level-2 sections of `body`, and why it lacks some (`""` when all are non-empty)."""
     sections = _sections(body)
     fields = {name: sections.get(name, "") for name in names}
     missing = [f"`## {name}`" for name, text in fields.items() if not text]
@@ -169,7 +153,7 @@ def render_infra_completion_record(fields: Mapping[str, str]) -> str:
 
 
 def po_completion_fields(kind: str, body: str) -> tuple[dict[str, str], str]:
-    """The two sections a `task complete` body of this kind carries, and why it lacks them."""
+    """The sections a `task complete` body of this kind carries, and why it lacks a required one."""
     fields, refusal = _required_sections(body, PO_COMPLETION_SECTIONS[kind], f"a {kind} completion body")
     sections = _sections(body)
     if kind == TaskType.OPERATION.value and E2E_DISPOSITION_SECTION in sections:
@@ -215,7 +199,7 @@ def infra_completion_record(task: Mapping[str, Any]) -> dict[str, str] | None:
 
 
 def po_completion_record(task: Mapping[str, Any]) -> dict[str, str] | None:
-    """The latest well-formed completion record the PO wrote on this decision/operation card, or None."""
+    """The latest well-formed completion record the PO wrote on this card, or None."""
     kind = str(task.get("type") or "")
     if kind not in PO_EXECUTED_KINDS:
         return None
@@ -237,9 +221,9 @@ def research_completion_link(task: Mapping[str, Any]) -> str | None:
 
 
 def missing_completion_evidence(task: Mapping[str, Any]) -> str:
-    """Name the completion evidence a no-candidate card lacks, or `""` when it has it.
+    """The marker of the completion evidence this card lacks, or `""`.
 
-    A `code` card answers `""`: its evidence is the merge, which the release performs itself.
+    A `code` card answers `""`, because the release performs its merge itself.
     """
     kind = str(task.get("type") or "")
     if kind == TaskType.INFRA.value:

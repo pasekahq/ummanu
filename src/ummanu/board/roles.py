@@ -1,9 +1,6 @@
 """Canonical product-side board role vocabulary.
 
-The product protocol owns these values. Runtime launch roles live in ``ummanu.runtime``,
-which does not import the board; importing board code into it would invert the dependency
-direction guarded by the architecture tests. The background agents' CLI, built on top of
-``ummanu``, receives its board ports from its own composition root.
+Runtime launch roles live in ``ummanu.runtime``, which does not import the board.
 """
 
 from __future__ import annotations
@@ -35,8 +32,8 @@ CREATE_ROLES: frozenset[Role] = frozenset(
         Role.OBSERVER,
     }
 )
-# The steward is here too; its report card is the one create outside Issues it may make,
-# and `TaskWriter` names that exception explicitly.
+# The steward's report card is the one create outside Issues it may make; `TaskWriter` names that
+# exception explicitly.
 PROPOSAL_CREATE_ROLES: frozenset[Role] = frozenset(
     {
         Role.WORKER,

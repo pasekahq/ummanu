@@ -1,7 +1,7 @@
 """Owner event kinds for a PO session moved to the other CLI family after a provider refusal.
 
 `po_session_moved_account` (needs_owner) is an auth, plan or quota refusal the owner has to act on;
-`po_session_moved` (notice) is any other provider refusal. Both CHECKs are restated one for one.
+`po_session_moved` (notice) is any other provider refusal.
 """
 
 from alembic import op

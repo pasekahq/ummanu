@@ -1,10 +1,7 @@
-"""Card kinds: `infra` joins the vocabulary; the review choice and the live-impact flag are columns.
+"""Card kind `infra`, and columns for the review choice and the live-impact flag.
 
-`task_type`'s named CHECK from `0003` is restated with `infra`; NULL stays legal for the legacy
-row that never named a type. `review` is nullable: every existing row was reviewed and carries no
-stored choice, and readers take NULL as `required` rather than this revision inventing a value.
-`live_impact` defaults to false, which is what every existing row is, and only a research card may
-carry it (secretary-1638).
+`review` stays NULL on existing rows, which readers take as `required`. Only a research card may carry
+`live_impact`.
 """
 
 from __future__ import annotations

@@ -1,8 +1,7 @@
-"""Owner events: what needs the owner and what the owner should know, behind the web's bell (secretary-1770).
+"""The `owner_events` table behind the web's bell.
 
-One new table and nothing else: every existing row of every other table loads unchanged. The kinds,
-the two classes and the rule that derives a class from its kind are CHECKs, spelled here as they
-shipped (`ummanu.board.owner_events.KIND_CLASS` is the same list today).
+The kinds, the classes and the rule that derives one from the other are CHECKs, spelled here as they
+shipped; later revisions restate them.
 """
 
 from __future__ import annotations
@@ -45,7 +44,7 @@ def upgrade() -> None:
         sa.UniqueConstraint("dedup_key", name="owner_event_dedup_key_is_unique"),
     )
     op.create_index("owner_events_by_subject", "owner_events", ["subject_ref"])
-    # Every producer writes and the web marks events read as the app role (§5.5's app grants).
+    # Producers write and the web marks events read as the app role.
     op.execute(f"GRANT SELECT, INSERT, UPDATE, DELETE ON owner_events TO {APP_ROLE}")
     op.execute(f"GRANT SELECT ON owner_events TO {READ_ROLE}")
     op.execute(f"GRANT USAGE ON SEQUENCE owner_events_id_seq TO {APP_ROLE}")

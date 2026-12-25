@@ -32,8 +32,7 @@ class TickSnapshot:
         from ummanu.kernel.errors import TaskError
 
         self.cards = {card["ref"]: card for card in self.reader.list()}
-        # Lightweight normalized test readers need only list/show. The production reader
-        # supplies the filtered archive query, never a restore of the whole archive.
+        # A test reader needs only list/show; the production reader supplies the filtered archive query.
         if hasattr(type(self.reader), "archived_after_merge_cards"):
             try:
                 for card in self.reader.archived_after_merge_cards():
@@ -55,8 +54,8 @@ class TickSnapshot:
         entries = self.sprints if sprints else self.cards
         assert entries is not None
         stale = self.stale_sprints if sprints else self.stale
-        # Even a newly created entry is refreshed by key. A failed/rolled-back write is
-        # invalidated too; an uncertain effect never leaves a trusted selection behind.
+        # A new entry is refreshed by key too, and a failed or rolled-back write is invalidated: an
+        # uncertain effect never leaves a trusted selection behind.
         for ref in sorted(stale):
             try:
                 entries[ref] = reader.show(ref, include_cards=False) if sprints else reader.show(ref)

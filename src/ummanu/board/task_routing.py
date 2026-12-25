@@ -1,9 +1,4 @@
-"""Typed task routing vocabulary and legacy metadata boundary.
-
-The board wire formats remain strings.  This module owns the closed task-routing
-vocabularies and converts legacy flat board metadata into typed immutable values
-before the rest of the product consumes it.
-"""
+"""The closed task-routing vocabularies, and the typed values stored string metadata is parsed into."""
 
 from __future__ import annotations
 
@@ -55,9 +50,8 @@ _HEADING_RE = re.compile(r"^(#{1,6})[ \t]+(.*?)[ \t#]*$")
 def impact_bounds_refusal(description: str) -> str:
     """Why a description does not declare impact bounds, or `""` when it does.
 
-    The bounds are a `## Impact bounds` section holding three non-empty `### Allowed`,
-    `### Forbidden` and `### Cleanup` subsections. The section ends at the next heading of level
-    two or higher; a subsection ends at the next heading of level three or higher.
+    The bounds are a `## Impact bounds` section with three non-empty `###` subsections: `Allowed`,
+    `Forbidden` and `Cleanup`.
     """
     section: list[str] | None = None
     for line in description.splitlines():
@@ -147,7 +141,7 @@ def _family_preference(value: Any) -> FamilyPreference:
 
 
 def _review(value: Any) -> TaskReview:
-    # Every card written before the choice was stored was reviewed, so silence reads as required.
+    # A card without a stored choice was reviewed, so silence reads as required.
     try:
         return TaskReview(text(value))
     except ValueError:

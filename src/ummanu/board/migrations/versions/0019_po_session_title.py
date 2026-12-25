@@ -1,10 +1,6 @@
-"""PO sessions: a title the owner or the PO sets, and each sprint's session titled by its sprint (secretary-1782).
+"""PO session titles; a session that opened a sprint takes that sprint's ref as its title.
 
-One nullable column: every existing session loads unchanged, untitled. The backfill is safe to run
-once and harmless to repeat: it touches only a session some `sprints.po_session` recorded (0016), and
-only where its title is still null, so it overwrites nothing a person chose. A session that opened
-two sprints (two `sprint create` in one PO session) takes the first of them, by creation and then
-ref, so the result does not depend on the scan order.
+A session of several sprints takes the first by creation and then ref, whatever the scan order.
 """
 
 from __future__ import annotations
@@ -31,5 +27,4 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    # Only a column and the titles in it: dropping it restores 0018's `po_sessions` exactly.
     op.drop_column("po_sessions", "title")

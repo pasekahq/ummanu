@@ -34,7 +34,7 @@ class AttemptOutcomeVerdict(StrEnum):
 
 
 class AttemptOutcomeCompleteness(StrEnum):
-    """Whether one role's provider-usage evidence is complete for the attempt."""
+    """The state of one role's provider-usage evidence for the attempt."""
 
     COLLECTED = "collected"
     DEGRADED = "degraded"
@@ -150,10 +150,9 @@ def _validate_lineage_values(values: Iterable[bool]) -> None:
 
 
 def validate_attempt_outcome_data(data: dict[str, Any]) -> None:
-    """Check raw Event facts in their released order, retaining dict-only nested shapes.
+    """Check raw event data; the order of checks and the messages are released behaviour.
 
-    Parsing typed values has a different order and error framing. Neither adapter
-    normalizes raw values or serializes typed objects to cross the other boundary.
+    Typed parsing checks in another order with other messages, so neither path goes through the other.
     """
     version = _validate_schema(data)
     _validate_scalars(
@@ -248,7 +247,7 @@ class AttemptOutcomeUsageCompleteness:
 
 @dataclass(frozen=True, slots=True)
 class AttemptOutcomeLineageRequired:
-    """Which v2 forward-lineage facts are obligations rather than optional evidence."""
+    """Which lineage facts a version 2 outcome requires."""
 
     specification_revision: bool
     report: bool
@@ -272,7 +271,7 @@ class AttemptOutcomeLineageRequired:
 
 @dataclass(frozen=True, slots=True)
 class AttemptOutcomePayload:
-    """Immutable domain value for the released v1/v2 ``attempt.outcome`` event data."""
+    """The ``attempt.outcome`` event data, version 1 or 2."""
 
     version: int
     attempt_id: str
@@ -289,8 +288,7 @@ class AttemptOutcomePayload:
     lineage_required: AttemptOutcomeLineageRequired | None = None
 
     def __post_init__(self) -> None:
-        # Direct construction retains its hash-based membership and bool refusal.
-        # Raw/schema parsing deliberately accepts True and equal float versions.
+        # Stricter than raw parsing, which accepts True and an equal float as a version.
         if self.version not in set(_VERSIONS) or isinstance(self.version, bool):
             raise ValueError("unsupported attempt outcome version")
         _validate_scalars(
@@ -319,7 +317,7 @@ class AttemptOutcomePayload:
             raise ValueError("attempt outcome lineage requiredness is incomplete")
 
     def natural_key(self, card_ref: str) -> tuple[str, str, int]:
-        """Return the released ledger identity for this outcome."""
+        """The ledger identity of this outcome: `(card_ref, attempt_id, report_generation)`."""
         if not _is_non_empty_string(card_ref):
             raise ValueError("attempt outcome card ref must be non-empty")
         return (card_ref, self.attempt_id, self.report_generation)
@@ -345,7 +343,7 @@ class AttemptOutcomePayload:
         return data
 
     def lineage_missing(self) -> tuple[str, ...]:
-        """Return missing required v2 lineage facts in released field order."""
+        """The required lineage facts this outcome lacks, in field order; none for version 1."""
         if self.version == 1:
             return ()
         assert self.lineage_required is not None

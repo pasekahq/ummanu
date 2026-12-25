@@ -1,4 +1,4 @@
-"""SQL operation boundary and stable lifecycle event/request identifiers."""
+"""The SQL operation boundary and the lifecycle's event kinds and derived request ids."""
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ def _sql_atomic(method: Callable[..., dict[str, Any]]) -> Callable[..., dict[str
     def wrapped(self: Any, *args: Any, **kwargs: Any) -> dict[str, Any]:
         request_id = kwargs.get("request_id")
         try:
-            # `_depth` is this thread's own, so the check needs no lock around it.
+            # `_depth` is this thread's own, so the check needs no lock.
             if self.client._depth:
                 return method(self, *args, **kwargs)
             with self.client.transaction():

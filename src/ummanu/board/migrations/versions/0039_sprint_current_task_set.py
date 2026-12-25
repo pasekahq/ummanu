@@ -1,9 +1,7 @@
 """A sprint's current card becomes a set: one `sprint_current_tasks` row per current card.
 
-Each row is scoped to a card of its own sprint by the same composite key `sprints.current_task_ref`
-carries. Every sprint's stored `current_task_ref` is copied in as its one row. The column stays and
-keeps naming the set's first ref, so the previous release reads it unchanged. The downgrade drops
-the table, and refuses while a sprint holds more than one ref.
+`sprints.current_task_ref` stays and names the set's first ref, so the previous release still reads it.
+The downgrade refuses while a sprint holds more than one ref.
 """
 
 from __future__ import annotations

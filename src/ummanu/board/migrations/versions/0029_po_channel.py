@@ -1,13 +1,7 @@
-"""Typed PO wait on future resumes; released six-field resumes remain untouched.
+"""A sprint resume may carry the PO request it waits on; existing resumes get none.
 
-PO execution assignments and run dispositions use the existing task extension bag.
-There is no backfill of fabricated origins, sessions, requests or owner authority.
-The native completion's optional E2E disposition section remains comment/event
-evidence; optional run receipts and live holders remain inside the existing e2e
-JSON text. The actual hotfix's optional hotfix_route copies that bound receipt
-inside the same e2e bag; normalized export/restore and SQL extension storage carry
-it without a new column. This migration leaves every released bag and its audit
-unchanged, including absent hotfix_route: no terminal authority is backfilled.
+The same release writes `hotfix_route` receipts into the cards' `e2e` field, which needs no column. The
+downgrade refuses while a PO request or such a receipt exists.
 """
 
 import json

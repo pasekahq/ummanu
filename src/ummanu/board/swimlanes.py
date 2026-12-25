@@ -14,10 +14,8 @@ if TYPE_CHECKING:
 def ensure_swimlane(client: SqlCardClient, board_id: int, name: str) -> int:
     """The id of the board's active swimlane called ``name``, created when the board has none.
 
-    The name is matched exactly. The board answers an ``addSwimlane`` for a name the board already
-    carries with a false-ish reply rather than the existing id, so a refused create is read back
-    once: a lane another writer added between the two calls is that answer, and only a board that
-    still has no such lane is an error.
+    The board answers false, not the existing id, for a name it already has, so a refused create is read
+    back once: another writer may have added the lane between the two calls.
     """
     wanted = name.strip()
     if not wanted:
@@ -58,10 +56,7 @@ def product_lane_name(product: str) -> str:
 def product_swimlane_id(client: SqlCardClient, board_id: int, product: str) -> int:
     """The lane a Product or Issue row belongs in: the one named after its product.
 
-    Nothing about the board takes part in the choice — not the order of the lanes, not which lane
-    happens to be first, not whether a `Default swimlane` exists — so every writer, every retry and
-    every restore of the same record choose the same lane. Project bindings take no part either.
-
-    This is the one implementation of that rule; both secretarial writers call it.
+    The board's lanes take no part in the choice, so every writer, retry and restore of one record
+    chooses the same lane.
     """
     return ensure_swimlane(client, board_id, product_lane_name(product))

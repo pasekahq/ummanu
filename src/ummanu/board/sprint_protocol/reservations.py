@@ -16,7 +16,7 @@ from ummanu.kernel.errors import TaskError
 from ummanu.runtime.redact import in_head_sandbox
 
 _GUARD_INDEX = "sprints/active-repositories.json"
-# Version 1 indexes are rebuilt: guards key by project, not repository path.
+# An index of another version is rebuilt. Version 2 keys guards by project, not repository path.
 _GUARD_INDEX_VERSION = 2
 _ADMISSION_LOCK = "sprints/admission.lock"
 # Sandboxed roles whose refused index write is skipped. None of them creates or reopens a sprint, so
@@ -44,10 +44,7 @@ def sprint_guard_index_initialized(data_dir: str | Path) -> bool:
 
 
 def require_active_sprint_projects(data_dir: str | Path) -> dict[str, list[str]]:
-    """Read the reserved-project index without confusing an unreadable index with an
-    empty one. Unlike admission's missing-index view, release-report reads refuse
-    unreadable/invalid data and name its file.
-    """
+    """The reserved-project index, refusing a missing or unreadable one instead of answering empty."""
     index = _read_guard_index(Path(data_dir) / _GUARD_INDEX)
     if index is None:
         raise TaskError(
@@ -97,9 +94,10 @@ def _sprint_guard_index_lock(data_dir: str | Path):
 
 @contextmanager
 def sprint_admission_lock(data_dir: str | Path):
-    """Serialize every admission of an open sprint on this installation. The rules for
-    opening a sprint are reads of live state, so two writers that both check before
-    either writes would each see no open sprint and both create one.
+    """Serialize every admission of an open sprint on this installation.
+
+    The rules for opening a sprint read live state, so two writers that both checked before either wrote
+    would each see no conflict and both open one.
     """
     with file_lock(Path(data_dir) / _ADMISSION_LOCK):
         yield
@@ -107,10 +105,11 @@ def sprint_admission_lock(data_dir: str | Path):
 
 @contextmanager
 def _refused_in_head_sandbox():
-    """A sandboxed head reads the index but may not write it: `sprints/` is read-only to it, so it
-    cannot plant a link there for an unconfined writer to follow. For `_INDEX_SKIP_ROLES` the refresh
-    is skipped; the dispatcher keeps the index, and every guard still verifies each named sprint on the
-    live board. For any other role the refusal stays an error."""
+    """Skip an index write the head sandbox refuses, for `_INDEX_SKIP_ROLES` only.
+
+    `sprints/` is read-only to a sandboxed head, so it cannot plant a link there for an unconfined writer
+    to follow. The dispatcher keeps the index, and every guard verifies each named sprint on the board.
+    """
     try:
         yield
     except PermissionError:

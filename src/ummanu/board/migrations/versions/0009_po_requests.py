@@ -1,4 +1,4 @@
-"""PO request ids: each /po form request id owns one operation with fixed inputs (secretary-1631)."""
+"""PO request ids: each /po form request id owns one operation with fixed inputs."""
 
 from __future__ import annotations
 
@@ -17,8 +17,8 @@ _TIMESTAMPTZ = postgresql.TIMESTAMP(timezone=True)
 
 
 def upgrade() -> None:
-    # The one idempotency record of /po: written by `PoStore` in the transaction that creates the
-    # session or the turn the request made, and read before anything else in that transaction.
+    # The idempotency record of /po: `PoStore` writes it in the transaction that creates the request's
+    # session or turn, and reads it before anything else there.
     op.create_table(
         "po_requests",
         sa.Column("request_id", sa.Text(), primary_key=True),

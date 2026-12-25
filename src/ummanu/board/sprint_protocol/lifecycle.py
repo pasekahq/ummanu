@@ -1,4 +1,4 @@
-"""Cohesive staged close/reopen capability of the public SprintWriter."""
+"""Staged close and reopen of the public SprintWriter."""
 
 from __future__ import annotations
 
@@ -52,10 +52,10 @@ class SprintLifecycleMixin:
         reason: str = "",
         closeout: str = "",
     ) -> dict[str, Any]:
-        """Close a sprint on explicit typed decisions while preserving the durable JSON
-        contract. The PO closes any sprint; the observer closes the one it was launched
-        for, and is refused any other by the identity guard, outside the transaction so
-        the refusal stays audited.
+        """Close a sprint on explicit typed decisions.
+
+        The PO closes any sprint, the observer only the one it was launched for. The identity guard
+        refuses outside the transaction, so the refusal stays audited.
         """
         self._role(role, {"po", "observer"}, actor=actor)
         request_id = request_id or str(uuid.uuid4())
@@ -71,8 +71,8 @@ class SprintLifecycleMixin:
                 reason=reason,
                 closeout=closeout,
             )
-        # After the close committed, once per close record: a repeat of this request id answers the
-        # same record and writes nothing new, and a reopened sprint's next close is a new record.
+        # After the close committed, once per close record: a repeat of this request id writes nothing
+        # new, and a reopened sprint's next close is a new record.
         owner_events.record(
             owner_events.SPRINT_CLOSED,
             reference,
@@ -182,10 +182,10 @@ class SprintLifecycleMixin:
         return ProductIssueStore(self.client, data_dir=self.data_dir, instance=self.instance)
 
     def _declared_issue_states(self, declared: list[str]) -> dict[str, dict[str, Any]]:
-        """What every declared issue actually is, for the decisions to be matched
-        against. An installation without its instance directory cannot read
-        Product/Issue records at all; a close that needs to write one is refused for
-        that separately.
+        """What every declared issue actually is, for the decisions to be matched against.
+
+        Without the instance directory it answers nothing, and a close that needs to write an issue is
+        refused for that separately.
         """
         if self.instance is None:
             return {}
@@ -203,9 +203,9 @@ class SprintLifecycleMixin:
         return states
 
     def _close_step_status(self, request_id: str) -> str:
-        """Whether one step of a close is done, half-written, or still to do. The only
-        proof that a step happened is its own derived request id carrying a committed
-        event.
+        """Whether one step of a close is done, half-written or still to do.
+
+        The only proof that a step happened is a committed event under its own derived request id.
         """
         if self.audit.committed_event(request_id) is not None:
             return "done"
@@ -401,9 +401,9 @@ class SprintLifecycleMixin:
         )
 
     def _check_closeout_is_writable(self, document: str, text: str, *, actor: str) -> None:
-        """Refuse a closeout this installation cannot write, before anything is
-        written. Asked here it names what is missing and leaves the sprint open; asked
-        in the terminal phase, the same refusal would be a transaction to repair.
+        """Refuse a closeout this installation cannot write, before anything is written.
+
+        The same refusal in the terminal phase would leave a transaction to repair.
         """
         from ummanu.knowledge_write import KnowledgeError, check_knowledge_document
         from ummanu.state_repo import StateRepoError
@@ -448,9 +448,10 @@ class SprintLifecycleMixin:
     def _check_close_decisions_are_writable(
         self, plan: SprintCloseDecisions, *, role: str, states: Mapping[str, str]
     ) -> None:
-        """Preflight each planned close disposition against `card_transition` for the
-        closing role before any writes. Reject the whole plan if any edge is forbidden;
-        PO uses sprint override, observer cannot move cards out of Assessment.
+        """Refuse the whole plan before any write if one step of it cannot happen.
+
+        Each card disposition must be a `card_transition` edge of the closing role, and no card may have
+        live dispatcher work.
         """
         from ummanu.sprint_close import ALREADY_CLOSED, ALREADY_MOVED, DISPOSITION_TARGETS, KEEP_OPEN
 
@@ -715,8 +716,8 @@ class SprintLifecycleMixin:
         planned = targets.remaining_state_map
         writer = TaskWriter(self.client, data_dir=self.data_dir)
         reader = TaskReader(self.client)
-        # Every step of a close is written in the closing caller's own name. A PO close disposes a
-        # card through the sprint override; an observer's close needs none, the card is its sprint's.
+        # Every step is written in the closing caller's own name. A PO close disposes a card through the
+        # sprint override; an observer's needs none, the card is its sprint's.
         role = str(document["intent"]["role"])
         actor = str(document["intent"]["actor"])
         for entry in decisions.cards:
@@ -810,7 +811,7 @@ class SprintLifecycleMixin:
             )
         except KnowledgeError as exc:
             raise TaskError("backend_error", f"sprint close could not write its closeout: {exc}", 1) from None
-        # The knowledge writer's content revision of the closeout, where a Git commit id used to be.
+        # The knowledge writer's content revision of the closeout.
         step["payload"]["commit"] = written.commit
         step["payload"]["changed"] = bool(written.changed)
         self.audit.stage(step_request_id, step)
@@ -853,9 +854,10 @@ class SprintLifecycleMixin:
         request_id: str | None = None,
         observer: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Reopen through the same admission/staged-intent path as create. Require a
-        fresh explicit observer selection rather than inheriting a closed or migrated
-        value; write it before transitioning to open.
+        """Reopen a closed or stopped sprint under the admission rules of a create.
+
+        It takes a fresh explicit observer selection, never an inherited one, and writes it before the
+        transition to open.
         """
         # Admission before the SQL transaction and its advisory lock, the order create takes them in.
         with sprint_admission_lock(self.data_dir):
@@ -939,8 +941,8 @@ class SprintLifecycleMixin:
             sprint_document = self.reader.show(reference, include_cards=False)
             sprint = SprintWriteSnapshot.from_document(sprint_document, thresholds=self.thresholds)
             if not (document.get("progress") or {}).get("opened_done"):
-                # A staged reopen held nothing while it waited for its repeat, so the
-                # installation is measured again before this sprint becomes the open one.
+                # A staged reopen held nothing while it waited for its repeat, so conflicts are checked
+                # again before this sprint becomes the open one.
                 self._check_conflicts(sprint.admission(), excluding=reference)
             # The value the row carries now, recorded durably before the write that replaces it.
             self._record_observer_preimage(document, sprint)

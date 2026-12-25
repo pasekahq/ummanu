@@ -1,46 +1,9 @@
-"""The board store's schema, as SQLAlchemy models: the one source of truth for §3.
+"""The board store's schema as SQLAlchemy models: the source of truth for ``docs/BOARD_STORE.md`` §3.
 
-``docs/BOARD_STORE.md`` §3 remains the *description* of the target schema — it is what a reader
-argues with — and this module is that description made executable.  The owner's decision of
-2026-09-07 replaced the in-product SQL runner with SQLAlchemy and Alembic, so the schema is no
-longer a string of DDL shipped in the tree: it is these declarations, and the Alembic revision
-that builds an empty database is checked against them (``tests/test_board_store_schema.py``
-compares the migrated database with this metadata and fails on any drift).
-
-Everything §3 constrains is declared here, including the parts an ORM does not express by itself:
-
-* every closed vocabulary of §3.12 is a `CheckConstraint`, never a reference table;
-* the four partial unique indexes of §3.6 and §3.8 are `Index(..., postgresql_where=...)`;
-* the four `ref`-shaped generated columns are `Computed(..., persisted=True)`, PostgreSQL
-  generated columns — `products.ref`, `issues.ref`, `issue_comments.issue_ref` and
-  `product_comments.product_ref`;
-* §3.3's two scoped sprint cursors are `DEFERRABLE INITIALLY DEFERRED` composite foreign keys,
-  and every constraint §3.13 defers to step 2 carries ``use_alter=True`` so it is emitted as an
-  ``ALTER TABLE`` after the tables exist, exactly as §3.13 orders it;
-* the eleven `jsonb` columns are the eleven §3.10 names and no others.
-
-Revision `0002_board_gaps` moved four things here, each named by the import run of
-`secretary-1583` on the live board (2026-09-07) that found it: `issue_comments` (479 comments on
-Issue rows had no table), `issues.extensions` (nine metadata keys on 158 Issue rows had no home),
-the sprint's identity (`sprints.ref` is the primary key and `sprint_number` a nullable unique
-number, because two live sprints are `sprint:canary-terra-20260813` and
-`sprint:canary-terra-final-20260813` and an `integer` primary key cannot hold them), and the two
-records that had no representable field — a card with no `project` metadata and nine `blocked_by`
-values naming cards that are not on the board.
-
-Revision `0003_task_type_optional` completed that same list: the import run of
-`secretary-1585` (2026-09-07) named one card the store still could not hold, `secretary-583`
-again, this time for carrying no `task_type` metadata against a `NOT NULL` column.  The column is
-nullable now and its `CHECK` admits NULL or a value of the closed vocabulary — the board's silence,
-stored as silence.
-
-Revision `0005_sprint_sql` completes the typed Sprint runtime after Product and Issue,
-preserves declared relation order, retains malformed restored resume timestamps as evidence, and
-makes card-to-sprint restore references deferrable inside the one restore transaction.
-
-The version table is Alembic's ``alembic_version`` and is not declared here: it is the migration
-tool's own bookkeeping, it is created by the tool, and inventing a second one beside it is what
-§7.4 no longer does.
+The Alembic revisions build the database; ``tests/test_board_store_schema.py`` compares the migrated
+result with this metadata and fails on drift. Closed vocabularies are `CheckConstraint`, never reference
+tables, and every constraint §3.13 defers to step 2 carries ``use_alter=True``. Alembic's own
+``alembic_version`` table is not declared here.
 """
 
 from __future__ import annotations
@@ -51,7 +14,7 @@ from sqlalchemy.orm import DeclarativeBase
 
 from ummanu.board.budget_candidates import CANDIDATE_PREDICATE
 
-#: `timestamptz`, the only time type in this schema (§3).
+#: The only time type in this schema (§3).
 TIMESTAMPTZ = TIMESTAMP(timezone=True)
 
 
@@ -61,11 +24,10 @@ class Base(DeclarativeBase):
 
 metadata = Base.metadata
 
-#: §9: the allocator for `sprint:N`.  A standalone sequence, not a column default: §9 hands the
-#: number out before the row exists.
+#: The allocator for `sprint:N` (§9). Not a column default: the number is handed out before the row exists.
 SPRINT_NUMBER_SEQ = sa.Sequence("sprint_number_seq", metadata=metadata)
 
-#: The shared board-client identity for Cards. Public per-project task numbers are separate.
+#: The board-client identity of Cards, separate from the public per-project task numbers.
 CARD_BOARD_KEY_SEQ = sa.Sequence("card_board_key_seq", metadata=metadata, start=1, maxvalue=1_999_999_999)
 
 
@@ -127,7 +89,7 @@ class Repository(Base):
 
 
 class ProductProject(Base):
-    """Product.projects, today a JSON array."""
+    """`Product.projects`."""
 
     __tablename__ = "product_projects"
 
@@ -155,9 +117,7 @@ class Issue(Base):
     close_reason = sa.Column(sa.Text)
     github_repository = sa.Column(sa.Text)  # owner/repo of the mirrored GitHub issue
     github_number = sa.Column(sa.Integer)
-    # 0002: nine leftover metadata keys ride on 158 Issue rows, and 72 Issues sit in a lane that
-    # is not their product's.  Without this column the import drops them; with it they are
-    # provenance a query can find, exactly as `tasks.extensions` is (§8.2).
+    # Provenance the schema does not name, like `tasks.extensions` (§8.2).
     extensions = sa.Column(JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))  # (J6)
     created_at = sa.Column(TIMESTAMPTZ, nullable=False)
     updated_at = sa.Column(TIMESTAMPTZ, nullable=False)
@@ -186,10 +146,9 @@ class Issue(Base):
 class Sprint(Base):
     __tablename__ = "sprints"
 
-    # §9's stable identifier *is* the identity: a reference the board carries is representable
-    # here whatever it spells.  `sprint_number` stays for §9's allocator and for the numbering
-    # rule, as a nullable unique column rather than as the key.
-    ref = sa.Column(sa.Text, primary_key=True)  # "sprint:1037", "sprint:canary-terra-20260813"
+    # The identity is the reference (§9), because not every reference is numbered; `sprint_number`
+    # serves §9's allocator.
+    ref = sa.Column(sa.Text, primary_key=True)  # "sprint:<N>", or another "sprint:..." spelling
     board_key = sa.Column(sa.BigInteger, nullable=False, unique=True)
     sprint_number = sa.Column(sa.Integer, autoincrement=False)  # N in sprint:N, NULL when unnumbered
     goal = sa.Column(sa.Text, nullable=False)
@@ -199,20 +158,17 @@ class Sprint(Base):
     observer = sa.Column(JSONB)  # (J1)
     worker_pin = sa.Column(sa.Text)
     reviewer_pin = sa.Column(sa.Text)
-    # The PO session that opened the sprint, and the productions its operations may touch (0016).
-    # Null and empty for every sprint opened before them; both are set at create and never inferred.
+    # The sprint's PO session, and the productions its operations may touch; null and empty mean undeclared.
     po_session = sa.Column(sa.Text)
     allowed_productions = sa.Column(ARRAY(sa.Text), nullable=False, server_default=sa.text("'{}'::text[]"))
     owner_decisions = sa.Column(JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
-    # Addressable DoD items (0031); NULL for a sprint whose DoD is only the text above.
+    # Addressable DoD items; NULL for a sprint whose DoD is only the text above.
     dod_items = sa.Column(JSONB)
     local_run_exceptions = sa.Column(JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
-    # The e2e run budget (0023): runs the sprint may dispatch and runs it dispatched, one
-    # `sprint_e2e_charges` row each. Every sprint opened before it reads 3 and 0.
+    # Runs the sprint may dispatch and runs it dispatched, one `sprint_e2e_charges` row each.
     e2e_budget = sa.Column(sa.Integer, nullable=False, server_default=sa.text("3"))
     e2e_used = sa.Column(sa.Integer, nullable=False, server_default=sa.text("0"))
-    # Both cursors are scoped to this sprint by composite foreign key, not by a bare
-    # existence check.  See "Scoped relations" in §3.3.
+    # Both cursors are scoped to this sprint by composite foreign key, not by a bare existence check (§3.3).
     current_task_ref = sa.Column(sa.Text)
     resume_id = sa.Column(sa.BigInteger)
     close_reason = sa.Column(sa.Text)
@@ -225,8 +181,8 @@ class Sprint(Base):
     __table_args__ = (
         sa.UniqueConstraint("sprint_number"),
         sa.CheckConstraint("ref ~ '^sprint:'", name="sprint_ref_is_a_sprint_reference"),
-        # A numbered reference keeps its number, and only a numbered reference has one: this is
-        # what stops `sprint_number_seq` from handing out a number some `sprint:N` already spells.
+        # A numbered reference has exactly its own number, so `sprint_number_seq` cannot hand out a
+        # number some `sprint:N` already spells.
         sa.CheckConstraint(
             "(ref ~ '^sprint:[0-9]+$') = (sprint_number IS NOT NULL) AND "
             "(sprint_number IS NULL OR ref = 'sprint:' || sprint_number)",
@@ -244,8 +200,7 @@ class Sprint(Base):
         sa.CheckConstraint(
             "dod_items IS NULL OR jsonb_typeof(dod_items) = 'array'", name="sprint_dod_items_are_array"
         ),
-        # §3.13 step 2: `tasks` and `sprint_resumes` do not exist yet, and both relations are
-        # mutual, so these are emitted as ALTER TABLE after every table is created.
+        # Both relations are mutual, so they are emitted as ALTER TABLE after every table is created (§3.13).
         sa.ForeignKeyConstraint(
             ["current_task_ref", "ref"],
             ["tasks.task_ref", "tasks.sprint_ref"],
@@ -282,7 +237,7 @@ class SprintIssue(Base):
 
 
 class SprintCurrentTask(Base):
-    """One current card of a sprint (0039); `sprints.current_task_ref` names the lowest ordinal."""
+    """One current card of a sprint; `sprints.current_task_ref` names the lowest ordinal."""
 
     __tablename__ = "sprint_current_tasks"
 
@@ -315,7 +270,7 @@ class SprintResume(Base):
     dod_state = sa.Column(sa.Text, nullable=False)
     next_safe_step = sa.Column(sa.Text, nullable=False)
     recorded_at = sa.Column(TIMESTAMPTZ, nullable=False)
-    # Restore must retain malformed legacy evidence so freshness can report it as stale.
+    # Restore keeps malformed legacy evidence so freshness can report it as stale.
     recorded_at_source = sa.Column(sa.Text)
     po_request = sa.Column(JSONB)
 
@@ -333,9 +288,9 @@ class SprintResume(Base):
 
 
 class SprintE2eCharge(Base):
-    """One e2e run charged to a sprint's e2e budget (revision 0023, `board/e2e_budget.py`).
+    """One e2e run charged to a sprint's e2e budget (`board/e2e_budget.py`).
 
-    Written with `sprints.e2e_used`'s increment, in the transaction of the run's dispatch intent; its
+    Written with `sprints.e2e_used`'s increment, in the transaction of the run's dispatch intent; the
     dispatch id is the key, so a run is never charged twice.
     """
 
@@ -353,8 +308,6 @@ class SprintBudgetEvent(Base):
     __tablename__ = "sprint_budget_events"
 
     budget_event_id = sa.Column(sa.BigInteger, sa.Identity(always=True), primary_key=True)
-    # Since the sprint's identity is its reference, this is the reference itself: the generated
-    # `sprint_ref` column §3.9's claim key used to need is now the scoping column.
     sprint_ref = sa.Column(sa.Text, sa.ForeignKey("sprints.ref", ondelete="CASCADE"), nullable=False)
     event_type = sa.Column(sa.Text, nullable=False)
     charged = sa.Column(sa.Boolean, nullable=False)
@@ -392,7 +345,7 @@ class SprintBudgetEvent(Base):
 class Task(Base):
     __tablename__ = "tasks"
 
-    task_ref = sa.Column(sa.Text, primary_key=True)  # "secretary-1580"
+    task_ref = sa.Column(sa.Text, primary_key=True)  # "<project>-<task_number>"
     board_key = sa.Column(
         sa.BigInteger,
         CARD_BOARD_KEY_SEQ,
@@ -400,20 +353,17 @@ class Task(Base):
         nullable=False,
         unique=True,
     )
-    # Nullable since 0002: `secretary-583` carries no `project` metadata, and a NOT NULL column
-    # would have made that card the one record the board holds and the store cannot (§8.6).
+    # NULL for a card that names no project: the board's silence is stored, not refused or invented.
     project_id = sa.Column(sa.Text, sa.ForeignKey("projects.project_id"))
     task_number = sa.Column(sa.Integer, nullable=False)
     title = sa.Column(sa.Text, nullable=False)
     description = sa.Column(sa.Text, nullable=False, server_default=sa.text("''"))
-    # Nullable since 0003: `secretary-583` carries no `task_type` metadata either, and the
-    # board's silence is stored as NULL rather than as an invented type (§8.6).
+    # NULL for a card that names no type, never an invented one.
     task_type = sa.Column(sa.Text)
     state = sa.Column(sa.Text, nullable=False)
-    # Since 0011: whether the card is reviewed, as its creator chose. NULL is a card written before
-    # the choice was stored, and every such card was reviewed, so readers take NULL as `required`.
+    # Whether the card is reviewed, as its creator chose; readers take NULL (no stored choice) as `required`.
     review = sa.Column(sa.Text)
-    # Since 0011: a research card that touches live systems within the bounds its description declares.
+    # A research card that touches live systems within the bounds its description declares.
     live_impact = sa.Column(sa.Boolean, nullable=False, server_default=sa.text("false"))
     archived = sa.Column(sa.Boolean, nullable=False, server_default=sa.text("false"))
     position = sa.Column(sa.Integer, nullable=False, server_default=sa.text("0"))
@@ -450,7 +400,6 @@ class Task(Base):
     __table_args__ = (
         sa.CheckConstraint("title <> ''"),
         sa.CheckConstraint(
-            # `decision` and `operation` since 0017, `wait` since 0020.
             "task_type IS NULL OR task_type IN ('code','research','infra','decision','operation','wait')",
             name="task_type_is_a_known_type_or_nothing",
         ),
@@ -477,14 +426,14 @@ class Task(Base):
         ),
         sa.CheckConstraint("task_number < 2000000000", name="task_number_is_in_card_key_range"),
         sa.UniqueConstraint("project_id", "task_number"),
-        # The target the sprint's scoped cursor and decision keys need (§3.3, §3.8).
-        # Redundant with the primary key by design.
+        # The target of the sprint's scoped cursor and decision keys (§3.3, §3.8); redundant with the
+        # primary key by design.
         sa.UniqueConstraint("task_ref", "sprint_ref"),
     )
 
 
 class TaskRetryHead(Base):
-    """`retry_heads`, today a delimited string."""
+    """`retry_heads`."""
 
     __tablename__ = "task_retry_heads"
 
@@ -503,11 +452,8 @@ class TaskIssue(Base):
 class TaskDependency(Base):
     """`blocked_by`.
 
-    Two columns since 0002, because nine `blocked_by` values on this board name cards that are
-    not on it (`triggered-agents-*`, `memory-mcp-*`).  `depends_on` is the reference as the card
-    writes it and is always kept; `depends_on_task` is the same reference *as a foreign key* and
-    is set exactly when the board holds that card, so a dependency that resolves is still checked
-    relationally and one that does not is still a row (§8.6).
+    `depends_on` is always the reference as the card writes it, even when the board holds no such card;
+    `depends_on_task` is the same reference as a foreign key, set exactly when it does.
     """
 
     __tablename__ = "task_dependencies"
@@ -573,8 +519,7 @@ class SprintComment(Base):
     body = sa.Column(sa.Text, nullable=False)
     actor_role = sa.Column(sa.Text)
     actor_id = sa.Column(sa.Text)
-    # Unique *per claimed request*; the namespace itself is `requests` (§3.9), which is
-    # created later, so the foreign key is a §3.13 step 2 constraint.
+    # Unique per claimed request. `requests` (§3.9) is created later, hence a §3.13 step 2 foreign key.
     request_id = sa.Column(sa.Text)
     created_at = sa.Column(TIMESTAMPTZ, nullable=False)
 
@@ -614,27 +559,17 @@ class TaskComment(Base):
 
 
 class IssueComment(Base):
-    """The Issue comment table, added by 0002.
-
-    `secretary-1583` read the live board and found 479 comments on Issue rows with nowhere to go:
-    §3.7 declared two comment tables and both are foreign-keyed to their own entity, so a comment
-    on an Issue was the largest single record loss the import found.  This is §3.7's shape again,
-    unchanged — the same columns, the same claim key, the same place in §3.13 — with `issues` as
-    the entity. Revision 0004 subsequently gave Products the same lossless comment shape.
-    """
-
     __tablename__ = "issue_comments"
 
     comment_id = sa.Column(sa.BigInteger, sa.Identity(always=True), primary_key=True)
     issue_id = sa.Column(sa.Text, sa.ForeignKey("issues.issue_id", ondelete="CASCADE"), nullable=False)
-    marker = sa.Column(sa.Text)  # role, or issue:* — the same vocabulary §8.1 lists
+    marker = sa.Column(sa.Text)  # role, or issue:* (§8.1)
     body = sa.Column(sa.Text, nullable=False)
     actor_role = sa.Column(sa.Text)
     actor_id = sa.Column(sa.Text)
     request_id = sa.Column(sa.Text)  # FK added in §3.13 step 2
     created_at = sa.Column(TIMESTAMPTZ, nullable=False)
-    # §3.13 step 2: the generated ref the composite claim key joins on, exactly as the sprint
-    # tables did before the sprint's identity became its reference.
+    # The generated ref the composite claim key joins on.
     issue_ref = sa.Column(sa.Text, sa.Computed("'issue:' || issue_id", persisted=True))
 
     __table_args__ = (
@@ -691,8 +626,8 @@ class SprintDecision(Base):
     verdict = sa.Column(sa.Text, nullable=False)
     actual = sa.Column(sa.Text)
     reason = sa.Column(sa.Text, nullable=False)
-    # References `requests`, deliberately NOT unique: one close claims one id and
-    # writes one decision per declared issue and per remaining card (§3.9).
+    # References `requests`, deliberately NOT unique: one close claims one id and writes one decision
+    # per declared issue and per remaining card (§3.9).
     request_id = sa.Column(sa.Text, nullable=False)
     decided_at = sa.Column(TIMESTAMPTZ, nullable=False)
 
@@ -772,10 +707,9 @@ class Request(Base):
         sa.CheckConstraint(
             "(status = 'staged') = (settled_at IS NULL)", name="request_settled_matches_status"
         ),
-        # The target of every child's composite claim key.  Redundant with the primary key by
-        # design, exactly as the scoped sprint keys of §3.3 are.
+        # The target of every child's composite claim key; redundant with the primary key by design.
         sa.UniqueConstraint("request_id", "ref", name="requests_ref_identity"),
-        # `0012`: every narrowing `SqlTaskAudit` reads with, so a read costs its slice.
+        # One index per narrowing `SqlTaskAudit` reads with, so a read costs its slice.
         sa.Index(
             "requests_committed_by_ref",
             "ref",
@@ -804,7 +738,7 @@ class Request(Base):
             "request_id",
             postgresql_where=sa.text("(intent -> 'data') ? 'attempt_outcome_owed'"),
         ),
-        # `0013`: only the budget pass's candidates, in claim order (`budget_candidates`).
+        # Only the budget pass's candidates, in claim order (`budget_candidates`).
         sa.Index(
             "requests_budget_candidates",
             "settled_at",
@@ -859,7 +793,7 @@ class BoardEvent(Base):
     )
 
 
-# --- PO head sessions, turns and feed (revision 0008, sprint:1442) -------------------------
+# --- PO head sessions, turns and feed -----------------------------------------------------
 
 
 class PoSession(Base):
@@ -873,14 +807,14 @@ class PoSession(Base):
     cwd = sa.Column(sa.Text, nullable=False)
     created_at = sa.Column(TIMESTAMPTZ, nullable=False)
     state = sa.Column(sa.Text, nullable=False)
-    # Claude's is chosen by the ummanu at creation; Codex's is its thread_id, known after turn 1.
+    # Claude's is chosen at creation; Codex's is its thread_id, known after turn 1.
     cli_session_id = sa.Column(sa.Text)
-    # The owner's close (0010): both set exactly when the session is closed, never cleared.
+    # The owner's close: both set exactly when the session is closed, never cleared.
     closed_at = sa.Column(TIMESTAMPTZ)
     closed_by = sa.Column(sa.Text)
-    # The reasoning effort chosen at creation (0015); `default` passes the CLI no effort flag.
+    # The reasoning effort chosen at creation; `default` passes the CLI no effort flag.
     effort = sa.Column(sa.Text, nullable=False, server_default=sa.text("'default'"))
-    # A readable name the owner or the PO sets (0019); null is untitled. A sprint's session is `sprint:<N>`.
+    # A readable name the owner or the PO sets; null is untitled. A sprint's session is `sprint:<N>`.
     title = sa.Column(sa.Text)
 
     __table_args__ = (
@@ -908,7 +842,7 @@ class PoTurn(Base):
     # Boot id and kernel start time of `pid`: recovery kills only the process it started.
     process_identity = sa.Column(sa.Text)
     reason = sa.Column(sa.Text)
-    # The model the CLI reported it ran for this turn (0015), null when it reported none.
+    # The model the CLI reported it ran for this turn, null when it reported none.
     resolved_model = sa.Column(sa.Text)
 
     __table_args__ = (
@@ -958,7 +892,7 @@ class PoFeedEntry(Base):
 
 
 class PoRequest(Base):
-    """A /po form request id and the one operation, with fixed inputs, it belongs to (revision 0009)."""
+    """A /po form request id and the one operation, with fixed inputs, it belongs to."""
 
     __tablename__ = "po_requests"
 
@@ -974,7 +908,7 @@ class PoRequest(Base):
 
     __table_args__ = (
         sa.CheckConstraint(
-            # `po_sprint_session` since 0016; `ummanu.po.store.REQUEST_OPERATIONS` is the same list.
+            # `ummanu.po.store.REQUEST_OPERATIONS` is the same list.
             "operation IN ('po_session_create','po_send','po_sprint_session')",
             name="po_request_operation_in_vocabulary",
         ),
@@ -991,11 +925,10 @@ class PoRequest(Base):
 
 
 class OwnerEvent(Base):
-    """What needs the owner, and what the owner should know (revision 0018; 0021 adds a kind; `board.owner_events`).
+    """What needs the owner, and what the owner should know.
 
-    Written only through `board.owner_events.record`, idempotent on `dedup_key`; read by the web's
-    bell. `class` is derived from `kind` (`owner_events.KIND_CLASS`), and the CHECKs below are those
-    lists: `class` joins the vocabulary and the rule together with a new kind.
+    Written only through `board.owner_events.record`, idempotent on `dedup_key`. The CHECKs below restate
+    `owner_events.KIND_CLASS`: a new kind joins the vocabulary and the class rule together.
     """
 
     __tablename__ = "owner_events"
@@ -1032,11 +965,11 @@ class OwnerEvent(Base):
 
 
 class OriginReturn(Base):
-    """What a delegated card owes its PO session (revision 0022, `board.origin_outbox`).
+    """What a delegated card owes its PO session (`board.origin_outbox`).
 
     One row per transition into Done or Blocked of a card with a PO origin, written by
-    `SqlTaskAudit.append` in the transaction that commits the transition; its delivery is recorded
-    once by the dispatcher (`dispatch/origin_returns.py`).
+    `SqlTaskAudit.append` in the transaction that commits the transition; the dispatcher records its
+    delivery once (`dispatch/origin_returns.py`).
     """
 
     __tablename__ = "origin_returns"
@@ -1068,13 +1001,12 @@ class OriginReturn(Base):
     )
 
 
-#: The three §5.5 role names.  They are literals of the design, not of one installation:
-#: `board-store.env` carries the *passwords*, which is what the revision takes as parameters.
+#: The three §5.5 role names, the same in every installation; `board-store.env` carries only the passwords.
 OWNER_ROLE = "ummanu_owner"
 APP_ROLE = "ummanu_app"
 READ_ROLE = "ummanu_read"
 
-#: The generated credentials §5.5's fence needs, named the way the revision asks for them.
+#: The credentials §5.5's roles need, named the way the revision asks for them.
 PASSWORD_PARAMETERS = ("app_password", "read_password")
 
 #: The columns §3.10 declares `jsonb`, and the only ones in the schema.

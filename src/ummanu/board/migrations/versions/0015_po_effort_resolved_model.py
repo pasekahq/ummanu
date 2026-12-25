@@ -12,13 +12,11 @@ depends_on = None
 
 
 def upgrade() -> None:
-    # Every existing session was opened before an effort could be chosen, so it ran with the CLI's
-    # own: `default`, the value that passes no flag. Grants on both tables from 0008 cover new columns.
+    # `default` passes no flag to the CLI, which is how every existing session ran.
     op.add_column(
         "po_sessions", sa.Column("effort", sa.Text(), nullable=False, server_default=sa.text("'default'"))
     )
-    # What the CLI reported it ran for one turn; null for a turn that reported nothing, and for every
-    # turn settled before this revision.
+    # What the CLI reported it ran for one turn; null when it reported nothing.
     op.add_column("po_turns", sa.Column("resolved_model", sa.Text()))
 
 

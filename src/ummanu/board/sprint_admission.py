@@ -1,8 +1,7 @@
-"""Typed Sprint admission resources and local reservation index.
+"""Typed Sprint admission resources and the local reservation index.
 
-The live Sprint protocol still exposes dict-shaped documents at compatibility boundaries. This
-module owns the closed admission/resource shape used internally by collision checks and by the
-versioned local guard index, so those rules no longer pass ``dict[str, Any]`` through domain code.
+The closed shape collision checks and the versioned guard index use internally; dict-shaped documents
+stay at the boundaries.
 """
 
 from __future__ import annotations

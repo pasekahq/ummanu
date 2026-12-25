@@ -24,14 +24,13 @@ class AttemptUsagePhase(StrEnum):
 
 _ATTEMPT_USAGE_ROLES = frozenset({Role.WORKER, Role.REVIEWER})
 
-# Fields added after `attempt.usage` was released. An occurrence written before them reads with an
-# unknown resolved model and effort, which is what it is; every new occurrence writes all three.
+# Optional on read: older occurrences lack them and read as unknown. Every new one writes all three.
 _RESOLVED_FIELDS = frozenset({"resolved_model", "resolved_models", "resolved_effort"})
 
 
 @dataclass(frozen=True, slots=True)
 class TokenAccount:
-    """One canonical token account carried by an attempt-usage occurrence."""
+    """One token account of a usage occurrence; None is a dimension the provider did not report."""
 
     input: int | None = None
     cache_input: int | None = None
@@ -65,7 +64,7 @@ class TokenAccount:
 
 @dataclass(frozen=True, slots=True)
 class AttemptUsagePayload:
-    """Immutable domain value for the released ``attempt.usage`` event data."""
+    """The ``attempt.usage`` event data."""
 
     attempt: int
     attempt_id: str
@@ -87,9 +86,9 @@ class AttemptUsagePayload:
     tokens: TokenAccount
     session_totals: TokenAccount
     phase_baseline: TokenAccount
-    # What the provider journal says actually ran, session-wide through this phase's end: every
-    # distinct model id in order of last use (the last is `resolved_model`) and the last reasoning
-    # effort. Empty when the journal was not read or named none; never copied from `model`.
+    # What the provider journal says ran in the session through this phase's end: the distinct model ids
+    # in order of last use, the last being `resolved_model`, and the last reasoning effort. Empty when
+    # the journal named none; never copied from `model`.
     resolved_model: str = ""
     resolved_models: tuple[str, ...] = ()
     resolved_effort: str = ""

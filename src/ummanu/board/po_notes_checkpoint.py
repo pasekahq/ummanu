@@ -1,8 +1,7 @@
-"""The PO workspace notes file in the board checkpoint: exact bytes, explicit coverage, no overwrite.
+"""The PO workspace notes file `<data>/po/NOTES.md` in the board checkpoint.
 
-`<data>/po/NOTES.md` belongs to the PO. A capture is one read of that regular file, or a confirmed
-absence; a checkpoint without the `po_notes` declaration predates the capability. Restore creates
-the file from the selected capture and never replaces or removes what a target already holds.
+A capture holds the file's exact bytes or its confirmed absence; a checkpoint without the `po_notes`
+declaration has no capture. Restore never replaces or removes a file the target holds.
 """
 
 from __future__ import annotations
@@ -31,7 +30,7 @@ _UNSUPPORTED = {"symlink", "directory", "regular"}
 
 
 class PoNotesError(ValueError):
-    """PO notes cannot be captured or restored without changing their bytes or the PO's file."""
+    """PO notes cannot be captured or restored unchanged."""
 
 
 @dataclass(frozen=True)
@@ -42,7 +41,7 @@ class NotesCapture:
 
 
 def notes_coverage(content: bytes | None) -> dict[str, Any]:
-    """Bind a present file, including an empty one, to its exact size and digest."""
+    """The declaration of a capture: absent, or present with the exact size and digest."""
     if content is None:
         return {"version": 1, "state": "absent"}
     return {
@@ -154,7 +153,7 @@ def _payload_text(payload: str) -> str:
 
 
 def read_checkpoint_notes(directory: Path) -> NotesCapture | None:
-    """Validate the declared capture before any write; no declaration and no payload is legacy."""
+    """The validated capture, or None for a checkpoint with neither declaration nor payload."""
     try:
         board = open_checkpoint_board(directory)
         summary = read_export_summary(board)
@@ -204,9 +203,8 @@ def _conflict() -> PoNotesError:
 def publish_notes(data_dir: Path, content: bytes) -> bool:
     """Create `<data>/po/NOTES.md` as a private file holding `content`; True when this call created it.
 
-    A target file with exactly these bytes is parity; any other file there is a conflict, never
-    replaced. Publication is one hard link of a synced staged file, so a crash leaves either no
-    notes file or the whole one, and success always ends with a sync of `po/`.
+    An existing file with other bytes is a conflict. Publication is one hard link of a synced staged file,
+    so a crash leaves no notes file or the whole one, and success always ends with a sync of `po/`.
     """
     root = _open_data_dir(data_dir)
     try:
@@ -260,7 +258,7 @@ def _publish_beneath(workspace: int, content: bytes) -> bool:
         except FileExistsError:
             pass
         _discard_staged(workspace)
-    # A retry that finds the name an interrupted run linked still owes that run's directory sync.
+    # A name linked by an interrupted run still owes this directory sync.
     os.fsync(workspace)
     if _read_notes(workspace, stable=False) != content:
         raise (

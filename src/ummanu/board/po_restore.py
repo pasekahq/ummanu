@@ -39,7 +39,7 @@ def _digest(value: Any) -> str:
 
 @dataclass(frozen=True, repr=False)
 class PoRestorePlan:
-    """Persist these values before import; retries use the same source, time and native ids."""
+    """The host bindings frozen before an import, so a retry uses the same source, time and native ids."""
 
     source_sha256: str
     data_dir: str
@@ -132,9 +132,9 @@ def _check_plan_path(info: os.stat_result, *, directory: bool, private: bool) ->
 def prepare_po_restore(
     records: dict[str, list[dict[str, Any]]], data_dir: Path, *, interrupted_at: datetime
 ) -> PoRestorePlan:
-    """Persist or strictly reload one frozen plan under an existing canonical, owned target.
+    """Reload the plan stored under the target data directory, or persist a new one when none exists.
 
-    Only a missing plan permits creation; callers import in a later SQL transaction.
+    The target must be canonical and owned. Callers import in a later SQL transaction.
     """
     from ummanu.po.recovery_admission import recovery_target_lock
 
@@ -170,7 +170,7 @@ def prepare_po_restore(
                     with os.fdopen(descriptor, "rb") as handle:
                         _check_plan_path(os.fstat(handle.fileno()), directory=False, private=True)
                         plan = _load_plan(handle.read(), records, data_dir)
-                # A failed directory sync after rename must be completed by the next retry too.
+                # Also completes a directory sync that failed after an earlier run's rename.
                 fsync_directory(state)
                 return plan
     except (OSError, RuntimeError) as exc:
@@ -180,7 +180,7 @@ def prepare_po_restore(
 def plan_po_restore(
     records: dict[str, list[dict[str, Any]]], data_dir: Path, *, interrupted_at: datetime
 ) -> PoRestorePlan:
-    """Freeze a canonical target and fresh Claude ids; Codex starts without a provider context."""
+    """A plan with a fresh native id for every Claude session and none for Codex, which starts empty."""
     validate_po_records(records)
     if interrupted_at.tzinfo is None:
         raise PoCheckpointError("PO restore plan requires an aware interruption time")
@@ -200,7 +200,7 @@ def plan_po_restore(
 def normalized_po_records(
     records: dict[str, list[dict[str, Any]]], plan: PoRestorePlan
 ) -> dict[str, list[dict[str, Any]]]:
-    """Describe every allowed change without accessing source files or generating retry values."""
+    """The records as the plan imports them; every change comes from the plan, so a retry gives the same."""
     validate_po_records(records)
     if _digest(records) != plan.source_sha256:
         raise PoCheckpointError("PO restore plan field source_sha256 differs from the captured source")
@@ -283,7 +283,7 @@ def _row_parity(table: str, expected: dict[str, Any], actual: dict[str, Any]) ->
 def require_po_parity(
     expected: dict[str, list[dict[str, Any]]], actual: dict[str, list[dict[str, Any]]]
 ) -> None:
-    """Compare full ordered durable rows, redacting values and hashing identities in diagnostics."""
+    """Require equal rows in equal order; diagnostics redact values and hash identities."""
     if set(actual) != set(PO_COLUMNS):
         raise PoCheckpointError("PO restore table coverage mismatch")
     for table in PO_COLUMNS:
@@ -296,17 +296,17 @@ def require_po_parity(
 
 
 class PoRestoreStore:
-    """PO SQL restore over a SqlCardClient, without committing or activating provider contexts."""
+    """PO SQL restore over a SqlCardClient; it neither commits nor starts provider contexts."""
 
     def __init__(self, client: Any) -> None:
         self.client = client
 
     def export(self) -> dict[str, list[dict[str, Any]]]:
-        """Read all durable PO fields on the client's current connection and snapshot."""
+        """Read all PO records on the client's current connection and snapshot."""
         return export_po_records(self.client)
 
     def restore(self, records: dict[str, list[dict[str, Any]]], plan: PoRestorePlan) -> None:
-        """Insert missing identities under table locks, refusing conflicts and all extra target rows."""
+        """Insert missing rows under table locks; a conflicting or extra target row is refused."""
         from psycopg.types.json import Jsonb
 
         if not self.client._depth:
@@ -336,7 +336,7 @@ class PoRestoreStore:
                     values,
                 )
         require_po_parity(expected, self.export())
-        # Explicit identity inserts bypass nextval; never rewind a sequence, even after rollback.
+        # Explicit identity inserts bypass nextval; GREATEST never rewinds the sequence.
         if expected["po_feed"]:
             self.client._query(
                 "SELECT setval('po_feed_entry_id_seq', GREATEST(last_value, %s), true) "

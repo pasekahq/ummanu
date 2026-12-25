@@ -1,9 +1,4 @@
-"""Immutable, backend-neutral values used by the board protocol.
-
-The classes in this module are deliberately values rather than views of a
-board row.  Adapters are responsible for translating their backend rows
-before one of these objects crosses the protocol boundary.
-"""
+"""Immutable, backend-neutral values of the board protocol; adapters translate their rows into them."""
 
 from __future__ import annotations
 
@@ -68,21 +63,15 @@ class EventKind(StrEnum):
     CARD_UNBLOCKED = "card.unblocked"
     CARD_RETURNED = "card.returned"
     CARD_MOVED = "card.moved"
-    # Control-plane marker occurrences are Card facts too.  Their marker
-    # comments are a rendering of the data carried here, not a second source
-    # of the report, verdict, or observer decision.
+    # Card facts a marker comment renders; the event data is the source, not the comment.
     CARD_REPORTED = "card.reported"
     CARD_VERDICTED = "card.verdict"
     CARD_DECIDED = "card.decided"
-    # A refused rework is a durable Card fact: it names the registry boundary that prevented an
-    # observer instruction becoming authoritative, without inventing a worker outcome.
+    # An observer's rework refused because its artifact belongs to another role.
     CARD_DECISION_REFUSED = "card.decision_refused"
-    # What one completed worker or review phase cost, read from the provider's own structured
-    # records at the moment the phase ended.  It is a Card fact with no backend mutation: the
-    # journal is the only place a finished phase's token counts are durable at all.
+    # The provider-reported cost of one ended worker or review phase, durable only in this record.
     ATTEMPT_USAGE = "attempt.usage"
-    # A completed attempt's final lifecycle disposition.  This is deliberately
-    # an observation, never an edge the lifecycle reader may consume.
+    # An attempt's final disposition: an observation, never an edge for the lifecycle reader.
     ATTEMPT_OUTCOME = "attempt.outcome"
 
 
@@ -93,36 +82,30 @@ MARKER_EVENT_KINDS = frozenset({EventKind.CARD_REPORTED, EventKind.CARD_VERDICTE
 class AttemptUsageOutcome(StrEnum):
     """How the collection of one phase's provider usage ended.
 
-    Exactly one value says the counts are real. Every other value is a named degradation, so a
-    reader never has to tell "this phase cost nothing" apart from "nobody could read what it cost".
+    Only `COLLECTED` says the counts are real; every other value names why they could not be read.
     """
 
     COLLECTED = "collected"
-    # The provider read succeeded, but its derived session total is below an immutable earlier
-    # phase boundary. Recording a zero interval would disguise contradictory accounting evidence.
+    # The session total read is below an earlier phase's boundary; a zero interval would hide that.
     ARITHMETIC_CONTRADICTION = "arithmetic_contradiction"
-    # The head ran on an adapter that publishes no structured usage records at all.
+    # The adapter publishes no structured usage records.
     ADAPTER_UNSUPPORTED = "adapter_unsupported"
-    # The run never bound a provider session identity, so no journal belongs to it.
+    # The run never bound a provider session identity.
     SESSION_UNAVAILABLE = "session_unavailable"
-    # The session is identified but its structured record source was never bound to this run.
+    # The session is known, but its record source was never bound to this run.
     SOURCE_UNAVAILABLE = "source_unavailable"
-    # The bound source exists and could not be read: permissions, a removed file, an I/O error.
+    # The bound source could not be read: permissions, a removed file, an I/O error.
     SOURCE_UNREADABLE = "source_unreadable"
-    # The source was read and its structured usage records were not usable: a record that declared
-    # itself a usage record and carried a schema this adapter does not publish, or a journal in
-    # which nothing parsed at all. Distinct from USAGE_ABSENT, which is a journal that parsed.
+    # A usage record had a schema this adapter does not publish, or nothing in the journal parsed.
     RECORDS_MALFORMED = "records_malformed"
     # The source parsed and carries no usage record for this phase.
     USAGE_ABSENT = "usage_absent"
 
 
-# The five dimensions a phase is accounted in. A provider that reports none of a dimension leaves
-# it null: an absent dimension is never written down as a zero, because zero is a real count.
+# The dimensions a phase is accounted in. One the provider does not report is null, never zero.
 TOKEN_DIMENSIONS = ("input", "cache_input", "cache_read_input", "output", "reasoning")
 
-# The three accounts one occurrence carries, each in the same five dimensions: what this phase
-# owns, the running session total it ended at, and the durable boundary it started from.
+# What the phase owns, the session total it ended at and the boundary it started from.
 ATTEMPT_USAGE_ACCOUNTS = ("tokens", "session_totals", "phase_baseline")
 
 ATTEMPT_USAGE_ROLES = ("worker", "reviewer")
@@ -275,9 +258,8 @@ class Issue:
         close_reason: IssueCloseReason | str | None = None,
         github_issue: GitHubIssueLink | None = None,
     ) -> None:
-        # A staged board create historically exposes ``pending/pending`` before its metadata
-        # finish step.  Keep accepting that recovery-only wire shape, but normalize it to absence
-        # rather than polluting either closed vocabulary with a value that can never be persisted.
+        # A staged create reads as `pending/pending` until its metadata is written: absence, not a value
+        # of either vocabulary.
         if priority == "pending" or issue_kind == "pending":
             if priority != "pending" or issue_kind != "pending":
                 raise ValueError("incomplete Issue vocabulary must omit both priority and kind")
@@ -406,10 +388,7 @@ class RelatedRefs:
 class Event:
     """An immutable, schema-versioned board protocol occurrence.
 
-    The journal representation is deliberately a compact top-level document so
-    generic audit readers can still locate its request id and subject ref.
-    ``subject`` remains explicit in the durable shape, rather than requiring a
-    future reader to infer it from an event-kind prefix.
+    Its record keeps `request_id` and `ref` at the top level, where generic audit readers look for them.
     """
 
     RECORD_TYPE: ClassVar[str] = "board.protocol_event"
@@ -423,16 +402,11 @@ class Event:
     reason: str
     occurred_at: datetime
     related_refs: RelatedRefs = field(default_factory=RelatedRefs)
-    # Lifecycle data is optional so the v2 canon remains able to read the
-    # additive events introduced before Card transitions migrated.  A Card
-    # transition, however, carries both values: recovery must be able to prove
-    # the precise backend effect instead of inferring it from a broad event
-    # kind such as ``card.moved``.
+    # Both or neither. A transition carries them so recovery can prove the exact backend effect, which a
+    # broad kind such as `card.moved` does not name.
     source_state: str | None = None
     target_state: str | None = None
-    # Additive operation evidence.  Product/Issue creates have follow-up
-    # metadata writes, so recovery needs the normalized intended value rather
-    # than a second, private journal to complete or prove the occurrence.
+    # Operation evidence, including the intended value recovery needs to finish a staged create.
     data: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -460,9 +434,7 @@ class Event:
         _validate_attempt_usage_event(self.kind, self.entity_kind, self.data)
         _validate_attempt_outcome_event(self.kind, self.entity_kind, self.data)
         _validate_terminal_taxonomy_event(self.entity_kind, self.target_state, self.data)
-        # The journal spelling is UTC.  Keep the value canonical too, so an
-        # event read back from its own record compares equal to the value that
-        # was written, even when its caller supplied another aware timezone.
+        # Canonical UTC, as the record spells it, so an event read back compares equal to the written one.
         object.__setattr__(self, "occurred_at", self.occurred_at.astimezone(UTC))
 
     def to_record(self, request_id: str) -> dict[str, Any]:
@@ -478,8 +450,7 @@ class Event:
             "event_id": self.event_id,
             "kind": self.kind.value,
             "subject": {"kind": self.entity_kind.value, "ref": self.ref},
-            # Keep the old generic query surface useful without making it the
-            # protocol representation of the subject.
+            # For generic audit readers; `subject` is the protocol's own field.
             "ref": self.ref,
             "occurred_at": _format_time(self.occurred_at),
             "actor": actor,
@@ -570,7 +541,7 @@ def _validate_control_marker_event(
     reason: str,
     data: dict[str, Any],
 ) -> None:
-    """Keep the three declared marker kinds complete at the typed boundary."""
+    """Refuse a decision refusal or a report, verdict or decision marker with an incomplete payload."""
     if kind is EventKind.CARD_DECISION_REFUSED:
         if entity_kind is not EntityKind.CARD:
             raise ValueError("Card decision refusal requires a Card subject")
@@ -626,8 +597,7 @@ def _validate_control_marker_event(
     decision = data.get("decision")
     if decision not in DECISION_VALUES or marker != decision_marker(decision):
         raise ValueError("Card decision event has an unsupported marker payload")
-    # The field was added after `card.decided` was released. Historical records declare no
-    # protocol prerequisite, while every newly written value remains shape-checked below.
+    # Older records carry no such field, which reads as no prerequisite.
     prerequisites = data.get("protocol_prerequisites", [])
     if not isinstance(prerequisites, list) or any(
         not isinstance(value, str) or not value for value in prerequisites
@@ -638,7 +608,7 @@ def _validate_control_marker_event(
 
 
 def check_attempt_usage_resolved(model: Any, models: Any, effort: Any) -> None:
-    """The resolved-model fields of an ``attempt.usage`` occurrence, one rule for both boundaries."""
+    """Check the resolved-model fields of an ``attempt.usage`` occurrence, for events and payloads alike."""
     shaped = (
         isinstance(model, str)
         and isinstance(effort, str)
@@ -661,11 +631,9 @@ def _validate_attempt_usage_event(
     entity_kind: EntityKind,
     data: dict[str, Any],
 ) -> None:
-    """Keep an ``attempt.usage`` occurrence self-contained at the typed boundary.
+    """Refuse an ``attempt.usage`` payload a reader would need the provider session file to interpret.
 
-    The point of this event is that a reader never has to reopen a provider session file, so the
-    identity it binds — which round, which role, which head configuration, which provider session —
-    is a precondition of writing it rather than a convention its writers happen to follow.
+    Round, role, head configuration and provider session are therefore required, or named as absent.
     """
     if kind is not EventKind.ATTEMPT_USAGE:
         return
@@ -687,11 +655,10 @@ def _validate_attempt_usage_event(
         raise ValueError("attempt usage phase must be one of " + ", ".join(ATTEMPT_USAGE_PHASES))
     model = data.get("model")
     model_source = data.get("model_source")
-    # A model may legitimately be empty — an unpinned profile lets the CLI resolve one — but only
-    # under a source that says so, which is exactly the routing journal's own rule.
+    # A model may be empty, since an unpinned profile lets the CLI resolve one, but its source may not.
     if not isinstance(model, str) or not isinstance(model_source, str) or not model_source:
         raise ValueError("attempt usage events carry a model string and where it was resolved")
-    # Added after release: an occurrence written before them carries none of the three.
+    # Older occurrences carry none of the three.
     if any(name in data for name in ("resolved_model", "resolved_models", "resolved_effort")):
         check_attempt_usage_resolved(
             data.get("resolved_model"), data.get("resolved_models"), data.get("resolved_effort")
@@ -700,15 +667,12 @@ def _validate_attempt_usage_event(
     if session_id is not None and (not isinstance(session_id, str) or not session_id.strip()):
         raise ValueError("attempt usage session id must be a non-empty string or null")
     if session_id is None and not str(data.get("session_id_reason") or "").strip():
-        # A typed absence is a fact; a blank one is a reader guessing.
         raise ValueError("an absent attempt usage session id must record why it is absent")
     outcome = data.get("outcome")
     if not isinstance(outcome, str) or outcome not in set(AttemptUsageOutcome):
         raise ValueError("attempt usage events require a declared collection outcome")
     collected = outcome == AttemptUsageOutcome.COLLECTED
-    # The interval this phase owns, the session total it ended at, and the boundary it started
-    # from. The last two are what makes the interval checkable and what the next phase on the same
-    # provider session subtracts, so they are as much a part of the occurrence as the interval.
+    # Total and baseline make the interval checkable; the next phase of the session subtracts the total.
     for account in ATTEMPT_USAGE_ACCOUNTS:
         counts = data.get(account)
         if not isinstance(counts, dict) or set(counts) != set(TOKEN_DIMENSIONS):
@@ -722,9 +686,7 @@ def _validate_attempt_usage_event(
                 )
         if not collected and any(value is not None for value in counts.values()):
             raise ValueError("a degraded attempt usage outcome reports no token totals")
-        # `reasoning` is a contained subset of the inclusive `output`, in whichever accounts happen
-        # to know both. It is a property of each account on its own, so it holds for a historical
-        # all-three-or-none occurrence and for an independently attributed one alike.
+        # `output` includes `reasoning`; checkable in each account that knows both.
         comparable = counts["output"] is not None and counts["reasoning"] is not None
         if comparable and counts["reasoning"] > counts["output"]:
             raise ValueError(f"attempt usage {account} reasoning must be contained in its output")
@@ -734,12 +696,9 @@ def _validate_attempt_usage_event(
         baseline = data["phase_baseline"]
         if all(value is None for value in totals.values()):
             raise ValueError("a collected attempt usage outcome reports at least one session total")
-        # The three accounts are nullable per dimension and independently of each other, because a
-        # provider dimension can be absent from a predecessor and present here, or the reverse. What
-        # is *attributed* is still checkable: a dimension this phase owns names the boundary it was
-        # measured from and the total it was measured to. A dimension it does not own says so in both
-        # `tokens` and `phase_baseline` and never as a zero, while `session_totals` keeps whatever the
-        # provider did report so the next phase on this session has a boundary to subtract from.
+        # A dimension may be missing from this phase or its predecessor. One this phase owns has an
+        # interval, a baseline and a total. One it does not own is null in `tokens` and `phase_baseline`,
+        # while `session_totals` keeps the provider's figure as the next phase's boundary.
         for name in TOKEN_DIMENSIONS:
             owned, total, start = tokens[name], totals[name], baseline[name]
             if owned is None and start is None:
@@ -764,7 +723,7 @@ def _validate_attempt_outcome_event(
     entity_kind: EntityKind,
     data: dict[str, Any],
 ) -> None:
-    """Retain the Event kind/subject boundary before checking shared outcome facts."""
+    """Refuse an ``attempt.outcome`` event with a non-Card subject or an invalid payload."""
     if kind is not EventKind.ATTEMPT_OUTCOME:
         return
     if entity_kind is not EntityKind.CARD:
@@ -775,7 +734,7 @@ def _validate_attempt_outcome_event(
 def _validate_terminal_taxonomy_event(
     entity_kind: EntityKind, target_state: str | None, data: dict[str, Any]
 ) -> None:
-    """Keep optional forward taxonomy data at the ordinary typed-event boundary."""
+    """Refuse `terminal_taxonomy` data outside a Card transition or outside the taxonomy."""
     if "terminal_taxonomy" not in data:
         return
     if entity_kind is not EntityKind.CARD or target_state is None:
@@ -787,7 +746,7 @@ def _validate_terminal_taxonomy_event(
 
 
 def _format_time(value: datetime) -> str:
-    """An event's `occurred_at`, kept to the microsecond: events of one second order by it (CON-08)."""
+    """An event's `occurred_at` to the microsecond, because events of one second are ordered by it."""
     return rfc3339(value, microseconds=True)
 
 

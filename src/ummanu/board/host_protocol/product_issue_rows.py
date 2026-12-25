@@ -30,7 +30,7 @@ class ProductIssueRowsMixin:
         return board["id"], first["id"]
 
     def _issues_swimlane(self, board_id: int, entity: Product | Issue) -> int:
-        """The product lane of this record, by the one rule both secretarial writers share."""
+        """The product lane of this record."""
         return product_swimlane_id(
             self.client,
             board_id,

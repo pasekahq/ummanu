@@ -1,29 +1,12 @@
-"""The e2e run budget: what a sprint, or a card outside every sprint, may spend on e2e runs (secretary-1796).
+"""The e2e run budget of a sprint, or of a card outside every sprint. Every run pays for stands.
 
-Every e2e run the dispatcher dispatches pays for stands, so runs are budgeted.
+A sprint is charged when a run's dispatch intent is written, by a conditional UPDATE in the same
+transaction, so its cards can never together exceed the budget. A card outside every sprint may spend
+:data:`CARD_E2E_CAP` runs plus the raises recorded on it.
 
-- **A sprint** carries `e2e_budget` (runs it may dispatch, set at `sprint create --e2e-budget`, default
-  :data:`DEFAULT_E2E_BUDGET`), `e2e_used` and `e2e_charges` (one `{card, dispatch_id, at}` per charged
-  run): three columns of `sprints` (revision `0023_sprint_e2e_budget`). A run is charged when its
-  dispatch intent is written, before the POST, by one conditional UPDATE of the sprint row in the
-  transaction that writes the intent (`TaskWriter.record_e2e_intent`), so two cards of one sprint can
-  never together exceed the budget.
-- **A card outside every sprint** keeps the per-card cap of :data:`CARD_E2E_CAP` runs, counted from its
-  own run records, plus every raise recorded on it: the bag field :data:`E2E_CAP_FIELD`, JSON
-  `{"raises": [{add, authorized_by, decision, at}]}`, written only by `task e2e-budget`.
-
-A sprint first applies quoted standing decisions (`board.owner_decisions`): the PO can record grants
-from its owner conversation directly; a sprint-wide refusal prevents new admission with any counter.
-The released genuine owner-comment grant adapter below records the same grant entry.
-
-An uncovered spent budget is a money decision. The dispatcher cuts a `decision` card for it, once per budget
-generation (:func:`decision_request_id`; the generation is the budget, or the card's cap, the runs were
-spent against). The PO first applies standing authority or declines further runs, handing over only
-a new uncovered owner question. The released grant path raises only on the owner's recorded
-word: `sprint e2e-budget` / `task e2e-budget` with `--authorized-by`, the event id of an owner comment
-on that decision card (for a card's cap, also the after-merge batch decision that names the card spent,
-:func:`batch_decision_request_id`) made after its handover whose one answer line is `e2e budget: raise <N>`; the
-raise is that N and nothing else (:func:`authorized_raise`, :func:`owner_answer`).
+A spent budget with no standing owner decision (`board.owner_decisions`) becomes one `decision` card per
+budget generation, the budget or cap the runs were spent against. The raise commands take the event id of
+an owner comment on that card and raise by exactly the N it records (:func:`authorized_raise`).
 """
 
 from __future__ import annotations
@@ -37,42 +20,41 @@ from typing import Any
 from ummanu.board.extension_bag import card_bag
 from ummanu.board.owner_handover import HANDED_TO_OWNER, OWNER_ROLE
 
-#: What a sprint may spend when `sprint create` names no budget, and what 0023 gave every sprint.
+#: What a sprint may spend when `sprint create` names no budget.
 DEFAULT_E2E_BUDGET = 3
 #: Runs a card outside every sprint may dispatch before a raise.
 CARD_E2E_CAP = 3
 
-#: The sprint metadata the board client answers and takes (`sql_sprints`): the budget, the runs used,
-#: the charges (JSON list), and `add`, the write that raises the budget by that many in place.
+#: The sprint metadata keys of the board client (`sql_sprints`); the charges are a JSON list, and `add`
+#: is a write that raises the budget in place.
 SPRINT_E2E_BUDGET = "sprint_e2e_budget"
 SPRINT_E2E_USED = "sprint_e2e_used"
 SPRINT_E2E_CHARGES = "sprint_e2e_charges"
 SPRINT_E2E_BUDGET_ADD = "sprint_e2e_budget_add"
 
-#: The bag field of a card outside every sprint that records the raises of its own cap.
+#: The bag field with the raises of a card's own cap: `{"raises": [{add, authorized_by, decision, at}]}`.
 E2E_CAP_FIELD = "e2e_cap"
 
 #: The audit kinds of a raise: of a sprint's budget, and of one card's cap.
 SPRINT_BUDGET_RAISED = "e2e_budget_raised"
 CARD_CAP_RAISED = "e2e_cap_raised"
 
-#: The infix of an after-merge run's dispatch id (`<carrier>-e2e-am-<n>-<random>`, secretary-1807): a
-#: sprint's charges read it to count its after-merge runs.
+#: The infix of an after-merge run's dispatch id (`<carrier>-e2e-am-<n>-<random>`), by which a sprint's
+#: charges count its after-merge runs.
 AFTER_MERGE_DISPATCH_INFIX = "-e2e-am-"
 
 #: The request-id actions of a budget decision card: of a sprint, and of a card outside every sprint.
 SPRINT_DECISION_ACTION = "e2e-budget"
 CARD_DECISION_ACTION = "e2e-cap"
-#: The request-id action of the one decision an after-merge batch outside every open sprint needs when
-#: some of its cards' caps are spent (secretary-1807): `dispatcher-e2e-caps-<generation>-<spent cards>`,
-#: the spent cards joined by `.`. It authorizes a raise of each of those cards' caps.
+#: The request-id action of the decision for an after-merge batch no open sprint pays for, when cards in
+#: it have spent their caps: `dispatcher-e2e-caps-<generation>-<spent cards joined by .>`. It authorizes
+#: a raise for each named card.
 BATCH_DECISION_ACTION = "e2e-caps"
 _BATCH_DECISION = re.compile(r"dispatcher-e2e-caps-[0-9]+-(.+)")
 
 
 def _token(value: str) -> str:
-    # The dispatcher's request-id token (`dispatch.state.request_token`), spelled here so the board
-    # can recognise a decision card without importing the dispatcher.
+    # A copy of `dispatch.state.request_token`, because the board does not import the dispatcher.
     token = re.sub(r"[^A-Za-z0-9_.-]+", "-", str(value)).strip("-")
     return token or "empty"
 
@@ -84,12 +66,12 @@ def decision_prefix(scope_ref: str) -> str:
 
 
 def decision_request_id(scope_ref: str, generation: int) -> str:
-    """The create request id of the decision for one budget generation: one card per generation."""
+    """The create request id of a budget decision: one card per generation."""
     return decision_prefix(scope_ref) + str(int(generation))
 
 
 def batch_decision_request_id(spent: Iterable[str], generation: int) -> str:
-    """The create request id of an after-merge batch's decision: one card per (spent cards, their caps)."""
+    """The create request id of an after-merge batch's decision: one card per spent cards and generation."""
     return f"dispatcher-{BATCH_DECISION_ACTION}-{int(generation)}-" + ".".join(_token(ref) for ref in spent)
 
 
@@ -120,7 +102,6 @@ def budget_view(budget: int, used: int, charges: Iterable[Mapping[str, Any]]) ->
         "used": int(used),
         "summary": f"e2e: {int(used)} of {int(budget)}"
         + (f" ({after_merge} after merge)" if after_merge else ""),
-        # Of the runs used, those an after-merge run spent (secretary-1807).
         "after_merge": after_merge,
         "cards": cards,
         "charges": listed,
@@ -128,7 +109,7 @@ def budget_view(budget: int, used: int, charges: Iterable[Mapping[str, Any]]) ->
 
 
 def sprint_budget(meta: Mapping[str, Any]) -> dict[str, Any]:
-    """A sprint's budget view from its metadata; a store that names none reads as the default, unspent."""
+    """A sprint's budget view from its metadata; missing or malformed counters read as default, unspent."""
     try:
         budget = int(str(meta.get(SPRINT_E2E_BUDGET) or DEFAULT_E2E_BUDGET))
         used = int(str(meta.get(SPRINT_E2E_USED) or 0))
@@ -217,8 +198,7 @@ def owner_answers_after_handover(events: Iterable[Mapping[str, Any]]) -> list[st
     return found
 
 
-#: The owner's answer on a budget decision card: exactly one line, `e2e budget: raise <N>` or
-#: `e2e budget: no`, case-insensitive, surrounding whitespace ignored; the rest is free prose.
+#: The two answer lines of the owner on a budget decision card (:func:`owner_answer`).
 ANSWER_RAISE_LINE = "e2e budget: raise <N>"
 ANSWER_NO_LINE = "e2e budget: no"
 _RAISE = re.compile(r"e2e budget:\s*raise\s+([0-9]+)", re.IGNORECASE)
@@ -228,11 +208,10 @@ NO = "no"
 
 
 def owner_answer(body: str) -> int | str | None:
-    """The owner's recorded answer in one comment: `N` to raise by, :data:`NO`, or None.
+    """The owner's answer in one comment: a positive `N` to raise by, :data:`NO`, or None.
 
-    A comment answers only with exactly one answer line: a positive `e2e budget: raise <N>` or
-    `e2e budget: no`, the whole line, in any case and with any surrounding whitespace. A comment with
-    neither, with both, or with two answer lines answers nothing.
+    An answer is a whole line, in any case and with any surrounding whitespace. A comment with none or
+    with more than one answers nothing.
     """
     answers: list[int | str] = []
     for line in str(body or "").splitlines():
@@ -264,11 +243,9 @@ def authorized_raise(
 ) -> tuple[str, int]:
     """`(decision card, N)`: the raise of `scope_ref` the owner's comment `event_id` authorizes.
 
-    The event has to be a committed owner-role comment on a decision card the dispatcher cut for this
-    sprint's (or this card's) spent budget, made after that card was handed to the owner, whose text
-    carries exactly one answer line (:func:`owner_answer`) and that line `e2e budget: raise <N>`. `add`,
-    when given, has to be that N. Anything else is refused (`authorization_refused`) before anything is
-    written.
+    The event must be a committed owner comment on the budget decision card of that scope, made after its
+    handover to the owner, whose :func:`owner_answer` is N; `add`, when given, must equal N. Anything else
+    is refused (`authorization_refused`).
     """
     event_id = str(event_id or "").strip()
     if not event_id:
@@ -289,7 +266,7 @@ def authorized_raise(
     created = next((item for item in events if item.get("kind") == "created"), None)
     created_id = str((created or {}).get("request_id") or "")
     pattern = re.escape(decision_prefix(scope_ref)) + r"[0-9]+"
-    # A card's cap is raised on its own decision, or on the after-merge batch decision naming it spent.
+    # A card's cap may also be raised on an after-merge batch decision that names it spent.
     batched = not scope_ref.startswith("sprint:") and scope_ref in batch_decision_cards(created_id)
     if created is None or not (re.fullmatch(pattern, created_id) or batched):
         raise _refused(

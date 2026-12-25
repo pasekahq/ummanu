@@ -1,46 +1,16 @@
-"""The release's schema boundary: the target commit's board migrations, applied before its code runs.
+"""The target commit's board migrations, applied by a release before that commit's code runs.
 
-When the dispatcher releases a Ummanu card it is about to fast-forward the production checkout it
-is itself running from. The board store must already be at the schema of the commit it moves to:
-readers of the new code refuse an older one (`board.schema_gate`), and nothing runs `ummanu
-upgrade` in between. :func:`prepare` is that step, asked by `dispatch.production_checkout` between
-pinning the target commit and moving the checkout; the checkout moves only when it returns.
+`dispatch.production_checkout` moves the production checkout only once :func:`prepare` returns, because
+the new code refuses an older schema (`board.schema_gate`). The revisions come from the target commit's
+own tree: the running dispatcher is the old build and does not know them. That build loads them, so a
+revision may import from the product only what the previous release ships.
 
-**The target's bundle, not the runner's.** The running dispatcher is still the old build, so its
-own `board/migrations` cannot know a revision the target adds. The target commit is pinned by its
-full object id, and its `src/ummanu/board/migrations` tree is read out of the production
-checkout's own object store (`git archive <sha>`, extracted with `tarfile` into a temporary
-directory): no worktree, no moving ref, nothing written to the checkout. `migrate.apply` then runs
-that directory as Alembic's script location, on the owner connection of `board-store.env`, under
-the one advisory lock every runner shares. The bundle's revisions are loaded by the running build,
-so a revision may import from the product only what the previous release already ships (the
-revisions' existing rule: "spelled here, not imported").
+Only revisions that declare `release_safety = "additive"` run unattended: the previous release keeps
+working against the migrated store. If any owed revision is destructive or undeclared, none runs and a
+person upgrades with `ummanu upgrade` (docs/BOARD_STORE.md §7.4).
 
-**What runs unattended.** Only a revision that declares itself additive at module level::
-
-    release_safety = "additive"
-
-Additive means the previous release keeps working against the migrated store: it adds tables,
-nullable or defaulted columns, indexes, grants and widened CHECK vocabularies, and drops, renames
-or narrows nothing the previous release reads or writes. `release_safety = "destructive"` (it
-does), and a revision with no declaration or any other value (unclassified), are refused
-before any owed revision runs, and the checkout does not move: that release is a person's upgrade
-(`ummanu upgrade`), which applies every revision as it always has. Nothing is guessed from a
-revision's name or number. Revisions `0001`-`0024` shipped before this boundary and declare
-nothing; a store that still owes one of them is refused here too.
-
-**Bounded.** The connection has a connect timeout and a session `lock_timeout`
-(`UMMANU_RELEASE_MIGRATION_LOCK_TIMEOUT_SECONDS`, default 30), which bounds both the wait for the
-advisory lock and every DDL lock a revision waits for, so a release cannot hold the dispatcher's
-tick indefinitely. A timeout is a refusal like any other.
-
-**Idempotent.** The owed revisions are read under the lock, so a replayed release, or one racing an
-upgrade, applies nothing already applied; a store with nothing owed takes one lock, one read and
-answers unchanged. After applying, the version table is read again and must hold exactly the
-target's head before the caller may move the checkout.
-
-Every refusal is one `ReleaseSchemaRefused`, code `release_schema_refused`, with a `reason`, the
-target commit, and what the store owed, applied and failed on.
+A session `lock_timeout` bounds the advisory-lock and DDL waits, so a release cannot hold the
+dispatcher's tick. A replayed release applies nothing twice.
 """
 
 from __future__ import annotations
@@ -58,7 +28,7 @@ from ummanu.board import migrate, store as board_store
 from ummanu.board.store import BoardStoreError
 from ummanu.infra.env import positive_int
 
-#: The migration bundle's path inside a Ummanu commit.
+#: The migration bundle's path inside a product commit.
 MIGRATIONS_TREE = "src/ummanu/board/migrations"
 #: The module attribute a revision declares its release safety with, and its two values.
 RELEASE_SAFETY = "release_safety"
@@ -98,7 +68,7 @@ _LOCK_NOT_AVAILABLE = "55P03"
 
 @dataclass(frozen=True)
 class ReleaseSchema:
-    """The store is at the target's head: what it was at before, and what this run applied."""
+    """The store is at the target's `head`: its revision before, and what this run applied."""
 
     target: str
     head: str
@@ -154,9 +124,9 @@ def lock_timeout_seconds() -> int:
 
 
 def materialize(repo: Path | str, target: str, destination: Path) -> Path:
-    """Extract the migration bundle of commit `target` from `repo`'s objects into `destination`.
+    """Extract the migration bundle of commit `target` into `destination`, writing nothing in `repo`.
 
-    Returns the bundle's directory (Alembic's script location). Nothing in `repo` is written.
+    Returns the bundle's directory, Alembic's script location.
     """
     try:
         completed = subprocess.run(
@@ -185,7 +155,7 @@ def target_graph(bundle: Path, target: str) -> tuple[Any, str]:
     """The bundle's script directory, every revision loaded, and its one head."""
     try:
         script = migrate.script_directory(bundle)
-        # Load every revision now, so an unimportable one refuses before a connection is opened.
+        # Load every revision, so an unimportable one refuses before a connection is opened.
         list(script.walk_revisions())
         heads = tuple(script.get_heads())
     except Exception as exc:  # noqa: BLE001 - any failure to read the graph is the same refusal
@@ -230,8 +200,8 @@ def prepare(
 ) -> ReleaseSchema:
     """Bring the installation's board store to the schema of commit `target` of `repo`, or refuse.
 
-    Returns only when the version table holds exactly the target's head; raises
-    `ReleaseSchemaRefused` otherwise, having moved nothing but the revisions it reports applied.
+    Returns only when the version table holds exactly the target's head. `ReleaseSchemaRefused` reports
+    the revisions applied before the refusal, which stay applied.
     """
     if not _OBJECT_ID.match(target):
         raise _unreadable(target, "the release target is not a full commit object id")

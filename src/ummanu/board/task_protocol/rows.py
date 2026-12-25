@@ -42,8 +42,9 @@ MASQUERADE = (Role.PO, "observer")
 
 
 def admit_role(role: Role | str, actor: str, allowed: Collection[Role | str]) -> Role:
-    """The role check every role-taking sprint, task and issue write makes before
-    anything else. Two refusals, in this order.
+    """The role check every role-taking sprint, task and issue write makes before anything else.
+
+    The observer masquerading as the PO is refused by its own name, before the general refusal.
     """
     if str(role) == MASQUERADE[0].value and str(actor or "").strip() == MASQUERADE[1]:
         raise TaskError(
@@ -148,16 +149,13 @@ def _artifact_ownership_refusal_request_id(request_id: str) -> str:
 
 def _done_retention_request_id(task_id: int, date_moved: int) -> str:
     """One durable retry key for one card's one Done dwell episode."""
-    # The identity is part of every stored retry key: changing it would orphan a pending episode,
-    # which is why revision 0014 refuses a store holding a non-committed `done-retention-` request.
+    # Every stored retry key derives from this identity: changing it would orphan a pending episode.
     identity = f"card:{task_id}:done:{date_moved}"
     return "done-retention-" + hashlib.sha256(identity.encode("utf-8")).hexdigest()
 
 
-# Retired launch modes normalize away rather than silently changing a requested shape.
+# A retired launch mode is dropped, never mapped to another one.
 _CODEX_LAUNCH_MODES = CODEX_LAUNCH_MODES
-# Agent roles that may not open an execution card are represented by
-# PROPOSAL_CREATE_ROLES in the canonical board-role vocabulary.
 _READY_RESET_METADATA = {
     "claim": "",
     "resolved_head": "",
@@ -173,9 +171,8 @@ _TYPED_RECORD_TYPES = {"issue", "product"}
 WAIT_CANCELLED = "wait_cancelled"
 #: The transition data key a wait card's terminal move (and a dependent it Blocks) carries.
 WAIT_OUTCOME_KEY = "wait_outcome"
-#: The PO session whose turn ran `task complete` or `task handover` (secretary-1792): the transition
-#: data of a completion, the payload of a handover. Read from `UMMANU_PO_SESSION` by the CLI; absent
-#: when the command ran outside a PO turn.
+#: The PO session whose turn ran `task complete` (in the transition data) or `task handover` (in the
+#: payload), as the CLI reads it from `UMMANU_PO_SESSION`; absent outside a PO turn.
 PO_SESSION_KEY = "po_session"
 
 _MARKER_EVENT_ACTIONS = {
@@ -186,7 +183,7 @@ _MARKER_EVENT_ACTIONS = {
 
 
 def _event_action(event: dict[str, Any]) -> str:
-    """The released control-plane action spelling for generic history readers."""
+    """The control-plane action spelling of an event, for generic history readers."""
     return _MARKER_EVENT_ACTIONS.get(str(event.get("kind") or ""), str(event.get("kind") or ""))
 
 
@@ -213,7 +210,7 @@ def _projection_slice(
 
 
 def _event_payload(event: dict[str, Any]) -> dict[str, Any]:
-    """Read a legacy payload or the typed marker data without rewriting history."""
+    """An event's payload, generic or typed, as history holds it."""
     if is_protocol_event(event):
         data = event.get("data")
         return data if isinstance(data, dict) else {}
@@ -222,8 +219,9 @@ def _event_payload(event: dict[str, Any]) -> dict[str, Any]:
 
 
 def specification_revision(events: Iterable[dict[str, Any]], description: str) -> str:
-    """Return the durable event id of the description the card currently exposes. A
-    digest identifies content, but not an edit that returns a card to earlier text.
+    """The event id of the description the card currently exposes, or an empty string when unproven.
+
+    A digest identifies content, but not an edit that returns a card to earlier text.
     """
     current_digest = _digest(description)
     latest: dict[str, Any] | None = None
@@ -262,16 +260,14 @@ def _po_card_create_refusal(
     activation_operation: bool = False,
     execution: bool = False,
 ) -> str:
-    """Explain refusal to create a decision, operation or wait card, or return an empty
-    reason. Decision/operation cards require a sprint PO session unless created within
-    a PO turn (`origin`). Wait cards may be created by the observer for its own sprint,
-    by PO, or by the dispatcher for e2e; these kinds have no worker, reviewer, checkout
-    or live-impact declaration.
+    """Why a decision, operation or wait card may not be created, or an empty string.
+
+    A decision or operation needs a sprint, a PO turn (`origin`) or a PO execution assignment. A wait may
+    be cut by the observer for its own sprint, by the PO, or by the dispatcher. None of them has a head,
+    a reviewer, a checkout or a live-impact declaration.
     """
     waits = kind == TaskType.WAIT.value
-    # The dispatcher cuts a code card's e2e wait, the decision a spent e2e budget needs
-    # (secretary-1796), and the operation a refused production activation needs, under its request id
-    # (secretary-1824); nothing else.
+    # `activation_operation` is an operation under one of the dispatcher's own request-id prefixes.
     if (
         role == Role.DISPATCHER.value
         and kind not in {TaskType.WAIT.value, TaskType.DECISION.value}
@@ -309,8 +305,8 @@ _WAIT_FIELDS = ("run", "run_id", "card", "states", "until", "deadline", "transie
 def _wait_request(wait: Mapping[str, Any] | None) -> dict[str, Any]:
     """A wait card's create flags, normalized; `{}` when none was given.
 
-    This is what the create's request id binds (a retry recomputes it), not the spec, whose relative
-    deadline and creation time depend on the clock.
+    The create's request id binds these, which a retry recomputes, not the spec, whose relative deadline
+    depends on the clock.
     """
     if not wait:
         return {}
@@ -398,15 +394,15 @@ def standing_decision(events: Iterable[dict[str, Any]]) -> str:
 
 
 def recorded_card_transition(event: dict[str, Any]) -> tuple[str, str] | None:
-    """The board-state transition one audit event records, or `None` (`audit_contract.card_transition_of`)."""
+    """The board-state transition one audit event records, or `None`."""
     return card_transition_of(event)
 
 
-#: The data key a dispatcher release puts on its transition when its release merged a commit
-#: onto the integration base. Its presence says "the post-merge CI result will follow".
+#: The data key of a dispatcher transition whose release merged a commit onto the integration base:
+#: the post-merge CI result will follow.
 RELEASE_MERGE_KEY = "release_merge"
-#: The data key a dispatcher move carries when it acts on a red review or a substantive red gate:
-#: the rejected candidate, which no later attempt of the card may report, gate or review.
+#: The data key of a dispatcher move on a red review or a substantive red gate: the rejected
+#: candidate, which no later attempt of the card may report, gate or review.
 REJECTED_CANDIDATE_KEY = "rejected_candidate"
 #: The payload key of the one card event that records a post-merge CI result.
 POST_MERGE_CI_KEY = "post_merge_ci"
@@ -452,10 +448,9 @@ def stale_round_fact(event: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def is_dispatcher_hotfix(event: dict[str, Any]) -> bool:
-    """Whether an event is the dispatcher's create of a sprint `hotfix` card. The
-    dispatcher cuts one for a red after-merge e2e run in the open sprint of the newest
-    card that run covered; the sprint's observer wakes on it the way it wakes on a
-    Blocked card of the sprint.
+    """Whether an event is the dispatcher's create of a sprint `hotfix` card.
+
+    It is cut for a red after-merge e2e run and wakes the sprint's observer as a Blocked card does.
     """
     if str(event.get("kind") or "") != "created" or str(event.get("outcome") or "") != "success":
         return False
@@ -474,10 +469,10 @@ def is_merged_release(event: dict[str, Any]) -> bool:
 
 
 def is_significant_card_event(event: dict[str, Any], *, linked_refs: set[str]) -> bool:
-    """Decide whether a card transition wakes the observer or invalidates resume
-    freshness. Ignore machine telemetry and observer decisions; a merged release's Done
-    is not a wake, but its post-merge CI result is, and so is a stale round record. Other
-    Done transitions remain wakes.
+    """Whether a card event wakes the observer or invalidates resume freshness.
+
+    Observer actions and machine telemetry do not, nor does the Done of a merged release or out of
+    Post-merge CI: the post-merge CI result is the wake, as are a stale round record and a sprint hotfix.
     """
     if str(event.get("ref") or "") not in linked_refs:
         return False
@@ -490,7 +485,6 @@ def is_significant_card_event(event: dict[str, Any], *, linked_refs: set[str]) -
     if post_merge_ci_fact(event) is not None or stale_round_fact(event) is not None:
         return True
     if is_dispatcher_hotfix(event):
-        # A red after-merge e2e run's hotfix card, cut in the sprint: a decision, as a Blocked card is.
         return True
     moved = recorded_card_transition(event)
     if moved is None:
@@ -526,7 +520,7 @@ def is_significant_observer_event(
     kind = str(event.get("kind") or "")
     if kind in {"budget_recorded", "budget_hard_stopped"}:
         return True
-    # PO is the human control-plane role.  Dispatcher and role comments are routine telemetry.
+    # The PO is the human control-plane role; other comments are routine telemetry.
     return kind == "commented" and str(actor.get("role") or "") == "po"
 
 
@@ -551,14 +545,14 @@ def _task_metadata(answer: Any) -> dict[str, str]:
 def project_card_by_reference(
     client: SqlCardClient, project_id: int, reference: str
 ) -> dict[str, Any] | None:
-    """Return the live card for a reference when an archived duplicate exists."""
+    """The live card for a reference, or the archived one when no live card has it."""
     from ummanu.board.sql_cards import SqlCardClient
 
     card = client.call("getTaskByReference", project_id=project_id, reference=reference)
     if not isinstance(card, dict) or _task_is_active(card):
         return card if isinstance(card, dict) else None
-    # The store's `task_ref` is the primary key: an archived row has no active duplicate,
-    # so the full board read is only for a client without that guarantee.
+    # `task_ref` is the store's primary key, so an archived row has no active duplicate; the full
+    # board read is only for a client without that guarantee.
     if isinstance(client, SqlCardClient):
         return card
     active_cards = client.call("getAllTasks", project_id=project_id, status_id=1)
@@ -584,7 +578,7 @@ def project_card_by_id(client: SqlCardClient, project_id: int, task_id: int) -> 
 
 
 def next_project_reference(client: SqlCardClient, project_id: int, project: str) -> str:
-    """Allocate the reference immediately after this project's board-wide high-water mark."""
+    """The reference immediately after this project's board-wide high-water mark."""
     from ummanu.board.sql_cards import SqlCardClient
 
     if isinstance(client, SqlCardClient):
@@ -670,10 +664,9 @@ def _now() -> str:
 
 
 def _charge_time() -> str:
-    """When an e2e run is charged to a sprint: the one written form, kept to the microsecond.
+    """When an e2e run is charged to a sprint, to the microsecond.
 
-    Charges read back ordered by `charged_at` (`sql_sprints._e2e_charges`), so two in one second
-    keep their order only at full precision.
+    Charges read back ordered by `charged_at` (`sql_sprints._e2e_charges`).
     """
     return rfc3339(utc_now(), microseconds=True)
 
@@ -756,21 +749,18 @@ def _create_metadata(
     if live_impact:
         values["live_impact"] = "1"
     if touches_production:
-        # Not a column: a typed field of the extension bag (board/production_rights.py).
+        # Not a column but a typed field of the extension bag, as are those below.
         values[TOUCHES_PRODUCTION] = touches_production
     if estimate_minutes is not None:
-        # Nor the observer's expected worker time (board/estimate.py).
         values[ESTIMATE_MINUTES] = str(estimate_minutes)
     if wait_spec:
-        # Not a column either: the wait card's spec (board/wait_card.py).
         values[wait_card.WAIT_SPEC] = wait_spec
     if po_origin:
-        # Nor the PO turn a delegated card came from (board/po_origin.py), written only here.
         values[origin_field.PO_ORIGIN] = po_origin
     if po_execution:
         values[execution_field.PO_EXECUTION] = po_execution
     if codex_launch_mode not in _CODEX_LAUNCH_MODES:
-        # Drop retired launch modes when repairing legacy creates.
+        # A repaired legacy create may name a retired launch mode.
         codex_launch_mode = ""
     for metadata_key, value in (
         ("blocked_by", blocked_by),
@@ -788,9 +778,7 @@ def _create_metadata(
         if value:
             values[metadata_key] = value
     if steward_report:
-        # A recovered report must prove the whole accounting identity, not merely
-        # that its row exists.  Keep these in the one metadata write so a retry
-        # repairs a partial backend write as one unit.
+        # All in the one metadata write, so a retry repairs a partial backend write as one unit.
         values.update({"claim": slug, "steward_report": "1"})
     return values
 
@@ -804,7 +792,7 @@ def _create_metadata_values(payload: dict[str, Any]) -> dict[str, str]:
         project=_text(payload.get("project")),
         complexity=_text(payload.get("complexity")) or "standard",
         family_preference=_text(payload.get("family_preference")) or "auto",
-        # A create recorded before the review choice was stored names none, and repairs it as none.
+        # A create recorded without a review choice is repaired without one.
         review=_text(payload.get("review")),
         live_impact=payload.get("live_impact") is True,
         touches_production=_text(payload.get("touches_production")),

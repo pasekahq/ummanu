@@ -1,21 +1,15 @@
-"""Non-secret, local PostgreSQL connection configuration for the board store.
+"""The local PostgreSQL connection configuration of the board store (§5.4 of ``docs/BOARD_STORE.md``).
 
-Installation configuration, not a secret (§5.4 of ``docs/BOARD_STORE.md``): a ``KEY=VALUE``
-file at ``<instance>/board-store.env``, mode 0600, never exported (the snapshot export allowlist
-does not match it, `infra.export_allowlist.is_exported`), refused rather than repaired when it is
-partial.  It is not a secret-store value: a database password is regenerable by
-recreating the role, is meaningless without the volume it guards, and is needed by
-``docker compose up`` before the instance repository is necessarily in a state where the store
-can be opened — exactly the argument that kept the old board API token out of the store.
+A ``KEY=VALUE`` file at ``<instance>/board-store.env``, mode 0600, never exported and refused, not
+repaired, when it is partial. It stays out of the secret store because a database password is
+regenerable, meaningless without its volume, and needed by ``docker compose up`` before the instance
+repository can be opened.
 
-It carries one credential **per role**, not one credential, because §5.5's three-role boundary is
-unreachable otherwise: a single user would make every consumer connect as the owner.  The caller
-does not pick a role freely either; the construction path binds it, which is what turns the
-boundary from advisory into reachable.
+It carries one credential **per role** (§5.5), and the construction path, not the caller, binds the
+role: a single user would make every consumer connect as the owner.
 
-The one write path is `materialize_fresh`: bootstrap calls it once after proving no persistent
-volume already exists. It publishes a complete private file and refuses to replace it. Rotation
-remains an explicit operation rather than an ordinary reconcile side effect.
+`materialize_fresh` is the one write path: bootstrap calls it after proving no persistent volume
+exists, and it never replaces a file. Rotation is an explicit operation.
 """
 
 from __future__ import annotations
@@ -32,8 +26,7 @@ from ummanu.runtime.paths import instance_dir as normalize_instance_dir
 
 STORE_FILE = "board-store.env"
 
-#: §5.4's nine keys, in the order the file lists them.  All nine are required: the parse is
-#: all-or-nothing, exactly as the transport's three-key tuple is.
+#: §5.4's nine keys, in the order the file lists them. All are required.
 STORE_ENV = (
     "UMMANU_DB_HOST",
     "UMMANU_DB_PORT",
@@ -66,8 +59,7 @@ class BoardStoreCredentials:
     password: str
 
     def conninfo(self) -> str:
-        """A libpq connection string.  Values are escaped, so a generated password containing a
-        space or a backslash still produces one keyword, not a truncated connection."""
+        """A libpq connection string; escaping keeps a password with a space or a backslash one value."""
         fields = {
             "host": self.host,
             "port": str(self.port),
@@ -134,7 +126,7 @@ def store_path(instance_dir: Path | str) -> Path:
 def fresh_config() -> BoardStoreConfig:
     """Build one installation's fixed identities and independent random credentials."""
     passwords = [secrets.token_urlsafe(32) for _ in ROLES]
-    if len(set(passwords)) != len(passwords):  # defensive even though collision is negligible
+    if len(set(passwords)) != len(passwords):
         raise BoardStoreError("could not generate independent board store credentials")
     return BoardStoreConfig(
         host="127.0.0.1",
@@ -152,9 +144,8 @@ def fresh_config() -> BoardStoreConfig:
 def materialize_fresh(instance_dir: Path | str) -> BoardStoreConfig:
     """Atomically create the complete private file, never replacing credentials.
 
-    The exclusion is checked before credentials exist: a file the snapshot export would copy is
-    refused before a password is generated.  The temporary is mode 0600 before its
-    rename, so neither a watcher nor a failing process can observe a permissive or partial file.
+    A path the snapshot export would copy is refused before a password is generated. The temporary is
+    mode 0600 before it is linked, so nobody can observe a permissive or partial file.
     """
     directory = normalize_instance_dir(instance_dir)
     path = store_path(directory)
@@ -183,12 +174,10 @@ def materialize_fresh(instance_dir: Path | str) -> BoardStoreConfig:
 
 
 def parse(path: Path, *, require_private: bool = True) -> BoardStoreConfig:
-    """The transport's all-or-nothing parse, over §5.4's nine keys.
+    """The all-or-nothing parse of §5.4's nine keys.
 
-    A symlink, a broad mode, an unknown key, a repeated key, an empty value and a missing key
-    each refuse the file with a reason of their own.  Nothing here falls back to a default:
-    unlike the transport there is no deterministic fresh-install tuple to fall back *to*, since
-    the three passwords are generated per installation.
+    A symlink, a broad mode, and an unknown, repeated, empty or missing key each refuse the file.
+    Nothing defaults: the passwords are generated per installation.
     """
     try:
         mode = path.lstat().st_mode
@@ -236,11 +225,8 @@ def parse(path: Path, *, require_private: bool = True) -> BoardStoreConfig:
 def resolve(instance_dir: Path | str) -> BoardStoreConfig:
     """The whole configuration of one installation, behind the exclusion enforcement.
 
-    Every path to a *configured* store goes through here — `resolve_role`, the migration runner,
-    `env.py`, and every consumer a later card adds — which is why the enforcement lives here and
-    not in the upgrade step alone.  A `board-store.env` at a path the snapshot export copies
-    refuses with that reason (`enforce_exclusion`), because these are database credentials and
-    migrating on top of an exported credential file would publish it with every checkpoint.
+    Every path to a configured store goes through here, so no consumer can use credentials that sit at
+    a path the snapshot export copies (`enforce_exclusion`).
     """
     return resolve_with_lifecycle(instance_dir)[0]
 
@@ -248,23 +234,21 @@ def resolve(instance_dir: Path | str) -> BoardStoreConfig:
 def resolve_with_lifecycle(instance_dir: Path | str) -> tuple[BoardStoreConfig, StoreOutcome]:
     """`resolve`, with the exclusion action it took, so a caller can report it.
 
-    `upgrade.py`'s step renders this outcome; nothing else has to, and nothing may skip it -- except
-    a process that has already held the exclusion once (`hold_exclusion`), which answers from that.
+    A process that has held the exclusion (`hold_exclusion`) answers from that; nothing else may skip it.
     """
     held = _HELD.get(_held_key(instance_dir))
     if isinstance(held, BoardStoreError):
         raise BoardStoreError(str(held))
     path = store_path(instance_dir)
     if not path.exists() and not path.is_symlink():
-        # Nothing to exclude, so nothing is written: a read of an installation with no store --
-        # `status` and `doctor` among them -- must leave its repository as it found it.
+        # An installation with no store: `status` and `doctor` must leave its repository as it is.
         raise BoardStoreError(f"board store configuration is missing: {path}")
     outcome = enforce_exclusion(instance_dir) if held is None else StoreOutcome()
     return parse(store_path(instance_dir)), outcome
 
 
-#: The exclusions this process has held, by instance: established (`StoreOutcome`) or refused
-#: (the refusal, answered again on every later read). Filled only by `hold_exclusion`.
+#: The exclusions this process has held, by instance: established (`StoreOutcome`) or refused (the
+#: refusal, answered again on every later read). Filled only by `hold_exclusion`.
 _HELD: dict[Path, StoreOutcome | BoardStoreError] = {}
 
 
@@ -275,10 +259,8 @@ def _held_key(instance_dir: Path | str) -> Path:
 def hold_exclusion(instance_dir: Path | str) -> StoreOutcome:
     """Run the exclusion guard once for this process, so its reads do not run it again.
 
-    A long-lived reader -- `web-serve` -- calls this at start-up, before it serves anything. What it
-    found holds for the life of the process. A refusal holds too: an exported or missing file keeps
-    refusing with the same reason rather than being retried by a read. A store that appears or is
-    repaired later is picked up by restarting the process.
+    For a long-lived reader (`web-serve`) at start-up. The answer, a refusal or a missing file included,
+    holds until the process restarts.
     """
     key = _held_key(instance_dir)
     path = store_path(instance_dir)
@@ -300,10 +282,9 @@ def resolve_role(instance_dir: Path | str, role: str) -> BoardStoreCredentials:
 
 @dataclass(frozen=True)
 class StoreOutcome:
-    """Independent lifecycle actions taken for one store-configuration reconciliation.
+    """The lifecycle actions one reconciliation of the store configuration took.
 
-    The exclusion itself takes no action any more: it is a property of the export allowlist, not an
-    entry this product writes, so only a mode repair could be reported here.
+    The exclusion is a property of the export allowlist, not an entry written here, so it reports none.
     """
 
     mode_repaired: bool = False
@@ -326,13 +307,11 @@ def _exported_refusal() -> str:
 
 
 def enforce_exclusion(instance_dir: Path | str, *, dry_run: bool = False) -> StoreOutcome:
-    """The exclusion half of `ensure_ignored`, and the gate every read of a configured store passes.
+    """The gate every read of a configured store passes; it writes nothing, whatever `dry_run` says.
 
-    A `board-store.env` the snapshot export would copy (`infra.export_allowlist.is_exported`) raises,
-    naming why; otherwise nothing happens. It writes nothing and starts no process, so `dry_run`
-    changes nothing either. In particular there is no mode repair here: a credential file that was
-    world-readable has already been exposed, so `parse` refuses it rather than quietly chmodding it
-    mid-read.
+    A `board-store.env` the snapshot export would copy (`infra.export_allowlist.is_exported`) raises.
+    There is no mode repair: a world-readable credential file has already been exposed, so `parse`
+    refuses it.
     """
     if is_exported(store_path(instance_dir).name):
         raise BoardStoreError(_exported_refusal())
@@ -340,15 +319,10 @@ def enforce_exclusion(instance_dir: Path | str, *, dry_run: bool = False) -> Sto
 
 
 def ensure_ignored(instance_dir: Path | str, *, dry_run: bool = False) -> StoreOutcome:
-    """The exclusion of this file from everything that leaves the host.
+    """`enforce_exclusion`, plus a refusal of a symlink or a permissive mode, never a silent chmod.
 
-    It refuses a file at a path the snapshot export allowlist matches; a symlink or permissive mode
-    also refuses. Credentials that may already have been exposed are never made healthy by a silent
-    chmod. Nothing is written: exclusion is a property of the allowlist, not a `.gitignore` entry.
-
-    It **never creates the file**. The passwords are generated once, by the bootstrap or reconcile
-    path that materializes `board-store.env`, and that owner calls this before it writes — which
-    is the order that keeps a generated credential from ever being an exported one.
+    It **never creates the file**. The owner that writes `board-store.env` calls it first, which keeps a
+    generated credential from ever being an exported one.
     """
     path = store_path(instance_dir)
     try:
@@ -365,11 +339,9 @@ def ensure_ignored(instance_dir: Path | str, *, dry_run: bool = False) -> StoreO
 
 
 def findings(instance_dir: Path | str) -> list[str]:
-    """Public, non-secret store health evidence for status and doctor.
+    """Public, non-secret store health evidence for status and doctor. Read-only.
 
-    Read-only by construction: it reports an exported or unreadable file and never creates the
-    file. An installation with no file is a pre-store installation, not an unhealthy one, so it
-    reports nothing.
+    An installation with no file has no store, which is not unhealthy, so it reports nothing.
     """
     path = store_path(instance_dir)
     if is_exported(path.name):

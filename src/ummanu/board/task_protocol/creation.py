@@ -105,10 +105,11 @@ class TaskCreationMixin:
         request_id: str | None = None,
         restoring: bool = False,
     ) -> dict[str, Any]:
-        """Create a task under admission rules. Only `wait` accepts wait-specific
-        fields (`run`, `run_id`, `card`, `states`, `until`, `deadline`, `returns`,
-        `transient_window`). PO-only `origin={session, request}` participates in create
-        identity and is rejected for other roles.
+        """Create a task under admission rules.
+
+        Only a `wait` card takes the `wait` fields (`run`, `run_id`, `card`, `states`, `until`,
+        `deadline`, `returns`, `transient_window`). `origin={session, request}` is part of the create's
+        identity; only the PO records it, and the dispatcher carries it onto cards it cuts.
         """
         return self._create(
             role=role,
@@ -188,11 +189,9 @@ class TaskCreationMixin:
         steward_report: bool,
     ) -> dict[str, Any]:
         # Restore bypasses new-work admission only; all other guards still apply. The dispatcher creates
-        # nothing but the wait card of a code card's e2e run (secretary-1795), the decision a spent e2e
-        # budget needs (secretary-1796), the `code` hotfix of a red after-merge e2e run, under that
-        # run's hotfix request id (secretary-1807), and the `operation` a refused production activation
-        # needs, under its activation request id and touching its own project's production
-        # (secretary-1824); every other kind it names is refused below, before anything is read.
+        # only a wait, a decision, the `code` hotfix of a red after-merge e2e run and the operation of a
+        # production activation or an e2e disposition, the last three under their own request-id
+        # prefixes. Every other kind it names is refused before anything is read.
         task_type = task_type.strip()
         activation_operation = task_type == TaskType.OPERATION.value and str(request_id or "").startswith(
             ACTIVATION_OPERATION_REQUEST_PREFIX
@@ -249,8 +248,8 @@ class TaskCreationMixin:
         if refusal := estimate_create_refusal(task_type, estimate_minutes):
             raise TaskError("validation", refusal, 2)
         estimate = parse_minutes(estimate_minutes)
-        # Whether review runs is the review choice; who reviews is the reviewer head and the sprint
-        # pin. The two are resolved independently, and only a caller contradicting itself is refused.
+        # Whether review runs is the review choice; who reviews is the reviewer head and the sprint pin.
+        # Only a caller contradicting itself is refused.
         review = review.strip()
         explicit_review_head = review_head
         if review:
@@ -262,7 +261,7 @@ class TaskCreationMixin:
         else:
             review_value = default_review(task_type_value)
         review = review_value.value
-        # The PO turn this create runs in: only the PO has one, and only its environment names it.
+        # Only the PO has a turn a create runs in, and only its environment names it.
         origin_record = _origin_request(origin)
         execution_record = None
         if po_execution is not None:
@@ -308,10 +307,8 @@ class TaskCreationMixin:
                         "standalone sprint-budget disposition must name its actual source sprint",
                         2,
                     )
-        # The dispatcher carries a card's origin onto the decision its spent e2e cap needs, so the
-        # decision goes to the PO session that cut the card (secretary-1796), and onto the hotfix `code`
-        # card a red after-merge e2e run needs outside every sprint (secretary-1807); it originates
-        # nothing else.
+        # The dispatcher carries a card's origin onto the decision, hotfix or operation it cuts for that
+        # card, so the outcome returns to the PO session that cut the card.
         carried_origin = role == Role.DISPATCHER.value and task_type in {
             TaskType.DECISION.value,
             TaskType.CODE.value,
@@ -323,7 +320,7 @@ class TaskCreationMixin:
             )
         po_executed = task_type_value in PO_EXECUTED_TYPES
         waits = task_type_value is TaskType.WAIT
-        # No head runs either: nothing to pin, no reservation to take, no override for the PO.
+        # No head runs: nothing to pin, no reservation to take, no override for the PO.
         headless = po_executed or waits
         if headless:
             refusal = _po_card_create_refusal(
@@ -379,8 +376,8 @@ class TaskCreationMixin:
             if spec is None or description.strip()
             else wait_card.describe_wait(spec, sprint=sprint, dod_item=dod_item)
         )
-        # The production an operation card touches (secretary-1764), checked against the registry
-        # `sprint create --allow-production` reads, and refused on every other kind.
+        # The production an operation card touches, checked against the registry `sprint create
+        # --allow-production` reads, and refused on every other kind.
         registered = None
         if task_type_value is TaskType.OPERATION and touches_production not in ("", NO_PRODUCTION):
             from ummanu.product_issues import registered_projects
@@ -438,9 +435,8 @@ class TaskCreationMixin:
             raise TaskError("validation", "tasks do not accept product priority", 2)
         if slug and (not is_machine_id(slug) or len(slug) > 30):
             raise TaskError("validation", machine_id_refusal("slug", slug) + ", at most 30 characters", 2)
-        # Seed and integration base are two different refs (secretary-1541). A restore reproduces
-        # cards that were admitted under the older single-field contract, so it carries whatever
-        # they hold; the dispatcher refuses such a base fast and typed when it next runs the card.
+        # A restore carries whatever base an admitted card held; the dispatcher refuses such a base
+        # when it next runs the card.
         if not restoring:
             base_refusal = integration_base_refusal(base_branch) if base_branch else ""
             if base_refusal:
@@ -453,8 +449,8 @@ class TaskCreationMixin:
                     "validation", "supersedes names the predecessor of a seed; it requires --seed-ref", 2
                 )
             if seed_ref and not supersedes:
-                # A seed is inherited content, and whose content it is has to be readable off the
-                # card: without it nobody can tell an intentional reslice from a stray ref.
+                # A seed is inherited content: without its predecessor nobody can tell an intentional
+                # reslice from a stray ref.
                 raise TaskError(
                     "validation",
                     "a seed requires --supersedes naming the predecessor card it inherits from",
@@ -523,8 +519,8 @@ class TaskCreationMixin:
             po_card=headless,
         )
         # Admission follows ownership; Issues proposals and restores are not new work.
-        # The PO may cut a card outside every sprint; the dispatcher decides at admission whether it runs.
-        # The dispatcher's e2e wait follows its code card, which may belong to no sprint either.
+        # The PO may cut a card outside every sprint; the dispatcher decides at admission whether it
+        # runs. The dispatcher's e2e wait follows its code card, which may belong to no sprint.
         if (
             target == "ready"
             and not sprint
@@ -558,7 +554,7 @@ class TaskCreationMixin:
             **({"closes_issues": list(closing)} if closing else {}),
             # The flags as given: a retry recomputes the same request, never the same clock.
             **({"wait_request": wait_request} if waits else {}),
-            # Where a delegated card came from: part of the identity, so a replay is the same turn's.
+            # Part of the identity, so a replay is the same turn's.
             **({"po_origin": origin_record} if origin_record else {}),
             **({"po_execution": execution_record.to_document()} if execution_record else {}),
             **({"steward_report": True} if steward_report else {}),
@@ -613,14 +609,9 @@ class TaskCreationMixin:
             # The spec rides in the event beside the identity, so a pending create is repaired whole.
             "payload": {**payload, "wait_spec": spec.text()} if spec is not None else payload,
         }
-        # One transaction from the claim to the committed record, where the backend has
-        # transactions (§7.1).  The claim used to be committed on its own before the card was
-        # written and the record committed after it, so the reference this create allocates was
-        # named by a *later* transaction than the one that claimed the request id: on
-        # PostgreSQL `requests.ref` stayed NULL for the whole life of the row.  Under one
-        # transaction the claim, the card effect and the event stand or fall together, which is
-        # what `docs/BOARD_STORE.md` §7.3 already says this backend does.  For a client without
-        # transactions `_mutation` is nothing at all, so the behaviour there is unchanged.
+        # One transaction from the claim to the committed record (§7.1), so the claim, the card and the
+        # event stand or fall together and `requests.ref` names the reference allocated in between. A
+        # client without transactions gets no such guarantee.
         with self._mutation():
             self.audit.stage(request_id, event)
             try:
@@ -702,10 +693,7 @@ class TaskCreationMixin:
         description: str = "",
         request_id: str | None = None,
     ) -> dict[str, Any]:
-        """Create the steward's accounting artifact directly in In progress. The
-        generic create transaction owns its reference reservation, staged identity and
-        staged-claim recovery.
-        """
+        """Create the steward's accounting artifact directly in In progress, through the generic create."""
         return self._create(
             role="steward",
             actor=actor,
@@ -752,24 +740,23 @@ class TaskCreationMixin:
         po_origin: str = "",
         po_execution: str = "",
     ) -> str:
-        # The board accepts duplicate references, so holding this lock from the high-water
-        # read through createTask prevents two local task-create processes assigning one ref.
+        # Held from the high-water read through createTask, so two local creates cannot count to one
+        # reference.
         with reference_allocation_lock(self.data_dir):
             board_id, columns, swimlanes = self.reader._board()
             created_ref = reference or next_project_reference(self.client, board_id, project)
             with reference_lock(self.data_dir, created_ref), self._mutation():
-                # One question for both paths. A caller-supplied reference may name a card that
-                # already exists, and an allocated one is only as free as the enumeration it was
-                # counted from, so neither is written before the backend is asked about that exact
-                # reference. Archived rows answer too: they hold their reference for good.
+                # A caller-supplied reference may name an existing card, and an allocated one is only as
+                # free as the enumeration it was counted from, so the backend is asked about the exact
+                # reference. Archived rows hold theirs for good.
                 if project_card_by_reference(self.client, board_id, created_ref):
                     raise TaskError("validation", f"task reference {created_ref} is already claimed", 2)
                 column_id = _target_column_id(columns, target)
                 if column_id is None:
                     raise TaskError("backend_error", "board schema is invalid", 1)
                 swimlane_id = _matching_swimlane(swimlanes, project)
-                # Persist the allocation before the atomic backend write. A process that dies
-                # after createTask still leaves a recoverable, already-reserved reference.
+                # Staged before the backend write, so a process that dies after createTask leaves a
+                # recoverable, already reserved reference.
                 event["ref"] = created_ref
                 self.audit.stage(request_id, event)
                 task_id = _positive_int(
@@ -842,7 +829,7 @@ class TaskCreationMixin:
     def _closing_issues(
         self, refs: Sequence[str], *, sprint: str, linked_sprint: Mapping[str, Any] | None
     ) -> tuple[str, ...]:
-        """The Issues a new card closes: each exists, is open and, on a sprint card, is declared by that sprint."""
+        """The Issues a new card closes: each is open and, on a sprint card, declared by that sprint."""
         closing = tuple(dict.fromkeys(ref.strip() for ref in refs))
         for ref in closing:
             if not ref.startswith("issue:") or ref == "issue:":

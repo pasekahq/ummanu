@@ -1,8 +1,4 @@
-"""Role-aware Card lifecycle authorization.
-
-This leaf deliberately depends only on normalized board values and lifecycle declarations.
-Legacy writers can therefore ask it for authority without importing a board adapter.
-"""
+"""Role-aware Card lifecycle authorization, over normalized values and with no board adapter."""
 
 from __future__ import annotations
 
@@ -23,7 +19,7 @@ class CardTransitionForbidden(BoardProtocolError):
 
 
 class CardMoveReasonRequired(BoardProtocolError):
-    """The role holds the edge only with a stated reason, and none was given."""
+    """The role holds the edge only with a stated reason."""
 
 
 _CARD_STATES = tuple(CardState)
@@ -46,7 +42,7 @@ DECISION_BOUND_ROLES: frozenset[Role] = frozenset({Role.DISPATCHER})
 #: Held only for `TaskWriter.dispose_post_merge_ci`; `task move` refuses every Post-merge CI exit.
 _POST_MERGE_DISPOSITION: frozenset[CardTransitionKey] = frozenset({(CardState.POST_MERGE_CI, CardState.DONE)})
 
-# The one role authority registry; lifecycle declarations remain in ``board.transitions``.
+# Which role holds which edge; ``board.transitions`` declares the edges themselves.
 CARD_TRANSITIONS: dict[Role, frozenset[CardTransitionKey]] = {
     Role.PO: frozenset(
         (source, target)
@@ -124,7 +120,7 @@ CARD_TRANSITIONS: dict[Role, frozenset[CardTransitionKey]] = {
 
 @dataclass(frozen=True, slots=True)
 class CardMoveFacts:
-    """The card facts a conditional edge reads; a callable fact is read only by the edge that needs it."""
+    """The card facts of conditional edges; a callable one is read only by the edge that needs it."""
 
     reason: str
     steward_report: bool
@@ -158,7 +154,7 @@ def _wait_card_finished(facts: CardMoveFacts) -> None:
 
 
 def _held_by_ended_wait(facts: CardMoveFacts) -> None:
-    # The dispatcher's own hotfix card for a red after-merge e2e run has no other owner to Block it.
+    # The dispatcher's hotfix card for a red after-merge e2e run has no other owner to Block it.
     if facts.after_merge_hotfix() or facts.held_by_wait_card():
         return
     raise CardTransitionForbidden(
@@ -188,7 +184,7 @@ CARD_EDGE_CONDITIONS: dict[tuple[Role, CardTransitionKey], tuple[EdgeCondition, 
 
 
 def forbidden_move_message(role: str, source: str, target: str) -> str:
-    """Why ``role`` may not take this edge, naming the handle it uses instead."""
+    """Why ``role`` may not take this edge, naming the command it uses instead."""
     edge = f"{role} may not move {source} to {target}"
     if role == Role.DISPATCHER.value:
         return edge
@@ -208,7 +204,7 @@ def forbidden_move_message(role: str, source: str, target: str) -> str:
 
 
 def card_transition(role: Role | str, source: CardState | str, target: CardState | str) -> Transition:
-    """Return the declared lifecycle transition when ``role`` holds the Card edge."""
+    """The declared transition of a Card edge ``role`` holds; any other edge is refused."""
     try:
         normalized_role = Role(role)
         source_state = CardState(source)

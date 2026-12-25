@@ -44,9 +44,8 @@ class SqlBoardHost(ProductIssueMixin, SprintTransitionMixin, CardMarkerMixin):
         self.client = client
         self.data_dir = data_dir
         self.instance = instance
-        # The typed canon follows this host's own client and never the data directory: with no audit
-        # handed in it is the card audit, `requests`/`board_events` (`docs/BOARD_STORE.md` §7.3).
-        # Sprint and Product/Issue callers hand in the same audit.
+        # Without an audit handed in, the canon is the card audit of this host's own client, never of
+        # the data directory.
         self.canon = (
             BoardEventCanon(audit or task_audit_for(client, data_dir)) if data_dir is not None else None
         )
@@ -109,15 +108,13 @@ class SqlBoardHost(ProductIssueMixin, SprintTransitionMixin, CardMarkerMixin):
     ) -> MutationResult:
         """Move one Card along a declared, role-authorized lifecycle edge.
 
-        The order is the contract: validate the live Card and the caller's authority for its edge, stage
-        the exact event this occurrence will publish, perform the single column operation, confirm it on
-        the board, then commit that event. Only a failure before the column operation owes the journal
-        nothing; once it has returned, every later failure owes the caller a repair and keeps the pending
-        event that names it.
+        The order is the contract: validate the live Card and the caller's authority, stage the exact
+        event, perform the single column operation, confirm it on the board, then commit the event. A
+        failure before the column operation owes the journal nothing; every later one keeps the pending
+        event and owes a repair.
 
-        ``finish`` is the caller's own idempotent board work for this same edge. It runs once the target
-        is proven, never on a replay of an already committed occurrence, and never before the column
-        effect.
+        ``finish`` is the caller's own idempotent board work for this edge. It runs only once the target
+        is proven, and never on a replay of a committed occurrence.
         """
         if operation.kind is EntityKind.SPRINT:
             return self._transition_sprint(operation)
@@ -184,8 +181,8 @@ class SqlBoardHost(ProductIssueMixin, SprintTransitionMixin, CardMarkerMixin):
     def recover_transition(self, request_id: str) -> MutationResult:
         """Commit a pending Card event only after its exact target is live.
 
-        This deliberately never calls ``moveTaskPosition``: a pending event is evidence of an attempted
-        effect, not authority to attempt it again.
+        It never calls ``moveTaskPosition``: a pending event is evidence of an attempted effect, not
+        authority to attempt it again.
         """
         if self.canon is None:
             raise BoardProtocolError("Card transition recovery requires a configured data directory")
@@ -242,10 +239,10 @@ class SqlBoardHost(ProductIssueMixin, SprintTransitionMixin, CardMarkerMixin):
         related: RelatedRefs,
         request_id: str,
     ) -> Event:
-        """Build the one complete occurrence this request publishes.
+        """The one complete occurrence this request publishes.
 
-        The id is derived from the request and its exact payload, so a retry of the same request names
-        the same occurrence and a different payload can never borrow it.
+        The id derives from the request and its exact payload: a retry names the same occurrence, and a
+        different payload can never borrow it.
         """
         identity = {
             "request_id": request_id,

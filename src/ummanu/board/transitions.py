@@ -39,9 +39,7 @@ class Transition:
     event_kind: EventKind
 
 
-# This is intentionally a literal registry, not an inferred graph.  Adding an edge
-# requires naming the semantic event it emits, which is the phase-one completeness
-# check the later event canon will rely on.
+# A literal registry, not an inferred graph: adding an edge requires naming the semantic event it emits.
 TRANSITIONS: dict[EntityKind, dict[TransitionKey, Transition]] = {
     EntityKind.PRODUCT: {
         (ProductState.ACTIVE, ProductState.ARCHIVED): Transition(
@@ -60,18 +58,15 @@ TRANSITIONS: dict[EntityKind, dict[TransitionKey, Transition]] = {
         (SprintState.OPEN, SprintState.CLOSED): Transition(
             SprintState.OPEN, SprintState.CLOSED, EventKind.SPRINT_CLOSED
         ),
-        # A hard-budget stop blocks ordinary sprint work, but it has always
-        # remained closeable.  Closing it retains its terminal status while
-        # completing the close facade's archival and reservation work.
+        # A hard-budget stop blocks ordinary sprint work, but the sprint stays closeable, so the close
+        # can finish its archival and reservation work.
         (SprintState.STOPPED, SprintState.CLOSED): Transition(
             SprintState.STOPPED, SprintState.CLOSED, EventKind.SPRINT_CLOSED
         ),
         (SprintState.OPEN, SprintState.STOPPED): Transition(
             SprintState.OPEN, SprintState.STOPPED, EventKind.SPRINT_STOPPED
         ),
-        # A live close may be reopened after the command facade rechecks the
-        # same admission rules as create.  It is an explicit released edge,
-        # not an implicit exception to the registry.
+        # A closed sprint is reopened only after the writer rechecks the admission rules of create.
         (SprintState.CLOSED, SprintState.OPEN): Transition(
             SprintState.CLOSED, SprintState.OPEN, EventKind.SPRINT_REOPENED
         ),

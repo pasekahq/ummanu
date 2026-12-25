@@ -1,8 +1,4 @@
-"""`ummanu owner-events list`: the owner's bell from a terminal, read-only (secretary-1770).
-
-The same read the web's list page makes (`OwnerEventStore.events`, open `needs_owner` events first,
-then newest first), through the board store's read role: this command marks nothing read.
-"""
+"""`ummanu owner-events list`: the owner's bell from a terminal, through the store's read role."""
 
 from __future__ import annotations
 

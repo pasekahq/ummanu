@@ -1,27 +1,20 @@
-"""A `wait` card: one durable, headless wait for an external or board fact (secretary-1790).
+"""A `wait` card: one durable, headless wait for an external or board fact.
 
-A wait card names one **target** (a GitHub Actions run, another card reaching one of a named set of
-states, or a point in time), a **deadline**, and one or more **return addresses** (`observer`,
-`po-session:<id>`, `dependents`; `card:<ref>` only on a wait the dispatcher creates itself). No head runs it: the dispatcher claims it, advances it once per tick
-and delivers its terminal outcome to every return address exactly once.
+A wait card names one **target** (a GitHub Actions run, another card reaching a named state, or a point
+in time), a **deadline** and one or more **return addresses**. The dispatcher advances it once per tick
+and delivers its terminal outcome to every address exactly once.
 
-Everything the wait is lives on the card, in three typed fields of its extension bag
-(`extensions.extra`, docs/BOARD_STORE.md §8.2), each one JSON text:
+The whole wait lives in three JSON text fields of the card's extension bag (docs/BOARD_STORE.md §8.2);
+one that does not parse reads as absent:
 
-- `wait`: the spec, written once by `task create --type wait` and never changed;
-- `wait_state`: what the dispatcher knows: when it started waiting, the last observation and the last
-  error, the frozen result, and one delivery record per return address. Only the dispatcher writes it;
-- `wait_cancel`: an explicit cancel (`task cancel`), with who, when and why. Only `task cancel`
-  writes it, so it never races the dispatcher's own field.
+- `wait`: the spec, written once by `task create --type wait`;
+- `wait_state`: observations, the frozen result and the delivery records, written only by the
+  dispatcher, so a new process continues where the last one stopped;
+- `wait_cancel`: an explicit cancel, written only by `task cancel`, so it never races `wait_state`.
 
-A new dispatcher process reads all three back and continues a pending wait exactly where the last one
-stopped: there is no process-local watcher. A field that does not parse reads as absent rather than
-as a guess.
-
-The first terminal fact observed is **frozen** into `wait_state.result` before anything is delivered,
-and it is never overwritten. Every delivery is keyed by the card, the address and the frozen result
-(:func:`result_key`), so a delivery repeated after a crash carries the same key and the receiving side
-makes it a no-op.
+The first terminal fact observed is **frozen** into `wait_state.result` before anything is delivered and
+is never overwritten. Every delivery is keyed by the card, the address and :func:`result_key`, so the
+receiving side makes a repeat after a crash a no-op.
 """
 
 from __future__ import annotations
@@ -52,10 +45,8 @@ TARGET_TIME = "time"
 OBSERVER = "observer"
 DEPENDENTS = "dependents"
 PO_SESSION_PREFIX = "po-session:"
-#: One named card (secretary-1795), and only on a wait the dispatcher creates: its e2e stage waits for
-#: a run it dispatched for a code card and names that card, which is not `blocked_by` the wait (it is in
-#: Validate or Assessment, not Ready), so `dependents` would not reach it. The writer refuses it from
-#: every other role, so it is not one of the `--wait-return` values a PO or an observer is offered.
+#: One named code card, whose e2e run the dispatcher waits for: it is not `blocked_by` the wait, so
+#: `dependents` would not reach it. The writer refuses the address from every role but the dispatcher.
 CARD_PREFIX = "card:"
 
 #: Terminal outcomes. Only `target_reached` ends in Done; every other one ends in Blocked.
@@ -70,7 +61,7 @@ WAITING = "waiting"
 RESULT_READY = "result_ready"
 DELIVERED = "delivered"
 
-#: A delivery record's one status: the receiving side took it. Nothing is recorded before that.
+#: A delivery record's one status: the receiving side took it.
 ACCEPTED = "accepted"
 
 #: How long consecutive transient source errors (network, 5xx, rate limit) may last before the wait
@@ -318,8 +309,7 @@ def build_wait_spec(
 ) -> WaitSpec:
     """Validate a wait card's create input into its spec, or raise :class:`WaitSpecError`.
 
-    Whether a named PO session exists is the writer's question (it needs the PO store); everything
-    else is decided here, before anything is read.
+    Whether a named PO session exists is the writer's question; everything else is decided here.
     """
     named = [
         flag for flag, value in (("--wait-run", run), ("--wait-card", card), ("--wait-until", until)) if value
@@ -414,8 +404,8 @@ class WaitState:
     result: dict[str, Any] | None = None
     # address -> {status, at, detail[, session]}; `session` is the PO session that took it.
     deliveries: dict[str, dict[str, str]] = field(default_factory=dict)
-    # po-session address -> {replaces, via, session}: the successor of a closed or missing session,
-    # its route recorded before it is opened and its id right after, so a repeat opens no second one.
+    # po-session address -> {replaces, via, session}: the successor of a closed or missing session. The
+    # route is recorded before it is opened and its id right after, so a repeat opens no second one.
     successors: dict[str, dict[str, str]] = field(default_factory=dict)
 
     def to_json(self) -> dict[str, Any]:
@@ -516,8 +506,8 @@ def wait_view(task: Mapping[str, Any]) -> dict[str, Any] | None:
         ),
         "delivery": "pending" if any(status == "pending" for status in deliveries.values()) else "complete",
         "deliveries": deliveries,
-        # Each PO address: the session it names, and the one that took the result (its successor
-        # when the named one was closed or missing), or None while it has not been taken.
+        # Per PO address: the session it names, and the one that took the result (a successor when the
+        # named one was closed or missing), or None until it is taken.
         "po_sessions": {
             address: {
                 "addressed": address[len(PO_SESSION_PREFIX) :],

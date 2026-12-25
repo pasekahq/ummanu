@@ -1,10 +1,6 @@
-"""The origin-return outbox: one row per terminal transition of a delegated card (secretary-1792).
+"""The origin-return outbox `origin_returns` (`board/origin_outbox.py`).
 
-One new table, `origin_returns`, and nothing else: every existing row of every other table loads
-unchanged. `SqlTaskAudit.append` writes a row in the transaction that commits a card's transition into
-Done or Blocked when the card carries a PO origin and is not a wait card (`board/origin_outbox.py`);
-the dispatcher reads the undelivered ones through the partial index and records each delivery once.
-Transitions committed before this revision owe no row: no card carried an origin before this build.
+There is no backfill: no card carried a PO origin before this revision.
 """
 
 from __future__ import annotations
@@ -53,7 +49,7 @@ def upgrade() -> None:
         postgresql_where=sa.text("delivered_at IS NULL"),
     )
     op.create_index("origin_returns_by_card", "origin_returns", ["task_ref"])
-    # The audit writes rows as the app role, and the dispatcher marks them (§5.5's app grants).
+    # The audit writes rows and the dispatcher marks them, both as the app role; nothing deletes one.
     op.execute(f"GRANT SELECT, INSERT, UPDATE ON origin_returns TO {APP_ROLE}")
     op.execute(f"GRANT SELECT ON origin_returns TO {READ_ROLE}")
     op.execute(f"GRANT USAGE ON SEQUENCE origin_returns_id_seq TO {APP_ROLE}")

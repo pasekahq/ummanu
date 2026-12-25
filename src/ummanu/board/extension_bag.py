@@ -1,10 +1,8 @@
 """The one top-level key of a row's `extensions` bag (docs/BOARD_STORE.md §8.2).
 
-Every metadata key the model does not name lives under `extensions[EXTENSION_BAG]` on `tasks`,
-`products` and `issues`, and a card document read through `TaskReader` carries the same bag under
-the same key.  Revision `0014_neutral_extension_bag` moved current rows onto this key; a record
-written before it (a checkpoint, an archive) may still name another one, and `fold_extension_bags`
-is the one rule that reads such a record.
+Every metadata key the model does not name lives under it, in rows and in card documents. A checkpoint
+or archive older than revision `0014_neutral_extension_bag` may name another key; only
+`fold_extension_bags` reads such a record.
 """
 
 from __future__ import annotations
@@ -15,8 +13,8 @@ from typing import Any
 
 EXTENSION_BAG = "extra"
 
-#: Top-level markers that sit beside the bag rather than in it (docs/BOARD_STORE.md §3.10): an
-#: imported row's note of the fields the retired board never gave it.  They are not metadata.
+#: Top-level keys beside the bag (docs/BOARD_STORE.md §3.10): an imported row's note of the fields the
+#: retired board never gave it.
 EXTENSION_MARKERS = ("board_never_named",)
 
 
@@ -28,7 +26,7 @@ def card_bag(task: Mapping[str, Any]) -> Mapping[str, Any]:
 
 
 def bag_json(task: Mapping[str, Any], key: str) -> Any:
-    """A bag field holding JSON, decoded; an object is taken as is and unreadable text is None."""
+    """A bag field decoded from JSON; an object is returned as is, and unreadable text is None."""
     raw = card_bag(task).get(key)
     if isinstance(raw, Mapping):
         return raw
@@ -39,12 +37,10 @@ def bag_json(task: Mapping[str, Any], key: str) -> Any:
 
 
 def fold_extension_bags(extensions: Any) -> dict[str, Any]:
-    """`extensions` with every top-level key other than `EXTENSION_BAG` folded into that bag.
+    """`extensions` with every top-level key but `EXTENSION_MARKERS` folded into `EXTENSION_BAG`.
 
-    A key whose value is an object contributes its fields; any other value is kept as one field
-    named by its key.  The current bag wins a field both name, so a record already on the current
-    key reads exactly as it did.  `EXTENSION_MARKERS` stay where they are.  Anything that is not an
-    object reads as no bag.
+    An object contributes its fields, any other value one field named by its key. The current bag wins a
+    field both name. Anything that is not an object reads as empty.
     """
     if not isinstance(extensions, dict):
         return {}

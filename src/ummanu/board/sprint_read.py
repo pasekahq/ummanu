@@ -1,8 +1,7 @@
-"""Typed Sprint read model and legacy metadata boundary.
+"""The typed Sprint read model at the stored metadata boundary.
 
-Sprint storage remains string/JSON shaped at the PostgreSQL adapter.  This
-module owns the stable parsing rules for the closed Sprint vocabularies and compound metadata
-so readers and one-shot migration code normalize those values exactly once before consuming them.
+Sprint storage is string and JSON shaped; the closed vocabularies and compound metadata are parsed here
+exactly once, for readers and migration code alike.
 """
 
 from __future__ import annotations
@@ -63,9 +62,7 @@ def stored_current_tasks(meta: Mapping[str, str]) -> list[str]:
 
 
 def public_current_task(status: str, stored: str | None) -> str | None:
-    """The current card a read output shows for a sprint: none for a closed one, else
-    the stored one. A closed sprint has no current card, whatever its row still holds.
-    """
+    """The current card a read output shows: none for a closed sprint, whatever its row still holds."""
     return None if status == SprintState.CLOSED.value else (stored or None)
 
 
@@ -75,8 +72,10 @@ def public_current_tasks(status: str, stored: list[str]) -> list[str]:
 
 
 def with_live_current_tasks(sprint: dict[str, Any], cards: list[dict[str, Any]]) -> None:
-    """Narrow a sprint document read with its cards to the current refs a reader shows: a Done or
-    archived card drops out while another current card is still open and not Done."""
+    """Narrow the current refs of a sprint document read with its cards to the live ones.
+
+    A Done or archived card drops out while another current card is still live.
+    """
     states = {
         str(card.get("ref") or ""): str(card.get("state") or "") for card in cards if not card.get("closed")
     }
@@ -95,7 +94,7 @@ def _unique_strings(values: list[Any]) -> tuple[str, ...]:
 
 
 def sprint_string_list(value: str | None) -> list[str]:
-    """Read one legacy JSON string-list with the released de-duplication semantics."""
+    """Read one stored JSON string list, de-duplicated; malformed text reads as empty."""
     try:
         raw = json.loads(value or "[]")
     except ValueError:

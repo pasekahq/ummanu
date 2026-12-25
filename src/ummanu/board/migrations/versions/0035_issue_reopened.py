@@ -1,8 +1,4 @@
-"""`issue.reopened` joins the board event vocabulary: a closed Issue may return to open.
-
-`0001`'s unnamed `kind` CHECK on `board_events` is restated with the new kind under a name, so the
-next revision that widens it does not have to know PostgreSQL's generated one.
-"""
+"""Board event kind `issue.reopened`: a closed Issue may return to open."""
 
 from alembic import op
 
@@ -12,7 +8,7 @@ branch_labels = None
 depends_on = None
 release_safety = "additive"
 
-#: PostgreSQL's own name for `0001`'s unnamed single-column `CHECK` on `board_events.kind`.
+#: PostgreSQL's own name for `0001`'s unnamed `CHECK` on `board_events.kind`; the restated one is named.
 GENERATED_NAME = "board_events_kind_check"
 NAMED_CHECK = "board_event_kind_in_vocabulary"
 _KINDS = (

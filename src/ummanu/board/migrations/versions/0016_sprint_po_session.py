@@ -17,9 +17,7 @@ depends_on = None
 
 
 def upgrade() -> None:
-    # Every existing sprint was opened before either was recorded: no PO session, and no production
-    # its operations may touch. Nothing is inferred for them. The table-level grants on `sprints`
-    # cover new columns.
+    # Existing sprints get no PO session and no allowed production; nothing is inferred for them.
     op.add_column("sprints", sa.Column("po_session", sa.Text(), nullable=True))
     op.add_column(
         "sprints",
@@ -30,7 +28,7 @@ def upgrade() -> None:
             server_default=sa.text("'{}'::text[]"),
         ),
     )
-    # Spelled here, not imported: a revision is frozen at what it was when it shipped.
+    # Spelled here, not imported: a shipped revision is frozen.
     # `po_request_seq_only_for_a_send` is unchanged: a sprint-session request records no turn.
     op.drop_constraint("po_request_operation_in_vocabulary", "po_requests", type_="check")
     op.create_check_constraint(

@@ -1,13 +1,8 @@
-"""The row and time helpers the SQL board modules share, with nothing heavier than the stdlib.
+"""The row and time helpers the SQL board modules share, importing nothing heavier than the stdlib.
 
-`sql_cards`, `sql_card_metadata`, `sql_sprints` and `sql_product_issues` read and write the same
-`timestamptz` columns and group the same `(owner, value)` rows, so the helpers live once, here,
-where each of them can import them without importing another.
-
-Time has one written spelling: RFC 3339 UTC with a `Z`, to the second (`rfc3339`).  A field whose
-stored order depends on sub-second precision asks for `microseconds=True` and keeps the same `Z`
-form.  Older writers left `+00:00` and fractional seconds behind, so every reader goes through
-`parse_rfc3339`, which accepts all of them.
+Written time is RFC 3339 UTC with a `Z`, to the second (`rfc3339`), or to the microsecond where the
+stored order depends on it. Stored text also holds `+00:00` and fractional seconds, so every reader
+goes through `parse_rfc3339`.
 """
 
 from __future__ import annotations
@@ -37,10 +32,9 @@ def rfc3339(value: datetime | None, *, microseconds: bool = False) -> str:
 
 
 def parse_rfc3339(value: Any) -> datetime | None:
-    """A written time in any form the board ever wrote, or None for no value or not a time.
+    """A written time in any stored form, or None for no value or not a time.
 
-    `Z`, `z` and `+00:00`, with or without fractional seconds, all read.  A time that names no
-    zone comes back naive; whether that is UTC or a refusal is the caller's rule.
+    A time that names no zone comes back naive; whether that is UTC or a refusal is the caller's rule.
     """
     text = "" if value is None else str(value).strip()
     if not text:
@@ -93,8 +87,8 @@ def board_row(
 ) -> dict[str, Any]:
     """The board shape, with identity, coercions and state already chosen by the adapter.
 
-    Supplied times use the board's whole-second spelling. An undated column move has no
-    key: inventing a creation-time substitute would give retention an unobserved episode.
+    An undated column move has no key: a creation-time substitute would give retention an episode
+    nobody observed.
     """
     row = {
         "id": id,
@@ -123,16 +117,13 @@ def comment_row(identifier: Any, body: Any, created: datetime | None) -> dict[st
 
 
 def comment_marker(content: str) -> str | None:
-    """The bracketed first line, including an empty marker and its original whitespace."""
+    """The bracketed first line, which may be empty, with its original whitespace."""
     first = content.splitlines()[0] if content else ""
     return first[1:-1] if first.startswith("[") and first.endswith("]") else None
 
 
 def json_document(value: Any) -> Any:
-    """Keep a decoded dict's identity; otherwise decode the stored JSON or empty document.
-
-    JSON scalars and arrays, and decoder failures, remain the caller's existing concern.
-    """
+    """The document itself when already decoded, else the decoded stored JSON, empty for no value."""
     return value if isinstance(value, dict) else json.loads(value or "{}")
 
 

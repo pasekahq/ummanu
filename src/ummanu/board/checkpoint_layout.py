@@ -1,25 +1,11 @@
-"""The committed board checkpoint's on-disk layout, and the one reader of it.
+"""The committed board checkpoint's on-disk layout and its one reader (docs/RECOVERY.md, "Layout").
 
-Contract: docs/RECOVERY.md, section "Layout". The local export in the data directory keeps its flat
-files (`cards.ndjson`, `sprints.ndjson`, `events.ndjson`, `audit.ndjson`, `export.json`); only what
-the checkpoint writer publishes into `state/board` of the instance repository changes shape, so a
-tick's Git cost follows what changed rather than the size of the board.
+The data directory's export stays flat. `state/board` of the instance repository is published split and
+marked by `layout.json`, so a tick's Git cost follows what changed, not the size of the board. Older
+committed checkpoints are flat and stay readable.
 
-Two layouts are readable:
-
-- **flat** (every checkpoint before secretary-1656): each logical file is one file in the directory.
-- **split**, marked by `layout.json`: `cards.ndjson` and `sprints.ndjson` are stored one record per
-  file (`cards/0000/00000000.json`, ...), so changing one card rewrites one small blob; the
-  append-only `audit.ndjson` and `events.ndjson` are stored as immutable segments
-  (`audit/0000/00000000.ndjson`, ...), and a checkpoint that appended lines adds one segment.
-  `export.json` and the analytics manifest stay single files. The optional `po_queue.ndjson` and
-  `po_attachments.ndjson` are stored as bounded parts (`po_queue/0000/00000000.ndjson`, ...)
-  rewritten where they changed.
-
-In both layouts a logical file's bytes are the concatenation of its parts in index order, so every
-consumer of a committed checkpoint reads through :func:`open_checkpoint_board` and sees the same
-bytes the flat export held. Git itself is never asked here; this module only reads and writes the
-working tree.
+In both layouts a logical file is the concatenation of its parts in index order: every consumer reads
+through :func:`open_checkpoint_board` and sees the flat bytes. Only the working tree is touched, never Git.
 """
 
 from __future__ import annotations
@@ -52,13 +38,13 @@ LOGICAL_FILES = (
     "po_queue.ndjson",
     "po_attachments.ndjson",
 )
-#: Logical files stored one record per file in the split layout: records change in place.
+#: Logical files stored one record per file in the split layout, so changing one record rewrites one blob.
 RECORD_FILES = {"cards.ndjson": ("cards", ".json"), "sprints.ndjson": ("sprints", ".json")}
-#: Logical files stored as immutable segments in the split layout: they only ever grow.
+#: Append-only logical files, stored as immutable segments in the split layout.
 SEGMENT_FILES = {"audit.ndjson": ("audit", ".ndjson"), "events.ndjson": ("events", ".ndjson")}
-#: Optional logical files stored as parts of at most `MAX_SEGMENT_BYTES` in the split layout, cut
-#: inside a longer line too: they change in place. No parts reads as no file; the export summary's
-#: coverage tells a declared empty file from an absent one.
+#: Optional logical files that change in place, stored as parts of at most `MAX_SEGMENT_BYTES`, cut even
+#: inside a line. An empty file has no parts and reads as absent; the export summary's coverage tells the
+#: two apart.
 CHUNKED_FILES = {
     "po_queue.ndjson": ("po_queue", ".ndjson"),
     "po_attachments.ndjson": ("po_attachments", ".ndjson"),
@@ -66,9 +52,9 @@ CHUNKED_FILES = {
 #: Logical files that stay single files in the split layout.
 SINGLE_FILES = ("export.json", "origin_returns.ndjson", "po_sql.json", "owner_events.ndjson", "po_notes.json")
 
-# Parts are grouped a thousand to a directory so no single Git tree grows with the board.
+# Grouping parts keeps every single Git tree small.
 _PER_DIRECTORY = 1000
-#: Largest segment written, kept well under the 100 MB file limit of the instance remote.
+#: Largest segment written, well under the 100 MB file limit of the instance remote.
 MAX_SEGMENT_BYTES = 32 * 1024 * 1024
 _CHUNK = re.compile(r"[0-9]{4}")
 
@@ -118,13 +104,13 @@ def _part_index(part: Path, suffix: str) -> int | None:
 
 @dataclass(frozen=True)
 class CheckpointBoard:
-    """One committed `state/board` directory, read the same way whichever layout wrote it."""
+    """One committed `state/board` directory in either layout."""
 
     directory: Path
     layout: str
 
     def path(self, name: str) -> Path:
-        """Where a logical file lives, for diagnostics; a split record file names its directory."""
+        """Where a logical file lives, for diagnostics; one stored in parts names its directory."""
         if self.layout == SPLIT and name in RECORD_FILES:
             return self.directory / RECORD_FILES[name][0]
         if self.layout == SPLIT and name in SEGMENT_FILES:
@@ -134,7 +120,7 @@ class CheckpointBoard:
         return self.directory / name
 
     def has(self, name: str) -> bool:
-        """Whether the logical file exists; split record and log files may have no parts."""
+        """Whether the logical file exists; split record and log files always do, even with no parts."""
         self._check_name(name)
         if self.layout == SPLIT and name in CHUNKED_FILES:
             root = self.path(name)
@@ -201,11 +187,10 @@ class CheckpointBoard:
 
 
 def open_checkpoint_board(directory: Path) -> CheckpointBoard:
-    """The single reader of a committed board checkpoint, in the flat layout or the split one."""
+    """Open a committed board checkpoint: split when it carries the layout marker, else flat."""
     root = Path(directory)
     marker = root / LAYOUT_MARKER
-    # Refused before the flat fallback: a symlinked marker, even a dangling one, is untrusted input,
-    # never "no marker".
+    # Checked first, because a dangling symlink does not exist and would read as the flat layout.
     if marker.is_symlink():
         raise CheckpointLayoutError(f"{marker}: checkpoint layout marker is a symlink")
     if not marker.exists():
@@ -222,7 +207,7 @@ def open_checkpoint_board(directory: Path) -> CheckpointBoard:
 
 
 def unique_json_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    """Reject duplicate JSON fields at any nesting depth without exposing their contents."""
+    """`object_pairs_hook` that rejects duplicate fields at any depth without naming their contents."""
     result: dict[str, object] = {}
     for key, value in pairs:
         if key in result:
@@ -232,7 +217,7 @@ def unique_json_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
 
 
 def read_export_summary(board: CheckpointBoard) -> dict:
-    """Require export.json before interpreting coverage, including released v1/v2 absence."""
+    """The checkpoint's `export.json`, required to be a readable object of version 1 or 2."""
     try:
         summary = json.loads(board.read_text("export.json"), object_pairs_hook=unique_json_fields)
     except (OSError, UnicodeError, ValueError):
@@ -249,11 +234,9 @@ def read_export_summary(board: CheckpointBoard) -> dict:
 def publish_split_board(staging: Path, destination: Path) -> None:
     """Bring `destination` to the split layout of the flat logical files in `staging`.
 
-    Only parts whose bytes differ are written, so an unchanged board touches no file and Git sees
-    nothing to add. A record file is rewritten when its record changed; a log gains one new segment
-    holding what was appended since the last checkpoint, and is rewritten from one segment only when
-    the new log does not start with the committed one. The flat files of an older checkpoint leave
-    the directory. The analytics seal is the caller's to remove first and publish last.
+    Only parts whose bytes differ are written, so Git sees nothing for an unchanged board. A log gains
+    segments with what was appended and is rewritten only when it does not extend the committed one. The
+    caller removes the analytics seal first and publishes it last.
     """
     previous = _previous_logs(destination)
     _write_bytes_if_changed(destination / LAYOUT_MARKER, layout_marker_text().encode("utf-8"))
@@ -281,10 +264,9 @@ def publish_split_board(staging: Path, destination: Path) -> None:
 
 
 def _previous_logs(destination: Path) -> dict[str, bytes | None]:
-    """The committed logs a new checkpoint may extend, read before anything is rewritten.
+    """The committed split logs a new checkpoint may extend, read before anything is rewritten.
 
-    A flat checkpoint's logs are extended by a first segment holding the whole file, so the
-    conversion writes each log once; an unreadable split directory is rewritten from scratch.
+    A flat or unreadable checkpoint yields none, so its logs are written from the first segment.
     """
     try:
         board = open_checkpoint_board(destination)
@@ -334,8 +316,7 @@ def _sync_segments(payload: bytes, committed: bytes | None, root: Path, suffix: 
         for index, segment in enumerate(appended, start=count):
             _write_bytes_if_changed(root / part_name(index, suffix), segment)
         return
-    # History that does not extend the committed log is not appended to: the log is rewritten from
-    # the first segment, which costs its full blobs and is expected only after rewritten history.
+    # The new log does not extend the committed one: rewrite it from the first segment.
     if root.exists():
         _remove(root)
     for index, segment in enumerate(segment_chunks(payload, MAX_SEGMENT_BYTES)):
@@ -353,10 +334,9 @@ def _sync_chunks(payload: bytes, root: Path, suffix: str) -> None:
 
 
 def segment_chunks(payload: bytes, limit: int, *, split_lines: bool = False) -> list[bytes]:
-    """Cut NDJSON bytes at line ends into segments of at most `limit` bytes.
+    """Cut NDJSON bytes at line ends into segments of at most `limit` bytes; joined they are `payload`.
 
-    A longer line is a segment of its own, or with `split_lines` is cut into `limit`-byte pieces, so
-    no segment exceeds `limit`; the segments joined are `payload` again.
+    A longer line is a segment of its own, or with `split_lines` is cut so that no segment exceeds `limit`.
     """
     segments: list[bytes] = []
     current = bytearray()

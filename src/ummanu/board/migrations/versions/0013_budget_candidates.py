@@ -1,14 +1,7 @@
-"""The budget pass's candidate set: one partial index on `requests` holding only candidate rows.
+"""A partial index on `requests` holding only the budget pass's candidate rows, in claim order.
 
-An index only, on existing columns and JSON expressions: nothing is added to a row and nothing is
-rewritten. The budget pass reads the oldest uncharged candidates (`SqlTaskAudit.
-uncharged_budget_candidates`) with the predicate this index is built on, so the read walks this index
-in claim order and probes each candidate's charge id through the primary key, instead of reading every
-committed record (secretary-1661). The code is correct without it; only the plan differs.
-
-The predicate is `ummanu.board.budget_candidates.CANDIDATE_PREDICATE` as it stood at this revision,
-copied rather than imported so the revision never changes after it is applied. A test compares the
-two, because the planner uses the index only while the query's predicate implies this one.
+The predicate is a frozen copy of `ummanu.board.budget_candidates.CANDIDATE_PREDICATE` at this revision;
+`0037_stage_budget_candidates` replaces the index. The budget pass is correct without it.
 """
 
 from __future__ import annotations
@@ -21,7 +14,7 @@ down_revision = "0012_request_read_indexes"
 branch_labels = None
 depends_on = None
 
-#: The candidate predicate over `intent`, verbatim.
+#: The candidate predicate over `intent`.
 CANDIDATE_PREDICATE = (
     "(intent ->> 'ref') <> '' AND (intent ->> 'ref') NOT LIKE 'sprint:%' AND ("
     "((intent ->> 'kind') IN ('verdict', 'card.verdict') "

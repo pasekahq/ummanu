@@ -1,26 +1,8 @@
-"""The initial board-store schema: §3's tables in §3.13's order, then §5.5's roles.
+"""The initial board-store schema, in the order of docs/BOARD_STORE.md §3.13, then §5.5's roles.
 
-Alembic's first revision, and the only one this build ships.  It is the executable half of
-``docs/BOARD_STORE.md``: `ummanu.board.schema` declares what the schema *is*, this revision is
-what builds it on an empty database, and `tests/test_board_store_schema.py` runs it against a real
-`postgres:16` and then asks Alembic itself whether the result still matches the models — so the
-two cannot drift without a red test.
-
-The structure is §3.13's, and deliberately visible as such:
-
-* **step 1** creates the tables in §3 reading order, plus §9's `sprint_number_seq`;
-* **step 2** adds the constraints whose targets are forward or mutual references — §3.3's two
-  scoped sprint cursors, §3.4's `budget_card_is_in_this_sprint`, §3.8's two scoped decision
-  subjects, §3.9's three generated `sprint_ref` columns and its five `request_id` foreign keys;
-* **§5.5** comes last, so that `GRANT ... ON ALL TABLES` reaches every table created above and
-  `ALTER DEFAULT PRIVILEGES` reaches the tables every later revision adds.
-
-The two passwords §5.5's `CREATE ROLE` statements need are **parameters of the run**, taken from
-`board-store.env` and handed over in `config.attributes["passwords"]` by
-`ummanu.board.migrate`.  They are never bytes of this file.
-
-There is no `schema_migrations` table any more: the version is Alembic's `alembic_version`, which
-is the owner's decision of 2026-09-07 and the reason this file exists at all.
+Step 1 creates the tables, step 2 the constraints whose targets are forward or mutual references. The
+grants come last: `ON ALL TABLES` covers the tables above, and the default privileges cover the tables of
+every later revision. The two role passwords are parameters of the run, never bytes of this file.
 """
 
 from __future__ import annotations
@@ -487,8 +469,7 @@ def upgrade() -> None:
     op.create_index("board_events_by_ref", "board_events", ["ref", "occurred_at"], unique=False)
     # === Step 2: the constraints §3.13 defers, in the same reading order. ===
 
-    # §3.3: both sprint cursors are scoped to this sprint by composite foreign key, and both are
-    # DEFERRABLE INITIALLY DEFERRED because a sprint and the card it points at are written in one
+    # §3.3: both cursors are deferred because a sprint and the card it points at are written in one
     # transaction.
     op.create_foreign_key(
         "sprint_current_task_is_in_this_sprint",
@@ -534,12 +515,11 @@ def upgrade() -> None:
         ["task_ref", "sprint_number"],
     )
 
-    # §3.9: the generated sprint ref each composite claim key joins on.
+    # §3.9: the generated ref each claim key joins on.
     for table in ("sprint_comments", "sprint_budget_events", "sprint_decisions"):
         op.add_column(table, sa.Column("sprint_ref", sa.Text(), SPRINT_REF, nullable=True))
 
-    # §3.9: the five request_id foreign keys.  Each child claims its request *and* agrees with it
-    # about which entity the request was claimed for.
+    # §3.9: each child claims its request and agrees with it about the entity it was claimed for.
     op.create_foreign_key(
         "board_event_claims_its_request",
         "board_events",
@@ -581,12 +561,10 @@ def upgrade() -> None:
 
 
 def _roles_and_grants() -> None:
-    """§5.5's fence, with the two generated passwords supplied by the run.
+    """Create §5.5's two non-owner roles with the run's passwords, and their grants.
 
-    PostgreSQL takes no bound parameter in `CREATE ROLE`, so the password is rendered as a SQL
-    literal by the dialect's own literal processor — the same quoting `psycopg.sql.Literal`
-    produces — and the statement is sent through `exec_driver_sql`, which does not reinterpret
-    `:` or `%` in it the way a `text()` construct would.
+    `CREATE ROLE` takes no bound parameter, so the dialect quotes the password as a literal, and
+    `exec_driver_sql` sends it without reinterpreting `:` or `%`.
     """
     bind = op.get_bind()
     attributes = op.get_context().config.attributes
@@ -636,12 +614,7 @@ def _roles_and_grants() -> None:
 
 
 def downgrade() -> None:
-    """There is none, and §7.4's reason is PostgreSQL's transactional DDL.
-
-    A revision that fails leaves the schema it was moving from, not half of one, so the recovery
-    from a failed migration is to fix the revision and run it again — not to unwind a database
-    that never changed.  Dropping the initial schema would also drop the board.
-    """
+    """There is none (§7.4): a failed revision rolls back whole, so fix it and run it again."""
     raise NotImplementedError(
         "the board store has no down migration: a failed revision rolls back whole (§7.4), and "
         "unwinding the initial schema would delete the board"

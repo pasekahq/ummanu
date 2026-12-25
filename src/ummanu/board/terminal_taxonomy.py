@@ -1,9 +1,8 @@
 """Forward-only terminal taxonomy for dispatcher observations.
 
-The lifecycle owns its effects.  This module only gives new terminal writers one
-typed description which the outcome ledger and sprint projection can share.
-Older events have no such description and are deliberately read as legacy
-evidence rather than guessed from request ids or prose.
+One typed description of a terminal outcome, shared by the outcome ledger and the sprint projection.
+The lifecycle owns its effects. Events without a description read as legacy evidence, never guessed
+from request ids or prose.
 """
 
 from __future__ import annotations
@@ -35,10 +34,8 @@ BLOCKED_REASONS = (
     "operator",
     "other",
 )
-# Version 1 was emitted by the first forward-only taxonomy release.  Version
-# 2 makes the classification that budget recovery consumes an immutable part
-# of a newly committed terminal record.  Readers retain v1 so a committed
-# forward record still wins over the older action-token fallback.
+# Version 2 adds the budget class to the immutable record. Readers accept version 1, so a committed
+# record always wins over the action-token fallback.
 TERMINAL_TAXONOMY_VERSION = 2
 _TERMINAL_TAXONOMY_V1 = 1
 
@@ -69,12 +66,10 @@ class TerminalTaxonomy:
 
 
 def normalize_terminal_taxonomy(*, disposition: str, blocked_reason: str | None = None) -> TerminalTaxonomy:
-    """Validate one new terminal description without rewriting its evidence.
+    """Validate one new terminal description, keeping the source token it was given as evidence.
 
-    ``wrong_task_definition`` is a forward worker-report token, not an outcome
-    reason, so it maps to ``task_contract`` while retaining the original token.
-    ``external_fact`` has no more precise taxonomy meaning and remains visible
-    as its source evidence under ``other``.
+    ``wrong_task_definition`` maps to ``task_contract``; ``external_fact``, which has no more precise
+    meaning, maps to ``other``.
     """
     if disposition not in TERMINAL_DISPOSITIONS:
         raise TerminalTaxonomyValidationError(f"unsupported terminal disposition {disposition!r}")
@@ -83,8 +78,7 @@ def normalize_terminal_taxonomy(*, disposition: str, blocked_reason: str | None 
             raise TerminalTaxonomyValidationError(
                 "a terminal taxonomy blocked reason is present exactly for blocked disposition"
             )
-        # A reslice is still a terminal Blocked transition for the released
-        # sprint budget, even though its independent disposition is reslice.
+        # A reslice is still a terminal Blocked transition for the sprint budget.
         return TerminalTaxonomy(
             disposition,
             None,
@@ -113,8 +107,7 @@ def normalize_terminal_taxonomy(*, disposition: str, blocked_reason: str | None 
 def read_terminal_taxonomy(data: Any, *, disposition: str | None) -> TerminalTaxonomy:
     """Read forward taxonomy data, or explicitly identify a legacy absence.
 
-    This reader is for observational consumers.  It never upgrades a legacy
-    action token or missing value into a newer classification.
+    For observational consumers: a legacy record is never upgraded into a newer classification.
     """
     payload = data if isinstance(data, dict) else {}
     raw = payload.get("terminal_taxonomy")

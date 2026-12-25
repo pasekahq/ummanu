@@ -15,9 +15,8 @@ from typing import Any
 from ummanu.board import schema_gate
 from ummanu.kernel.errors import TaskError
 
-#: The most connections one client holds open at once (§5.6).  The web serves each request on its
-#: own thread, and a dashboard asked from four places at once should not queue; the dispatcher and
-#: a CLI process use one thread and so one connection.
+#: The most connections one client holds open at once (§5.6). The web serves each request on its own
+#: thread; the dispatcher and a CLI process use one.
 POOL_SIZE = 4
 
 #: How long a call waits for a free connection before it fails as `backend_unavailable`.
@@ -27,10 +26,8 @@ POOL_WAIT_SECONDS = 10.0
 class SqlCardError(TaskError):
     """The store cannot answer this board question without guessing.
 
-    A `TaskError`, not a bare `RuntimeError`: every command above this client renders that one
-    vocabulary as a named refusal with an exit status (`task_commands.run_task_command`), and a
-    `RuntimeError` reaching a CLI handler is a traceback with a connection string somewhere up
-    the stack.  The code is the one every malformed-reply refusal of the board vocabulary uses.
+    A `TaskError`, which every command renders as a named refusal; any other exception would reach the
+    CLI as a traceback.
     """
 
     def __init__(self, message: str) -> None:
@@ -40,9 +37,7 @@ class SqlCardError(TaskError):
 class CardSchemaOwed(schema_gate.SchemaOwed, TaskError):
     """The store owes migrations this build's code reads through (`board.schema_gate`).
 
-    Raised when a connection opens, before any statement that depends on the schema, so every
-    reader and writer over this client — cards, sprints, products/issues, the SQL audit and
-    `SqlBoardHost` — answers it as one named `TaskError`.
+    Raised when a connection opens, before any statement that depends on the schema.
     """
 
     def __init__(self, assessment: schema_gate.SchemaAssessment) -> None:
@@ -51,15 +46,11 @@ class CardSchemaOwed(schema_gate.SchemaOwed, TaskError):
 
 
 def _driver_error(action: str, exc: BaseException) -> TaskError:
-    """One driver failure, in the refusal vocabulary the CLI already prints.
+    """One driver failure, in the refusal vocabulary the CLI prints.
 
-    Three classes and each keeps its own name.  A driver that is not installed at all, and a
-    server that will not accept or keep a connection, are `backend_unavailable` — the code the
-    board vocabulary uses for exactly that, and the one callers treat as "the effect may or may
-    not have landed".  Everything else psycopg raises — a constraint, a
-    type, a statement the schema refuses — is `backend_error`.  What PostgreSQL said is carried
-    through, and only that: psycopg's diagnostics do not contain the connection string, so an
-    operator gets the reason without the credentials.
+    A missing driver and a server that will not accept or keep a connection are `backend_unavailable`,
+    which callers read as "the effect may or may not have landed"; everything else is `backend_error`.
+    PostgreSQL's own text is safe to pass on: psycopg's diagnostics hold no connection string.
     """
     if isinstance(exc, ModuleNotFoundError):
         return TaskError("backend_unavailable", f"the board store driver is not installed: {exc}", 1)
@@ -94,11 +85,10 @@ def _unusable(connection: Any) -> bool:
 
 
 def _hung_up(connection: Any) -> bool:
-    """Whether the server has already spoken on an idle connection, which it does only to end it.
+    """Whether the server ended an idle connection, which psycopg learns only from a failed statement.
 
-    A terminated backend or a restarted server sends its farewell and closes the socket, and
-    psycopg learns of it only from the next statement, which then fails.  An idle connection has
-    nothing to read, so a readable socket is a dead one.  A stand-in without `fileno` reads as alive.
+    An idle connection has nothing to read, so a readable socket is a dead one. A stand-in without
+    `fileno` reads as alive.
     """
     fileno = getattr(connection, "fileno", None)
     if fileno is None:
@@ -117,8 +107,7 @@ def _transaction_state(connection: Any) -> str | None:
 
 
 class _ThreadState(threading.local):
-    """What one thread holds of a client: its pinned connection, open sessions, transaction depth,
-    and what its open transaction has staged but not committed."""
+    """What one thread holds of a client: connection, open sessions, transaction, uncommitted staging."""
 
     connection: Any = None
     sessions = 0
@@ -150,13 +139,11 @@ class SqlConnectionMixin:
         return self._local.connection
 
     def _staged(self, kind: str) -> dict[int, dict[str, Any]]:
-        """The one place staged Product/Issue (`"records"`) and Sprint (`"sprints"`) creates live.
+        """This thread's staged Product/Issue (`"records"`) or Sprint (`"sprints"`) creates (§5.6).
 
-        They belong to the thread that staged them (§5.6): no other thread's read sees them, since
-        PostgreSQL has no such row for it either.  Inside `transaction()` they are that
-        transaction's, and its end drops them — a rollback discards them, and a commit refuses while
-        any is unfinished.  Outside a transaction a create stays its thread's until the thread's own
-        `saveTaskMetadata` inserts it, the two-call create the legacy retry path and the fixtures use.
+        No other thread reads them. The end of a transaction drops them, and a commit refuses while any
+        is unfinished. Outside a transaction a create stays staged until the thread's own
+        `saveTaskMetadata` inserts it.
         """
         local = self._local
         if local.staged is None:
@@ -165,18 +152,11 @@ class SqlConnectionMixin:
 
     @property
     def connection(self) -> Any:
-        """This thread's pinned connection, replaced first when it is dead and no transaction holds
-        it (§5.6).
+        """This thread's pinned connection, replaced first when it is dead and no transaction holds it (§5.6).
 
-        A board-store restart leaves a kept object `closed` or `broken` for good; without this
-        check every later call of a long-lived holder (the web layer) failed with "the connection
-        is closed" until the process restarted.  Inside `transaction()` a dead connection is kept,
-        so the statement fails and the transaction with it: a reconnect there would run the rest
-        of the transaction on a connection that never saw its first half.
-
-        Asked outside every session (a caller closing the client's connection, a test reading its
-        backend pid), it answers the connection this thread would use next, borrowed and returned
-        at once.
+        Inside `transaction()` a dead connection is kept, so the statement and its transaction fail: a
+        reconnect would run the rest on a connection that never saw the first half. Outside every
+        session it is the connection this thread would use next, borrowed and returned at once.
         """
         local = self._local
         if not local.sessions:
@@ -204,9 +184,8 @@ class SqlConnectionMixin:
     def _borrow(self) -> Any:
         """An idle live connection, a new one while fewer than `pool_size` are open, or a wait.
 
-        An idle connection that is dead, or whose server has hung up on it, is closed and never
-        handed out.  A caller that finds every connection in use waits `pool_wait_seconds`, then
-        fails as `backend_unavailable`.
+        A dead idle connection is closed, never handed out. The wait is bounded by `pool_wait_seconds`
+        and fails as `backend_unavailable`.
         """
         left = self._left("borrowing a board store connection")
         deadline = time.monotonic() + (
@@ -245,10 +224,9 @@ class SqlConnectionMixin:
     def _open_connection(self) -> Any:
         """A new driver connection whose every exchange waits only within this thread's deadline.
 
-        Without a deadline it is the driver's own connect, as ever. With one, each connection attempt
-        the driver would make (one per resolved host and address, `conninfo_attempts`) is made in
-        turn with what is left as its `connect_timeout`, whole seconds and at least 2 as libpq counts
-        them: no attempt is granted a fresh wait, and none is started without 2 s left.
+        With a deadline, each attempt the driver would make (`conninfo_attempts`) is made in turn with
+        what is left as its `connect_timeout`: whole seconds and at least 2, as libpq counts them, so
+        none starts with less than 2 s left.
         """
         import psycopg
 
@@ -280,11 +258,11 @@ class SqlConnectionMixin:
         return connection
 
     def _bound_waits(self, connection: Any) -> None:
-        """Make the driver's own wait (`Connection.wait`, behind every query, commit, rollback and
-        setting) honour the deadline of the thread using the connection. Without one it is the
-        driver's wait unchanged. When the deadline is spent before an exchange, or passes during
-        one, the exchange's outcome is unknown: the connection is closed (never reused) and the
-        caller's refusal raised. A COMMIT cut this way may or may not have committed."""
+        """Make the driver's own wait, behind every exchange, honour the using thread's deadline.
+
+        When the deadline is spent before or during an exchange its outcome is unknown, a COMMIT's
+        included: the connection is closed, never reused, and the caller's refusal raised.
+        """
         native = getattr(connection, "wait", None)
         if not callable(native):
             return
@@ -325,10 +303,9 @@ class SqlConnectionMixin:
         raise self._refusal(what)
 
     def _admit(self, connection: Any) -> None:
-        """The schema gate, once per new connection: pooled ones were admitted when they opened.
+        """The schema gate, once per new connection.
 
-        A refused connection is closed rather than pooled, so nothing remembers the refusal: the
-        next borrow opens and reads again, and succeeds once the migrations are applied. The read's
+        A refused connection is closed, not pooled, so the next borrow reads again. The read's
         transaction is ended here, so an admitted connection enters the pool idle.
         """
         try:
@@ -354,8 +331,7 @@ class SqlConnectionMixin:
             self._pool.notify()
 
     def _discard(self) -> None:
-        """Drop this thread's pinned connection so the next statement borrows another; closing it
-        may fail."""
+        """Drop this thread's pinned connection, so the next statement borrows another."""
         connection, self._local.connection = self._local.connection, None
         if connection is not None:
             with contextlib.suppress(Exception):
@@ -368,12 +344,10 @@ class SqlConnectionMixin:
     ) -> Iterator[None]:
         """Bound every wait this thread's calls make by what is left of one caller's deadline.
 
-        The pool wait, a new connection and its schema gate, the turn of `transaction()`, and every
-        statement (its `statement_timeout` and `lock_timeout`, set `LOCAL` again before each one,
-        so a later statement never gets more than what is left) read `remaining()`; nothing renews
-        it. Once none is left nothing more is attempted: `refuse(what)` is raised, a
-        `backend_unavailable` refusal without one. The settings end with their transaction and the
-        bound with the block, so pooled connections and other callers keep their own policy.
+        That covers the pool wait, a new connection and its schema gate, the turn of `transaction()` and
+        every statement, whose `LOCAL` timeouts are set again before each one. Once nothing is left
+        `refuse(what)` is raised, or `backend_unavailable` without one. The bound ends with the block, so
+        pooled connections and other callers keep their own policy.
         """
         local = self._local
         outer = local.remaining, local.refuse
@@ -405,12 +379,11 @@ class SqlConnectionMixin:
 
     @contextlib.contextmanager
     def _session(self) -> Iterator[None]:
-        """Pin one pooled connection to this thread for the block, borrowed on first use.
+        """Pin one pooled connection to this thread for the block, borrowed on first use; re-entrant.
 
-        Re-entrant: an inner session, a `transaction()` and every statement inside join the pin.
-        The outermost exit ends what the connection still has open — commits it, or rolls it back
-        when the block failed or a statement left it aborted — and returns it to the pool, or
-        discards it if it is dead, so an idle pooled connection never holds a transaction.
+        The outermost exit commits what is open, or rolls it back when the block failed or a statement
+        left it aborted, and returns the connection or discards a dead one: an idle pooled connection
+        never holds a transaction.
         """
         local = self._local
         local.sessions += 1
@@ -431,8 +404,8 @@ class SqlConnectionMixin:
         committing = False
         try:
             if state == "INERROR":
-                # A statement failed and nothing rolled it back.  A session-level advisory lock
-                # taken in this session may have outlived its own unlock the same way.
+                # A session-level advisory lock may have outlived its own unlock: that statement fails
+                # too in an aborted transaction.
                 connection.rollback()
                 with connection.cursor() as cursor:
                     cursor.execute("SELECT pg_advisory_unlock_all()")
@@ -458,8 +431,9 @@ class SqlConnectionMixin:
 
     @contextlib.contextmanager
     def _statement(self, action: str) -> Iterator[None]:
-        """`_translated`, plus: a statement outside a transaction that left the connection dead
-        discards it, so this call still fails as `backend_unavailable` and the next one reconnects.
+        """`_translated`, plus: a statement outside a transaction discards the connection it left dead.
+
+        This call still fails as `backend_unavailable`; the next one reconnects.
         """
         try:
             with _translated(action):
@@ -483,8 +457,8 @@ class SqlConnectionMixin:
     def transaction(self) -> Iterator[None]:
         """One transaction on this thread's pinned connection; other threads' ones wait their turn.
 
-        The connection is borrowed before the turn is awaited, so the thread holding the turn
-        never waits for the pool.
+        The connection is borrowed before the turn is awaited, so the thread holding the turn never
+        waits for the pool.
         """
         with self._session():
             if not self._depth:
@@ -505,10 +479,8 @@ class SqlConnectionMixin:
     def _transaction(self) -> Iterator[None]:
         """One transaction per protocol mutation (§7.1), re-entrant for nested effects.
 
-        The writer opens this once around a whole protocol mutation — the request claim, the card
-        effect and the event — and every inner call joins it.  A failure anywhere inside rolls the
-        whole thing back, which is why the `BoardEventPending` class of half-applied write §7.3
-        describes does not exist on this backend.
+        The writer opens it around the request claim, the effect and the event, so a failure anywhere
+        rolls all of them back.
         """
         if self._depth:
             self._depth += 1
@@ -526,9 +498,8 @@ class SqlConnectionMixin:
         try:
             yield
         except BaseException as failure:
-            # A rollback that itself fails must not hide what it was rolling back, so the
-            # original failure stays the cause of the refusal the caller sees. A connection a
-            # deadline closed is not rolled back here: the server ends its transaction.
+            # A rollback that itself fails must not hide what it was rolling back: the original failure
+            # stays the cause. The server ends the transaction of a connection a deadline closed.
             try:
                 if not _unusable(self.connection):
                     self.connection.rollback()
@@ -538,8 +509,7 @@ class SqlConnectionMixin:
                     raise failure from None
                 raise _driver_error("roll back", exc) from failure
             finally:
-                # Two pieces of state are derived from rows this transaction wrote and are wrong
-                # the moment those rows are gone: the staged creates and the virtual lane table.
+                # The staged creates and the virtual lane table derive from rows just rolled back.
                 self._local.staged = self._local.lanes_added = None
                 self._lanes = None
             raise
@@ -566,8 +536,7 @@ class SqlConnectionMixin:
         finally:
             self._depth = 0
             self._local.staged = self._local.lanes_added = None
-            # A transaction whose connection died, or whose rollback failed, leaves a connection
-            # nothing may reuse: dropped here, so the next operation opens a new one (§5.6).
+            # Nothing may reuse a connection that died or whose rollback failed (§5.6).
             if self._connection is not None and (suspect or _unusable(self._connection)):
                 self._discard()
 

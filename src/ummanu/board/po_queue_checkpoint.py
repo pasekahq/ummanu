@@ -1,8 +1,7 @@
-"""The PO input queue in the board checkpoint: inert captured documents bound to the PO SQL cut.
+"""The PO input queue in the board checkpoint: captured documents bound to the PO SQL cut.
 
-A capture is every pending and refused input file of `<data>/po-queue/`, read inside the queue's
-mutation boundary in the same hold as the PO SQL snapshot. Checkpoint and materialize carry it as
-data under `board/`; nothing here writes a queue file, claims a request or starts a turn.
+A capture is every pending and refused input file of `<data>/po-queue/`, read under the queue's lock in
+the same hold as the PO SQL snapshot. Nothing here writes a queue file, claims a request or starts a turn.
 """
 
 from __future__ import annotations
@@ -67,7 +66,7 @@ def queue_payload(capture: QueueCapture) -> bytes:
 
 
 def queue_coverage(capture: QueueCapture, payload: bytes, po_sql_sha256: str) -> dict[str, Any]:
-    """Bind section counts, directory presence and the PO SQL cut to the exact payload bytes."""
+    """The declaration that binds counts, directory presence and the PO SQL cut to the payload bytes."""
     pending = sum(1 for item in capture.inputs if item.section == PENDING)
     return {
         "version": 1,
@@ -88,7 +87,7 @@ def write_queue_capture(directory: Path, capture: QueueCapture, po_sql_sha256: s
 
 
 def _records(payload: bytes) -> tuple[CapturedInput, ...]:
-    """Validate every record as the owner's document in its captured section and FIFO order."""
+    """Validate every record as a queue input, pending ones first and each section in name order."""
     inputs: list[CapturedInput] = []
     for index, line in enumerate(ndjson_lines(payload.decode("utf-8"))):
         try:
@@ -111,7 +110,7 @@ def _records(payload: bytes) -> tuple[CapturedInput, ...]:
 
 
 def read_checkpoint_queue(directory: Path) -> CheckpointQueue | None:
-    """Validate the declared capture before any write; no declaration and no payload is legacy."""
+    """The validated capture, or None for a checkpoint with neither declaration nor payload."""
     try:
         board = open_checkpoint_board(directory)
         summary = read_export_summary(board)
@@ -131,7 +130,7 @@ def read_checkpoint_queue(directory: Path) -> CheckpointQueue | None:
         po_sql = summary.get("po_sql")
         if not isinstance(po_sql, dict) or coverage.get("po_sql_sha256") != po_sql.get("sha256"):
             raise PoQueueCheckpointError("PO queue coverage is not bound to this checkpoint's PO SQL cut")
-        # A split checkpoint stores an empty payload as no parts; the digest proves which was declared.
+        # A split checkpoint stores an empty payload as no parts; the digest below tells it from a lost one.
         payload = board.read_bytes(QUEUE_CHECKPOINT_FILE) if board.has(QUEUE_CHECKPOINT_FILE) else b""
         capture = QueueCapture(present=coverage["directory"] == "present", inputs=_records(payload))
         if not capture.present and capture.inputs:
@@ -146,7 +145,7 @@ def read_checkpoint_queue(directory: Path) -> CheckpointQueue | None:
 
 
 def scan_queue_secrets(text: str, scrub: Callable[[str], str]) -> None:
-    """Scan every decoded field and its serialized form, naming only the section ordinal and field."""
+    """Scan every decoded field and its serialized form, naming only the record's section, index and field."""
     try:
         inputs = _records(text.encode("utf-8"))
     except (PoQueueCheckpointError, UnicodeError):

@@ -1,8 +1,7 @@
-"""Per-card head lifecycle event: a worker or reviewer head of one card stopped, and its successor.
+"""The `head_changed` audit record: a worker or reviewer head of one card stopped, and its successor.
 
-Contract: docs/protocols/attempts.md "Head changes". A journal-only `head_changed` record that moves no card
-state. `before` is the stopped run, `after` the successor actually launched, or null when the role
-was left without one; the record's own `occurred_at` is the time of the change.
+Contract: docs/protocols/attempts.md "Head changes". It moves no card state. `before` is the stopped run,
+`after` the successor launched, or null when the role was left without one.
 """
 
 from __future__ import annotations
@@ -35,7 +34,7 @@ def head_change_payload(
     after: Mapping[str, Any] | None,
     requested: str = "",
 ) -> dict[str, Any]:
-    """The normalized payload of one change; raises `ValueError` for a shape the contract lacks."""
+    """The payload of one change; a shape outside the contract raises `ValueError`."""
     if role not in ROLES:
         raise ValueError(f"a head change names a card role ({', '.join(ROLES)}), not {role!r}")
     if cause not in CAUSES:

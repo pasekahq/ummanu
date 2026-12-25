@@ -1,41 +1,13 @@
-"""A code card's e2e record: every workflow run the dispatcher dispatched for it (secretary-1795).
+"""A code card's e2e record: every GitHub Actions run the dispatcher dispatched for it.
 
-A project adapter may declare an e2e check (`validation.e2e`, `dispatch/e2e.py`). The dispatcher then
-dispatches that GitHub Actions workflow on a `code` card's candidate and waits for the run through a
-`wait` card. What it knows about each run lives on the code card itself, in one typed field of its
-extension bag (`extensions.extra`, docs/BOARD_STORE.md §8.2), JSON text, no column:
+It is one JSON text field, `e2e`, of the card's extension bag (docs/BOARD_STORE.md §8.2). A run record is
+written as an intent before the workflow is dispatched, so a dispatcher that dies in between looks the
+run up and never dispatches a second one. Every intent counts as a run, whatever GitHub answered: a card
+of a sprint spends the sprint's budget (`board/e2e_budget.py`), any other card its own cap.
 
-- `e2e`: `{"runs": [...]}`, one record per dispatch, oldest first. Only the dispatcher writes it
-  (`TaskWriter.record_e2e_state`), and it rewrites it only when what it knows changed.
-
-A run record is written as an **intent** (card, SHA, dispatch id) before the workflow is dispatched,
-so a dispatcher that dies between the intent and the call looks the run up instead and never
-dispatches a second one. It then gains the run (from GitHub's dispatch answer, or that lookup), the SHA
-the run was checked to run on, the wait card that waits for it, the
-wait's frozen result, and, when the result Blocked the card, the request id of that Blocked move
-(`closing`): once the move is committed that run's pass is over, and a card brought back to the same
-SHA after an unblock may spend a new run on it.
-
-The count of runs dispatched for a card is the number of its records: a run counts when its intent is
-persisted, whatever GitHub answered, as a sprint charges it. It is durable because the records are. A card of a sprint spends the sprint's e2e run budget, charged at
-each intent (`board/e2e_budget.py`, secretary-1796); a card outside every sprint is bounded by its own
-cap, :data:`E2E_RUN_CAP` plus every raise the owner authorized.
-
-A card that reached the stage with the budget spent carries `budget_wait` (`{decision, generation,
-scope, since}`): the decision card it waits on, and the budget (or cap) the runs were spent against.
-`task show` says `e2e: budget spent, waiting on <decision>`.
-
-**After merge** (secretary-1807, `dispatch/e2e_after_merge.py`). A project whose adapter declares
-`placement: after_merge` runs its e2e workflow on `main` after the merge, once for every card merged
-since the last run. Two more keys of the same field carry it:
-
-- `after_merge`, on every card that merged with green post-merge CI (:class:`AfterMergeMark`): its merge
-  SHA, where it stands (`pending`, `covered` by a run, `green`, `red` with the hotfix card, `budget_wait`
-  on a decision, `declined`), the run that covers it, the card that carries that run, and the dispatch ids
-  charged to this card's own cap when no open sprint paid (they count in :attr:`E2eState.dispatched`);
-- `after_merge_runs`, on the newest card a run covers (its *carrier*): the run records, each an
-  :class:`E2eRun` with `placement: after_merge`, the covered cards with their merge SHAs, and the
-  dispatcher-owned branch the run was dispatched on.
+A project with `placement: after_merge` (`dispatch/e2e_after_merge.py`) runs e2e on `main`, one run for
+the cards merged since the last. `after_merge` marks each merged card; `after_merge_runs` sits on the
+run's carrier, the newest card it covers.
 """
 
 from __future__ import annotations
@@ -53,8 +25,8 @@ E2E_FIELD = "e2e"
 #: The bound on runs one card outside every sprint may dispatch across all its SHAs, before a raise.
 E2E_RUN_CAP = e2e_budget.CARD_E2E_CAP
 
-#: A run record's dispatch status: the intent is on the card and the call was not confirmed (it may
-#: or may not have reached GitHub), GitHub accepted it, or GitHub refused it.
+#: A run record's dispatch status: unconfirmed (the call may or may not have reached GitHub), accepted
+#: by GitHub, or refused by it.
 INTENT = "intent"
 SENT = "sent"
 REFUSED = "refused"
@@ -64,8 +36,7 @@ _DISPATCH_STATES = (INTENT, SENT, REFUSED)
 SUCCESS = "success"
 FAILURE = "failure"
 
-#: Where a project's e2e stage runs: on the candidate before the merge (the default), or on `main`
-#: after it (secretary-1807).
+#: Where a project's e2e stage runs: on the candidate before the merge (the default), or on `main` after.
 BEFORE_MERGE = "before_merge"
 AFTER_MERGE = "after_merge"
 PLACEMENTS = (BEFORE_MERGE, AFTER_MERGE)
@@ -78,20 +49,19 @@ AM_RED = "red"
 AM_BUDGET_WAIT = "budget_wait"
 AM_DECLINED = "declined"
 
-#: The resolution of an after-merge run once its result was acted on: green, red (a hotfix card), a
-#: conclusion or wait outcome that is neither (`requeued`), or a run that was never attached to the
-#: covered cards (`blocked`: refused, unidentified, ambiguous, or run on another SHA). The last two send
-#: planned waits return to the pending set; uncovered uncertain outcomes wait on PO disposition.
+#: Two more resolutions of an after-merge run beside green and red: `requeued` for an infrastructure
+#: failure or any other result, `blocked` for a run closed without one (refused, unidentified, ambiguous
+#: or on another SHA). `blocked` is also the state of a mark that waits on a PO disposition.
 AM_REQUEUED = "requeued"
 AM_BLOCKED = "blocked"
 _AM_STATES = (AM_PENDING, AM_COVERED, AM_GREEN, AM_RED, AM_BUDGET_WAIT, AM_DECLINED, AM_BLOCKED)
 
-#: The `git_ref_state` of a run whose branch create got no answer. The dispatch follows only a recorded
-#: `created`, so no dispatch was sent for such a run and the create may be repeated.
+#: The `git_ref_state` of a run whose branch create got no answer. Dispatch follows only a recorded
+#: `created`, so such a run was never dispatched and the create may be repeated.
 REF_UNANSWERED = "unanswered"
 
-#: The request-id prefix of the one `code` card the dispatcher may create: the hotfix of a red
-#: after-merge run, `dispatcher-e2e-am-hotfix-<dispatch id>` (`dispatch/e2e_after_merge.py`).
+#: The request-id prefix, before the dispatch id, of the one `code` card the dispatcher may create: the
+#: hotfix of a red after-merge run.
 AFTER_MERGE_HOTFIX_REQUEST_PREFIX = "dispatcher-e2e-am-hotfix-"
 
 
@@ -105,35 +75,34 @@ class E2eRun:
     branch: str
     workflow: str
     intent_at: str
-    # The adapter's deadline as it read at the intent: the wait card's create repeats it unchanged.
+    # The adapter's deadline as read at the intent; the wait card's create repeats it unchanged.
     deadline: str = ""
     dispatch: str = INTENT
     dispatch_detail: str = ""
     run_id: int = 0
     run_url: str = ""
-    # The SHA GitHub says the run ran on, once checked against `sha`; empty until then.
+    # The SHA GitHub says the run ran on; empty until checked against `sha`.
     head_sha: str = ""
-    # How the run was named: `answer` (GitHub's dispatch answer) or `recovery` (the lookup after the
-    # answer was lost), and for `recovery` the rule it matched.
+    # `answer` (GitHub's dispatch answer) or `recovery` (the lookup after the answer was lost), and for
+    # `recovery` the rule it matched.
     identified_by: str = ""
     recovery_rule: str = ""
     wait_ref: str = ""
-    # {outcome, conclusion, summary, evidence, key}: the wait card's frozen result, copied once.
+    # The wait card's frozen result, copied once: {outcome, conclusion, summary, evidence, key}.
     result: dict[str, str] | None = None
-    # The gate's class of a `failure`: `infrastructure` when the CI service failed, not the candidate.
+    # The gate's class of a `failure`; `infrastructure` when the CI service failed, not the candidate.
     failure_class: str = ""
-    # The request id of the Blocked move this run's result (or its dispatch) ended in, and its reason,
-    # written before the move so a repeat after a crash moves with the same id and the same words.
+    # The request id and reason of the Blocked move this run ended in, written before the move so a
+    # replay repeats both. After that move the same SHA may spend a new run.
     closing: str = ""
     closing_reason: str = ""
     # The result was acted on (the card proceeded, went to rework or was Blocked on it).
     acted: bool = False
     # Base-only moves this green run was carried across (`reconcile_reviewed_base_move`'s record).
     reconciled: list[dict[str, Any]] = field(default_factory=list)
-    # After merge only (secretary-1807): `after_merge`; the covered cards `{ref, merge_sha}`; the
-    # dispatcher-owned branch the run was dispatched on and whether it is `unanswered`, `created` or
-    # `deleted`; what paid for it (a sprint, or `cards`: each covered card's own cap); how its result was
-    # acted on (`green`, `red`, `requeued`) and the hotfix card a red one created.
+    # From here on after merge only. `covered` holds `{ref, merge_sha}`; `git_ref` is the dispatcher-owned
+    # branch, its state `unanswered`, `created` or `deleted`; `charged_to` is a sprint, or `cards` for each
+    # covered card's own cap; `resolution` is `green`, `red`, `requeued` or `blocked`.
     placement: str = ""
     covered: list[dict[str, str]] = field(default_factory=list)
     git_ref: str = ""
@@ -145,8 +114,7 @@ class E2eRun:
     hotfix: str = ""
     # The PO card owning an unresolved result/return-route question, distinct from the code hotfix.
     disposition: str = ""
-    # Applied native completion receipt. Marks and this receipt commit together;
-    # retry pending recovery reads the marks, even after the project queue vanished.
+    # The applied completion receipt; it commits together with the marks.
     disposition_result: dict[str, str] | None = None
 
     @property
@@ -163,7 +131,7 @@ class E2eRun:
 
     @property
     def infrastructure_failure(self) -> bool:
-        """The run concluded `failure` on the CI service, not on the candidate's code."""
+        """Whether the CI service failed, not the candidate's code."""
         return self.conclusion == FAILURE and self.failure_class == "infrastructure"
 
     def status(self) -> str:
@@ -249,9 +217,9 @@ class BudgetWait:
     """A card waiting on the decision its spent e2e budget needs."""
 
     decision: str
-    # The budget (a sprint's) or the cap (a card's) the runs were spent against: its decision's key.
+    # The sprint budget or card cap the runs were spent against, which keys the decision.
     generation: int
-    # `sprint` or `card`: whose budget is spent.
+    # Whose budget is spent: `sprint` or `card`.
     scope: str
     since: str
 
@@ -276,7 +244,7 @@ class BudgetWait:
 
 @dataclass
 class AfterMergeMark:
-    """Where one merged card stands in its project's after-merge e2e (secretary-1807)."""
+    """Where one merged card stands in its project's after-merge e2e."""
 
     merge_sha: str
     state: str = AM_PENDING
@@ -289,14 +257,13 @@ class AfterMergeMark:
     decision: str = ""
     # The last outcome that sent it back to the pending set, or why it was declined.
     note: str = ""
-    # Dispatch ids charged to this card's own cap (no open sprint paid for them).
+    # Dispatch ids charged to this card's own cap because no open sprint paid.
     charged: list[str] = field(default_factory=list)
-    # None reads the released decision-as-holder format. Empty explicitly means
-    # historical decision only; otherwise the live operation/follow-up holder.
+    # The card the mark waits on. Empty means none; None is the older record form, where `decision` holds.
     holder: str | None = None
 
     def label(self) -> str:
-        """The one line `task show` gives: pending, covered by <run>, green, red -> <hotfix card>."""
+        """The one line `task show` gives for the mark."""
         run = self.run_url or self.dispatch_id
         if self.state == AM_COVERED:
             return f"covered by {run}"
@@ -326,7 +293,7 @@ class AfterMergeMark:
 
 @dataclass
 class HotfixRoute:
-    """The actual hotfix's copy of its carrier's native disposition receipt."""
+    """The hotfix card's copy of its carrier run's disposition receipt."""
 
     carrier: str
     run: str
@@ -354,22 +321,20 @@ class HotfixRoute:
 
 @dataclass
 class E2eState:
-    """Every run record of one card, as its `e2e` field holds them."""
+    """The parsed `e2e` field of one card; `runs` are oldest first."""
 
     runs: list[E2eRun] = field(default_factory=list)
     budget_wait: BudgetWait | None = None
     after_merge: AfterMergeMark | None = None
     after_merge_runs: list[E2eRun] = field(default_factory=list)
-    # Decision identity and exact Blocked occurrence; cleared by every other transition.
+    # {decision, request_id}: the declining decision and its Blocked move; any other transition clears it.
     budget_decline: dict[str, str] | None = None
     hotfix_route: HotfixRoute | None = None
 
     @property
     def dispatched(self) -> int:
-        """Runs dispatched for this card, across all its SHAs: every persisted intent, whatever GitHub
-        answered. A run counts when its intent is written, before the POST, as a sprint charges it
-        (secretary-1796); the per-card cap and `task show` read this count. An after-merge run that no
-        open sprint paid for counts on every card it covers (secretary-1807)."""
+        """Runs that count against this card's cap, across all its SHAs: every persisted intent, whatever
+        GitHub answered. An after-merge run no open sprint paid for counts on every card it covers."""
         return len(self.runs) + (len(self.after_merge.charged) if self.after_merge is not None else 0)
 
     def after_merge_run(self, dispatch_id: str) -> E2eRun | None:
@@ -385,7 +350,7 @@ class E2eState:
         return next((run for run in reversed(self.runs) if run.sha == sha and run.green), None)
 
     def last_green(self) -> E2eRun | None:
-        """The newest run that concluded `success`, on whatever SHA, or None."""
+        """The newest run that concluded `success` on any SHA, or None."""
         return next((run for run in reversed(self.runs) if run.green), None)
 
     def to_json(self) -> dict[str, Any]:
@@ -432,15 +397,14 @@ class E2eState:
 
 
 def e2e_state(task: Mapping[str, Any]) -> E2eState:
-    """The card's run records; a field that does not parse reads as none."""
+    """The card's `e2e` field; one that does not parse reads as empty."""
     return E2eState.from_json(bag_json(task, E2E_FIELD))
 
 
 def e2e_view(task: Mapping[str, Any]) -> dict[str, Any] | None:
-    """The `e2e` block `task show` carries, or None for a card that never reached the stage.
+    """The `e2e` block of `task show`, or None for a card that never reached the stage.
 
-    A card of a sprint spends the sprint's budget (`budget: <sprint>`, no `run_cap`); a card outside
-    every sprint has its own cap. A card waiting on a budget decision carries `mark`.
+    `budget` names the sprint that pays; without one `run_cap` is the card's own cap.
     """
     state = e2e_state(task)
     if (

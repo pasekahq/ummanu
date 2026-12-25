@@ -18,7 +18,7 @@ T = TypeVar("T")
 
 @dataclass(frozen=True, slots=True)
 class AttemptUsageOccurrence:
-    """One validated usage occurrence and whether its export append is still owed."""
+    """One validated usage occurrence; `pending` while its audit append is still owed."""
 
     request_id: str
     event: Event
@@ -27,13 +27,13 @@ class AttemptUsageOccurrence:
 
     @property
     def payload(self) -> AttemptUsagePayload:
-        """The closed usage data normalized once by the canon, or on compatibility construction."""
+        """The payload the canon parsed, or one parsed here when the occurrence was built without it."""
         return self._payload or AttemptUsagePayload.from_data(self.event.data)
 
 
 @dataclass(frozen=True, slots=True)
 class AttemptOutcomeOccurrence:
-    """One validated terminal outcome and whether its append remains owed."""
+    """One validated terminal outcome; `pending` while its audit append is still owed."""
 
     request_id: str
     event: Event
@@ -42,29 +42,21 @@ class AttemptOutcomeOccurrence:
 
     @property
     def payload(self) -> AttemptOutcomePayload:
-        """The closed outcome data normalized once by the canon, or on compatibility construction."""
+        """The payload the canon parsed, or one parsed here when the occurrence was built without it."""
         return self._payload or AttemptOutcomePayload.from_data(self.event.data)
 
 
 def event_id(identity: Mapping[str, Any]) -> str:
-    """The id of the one occurrence `identity` describes, the same for every retry of it.
+    """The id of the occurrence `identity` describes (request id, kind, subject, actor, payload).
 
-    `identity` is what the occurrence durably is (its request id, kind, subject, actor and
-    payload); its canonical JSON is digested, so the same request with the same payload names the
-    same event and any other payload names another.  Recorded events keep these ids, so the
-    spelling of the JSON and the digest are frozen: changing either breaks idempotency.
+    Recorded events keep these ids: changing the JSON spelling or the digest breaks idempotency.
     """
     payload = json.dumps(identity, sort_keys=True, separators=(",", ":"))
     return "board-event-" + hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
 
 
 def render_marker_comment(event: Event) -> str:
-    """Render the public Card marker grammar from its complete typed event.
-
-    The marker payload is checked once, where an `Event` is made
-    (`models._validate_control_marker_event`): no marker event exists whose marker, body, status
-    or classification that check refused, so this only spells what it accepted.
-    """
+    """Render a marker event as its Card comment; `Event` construction already validated the payload."""
     if event.kind not in MARKER_EVENT_KINDS:
         raise ValueError("event is not a Card marker occurrence")
     marker, body = event.data["marker"], event.data["body"]
@@ -78,7 +70,7 @@ class BoardEventPending(RuntimeError):
 
 
 class BoardEventCanonUnowned(RuntimeError):
-    """A typed-event canon was asked for with no store that could hold the events."""
+    """A typed-event canon was built without an audit owner to hold its events."""
 
 
 class AnalyticsOutcomeConflict(ValueError):
@@ -86,20 +78,10 @@ class AnalyticsOutcomeConflict(ValueError):
 
 
 class BoardEventCanon:
-    """The one typed-event facade over the audit owner that keeps a card client's records.
+    """The typed-event facade over the audit owner of a card client's records.
 
-    Generic audit records have no ``record_type`` discriminator and are deliberately ignored by
-    :meth:`events`; the audit owner remains their reader.
-
-    ``audit`` is required, because only the caller knows which store its records live in:
-    :class:`~ummanu.board.sql_host.SqlBoardHost` resolves it through
-    :func:`ummanu.tasks.task_audit_for`, so a board client's canon is ``requests``/``board_events``
-    (``docs/BOARD_STORE.md`` §7.3), and the fake board host hands in its in-memory owner. There is no
-    default to fall back to: without an owner, construction refuses by name rather than guessing
-    one.
-
-    The owner contract the canon uses is small: ``claim``, ``append``, ``discard``, ``event``,
-    ``committed_event``, ``events``, ``event_id_owner`` and ``_occurrence_projection_records``.
+    Only the caller knows which store its records live in (docs/BOARD_STORE.md §7.3), so construction
+    refuses a missing owner. :meth:`events` skips generic audit records, which the owner itself reads.
     """
 
     def __init__(self, audit: Any) -> None:
@@ -112,10 +94,8 @@ class BoardEventCanon:
     def stage(self, request_id: str, event: Event) -> Event:
         """Durably stage the exact event before a backend mutation begins.
 
-        The one staging route of the typed canon, and it owns same-request idempotency itself: reading
-        the committed record, reading the pending record, checking event-id identity and writing the new
-        pending record all happen inside a single hold of the audit owner's claim lock. A second caller reusing the
-        request id either gets the event that already owns it or fails.
+        Lookup, event-id check and write happen in one hold of the audit owner's claim lock, so a second
+        caller of the request id gets the event that already owns it or fails.
         """
         record = event.to_record(request_id)
         existing = self._claim(request_id, record)
@@ -147,12 +127,10 @@ class BoardEventCanon:
         return tuple(result)
 
     def attempt_usage_occurrences(self, *, ref: str = "") -> Sequence[AttemptUsageOccurrence]:
-        """Project committed and staged ``attempt.usage`` records into one canonical view.
+        """Committed and staged ``attempt.usage`` records as one view, read under one audit lock.
 
-        The audit supplies both sets under its lock so publication cannot make an occurrence vanish
-        between two reads. Every usage-shaped record crosses the typed payload boundary here. Request
-        and event ids each own one immutable payload; an exact committed-plus-pending copy is one
-        occurrence whose export is already visible, while conflicting ownership fails closed.
+        A request id, an event id and a phase slot each name one occurrence, and a conflict raises. An
+        exact committed and pending pair is one occurrence that is not pending.
         """
         records = self.audit._occurrence_projection_records((EventKind.ATTEMPT_USAGE.value,))
         by_request: dict[str, tuple[Event, AttemptUsagePayload, bool]] = {}
@@ -198,10 +176,8 @@ class BoardEventCanon:
                 continue
             if not isinstance(request_id, str) or not request_id:
                 raise ValueError("attempt usage occurrence has no request id")
-            # A phase slot is one attempt's own. A gate or review stage resumed under a new attempt
-            # id with no worker round (`claim.continue_validation`) runs the review of the same round
-            # and generation again, so two attempts each owning that slot is history, not a conflict;
-            # two requests for one attempt's slot still are.
+            # The slot includes the attempt id: a gate or review stage resumed under a new attempt id
+            # (`claim.continue_validation`) reviews the same round and generation again, no conflict.
             phase = (
                 event.ref,
                 payload.attempt_id,
@@ -223,8 +199,7 @@ class BoardEventCanon:
             previous, previous_payload, was_pending = existing
             if previous != event or previous_payload != payload:
                 raise ValueError(f"attempt usage request id {request_id!r} changed after validation")
-            # A committed copy makes the occurrence exported even if an exact stale pending copy
-            # remains. Conversely, duplicate pending reads remain pending.
+            # One committed copy settles the occurrence even if an exact stale pending copy remains.
             by_request[request_id] = (event, payload, was_pending and pending)
         return tuple(
             AttemptUsageOccurrence(
@@ -237,12 +212,9 @@ class BoardEventCanon:
         )
 
     def attempt_outcome_occurrences(self, *, ref: str = "") -> Sequence[AttemptOutcomeOccurrence]:
-        """Return the one staged-or-committed outcome for each released natural key.
+        """The one staged or committed outcome of each `(card_ref, attempt_id, report_generation)`.
 
-        Unlike a request-id retry, the ledger identity is independent of the
-        writer request: `(card_ref, attempt_id, report_generation)`. A second
-        owner is therefore an analytics diagnostic, even if it chose another
-        request id. Every occurrence crosses the typed payload boundary once.
+        A second owner of that key raises :class:`AnalyticsOutcomeConflict`, whatever its request id.
         """
         records = self.audit._occurrence_projection_records((EventKind.ATTEMPT_OUTCOME.value,))
         by_key: dict[tuple[str, str, int], tuple[str, Event, AttemptOutcomePayload, bool]] = {}
@@ -280,12 +252,10 @@ class BoardEventCanon:
         )
 
     def attempt_outcome_effects(self) -> Sequence[Event]:
-        """Committed lifecycle effects that still carry an outcome obligation.
+        """Committed effects that owe an attempt outcome no committed outcome settles.
 
-        This intentionally reads only the typed effect records that opt in to
-        the recovery seam. It neither consults live Card state nor walks the
-        generic event reader, so unrelated observer work is not made to poll
-        the audit merely because outcome recovery exists.
+        Reads only the outcome and `attempt_outcome_owed` records, never live Card state or the whole
+        audit.
         """
         records = self.audit._occurrence_projection_records(
             (EventKind.ATTEMPT_OUTCOME.value,), outcome_owed=True
@@ -315,7 +285,7 @@ class BoardEventCanon:
                     int(obligation["report_generation"]),
                 )
             except (KeyError, TypeError, ValueError):
-                # Preserve malformed telemetry as an owed, fail-open diagnostic.
+                # A malformed obligation stays owed, so it surfaces instead of vanishing.
                 key = None
             if key is not None and key in committed_keys:
                 continue
@@ -333,16 +303,11 @@ class BoardEventCanon:
         except TaskError as exc:
             if exc.code != "validation":
                 raise
-            # The typed boundary speaks ValueError; a command-level TaskError would leak
-            # the task command exit-code protocol into board callers.
+            # A TaskError would leak the task command's exit-code protocol into board callers.
             raise ValueError(exc.message) from None
 
     def _require_unclaimed_event_id(self, record: dict[str, Any]) -> None:
-        """An event id names one occurrence, so refuse to publish a second one under it.
-
-        Runs inside the audit owner's claim lock, which is what makes it a real precondition of the write rather
-        than an advisory check some other writer can race past.
-        """
+        """Refuse a second occurrence under one event id; runs inside the claim lock, so it cannot race."""
         event_id = record.get("event_id")
         owner = self.audit.event_id_owner(str(event_id))
         if owner is not None and owner != record.get("request_id"):
@@ -358,22 +323,11 @@ class BoardEventCanon:
 class MutationEventTransaction:
     """Stage, effect, then commit one protocol mutation with fail-closed audit.
 
-    The single enforcement point for a staged occurrence. The window in which the staged record may
-    be discarded is exactly the ``effect`` call and nothing else; everything after it — the
-    confirming read, the caller's ``finish`` work and the commit — raises :class:`BoardEventPending`
-    and leaves the exact pending record for recovery.
-
-    ``effect`` issues the single backend effect and nothing else. Its return value is ignored, and it
-    may raise only while no effect has been applied. A verification read belongs in ``confirm``,
-    never inside ``effect``, because a read that fails after a completed write is not evidence that
-    the write did not happen.
-
-    ``confirm`` reads the confirmed backend result without repeating the effect.
-
-    ``finish`` is the writer's remaining idempotent backend work for the same occurrence. It runs
-    after the effect is confirmed and *before* the event commits, so an incomplete one leaves the
-    exact pending record the caller and :meth:`reconcile` need instead of a clean journal over a
-    half-written card.
+    ``effect`` issues the one backend effect and may raise only while nothing was applied: only then is
+    the staged record discarded. A verification read belongs in ``confirm``, because a read that fails
+    after a completed write does not prove the write did not happen. ``finish`` is the remaining
+    idempotent backend work, run before the event commits. A failure after ``effect`` raises
+    :class:`BoardEventPending` and leaves the pending record for recovery.
     """
 
     def __init__(self, canon: BoardEventCanon, *, request_id: str, event: Event) -> None:
@@ -391,20 +345,15 @@ class MutationEventTransaction:
         committed = self.canon.committed(self.request_id)
         if committed is not None:
             self._require_same_event(committed)
-            # Replay still passes through the canon's ownership gate.  It is a no-op for the
-            # already committed exact event, but keeps all transaction contours on the same
-            # lock-protected protocol boundary.
+            # A no-op for the exact committed event that still passes the canon's locked ownership gate.
             self._commit_or_raise()
-            # A committed event is proof that `finish` already ran to completion, so a replay
-            # owes the backend nothing further.
+            # A committed event proves `finish` completed, so the backend is owed nothing.
             return confirm()
 
         pending = self.canon.event(self.request_id)
         if pending is not None:
             self._require_same_event(pending)
-            # The pending record is evidence that the caller staged before the
-            # backend write.  Never run the backend effect a second time, and
-            # never resolve the record on a read that could not confirm it.
+            # The effect may have run: never run it again, and never settle the record unconfirmed.
             result = self._confirm_or_raise(
                 confirm,
                 "pending backend effect is unconfirmed; protocol event repair is required",
@@ -417,12 +366,10 @@ class MutationEventTransaction:
         try:
             effect()
         except Exception:
-            # The only discard in this class, and the only place one is correct:
-            # `effect` raised, so by its contract no effect was applied and this
-            # staged event is not a recovery obligation.
+            # The only correct discard: `effect` raised, so by its contract nothing was applied.
             self.canon.audit.discard(self.request_id, self.event.to_record(self.request_id))
             raise
-        # The effect completed.  From here the record survives every outcome.
+        # The effect completed: from here the record survives every outcome.
         result = self._confirm_or_raise(
             confirm,
             "backend effect completed but is unconfirmed; protocol event repair is required",

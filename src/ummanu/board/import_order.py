@@ -1,37 +1,14 @@
 """The normalized board import's write order: the one place it is defined.
 
-Every round of the 1476 recovery drill stopped on one more foreign key the import wrote out of
-order -- an Issue before its Product (ummanu-27), then an issue comment before the `requests` row it
-claims (`issue_comment_claims_its_request`, ummanu-45). Each was fixed where it surfaced, so the
-next one waited for a drill. This table is what closes the class: it names the import's write
-phases in the order the import runs them and the `ummanu.board.schema` tables each phase writes, and
-`tests/test_import_write_order.py` builds the foreign-key graph from the schema's own metadata and
-fails when a parent table's first phase comes after a phase that writes its child. A table added
-to the schema has to be placed here, or named in `NOT_IMPORTED`, before that test passes again.
+:data:`IMPORT_PHASES` names the write phases in the order the import runs them and the schema tables each
+writes. :func:`order_violations` checks it against the foreign keys, so a new schema table must be placed
+here or named in :data:`NOT_IMPORTED`.
 
-How the import follows it:
+``history`` comes first because later rows claim its `requests` rows. The card restore sorts both of its
+sweeps by :func:`record_rank`. ``po_sql`` runs in its own transaction after the board import commits.
 
-* ``history`` runs first (`restore._restore_board_history`). It writes every exported committed
-  request and its typed occurrence, and nothing it writes references a board row, so every row a
-  later phase writes that claims an exported request -- an issue or product comment stamped
-  ``[request-id:...]`` -- finds its `requests` row already there.
-* ``product``, ``issue`` and ``card`` are the three normalized record kinds. The card restore
-  (`task_restore.restore_cards_batched`) runs them in two sweeps, one creating rows and one
-  initializing them, and each sweep is sorted by `record_rank`, the position of the record's phase
-  here. That is the Product-before-Issue order ummanu-27 needed, taken from this table.
-* Every later phase up to ``owner_events`` is a step of `restore._import_normalized_board` in
-  this order. ``po_sql`` runs after that transaction commits, in `restore.restore_po`'s own
-  transaction under PO recovery admission; no board table references a PO table.
-
-Two kinds of write are deliberately not phases of their own:
-
-* A writer's **own claim**. Each audited write stages its request in `requests` immediately before
-  its effect, in the same call (`SqlTaskAudit.stage`, then the board write), and only that effect
-  claims it -- a sprint comment, a restored sprint budget event. That order is the writer protocol's,
-  not an order between phases, so `requests` is placed once, at ``history``, the phase whose rows
-  other phases claim.
-* An **ensured parent**. A writer that names a project inserts its `projects` row first, in the same
-  call (`INSERT ... ON CONFLICT DO NOTHING`), so `projects` is listed in each phase that ensures it.
+A request a writer stages for its own effect in the same call is not a phase, so `requests` appears only
+in ``history``. A phase that inserts missing `projects` parents lists `projects` too.
 """
 
 from __future__ import annotations
@@ -43,11 +20,11 @@ from typing import Any
 
 @dataclass(frozen=True)
 class ImportPhase:
-    """One write phase of the board import, and the schema tables its writes touch."""
+    """One write phase of the board import and the schema tables it writes."""
 
     name: str
     tables: tuple[str, ...]
-    #: The normalized `record_type` this phase creates, for the three record phases.
+    #: The normalized `record_type` a record phase creates; empty for the others.
     record_type: str = ""
 
 
@@ -97,10 +74,7 @@ def phase_rank(name: str) -> int:
 
 
 def record_rank(record_type: str) -> int:
-    """The position of the phase that writes a normalized record of `record_type`.
-
-    An absent or unknown kind is a task card, as the restore reads it everywhere else.
-    """
+    """The position of the phase that writes a record of `record_type`; an unknown one counts as a card."""
     for rank, phase in enumerate(IMPORT_PHASES):
         if phase.record_type and phase.record_type == (record_type or "task"):
             return rank
@@ -114,8 +88,7 @@ class ForeignKeyEdge:
     child: str
     parent: str
     name: str
-    #: `DEFERRABLE INITIALLY DEFERRED`: checked at commit, so any order inside the import's one
-    #: transaction satisfies it.
+    #: `DEFERRABLE INITIALLY DEFERRED`: checked at commit, so any order in the transaction satisfies it.
     deferred: bool
 
 
@@ -143,10 +116,9 @@ def order_violations(
 ) -> list[str]:
     """What the import order gets wrong against `metadata`'s tables and foreign keys.
 
-    A table is either written by a phase or named as not imported, never both and never neither. For
-    every immediate foreign key between two written tables, the parent is written no later than any
-    phase that writes the child: same phase is the writer's own statement order. A deferred key is
-    satisfied by the transaction, whatever the order.
+    Every table is either written by a phase or named as not imported. For an immediate foreign key the
+    parent's first phase is no later than any phase that writes the child; within one phase the writer
+    orders its own statements.
     """
     phases = tuple(phases)
     first: dict[str, int] = {}

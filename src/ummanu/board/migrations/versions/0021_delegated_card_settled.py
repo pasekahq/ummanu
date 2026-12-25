@@ -1,10 +1,7 @@
-"""Owner event kind `delegated_card_settled`: a delegated card's result went back to its PO session (secretary-1792).
+"""Owner event kind `delegated_card_settled`: a delegated card's result went back to its PO session.
 
-`owner_event_kind_in_vocabulary` is restated with the new kind, a notice; the class rule
-(`owner_event_class_follows_kind`) is unchanged, since only the two `needs_owner` kinds are named there.
-Every existing event loads unchanged, and nothing else changes: a card's origin and its return state are
-typed fields of the extension bag (`po_origin`, `po_return`), no column. The downgrade restores the 0018
-constraint, and refuses while a `delegated_card_settled` event exists.
+A notice, so `owner_event_class_follows_kind`, which names only `needs_owner` kinds, stays as it is. The
+downgrade refuses while such an event exists.
 """
 
 from __future__ import annotations
@@ -20,7 +17,7 @@ KIND_CHECK = "owner_event_kind_in_vocabulary"
 
 
 def upgrade() -> None:
-    # Spelled here, not imported: a revision is frozen at what it was when it shipped.
+    # Spelled here, not imported: a shipped revision is frozen.
     op.drop_constraint(KIND_CHECK, "owner_events", type_="check")
     op.create_check_constraint(
         KIND_CHECK,

@@ -1,8 +1,7 @@
-"""Creation-only sprint authority for exact commands on the control host.
+"""A sprint's authority, set only at create, to run exact commands on the control host.
 
-The public field is a list of {project, argv, rationale} objects. argv includes the
-executable, preserves every argument (including empty arguments), and grants only
-that vector. Missing fields on released sprints and create intents mean [].
+Each entry is {project, argv, rationale} and grants only that argument vector, executable and empty
+arguments included. A sprint without the field grants none.
 """
 
 from __future__ import annotations
@@ -31,7 +30,7 @@ class LocalRunException:
 
 
 def parse_local_run_exceptions(value: Any, *, projects: Sequence[str]) -> tuple[LocalRunException, ...]:
-    """Validate the whole declaration; a malformed member never leaves partial authority."""
+    """Parse the whole declaration; one malformed entry refuses all of it."""
     if not isinstance(value, list):
         raise ValueError("local_run_exceptions must be a list")  # noqa: TRY004 - uniform JSON value validation
     entries = []
@@ -57,16 +56,15 @@ def parse_local_run_exceptions(value: Any, *, projects: Sequence[str]) -> tuple[
 
 
 def stored_local_run_exceptions(value: str | None, *, projects: Sequence[str]) -> list[dict[str, Any]]:
-    """Decode metadata strictly; only absence, not malformed JSON, means the empty default."""
+    """Decode the stored field; only an absent value means none, and malformed JSON raises."""
     raw = [] if value is None else json.loads(value)
     return [entry.to_document() for entry in parse_local_run_exceptions(raw, projects=projects)]
 
 
 def parse_local_run_policy(value: Any) -> tuple[LocalRunException, ...]:
-    """Validate a launch snapshot, already scoped by the dispatcher to one card's project.
+    """Validate a launch snapshot the dispatcher scoped to one card's project.
 
-    Only an explicit launch argument supplies this document. Environment values and files are
-    not authority. Validate the entire snapshot again at the role boundary and in the guard.
+    It must come from the explicit launch argument: environment values and files are not authority.
     """
     if not isinstance(value, Mapping) or set(value) != {"card", "sprint", "project", "exceptions"}:
         raise ValueError("malformed local-run launch snapshot")

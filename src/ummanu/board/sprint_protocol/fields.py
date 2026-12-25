@@ -12,8 +12,8 @@ from ummanu.board.backend import entity_number
 from ummanu.board.sprint_write import SprintWriteSnapshot
 from ummanu.kernel.errors import TaskError
 
-#: The two fields a sprint records at create for the PO channel (0016): the PO session that opened
-#: it, and the registered projects whose production its operations may touch.
+#: The PO session a sprint answers to, and the registered projects whose production its operations may
+#: touch.
 PO_SESSION_FIELD = "sprint_po_session"
 ALLOWED_PRODUCTIONS_FIELD = "sprint_allowed_productions"
 #: A DoD write: the stored items (None when free text) and who writes it when, to the new items.
@@ -22,7 +22,7 @@ _DodFacts = Callable[[list[dict[str, Any]] | None], dict[str, Any]]
 
 
 def _sprint_number(sprint: SprintWriteSnapshot | dict[str, Any] | None) -> int:
-    """The sprint's number, read through the same parser a card's number is read through."""
+    """The sprint's number, from its entity identity."""
     entity = sprint.entity_id if isinstance(sprint, SprintWriteSnapshot) else (sprint or {}).get("id")
     number = entity_number("sprint", entity)
     if number is None:
@@ -52,7 +52,7 @@ def _timestamp(value: str) -> datetime | None:
 
 
 def _budget_json(budget: dict[str, Any]) -> str:
-    """The `sprint_budget` field's value. The uncharged counts have their own field and stay out."""
+    """The `sprint_budget` field's value; the uncharged counts have their own field."""
     return json.dumps(
         {key: value for key, value in budget.items() if key != "uncharged"}, separators=(",", ":")
     )

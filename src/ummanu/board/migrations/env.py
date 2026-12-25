@@ -1,20 +1,8 @@
 """Alembic's environment for the board store.
 
-The one thing this file does differently from a generated `env.py` is where the connection comes
-from: **never** an `sqlalchemy.url` literal in an ini file.  §5.4 puts the connection of an
-installation in `<instance>/board-store.env`, one credential per §5.5 role, and §7.4 runs
-migrations as `ummanu_owner`.
-
-There is exactly **one** way in: the connection `ummanu.board.migrate` opens from
-`board_store.resolve` and injects as `config.attributes["connection"]`, with §5.5's two generated
-passwords beside it in `config.attributes["passwords"]`.  The runner has to be the one that opens
-it, because it holds `pg_advisory_lock` on that same session for the whole apply and a second
-connection would not be holding anything.  An invocation that supplies no connection refuses here
-and names that entry point, rather than opening a connection of its own and failing later inside
-the revision on passwords nobody handed it.
-
-`board_store.resolve` is also where the git-exclusion lifecycle is enforced (§5.4), so this route
-cannot reach a configured store that is still tracked by the instance repository.
+The only connection accepted is the one `ummanu.board.migrate` passes in
+`config.attributes["connection"]`: that session holds the migration advisory lock, and a second
+connection would hold nothing.
 """
 
 from __future__ import annotations
@@ -25,7 +13,6 @@ from ummanu.board.schema import metadata as target_metadata
 
 config = context.config
 
-#: The refusal an unsupported invocation gets, named here so a test can pin it.
 NO_CONNECTION = (
     "the board store's migrations run only through ummanu.board.migrate, which opens the "
     "ummanu_owner connection from board-store.env (§5.4) and holds the migration advisory "

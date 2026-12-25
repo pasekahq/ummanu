@@ -1,4 +1,4 @@
-"""Typed sprint close facts carried by the normalized sprint checkpoint."""
+"""The sprint close facts in the board checkpoint."""
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ LEGACY_CLOSE_COVERAGE = "checkpoint has no sprint close facts coverage; typed cl
 
 
 class CloseCheckpointError(ValueError):
-    """Declared close facts cannot be restored without changing stored semantics."""
+    """Close facts cannot be restored without changing their meaning."""
 
 
 def _fail(index: int, field: str) -> None:
@@ -41,7 +41,7 @@ def decision_key(row: dict[str, Any]) -> tuple[str, str, str]:
 
 
 def validate_close_facts(facts: dict[str, Any]) -> None:
-    """Validate nullable columns and complete decisions in source identity order."""
+    """Require well-formed close columns and complete decisions in ascending id order."""
     if not isinstance(facts, dict) or set(facts) != {"close_reason", "closeout_document", "decisions"}:
         _fail(0, "close_facts.fields")
     for field in ("close_reason", "closeout_document"):
@@ -112,7 +112,7 @@ def close_coverage(sprints: list[dict[str, Any]], payload: bytes) -> dict[str, A
 
 
 def read_checkpoint_close_facts(directory: Path) -> dict[str, dict[str, Any]] | None:
-    """Validate declared coverage and all source bindings before any restore write."""
+    """The validated close facts by sprint, or None for a checkpoint that declares none."""
     try:
         board = open_checkpoint_board(directory)
         summary = read_export_summary(board)
@@ -237,7 +237,7 @@ def read_checkpoint_close_facts(directory: Path) -> dict[str, dict[str, Any]] | 
 
 
 def require_close_parity(expected: dict[str, Any], actual: dict[str, Any]) -> None:
-    """Prove columns, all decision fields, subjects and order while allowing local IDs."""
+    """Require equal close columns and equal decisions in equal order; decision ids may differ."""
     for field in ("close_reason", "closeout_document"):
         if expected[field] != actual[field]:
             _fail(0, field)
@@ -249,7 +249,7 @@ def require_close_parity(expected: dict[str, Any], actual: dict[str, Any]) -> No
 
 
 def scan_close_secrets(text: str, scrub: Callable[[str], str]) -> None:
-    """Scan decoded close prose so JSON escaping cannot conceal known secrets."""
+    """Scan the decoded close facts, so JSON escaping cannot hide a known secret."""
     sprints = [json.loads(line) for line in ndjson_lines(text) if line.strip()]
     for index, sprint in enumerate(sprints):
         if "close_facts" not in sprint:
@@ -266,7 +266,7 @@ def scan_close_secrets(text: str, scrub: Callable[[str], str]) -> None:
 
 
 def require_close_set_parity(expected: dict[str, Any], actual: dict[str, Any]) -> None:
-    """Prove the complete sprint set and global decision order, including timestamp ties."""
+    """Require the same sprints, equal facts of each, and the same decision order across all of them."""
     if set(expected) != set(actual):
         _fail(0, "sprint_ref")
     for reference, facts in expected.items():
@@ -283,7 +283,7 @@ def require_close_set_parity(expected: dict[str, Any], actual: dict[str, Any]) -
 
 
 def validate_close_merge(expected: dict[str, Any], existing: dict[str, Any]) -> None:
-    """Refuse conflicting columns or extra typed identities before modifying a target."""
+    """Refuse a target whose close facts conflict with the expected ones or go beyond them."""
     if set(existing) - set(expected):
         _fail(0, "sprint_ref/extra")
     for reference, prior in existing.items():

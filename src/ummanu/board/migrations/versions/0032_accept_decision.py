@@ -1,9 +1,8 @@
 """The observer's Assessment decision value `release` is stored as `accept`.
 
-Every persisted spelling of the decision is rewritten in place: the `decision:<value>` marker of
-`task_comments`, and inside `board_events.data` and `requests.intent` every object key `decision` or
-`disposition` holding the value and every `marker` holding `decision:<value>`, at any depth. The
-downgrade writes the old value back the same way.
+Rewritten in place: the `decision:<value>` marker of `task_comments`, and in `board_events.data` and
+`requests.intent` every `decision`, `disposition` and `marker` holding it, at any depth. The downgrade
+writes the old value back the same way.
 """
 
 from __future__ import annotations
@@ -17,7 +16,7 @@ revision = "0032_accept_decision"
 down_revision = "0031_sprint_dod_items"
 branch_labels = None
 depends_on = None
-# The released code refuses the new value, so it cannot keep reading a migrated store.
+# The previous release refuses the new value, so it cannot read a migrated store.
 release_safety = "destructive"
 
 OLD = "release"

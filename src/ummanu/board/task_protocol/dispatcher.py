@@ -45,7 +45,7 @@ from ummanu.kernel.errors import TaskError as TaskError
 class DispatcherTaskWrites:
     @staticmethod
     def _check_release_merge(merge: dict[str, Any]) -> None:
-        """A release identifies the integration base, full landed commit and merge path."""
+        """A release identifies the integration base, the full landed commit and the merge path."""
         if (
             not re.fullmatch(r"[0-9a-f]{40}", str(merge.get("merge_sha") or ""))
             or not merge.get("base")
@@ -64,8 +64,8 @@ class DispatcherTaskWrites:
         complete: bool = False,
     ) -> dict[str, Any]:
         """Settle a live watch against its committed merge and exact green result.
-        A released Done enters Post-merge CI unless its green fact already completes it.
-        Historical events remain immutable.
+
+        A released Done enters Post-merge CI unless a green fact already completes it.
         """
         self._role("dispatcher", {Role.DISPATCHER}, actor=actor)
         self._check_release_merge(merge)
@@ -152,6 +152,7 @@ class DispatcherTaskWrites:
         sprint_override_reason: str = "",
     ) -> dict[str, Any]:
         """Close the current release's committed non-green Post-merge CI result in Done on one human decision.
+
         The result stays non-green; the Done records action, reason, follow-up, result event and merge.
         """
         role = self._role(role, {Role.OBSERVER, Role.PO}, actor=actor)
@@ -281,7 +282,7 @@ class DispatcherTaskWrites:
             }
 
     def _check_disposition_follow_up(self, task: dict[str, Any], action: str, follow_up: str) -> None:
-        """An issue follow-up is an open Issue of a product owning the card's project; a hotfix is an open code card of it."""
+        """An issue must be open, of a product owning the card's project; a hotfix an open code card of it."""
         if action == "issue":
             from ummanu.product_issues import ProductIssueStore
 
@@ -299,10 +300,10 @@ class DispatcherTaskWrites:
                 )
 
     def record_wait_state(self, *, role: str, actor: str, reference: str, state: str) -> None:
-        """The dispatcher's one write of a wait card's `wait_state`. A state field, not
-        an event: the dispatcher rewrites it only when what it knows changed (a new
-        observation or error, the frozen result, a delivery record), and it carries no
-        audit record of its own.
+        """The dispatcher's one write of a wait card's `wait_state`.
+
+        A state field, not an event: it is rewritten only when what the dispatcher knows changed, and
+        carries no audit record.
         """
         self._role(role, {Role.DISPATCHER}, actor=actor)
         task = self.reader.show(reference)
@@ -314,10 +315,10 @@ class DispatcherTaskWrites:
             )
 
     def record_po_return(self, *, role: str, actor: str, reference: str, state: str) -> None:
-        """The dispatcher's one write of a delegated card's `po_return`. A state field
-        like `wait_state`: the session it handed a decision/operation card to, the
-        successors of the origin's line, and one record per terminal transition whose
-        result it returned.
+        """The dispatcher's one write of a delegated card's `po_return`, a state field like `wait_state`.
+
+        It holds the session a decision or operation card was handed to and the successors of the
+        origin's line.
         """
         self._role(role, {Role.DISPATCHER}, actor=actor)
         task = self.reader.show(reference)
@@ -329,7 +330,7 @@ class DispatcherTaskWrites:
             )
 
     def record_po_execution(self, *, role: str, actor: str, reference: str, state: str) -> None:
-        """Persist service resolution on an explicitly assigned PO card; preserve create identity."""
+        """Persist service resolution on an explicitly assigned PO card; its create identity is fixed."""
         self._role(role, {Role.DISPATCHER}, actor=actor)
         offered = execution_field.PoExecution.from_document(json.loads(state))
         with self._mutation():
@@ -344,8 +345,8 @@ class DispatcherTaskWrites:
             ):
                 raise TaskError("validation", "PO execution resolution cannot change assignment identity", 2)
 
-            # Resolution is monotone: a stale tick cannot lose another tick's committed
-            # session/choice or a successor already accepted under its stable service ID.
+            # Resolution is monotone: a stale tick cannot lose another tick's committed session, choice
+            # or accepted successor.
             def resolved(old: dict[str, str], new: dict[str, str]) -> dict[str, str]:
                 return {**new, **{key: value for key, value in old.items() if value or key not in new}}
 
@@ -366,10 +367,7 @@ class DispatcherTaskWrites:
             )
 
     def record_e2e_state(self, *, role: str, actor: str, reference: str, state: str) -> None:
-        """The dispatcher's one write of a code card's `e2e` run records. A state field
-        like `wait_state`: the intent of each dispatch (written before the call), the
-        run it identified, its wait card and the wait's frozen result.
-        """
+        """The dispatcher's one write of a code card's `e2e` run records, a state field like `wait_state`."""
         self._role(role, {Role.DISPATCHER}, actor=actor)
         task = self.reader.show(reference)
         # A card of unknown kind reads as code, as the stage reads it.
@@ -383,9 +381,10 @@ class DispatcherTaskWrites:
     def record_e2e_intent(
         self, *, role: str, actor: str, reference: str, state: str, sprint: str, dispatch_id: str
     ) -> dict[str, Any]:
-        """Write e2e intent and conditionally charge a sprint's remaining run budget in
-        one transaction; when exhausted, return `charged: false` without writes. An
-        unsprinted card is governed by its own cap, not a sprint charge.
+        """Write an e2e intent and charge the sprint's run budget in one transaction.
+
+        A refused charge writes nothing and answers `charged: false`. A card outside every sprint is
+        governed by its own cap, not checked here.
         """
         self._role(role, {Role.DISPATCHER}, actor=actor)
         task = self.reader.show(reference)
@@ -418,10 +417,7 @@ class DispatcherTaskWrites:
         proposed: e2e_record.AfterMergeMark,
         published_merge: bool = False,
     ) -> e2e_record.E2eState | None:
-        """Compare the current obligation before publishing a queue/budget mark.
-
-        No run records or charges are replaced by a stale queue snapshot.
-        """
+        """Publish a queue or budget mark only while the card's current obligation is still `expected`."""
         from ummanu.board.e2e_disposition import source_obligation
 
         self._role(role, {Role.DISPATCHER}, actor=actor)
@@ -466,10 +462,11 @@ class DispatcherTaskWrites:
         carrier: str,
         expected: dict[str, e2e_record.AfterMergeMark | None] | None = None,
     ) -> dict[str, Any]:
-        """Atomically charge an after-merge e2e run and write intent to all covered
-        cards. Charge the sprint budget when present; otherwise enforce every covered
-        card's own cap. If any cap is exhausted, write nothing and return `charged:
-        false` with `spent`.
+        """Atomically charge an after-merge e2e run and write its intent to all covered cards.
+
+        The payer is the sprint's budget, or every covered card's own cap. A spent payer writes nothing
+        and answers `charged: false`, with the `spent` cards for caps; a changed obligation answers
+        `stale`.
         """
         self._role(role, {Role.DISPATCHER}, actor=actor)
         if carrier not in states:
@@ -580,8 +577,7 @@ class DispatcherTaskWrites:
                 )
             ):
                 raise TaskError("validation", "after-merge run identity changed", 2)
-            # A later completion receipt is durable and cannot be lost by a stale
-            # closing/cleanup save. Intent identity and paid records stay intact.
+            # A stale closing or cleanup save cannot lose a later durable receipt.
             run.disposition_result = stored.disposition_result or run.disposition_result
             run.disposition = stored.disposition or run.disposition
             run.hotfix = stored.hotfix or run.hotfix
@@ -663,14 +659,15 @@ class DispatcherTaskWrites:
     def after_merge_disposition_admission(
         self, *, role: str, actor: str, carrier: str, run: e2e_record.E2eRun
     ) -> Iterator[bool]:
-        """Keep current obligation ownership locked through operation create/recovery.
-        Historical runs retain their evidence and cleanup without a new question.
+        """Keep current obligation ownership locked through the operation's create or recovery.
+
+        Yields whether the run still owns an obligation; without one it needs no new question.
         """
         from ummanu.board.e2e_disposition import owns_mark
 
         self._role(role, {Role.DISPATCHER}, actor=actor)
         with self._mutation():
-            # Read only identity before row locks; actual evidence is reread below.
+            # Only identity is read before the row locks; the evidence is reread below.
             initial = e2e_record.e2e_state(self.reader.show(carrier)).after_merge_run(run.dispatch_id)
             refs = {carrier, *(item["ref"] for item in run.covered)}
             known = self.audit.committed_event(execution_field.DISPOSITION_PREFIX + run.dispatch_id)
@@ -726,7 +723,7 @@ class DispatcherTaskWrites:
                     superseded=self._card_superseded(item["ref"]),
                     runs=carried.after_merge_runs,
                 )
-            # The run, not a caller's guessed hotfix, binds released create authority.
+            # The run, not a caller's guess, names the hotfix.
             if stored.hotfix:
                 owned |= self._after_merge_hotfix_obligation(carrier_task, stored)
             run.hotfix, run.disposition = stored.hotfix, stored.disposition
@@ -751,9 +748,9 @@ class DispatcherTaskWrites:
     def reconcile_after_merge_disposition(
         self, *, role: str, actor: str, carrier: str, dispatch_id: str
     ) -> dict[str, Any]:
-        """Read native PO completion and atomically persist receipt plus covered
-        obligations. Queue contents are a recoverable projection, never completion
-        authority.
+        """Read the PO's completion and atomically persist its receipt and the covered obligations.
+
+        Queue contents are a recoverable projection, never completion authority.
         """
         from ummanu.board.e2e_disposition import disposition_effect, owns_mark
         from ummanu.sprints import SprintReader
@@ -776,8 +773,8 @@ class DispatcherTaskWrites:
         refs = {carrier, initial.disposition, *(item["ref"] for item in initial.covered)}
         if initial.hotfix:
             refs.add(initial.hotfix)
-        # Lock a possible follow-up along with the operation, then read it again
-        # under the lock. Malformed completion cannot authorize a guessed holder.
+        # A possible follow-up is locked with the operation and read again under the lock, so a
+        # malformed completion cannot authorize a guessed holder.
         from ummanu.board.completion_evidence import E2E_DISPOSITION_SECTION, po_completion_record
 
         try:
@@ -825,8 +822,7 @@ class DispatcherTaskWrites:
             ):
                 raise TaskError("validation", "disposition sources must be actual project code cards", 2)
             if run.disposition_result and run.disposition_result.get("status") == "settled":
-                # Applied retry/decline and completed follow-up are historical.
-                # Changing the old operation cannot enqueue or spend twice.
+                # Historical: changing the old operation cannot enqueue or spend twice.
                 return {**run.disposition_result, "covered": [], "changed": False}
 
             def read_locked(reference: str) -> dict[str, Any]:
@@ -839,9 +835,8 @@ class DispatcherTaskWrites:
             def read_sprint(reference: str) -> dict[str, Any]:
                 value = SprintReader(self.client).show(reference, include_cards=False)
                 sessions = {value.get("po_session")}
-                # Resolver successors do not invalidate a completion made in the
-                # recorded sprint session before it closed. Read durable route
-                # history, never an unrecorded session or monetary grant.
+                # Resolver successors do not invalidate a completion made in the recorded sprint session
+                # before it closed. Only durable route history counts, never an unrecorded session.
                 for event in self.audit.events(reference):
                     if (
                         event.get("kind") == "po_session_set"
@@ -901,8 +896,8 @@ class DispatcherTaskWrites:
                     runs=current[carrier].after_merge_runs,
                 ):
                     continue
-                # A spent budget or newer holder/run is already an independent
-                # obligation and was excluded by owns_mark above.
+                # A spent budget or a newer holder or run is an independent obligation, which owns_mark
+                # excluded above.
                 mark.decision = run.disposition
                 mark.dispatch_id = dispatch_id
                 mark.holder = effect["holder"]
@@ -926,8 +921,8 @@ class DispatcherTaskWrites:
                     task_id=_task_number(hotfix),
                     values={"blocked_by": effect["holder"], e2e_record.E2E_FIELD: hotfix_state.text()},
                 )
-                # This native publication is in the receipt transaction: a failed
-                # comment or metadata write rolls back the whole disposition.
+                # Inside the receipt transaction: a failed comment or metadata write rolls back the
+                # whole disposition.
                 self.comment(
                     role="dispatcher",
                     actor=actor,
@@ -958,8 +953,7 @@ class DispatcherTaskWrites:
             return {**effect, "operation": run.disposition, "covered": linked, "changed": changed}
 
     def _sprint_open(self, sprint: str) -> bool:
-        """Whether a card's sprint is open: a card of a closed sprint spends its own e2e cap after the
-        merge (secretary-1807)."""
+        """Whether a card's sprint is open: a card of a closed sprint spends its own e2e cap."""
         from ummanu.sprints import SprintReader
 
         try:
@@ -981,11 +975,11 @@ class DispatcherTaskWrites:
         add: int | None = None,
         request_id: str | None = None,
     ) -> dict[str, Any]:
-        """Raise an unsprinted code card's e2e cap as PO only, with `authorized_by`
-        pointing to an eligible post-handover owner comment containing `e2e budget:
-        raise <N>`. The requested increment must equal N; commit cap and audit
-        atomically. Each authorizing event can be consumed once, with refusals before
-        writes.
+        """Raise the e2e cap of a code card outside every open sprint, as the PO.
+
+        `authorized_by` names the owner's comment with the answer line `e2e budget: raise <N>`
+        (`e2e_budget.authorized_raise`); `add`, when given, must be that N. Each comment raises once, and
+        the cap and its audit record commit together.
         """
         role = self._role(role, {Role.PO}, actor=actor)
         if add is not None and (isinstance(add, bool) or not isinstance(add, int) or add < 1):
@@ -1050,9 +1044,7 @@ class DispatcherTaskWrites:
         payload: dict[str, Any],
         request_id: str | None = None,
     ) -> dict[str, Any]:
-        """Append one routing telemetry record for the card. Journal-only: the board
-        holds no per-attempt routing history, so this write has no backend mutation.
-        """
+        """Append one routing telemetry record for the card. Journal-only: the board holds none."""
         role = self._role(role, {Role.DISPATCHER}, actor=actor)
         phase = _text(payload.get("phase"))
         if phase not in ROUTING_PHASE_VALUES:
@@ -1084,9 +1076,7 @@ class DispatcherTaskWrites:
         payload: Mapping[str, Any],
         request_id: str,
     ) -> dict[str, Any]:
-        """Append one head lifecycle record for the card, keyed by the stopped run's request id.
-        Journal-only: the card's state and metadata are not touched.
-        """
+        """Append one head lifecycle record, keyed by the stopped run's request id. Journal-only."""
         role = self._role(role, {Role.DISPATCHER}, actor=actor)
         if not request_id.strip():
             raise TaskError("validation", "a head change needs the request id of its operation", 2)
@@ -1121,9 +1111,7 @@ class DispatcherTaskWrites:
         data: OutcomeRoundContext | Mapping[str, object],
         request_id: str,
     ) -> dict[str, Any]:
-        """Persist one exact forward source identity before its consumer runs. This is
-        journal-only.
-        """
+        """Persist one exact forward source identity before its consumer runs. Journal-only."""
         role = self._role(role, {Role.DISPATCHER}, actor=actor)
         try:
             context = data if isinstance(data, OutcomeRoundContext) else OutcomeRoundContext.from_data(data)
@@ -1153,11 +1141,10 @@ class DispatcherTaskWrites:
         reason: str,
         request_id: str,
     ) -> dict[str, Any]:
-        """Stage then append one immutable, schema-validated `attempt.usage` audit
-        occurrence, keyed by request id. Retries reuse the staged event rather than
-        recomputing changed session data. Failed append remains staged for
-        `finish_attempt_usage`; failed staging is an audit error. This is journal-only,
-        not a board mutation.
+        """Stage then append one immutable `attempt.usage` occurrence, keyed by request id. Journal-only.
+
+        A retry reuses the staged event instead of recomputing changed session data. A failed append
+        stays staged for `finish_attempt_usage`; a failed staging is an audit error.
         """
         role = self._role(role, {Role.DISPATCHER}, actor=actor)
         if not request_id.strip():
@@ -1213,9 +1200,9 @@ class DispatcherTaskWrites:
         return {"action": "attempt_usage", "event_id": event.event_id, "replayed": replayed}
 
     def finish_attempt_usage(self, *, role: str, reference: str = "") -> int:
-        """Publish exact staged `attempt.usage` records, never recomputing them from
-        session files. Without `reference`, process all pending cards, including
-        Blocked/Done. Publishing is idempotent; failed records stay pending.
+        """Publish staged `attempt.usage` records exactly, never recomputing them from session files.
+
+        Without `reference` it covers every card, Blocked and Done included. Failed records stay pending.
         """
         role = self._role(role, {Role.DISPATCHER}, actor="")
         canon = self.board_host.canon
@@ -1228,7 +1215,7 @@ class DispatcherTaskWrites:
             try:
                 canon.commit(occurrence.request_id, occurrence.event)
             except (OSError, TypeError, ValueError, TaskError):
-                # The obligation stays exactly where it is: still staged, still owed, still exact.
+                # Still staged, still owed, still exact.
                 continue
             finished += 1
         return finished
@@ -1243,9 +1230,7 @@ class DispatcherTaskWrites:
         reason: str,
         request_id: str,
     ) -> dict[str, Any]:
-        """Stage then append one immutable observational terminal occurrence. This
-        writer intentionally has no board effect.
-        """
+        """Stage then append one immutable terminal occurrence. It has no board effect, by design."""
         role = self._role(role, {Role.DISPATCHER}, actor=actor)
         if not request_id.strip():
             raise TaskError("validation", "an attempt outcome needs the request id it owns", 2)

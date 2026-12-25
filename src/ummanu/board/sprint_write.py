@@ -1,9 +1,7 @@
-"""Typed Sprint write-side values at the legacy document boundary.
+"""Typed Sprint write-side values at the stored document boundary.
 
-SprintReader and the durable transaction/audit stores intentionally keep their released dict/JSON
-shapes.  The writer should not carry those bags through domain logic, though: this module parses the
-closed Sprint fields once into immutable values and renders only when a persistence or public boundary
-requires the historical document.
+The closed Sprint fields are parsed once into immutable values; the released JSON shape is rendered only
+at a persistence or public boundary.
 """
 
 from __future__ import annotations
@@ -24,8 +22,10 @@ from ummanu.kernel.errors import TaskError
 
 
 def changed_current_tasks(stored: list[str], task: str, change: str, sprint: str) -> list[str]:
-    """The current set after one change: `set` leaves exactly `task`, `add` appends it and refuses a
-    ref the set holds, `clear` drops it and refuses a ref outside the set."""
+    """The current set after one change.
+
+    `set` leaves exactly `task`; `add` refuses a ref the set holds; `clear` refuses one it does not.
+    """
     if change == "clear":
         if task not in stored:
             raise TaskError("validation", f"{task} is not a current task of {sprint}", 2)
@@ -59,11 +59,7 @@ def _observer(value: Any) -> dict[str, Any] | None:
 
 @dataclass(frozen=True, slots=True)
 class SprintWriteSnapshot:
-    """The Sprint fields a mutation is allowed to reason about.
-
-    This is deliberately smaller than the public Sprint document. Comments, cards and presentation
-    summaries stay on the read/public side; write rules consume the typed state/resources they need.
-    """
+    """The Sprint fields a mutation may reason about, without comments, cards and presentation summaries."""
 
     entity_id: str
     ref: str
@@ -88,7 +84,7 @@ class SprintWriteSnapshot:
         try:
             state = SprintState(raw_state)
         except ValueError:
-            # SprintReader has always normalized unknown legacy status spellings to open.
+            # An unknown stored status reads as open, as SprintReader reads it.
             state = SprintState.OPEN
         audit = document.get("audit")
         updated_at = str(audit.get("updated_at") or "") if isinstance(audit, Mapping) else ""
@@ -134,18 +130,14 @@ class SprintCreateIntent:
     observer: dict[str, Any] | None
     worker: str | None
     reviewer: str | None
-    # The PO session that opens the sprint and the productions its operations may touch. Both are
-    # inputs of the request, and both are left off the document when unset, so an intent staged
-    # before they existed still replays as the same request.
+    # The fields below are left off the document at their default, so an intent staged before one of them
+    # existed still replays as the same request.
     po_session: str | None = None
     allowed_productions: tuple[str, ...] = ()
-    # The e2e run budget (secretary-1796). Left off the document at the default, so an intent staged
-    # before it existed still replays as the same request.
     e2e_budget: int = DEFAULT_E2E_BUDGET
-    # Omitted at the empty default to preserve released create request identity.
     local_run_exceptions: tuple[LocalRunException, ...] = ()
     owner_decisions: tuple[dict[str, Any], ...] = ()
-    # The wording of each DoD item, in order; omitted when empty, as the two fields above.
+    # The wording of each DoD item, in order.
     dod_items: tuple[str, ...] = ()
 
     @classmethod
@@ -216,7 +208,7 @@ class SprintCreateIntent:
 
 @dataclass(frozen=True, slots=True)
 class SprintReopenIntent:
-    """The replay identity of one reopen, independent of its persisted dict representation."""
+    """The replay identity of one reopen."""
 
     role: Role
     actor: str

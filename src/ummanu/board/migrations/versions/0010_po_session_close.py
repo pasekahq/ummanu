@@ -1,4 +1,4 @@
-"""PO session close: who closed a session and when, on the session row (secretary-1637)."""
+"""PO session close: who closed a session and when, on the session row."""
 
 from __future__ import annotations
 
@@ -15,8 +15,7 @@ _TIMESTAMPTZ = postgresql.TIMESTAMP(timezone=True)
 
 
 def upgrade() -> None:
-    # The audit record of the owner's close lives on the row; every existing row is open, so both
-    # columns are null and the CHECK holds for it. Grants on `po_sessions` from 0008 cover new columns.
+    # Every existing row is open, so the CHECK holds for its two null columns.
     op.add_column("po_sessions", sa.Column("closed_at", _TIMESTAMPTZ))
     op.add_column("po_sessions", sa.Column("closed_by", sa.Text()))
     op.create_check_constraint(

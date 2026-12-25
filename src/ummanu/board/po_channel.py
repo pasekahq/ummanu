@@ -1,8 +1,7 @@
-"""Observer PO-channel admission, with a bounded sentence grammar (docs/protocols/po.md).
+"""Whether an observer's text asks the PO for something, by a bounded grammar (docs/protocols/po.md).
 
-Only direct requests/waits in active sentences are recognized, not arbitrary mentions.
-Block quotations, code fences and quoted spans are evidence. Other wording must use
-the explicit request marker or the resume's typed po_request; prose is not a card ref.
+Only direct requests and waits count, not mentions; block quotations, code fences and quoted spans are
+skipped. Any other wording needs the explicit request marker or the resume's typed `po_request`.
 """
 
 from __future__ import annotations
@@ -14,8 +13,7 @@ from typing import Any
 
 
 def names_po_card(card: str, current_task: str, sprint: Mapping[str, Any]) -> bool:
-    """A PO wait's card is a ref its resume's `current_task` names, alone or among others, or one of
-    the sprint's current cards."""
+    """Whether `card` is named in the resume's `current_task` text or is a current card of the sprint."""
     return card in {current_task, *re.split(r"[^A-Za-z0-9_-]+", current_task), *sprint["current_tasks"]}
 
 
@@ -27,8 +25,8 @@ _RU_VERB = r"(?:выбрать|выбери|выберите|выбрал|наз
 _EN_OBJECT = r"(?:decision|answer|action|approval)\b"
 _RU_OBJECT = r"(?:решение|решения|ответ|ответа|действие|действия|согласование|согласования)\b"
 _END_OR_ADDRESS = r"$|[:,]"
-# An object followed by another bare noun is a component name, e.g. answer
-# delivery. End/address or a complement preposition bounds the request object.
+# An object followed by another bare noun is a component name such as "answer delivery", so a request
+# object must end there or be followed by a preposition.
 _EN_BOUNDARY = r"(?=$|[:,]|\s+(?:for|on|about|from|by|of|to|regarding)\b)"
 _RU_BOUNDARY = r"(?=$|[:,]|\s+(?:по|на|о|об|для|от)\b)"
 _EN_CONTINUATION = rf"(?:{_END_OR_ADDRESS}|\s+{_EN_OBJECT}{_EN_BOUNDARY}|'s\s+{_EN_OBJECT}{_EN_BOUNDARY}|\s+(?:to|must|needs?\s+to|please)\s+\w+)"

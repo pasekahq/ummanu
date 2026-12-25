@@ -1,32 +1,12 @@
-"""Applying the board store's schema: Alembic, under the §7.4 advisory lock.
+"""Applying the board store's Alembic migrations (docs/BOARD_STORE.md §7.4).
 
-The schema is SQLAlchemy models and the migrations are Alembic's (``docs/BOARD_STORE.md`` §7.4).
-This module adds what Alembic does not do by itself:
+`apply` runs them under an advisory lock held on the migrating session, so racing upgrades serialize.
+The connection comes only from ``board-store.env``, through `board_store.resolve` and its export
+exclusion check. A release passes its target commit's script directory and an ``admit`` hook
+(`board.release_migrations`).
 
-* **the lock.**  ``pg_advisory_lock`` on a fixed key, taken on the *same session* the migrations
-  run on and released once at the end, so two upgrades racing on one installation serialize
-  instead of both migrating.  Alembic has no opinion about concurrent runners.
-* **the connection.**  §5.4's ``board-store.env``, resolved per §5.5 role, never an
-  ``sqlalchemy.url`` literal in an ini file — and therefore behind the git-exclusion enforcement
-  `board_store.resolve` performs.
-* **the two generated passwords.**  §5.5's ``CREATE ROLE`` statements take them as parameters of
-  the run, handed to the revision through ``config.attributes``; they are not bytes of any
-  revision file.
-* **the release's target bundle.**  The dispatcher of the running build migrates the board to the
-  graph of the commit it is about to activate (`board.release_migrations`), so `apply` takes the
-  script directory to read instead of assuming the package's own, and an ``admit`` hook that refuses
-  a pending revision before any of them runs.
-* **`upgrade.py`'s three outcomes.**  Unconfigured is a no-op, configured and current is
-  unchanged, configured and broken is a failure carrying its reason — every one of them reaching
-  the caller as a single `BoardStoreError`.
-
-What it no longer does: version numbers, checksums and a rule about editing an applied file.
-Alembic's ``alembic_version`` table is the version, and inventing bookkeeping on top of it is
-exactly what the owner refused.
-
-``sqlalchemy`` and ``alembic`` are imported inside the functions that need them, for the reason
-``psycopg`` was: the upgrade that installs the dependencies has to be able to start on a venv
-that does not have them yet.
+``sqlalchemy`` and ``alembic`` are imported inside functions, because the upgrade that installs them
+starts on a venv without them.
 """
 
 from __future__ import annotations
@@ -45,20 +25,14 @@ SCRIPT_LOCATION = Path(__file__).resolve().parent / "migrations"
 #: Schema gates compare the packaged head without importing Alembic.
 EXPECTED_SCHEMA_REVISION = "0041_issue_github_link"
 
-#: A fixed 64-bit key, so every runner of every checkout contends on the same lock.  Any constant
-#: would do; this one is the first 63 bits of sha256("ummanu.board.migrations"), recorded here
-#: as a literal rather than recomputed, because a key that changes with a hashing detail is not a
-#: fixed key.
+#: An arbitrary key that must never change: every runner of every checkout contends on this lock.
 ADVISORY_LOCK_KEY = 0x2C5B1F4A6E9D0713
 
 
 class MigrationFailed(BoardStoreError):
-    """One revision failed. It names the revision, what the run had committed before it, and the
-    cause as the server raised it (also the exception's ``__cause__``).
+    """One revision failed and rolled back; the store stays at the last revision in `applied`, if any.
 
-    Revisions apply one at a time, each committed before the next starts, so a failure leaves the
-    store at the last revision in `applied` (or where it started, when that is empty) and the
-    failing one's statements rolled back.
+    `cause` is the first line of the server's error, which is also the ``__cause__``.
     """
 
     def __init__(
@@ -90,11 +64,7 @@ def _first_line(exc: BaseException) -> str:
 
 
 def sqlalchemy_url(credentials: Any) -> Any:
-    """A SQLAlchemy URL for one §5.5 role, over the `psycopg` driver (§5.8).
-
-    Built with ``URL.create`` rather than by formatting a string, so a generated password
-    containing ``@``, ``/`` or ``:`` produces one URL and not a truncated one.
-    """
+    """A SQLAlchemy URL for one role over `psycopg`; ``URL.create`` escapes the generated password."""
     from sqlalchemy.engine import URL
 
     return URL.create(
@@ -114,13 +84,10 @@ def alembic_config(
     reuse_existing_roles: bool = False,
     script_location: Path | str | None = None,
 ) -> Any:
-    """Alembic's `Config`, built in code and carrying no connection string of its own.
+    """Alembic's `Config`; the connection and the two generated passwords travel in ``attributes``.
 
-    There is no ``alembic.ini`` in this product on purpose: the only URL an installation has is
-    §5.4's, and a second place to write one is a second authority.  The connection and the two
-    generated passwords travel in ``attributes``, which is Alembic's supported channel for
-    exactly this. `script_location` is the package's own migrations unless a caller names another
-    bundle (the release's target, `board.release_migrations`).
+    There is no ``alembic.ini``: ``board-store.env`` stays the only place that names a connection.
+    `script_location` defaults to the package's own migrations.
     """
     from alembic.config import Config
 
@@ -150,7 +117,7 @@ def head_revision() -> str:
 
 
 def current_revision(connection: Any) -> str | None:
-    """What the database says it is at, or ``None`` for a database Alembic has never touched."""
+    """The database's revision, or ``None`` when Alembic has never touched it."""
     from alembic.migration import MigrationContext
 
     return MigrationContext.configure(connection).get_current_revision()
@@ -168,8 +135,7 @@ def pending(connection: Any, script: Any = None) -> tuple[str, ...]:
 def lineage(target: str | None = None) -> tuple[str, ...]:
     """Every revision from the base to `target` (the shipped head by default), in application order.
 
-    The graph is linear, so an installation at one of these revisions owes exactly the ones after it,
-    and one at none of them is at a schema this build's graph does not know (`board.schema_gate`).
+    The graph is linear: a store at one of them owes exactly the later ones.
     """
     script = script_directory()
     walked = [revision.revision for revision in script.iterate_revisions(target or head_revision(), "base")]
@@ -186,22 +152,11 @@ def apply(
     script_location: Path | str | None = None,
     admit: Callable[[Any, tuple[str, ...]], None] | None = None,
 ) -> tuple[str, ...]:
-    """Upgrade one owner connection to head under the advisory lock.  Returns what it applied.
+    """Upgrade one owner connection to head under the session advisory lock; returns what it applied.
 
-    The lock is session-level, so it spans the per-revision transactions and is released once at
-    the end whatever happened in between.  A dry run takes the same lock and reads the same version
-    table, and returns what it *would* apply without running a revision.
-
-    The owed revisions are read under the lock, so a second runner that waited finds them applied
-    and applies nothing. `admit(script, owed)` is asked next, before any revision runs, and refuses
-    by raising (`MigrationRefused`). The revisions then run one at a time, oldest first, each
-    committed before the next: a failure raises `MigrationFailed` naming it.
-
-    Whatever fails, the session's transaction is rolled back *before* the unlock, so the unlock is
-    not refused by an aborted transaction and the caller sees the failure that happened, not
-    "current transaction is aborted". If the rollback or the unlock itself fails after a failure,
-    the connection is invalidated (its session, and with it the lock, end when it closes) and the
-    original failure is the one raised.
+    Owed revisions are read under the lock, so a runner that waited applies nothing twice. A dry run
+    returns them without running any. `admit(script, owed)` may refuse (`MigrationRefused`) before the
+    first one runs. Each revision commits before the next; a failure raises `MigrationFailed`.
     """
     from alembic.runtime.environment import EnvironmentContext
     from alembic.script import ScriptDirectory
@@ -228,8 +183,7 @@ def apply(
         applied: list[str] = []
         for revision in owed:
             try:
-                # `command.upgrade`, one revision at a time over one script directory, so a failure
-                # is known by name and every revision before it is committed.
+                # `command.upgrade` one revision at a time, so a failure is known by name.
                 with EnvironmentContext(
                     config,
                     script,
@@ -250,7 +204,7 @@ def apply(
 
 
 def _end_run(connection: Any, *, locked: bool, failed: bool) -> None:
-    """Roll back, then unlock; after a failure, never let the cleanup replace it."""
+    """Roll back, then unlock (an aborted transaction refuses the unlock); never mask an earlier failure."""
     try:
         connection.rollback()
         if locked:
@@ -259,14 +213,13 @@ def _end_run(connection: Any, *, locked: bool, failed: bool) -> None:
     except Exception:
         if not failed:
             raise
-        # The run already failed and that failure is what the caller must see. A session whose
-        # cleanup failed is not reused: invalidating it closes it, which ends the lock with it.
+        # Closing the session also ends the lock it could not release.
         with contextlib.suppress(Exception):
             connection.invalidate()
 
 
 def passwords_for(config: Any) -> dict[str, str]:
-    """§5.5's two generated passwords, as the revision's parameters."""
+    """The two generated role passwords, as the initial revision's parameters."""
     return {"app_password": config.app_password, "read_password": config.read_password}
 
 
@@ -278,14 +231,8 @@ def migrate_instance(
 ) -> tuple[str, ...]:
     """Bring one installation's configured board store to the schema this build ships.
 
-    Returns the revisions applied, or — under ``dry_run`` — the revisions that *would* be applied,
-    having connected and read but written nothing.
-
-    Every failure leaves as one `BoardStoreError` carrying its reason: a `board-store.env` the
-    instance repository tracks, an unparsable one, absent dependencies, a server that will not
-    answer, a refused login and a revision that fails all reach the caller in the same shape.
-    That is what lets `upgrade.py`'s step report a reason without importing SQLAlchemy — which
-    matters, because the same upgrade that installs the dependencies has to start without them.
+    Returns the revisions applied, or under ``dry_run`` the ones it would apply. Every failure is a
+    `BoardStoreError` with its reason, so `upgrade.py` can report it without importing SQLAlchemy.
     """
     config = board_store.resolve(instance_dir)
     try:

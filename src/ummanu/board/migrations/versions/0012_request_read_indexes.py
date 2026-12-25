@@ -1,9 +1,4 @@
-"""Audit reads narrow in SQL: indexes on `requests` for every filter `SqlTaskAudit` applies.
-
-Indexes only, on existing columns and JSON expressions: nothing is added to a row and nothing is
-rewritten. The code that uses them is correct without them, so the dispatcher may run it before
-this revision is applied; what the revision changes is the plan, from a sequential scan and a sort
-of the whole history to an index read of the slice asked for (secretary-1658).
+"""Indexes on `requests` for every filter `SqlTaskAudit` applies; its reads are correct without them.
 
 * `requests_committed_by_ref`: one ref or a set of refs, already in claim order.
 * `requests_committed_in_claim_order`: a window by settle time, a page and the committed count.
