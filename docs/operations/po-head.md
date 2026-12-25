@@ -91,7 +91,7 @@ A workspace not yet materialized reads `(absent; ...)`, one edited by hand since
 `ummanu.po.runner` runs the PO head headless, without a head runtime. A **session** is one
 conversation with one CLI (`claude` or `codex`), one model and one reasoning effort, with `DATA_DIR/po` as cwd. A **turn**
 is one CLI process with full permissions (`--dangerously-skip-permissions`,
-`--dangerously-bypass-approvals-and-sandbox`), its own process group, and the owner's message on stdin:
+`--dangerously-bypass-approvals-and-sandbox`), in its own systemd scope, with the owner's message on stdin:
 
 | CLI | turn 1 | later turns | final answer |
 | --- | --- | --- | --- |
@@ -155,22 +155,23 @@ Raw output of a turn is in `DATA_DIR/po-runs/SESSION/turn-NNNN.{prompt,stdout,st
 outside the workspace. A non-zero exit, or no final answer, makes the turn `failed`; `reason` names the
 exit status and quotes the stderr tail.
 
-**Stop** kills the turn's process group and marks it `interrupted`. The session continues with
+**Stop** stops the turn's scope and marks it `interrupted`. The session continues with
 resume. A Codex turn stopped before its event stream named a `thread_id` leaves no id, and the next
 turn starts a new Codex thread. A Claude session whose turns were all stopped or failed may or may not
 have a saved conversation: the next turn uses `--session-id`, and if Claude answers
 `Session ID UUID is already in use` the same turn is relaunched with `--resume`. Both attempts' output
 is appended to the turn's files.
 
-If the process of a turn starts but cannot be recorded in the store, its process group is killed and
-reaped and the turn is `failed`. If the store does not answer at all, the row stays `running` with no
-pid until the PO service's next start re-runs it.
+If the process of a turn starts but cannot be recorded in the store, its scope is stopped and the turn
+is `failed`. If the store does not answer at all, the row stays `running` with no pid until the PO
+service's recovery pass re-runs it, in the same service run or at its next start.
 
 ## The PO service
 
 `ummanu-po.service` (`ummanu po-serve --instance INSTANCE`, `Type=simple`, `Restart=always`, the
 runtime user, the web unit's environment) is the one owner of PO turns: it holds the installation's only
-`PoRunner`, and every turn process is a child in its control group. It has no `PartOf=`/`BindsTo=` tie to
+`PoRunner`, and every turn process runs in its own systemd scope bound to it (`BindsTo=`,
+[Head scopes](../HEAD_SCOPES.md)). It has no `PartOf=`/`BindsTo=` tie to
 `ummanu-web.service`, so **a web restart touches no turn**: a running turn finishes and its answer
 reaches the feed. `reconcile apply` and `upgrade` install and enable it with the other catalogue units,
 doctor lists it, and `host.components.po.enabled: false` opts out (then no PO turn runs anywhere). The
@@ -247,21 +248,24 @@ renamed. The resolver titles a sprint's new session with the sprint's ref (`spri
 `{"kind": "po_session_renamed", "session_id", "title"}`; a refused title or an unknown session exits 2, a
 service that did not answer 1, as `web-run` does.
 
-**A sprint's session (the resolver).** `sprint_session(sprint_ref, request_id)` answers the live PO
-session of a sprint ([Protocols](../protocols/po.md#the-sprints-po-session-and-productions)). The session the
-sprint recorded, while it exists and is open, is the answer and nothing is written. Otherwise the service
-**re-seeds**, once: it opens a fresh session (the old one's CLI, model and effort, or the new-session
-form's defaults when the old row is gone), queues as its first input a seeding message (the sprint, why
-the session was opened, the text of the sprint's why-document from `state/knowledge/decisions/`, and the
-instruction to read `NOTES.md` in the workspace), comments on the sprint as `po-service` (`the PO session
-<old or none> no longer exists; opened <new> seeded with ... and NOTES.md`) and records the new id as the
-sprint's `po_session`, in that order. The seed input is queued with `source: po-service`. Resolves run
-under the service lock, so concurrent resolves of one sprint open one session; a repeat of the same
-request id opens nothing and finishes whatever a failed attempt left. Check:
+**A sprint's session (the resolver).** `sprint_session(sprint_ref, request_id)` answers the live PO session
+of a sprint ([Protocols](../protocols/po.md#the-sprints-po-session-and-productions)). The session the sprint
+recorded, while it exists, is open and is busy or within `po.context_budget_bytes` (default 262144), is the
+answer and nothing is written. Otherwise the service **re-seeds**, once: it opens a fresh session (the old
+one's CLI, model and effort, or the new-session form's defaults when the old row is gone), queues as its
+first input a seeding message of at most 16384 bytes, or half the context budget if that is less (the
+sprint, why the session was opened, the instruction to read `NOTES.md` in the workspace, the standing owner
+decisions in full, and excerpts of the observer resume, the sprint's why-document from
+`state/knowledge/decisions/` and the old session's last answer), comments on the sprint as `po-service`
+(`the PO session <old or none> no longer exists; opened <new> seeded with ... and NOTES.md`, or `is closed`,
+or `PO context rollover <old> -> <new>`) and records the new id as the sprint's `po_session`, in that order.
+The seed input is queued with `source: po-service`. Resolves run under the service lock, so concurrent
+resolves of one sprint open one session; a repeat of the same request id opens nothing and finishes whatever
+a failed attempt left. Check:
 
 ```bash
 ummanu sprint show --ref sprint:ID | jq '{po_session, allowed_productions}'
-ummanu sprint show --ref sprint:ID | jq '.comments[] | select(.body | contains("no longer exists"))'
+ummanu sprint show --ref sprint:ID | jq '.comments[] | select(.body | test("no longer exists|is closed; opened|PO context rollover"))'
 ```
 
 **The dispatcher, a second source.** The dispatcher submits `decision` and `operation` cards
@@ -373,48 +377,49 @@ and the queue, and every create, send, stop and close goes over the service's so
 web-serve` builds no runner and recovers no turn. `/po` is behind the front's password like every other
 page. Routes: [Protocols](../protocols/web.md#routes).
 
-**The page.** `/po` lists open sessions, newest activity first, and opens a new one with a CLI, a model
-from the list below and a reasoning effort (the CLI's first offered one preselected; there is no
-`CLI default` option). A create with no effort or `default` is refused on the form with the offered list,
-and nothing is opened. A row's link is the start of the session's first owner message (whitespace
-collapsed, at most 80 characters with `…` when cut, plain text; `no message yet` before the first
-message), then its last activity (the latest of creation, any turn's start or finish, and any feed
-entry), the model — the one its last turn reported (`claude-opus-5-5`, said `Opus 5.5`), else the one it
-was opened with, the CLI and the exact id under it — its effort (bars and the word; `not set` for a session
-stored with `default`), state, whether a turn runs, the short session id and a `close` button. The panel
-links to `closed sessions (N)`, `/po?closed=1`, which lists closed sessions the same way with their
-`closed_at` instead of state and turn, and links back to the open ones. A session page names its model
-and effort beside its title and shows the owner's messages, the PO
-head's final answers and each turn's state (`running`, `completed`, `failed` or `interrupted` with its
-reason), newest first, under a message box (Enter sends, Shift+Enter inserts a newline; the form goes
-out once until the page reloads). **Every control is one row under that box, never at the end of the
-feed**, which the newest-first order puts behind the whole scroll: `send` opens the row, and at its far
-end, set apart from `send`, come `stop turn` while a turn runs, `close` while none does, and `new
-session` always. `close` and `new session` are forms of their own and HTML has no nested form, so they
-stand beside the message form and `send` reaches it by `form="po-send"`. `close` posts to
-`/po/sessions/ID/close` as actor `owner` and returns to `/po`; pressed while a turn runs (from a list row)
-it renders the session refused (409) and closes nothing. `new session` posts the `/po` form's own route,
-`POST /po/sessions`, with the CLI, the model and the effort of the session being read and the page's request id
-suffixed `-new-session` (one id belongs to one operation, so the create never takes the id the message
-box carries); it opens a second session and leaves this one exactly as it was — sessions run side by
-side, and nothing here closes one. A pair the installation no longer offers is refused the way the `/po`
-form's create is, on `/po`, with the list of what it does offer. A closed session's page stays readable, says
-`closed AT by owner`, and has no message box, no `send` and no `close` — only `new session`; a message
-posted to it anyway is refused (409 `session_closed`). The running-turn count counts turns, whatever their session's state. The PO head's answers are rendered
+**The page.** `/po` lists open sessions, newest activity first, and opens a new one with a CLI, a model from
+the list below and a reasoning effort (the CLI's first offered one preselected; there is no `CLI default`
+option). A create with no effort or `default` is refused on the form with the offered list, and nothing is
+opened. A row's link is the session's title, with its first owner message under it, or without a title the
+start of that message (whitespace collapsed, at most 80 characters with `…` when cut, plain text; `no
+message yet` before the first message), then its last activity (the latest of creation, any turn's start or
+finish, and any feed entry), the model — the one its last turn reported (`claude-opus-5-5`, said `Opus
+5.5`), else the one it was opened with, the CLI beside it and the exact id on hover — its effort (bars and
+the word; `not set` for a session stored with `default`), state, whether a turn runs, the short session id
+and a `close` button. The panel links to `closed sessions (N)`, `/po?closed=1`, which lists closed sessions
+the same way with their `closed_at` instead of state and turn, and links back to the open ones. A session
+page names its model and effort beside its title and shows the owner's messages, the PO head's final answers
+and each turn's state (`running`, `completed`, `failed` or `interrupted` with its reason), newest first,
+under a message box (Enter sends, Shift+Enter inserts a newline; the form goes out once until its turn
+updates the page). **Every control is one row under that box, never at the end of the feed**, which the
+newest-first order puts behind the whole scroll: `send` opens the row, and at its far end, set apart from
+`send`, come `stop turn` while a turn runs, `close` while none does, and `new session` always. `close` and
+`new session` are forms of their own and HTML has no nested form, so they stand beside the message form and
+`send` reaches it by `form="po-send"`. `close` posts to `/po/sessions/ID/close` as actor `owner` and returns
+to `/po`; pressed while a turn runs (from a list row) it renders the session refused (409) and closes
+nothing. `new session` posts the `/po` form's own route, `POST /po/sessions`, with the CLI, the model and
+the effort of the session being read and the page's request id suffixed `-new-session` (one id belongs to
+one operation, so the create never takes the id the message box carries); it opens a second session and
+leaves this one exactly as it was — sessions run side by side, and nothing here closes one. A pair the
+installation no longer offers is refused the way the `/po` form's create is, on `/po`, with the list of what
+it does offer. A closed session's page stays readable, says `closed AT by owner`, and has no message box, no
+`send` and no `close` — only `new session`; a message posted to it anyway is refused (409 `session_closed`).
+The running-turn count counts turns, whatever their session's state. The PO head's answers are rendered
 server-side as a safe Markdown subset (headings, emphasis, code, lists, quotes, rules, `http(s)`/`mailto`
-links; the text is escaped first, so raw HTML shows as text); the owner's messages are shown as typed.
-While a turn runs or a message is queued the page
-polls `/po/api/sessions/ID` every 3 seconds and reloads when the turn ends or the queued message starts. A
-message sent while a turn runs is queued: it shows at the top of the feed marked `queued` and becomes the
-next turn when the running one ends. Each form carries a request id minted when the page was served. It belongs to one
-operation with fixed inputs, installation-wide: `po_requests` binds it to a session create (CLI,
-model and effort; a `default` effort is left out of the fingerprint, so an id recorded before efforts
-existed still binds the same inputs) or a send (session and the exact text), and is written in the transaction that creates the
-session or the turn. Sending the same form again answers with what it made — the session, the message still
-queued, or the turn running, completed, or failed with its reason even when its CLI never started — and
-writes and launches nothing. The same id reused for anything else is refused (409 `request_conflict`). A queued message
-has no request row until its turn is claimed; its id is bound by the queue file meanwhile. The dashboard's pipeline strip shows only the number of running PO turns
-with a link to `/po`; it needs no token, and a PO store that does not answer hides the number.
+links; the text is escaped first, so raw HTML shows as text); the owner's messages are shown as typed. While
+a turn runs or a message is queued the page polls `/po/api/sessions/ID` every 3 seconds and updates in place
+when the turn ends or the queued message starts. A message sent while a turn runs is queued: it shows at the
+top of the feed marked `queued` and becomes the next turn when the running one ends. Each form carries a
+request id minted when the page was served. It belongs to one operation with fixed inputs,
+installation-wide: `po_requests` binds it to a session create (CLI, model and effort; a `default` effort is
+left out of the fingerprint, so an id recorded before efforts existed still binds the same inputs) or a send
+(session and the exact text), and is written in the transaction that creates the session or the turn.
+Sending the same form again answers with what it made — the session, the message still queued, or the turn
+running, completed, or failed with its reason even when its CLI never started — and writes and launches
+nothing. The same id reused for anything else is refused (409 `request_conflict`). A queued message has no
+request row until its turn is claimed; its id is bound by the queue file meanwhile. The dashboard's pipeline
+strip shows only the number of running PO turns with a link to `/po`; it needs no token, and a PO store that
+does not answer hides the number.
 
 **Models and efforts.** `instance.yaml`:
 
@@ -428,13 +433,14 @@ po:
     codex: [high, low, medium, xhigh]
 ```
 
-Without `po.models` or `po.efforts` the product default is exactly that list. The first entry per CLI is preselected in
-the new-session form: `claude-opus-5-5` and `high` when Claude is chosen, `gpt-6-astra` and `high` when Codex is; a model
-id is shown as people say it (`claude-opus-5-5` is `Opus 5.5`), the id stays the posted value. A CLI left
-out keeps its default; an empty list offers that CLI nothing. Creating a session with a CLI, model or
-effort outside the list is refused (400), and so is a create with no effort or `default`: a listed
-`default` is dropped from the offered efforts. A sprint's session opened by the PO service reuses the
-previous session's CLI, model and effort, taking the CLI's first offered effort instead when that one is
-`default` (or no longer offered), and with no previous session opens at the form's preselection. `new
-session` on a session page sends that session's effort, or for a `default` session the CLI's first offered
-one, and says so beside the button. The lists are read on every request, so an edit needs no restart.
+Without `po.models` or `po.efforts` the product default is exactly that list. The first entry per CLI is
+preselected in the new-session form: `claude-opus-5-5` and `high` when Claude is chosen, `gpt-6-astra` and
+`high` when Codex is; a model id is shown as people say it (`claude-opus-5-5` is `Opus 5.5`), the id stays
+the posted value. A CLI left out keeps its default; an empty list offers that CLI nothing. Creating a
+session with a CLI, model or effort outside the list is refused (400), and so is a create with no effort or
+`default`: a listed `default` is dropped from the offered efforts. A sprint's session opened by the PO
+service reuses the previous session's CLI, model and effort, taking the CLI's first offered model instead
+when that one is no longer offered and its first offered effort when that one is `default` (or no longer
+offered), and with no previous session opens at the form's preselection. `new session` on a session page
+sends that session's effort, or for a `default` session the CLI's first offered one, and says so beside the
+button. The lists are read on every request, so an edit needs no restart.

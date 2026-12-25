@@ -62,8 +62,9 @@ read. The projection never reads Git, GitHub, heads or reports, and writes no st
 
 **`task_events(ref, cursor, limit)`** — the history, one page at a time, with `next_cursor`.
 
-**`po_delegated(session)`** — the cards whose `origin.po_session` is this PO session (`relation:
-delegated`) or whose `origin.current_session` is (`inherited`: the session succeeded the origin), each
+**`po_delegated(session)`** — the cards whose `po_execution.executor` is this PO session (`relation:
+assigned`), whose `origin.po_session` is (`delegated`) or whose `origin.current_session` is
+(`inherited`: the session succeeded the origin), each
 `{ref, title, type, state, relation, last_return}`, `last_return` being the card's newest outbox row or
 null. One Pipeline listing (`TaskReader.list`: one `getAllTasks`, the metadata in one batch, the outbox
 rows in one read) and nothing per card; `items` is null, never `[]`, with an unavailable `source` when
@@ -282,8 +283,8 @@ or spawned. Order:
 2. the card's project is registered and enabled — otherwise `validation`;
 3. no open sprint reserves that project (read from `sprints/active-repositories.json`, the index the
    board's write guard uses);
-4. the card is not in the production dispatcher's lane (`ready`, `in_progress`, `validate`,
-   `assessment`, `blocked`), so a product run takes a card only from `issues`;
+4. the card is not in the production dispatcher's lane (`ready`, `in_progress`, `validate`, `ci`,
+   `review`, `assessment`, `blocked`), so a product run takes a card only from `issues`;
 5. the dispatcher's durable production state holds no record for the card; an unreadable state file
    refuses too;
 6. this layer holds no run for the card that is not over (decided by `ended` only). A run whose cleanup
@@ -379,8 +380,8 @@ below).
 
 | section | source | what is in it |
 | --- | --- | --- |
-| `products` | `ProductIssueStore.list_products` | id, label, ref, and the projects the product names |
-| `issues` | `ProductIssueStore.list_issues` | the **open** issues only, each with the product that owns it |
+| `products` | `ProductIssueStore.catalogue` | id, label, ref, and the projects the product names |
+| `issues` | `ProductIssueStore.catalogue` | the **open** issues only, each with the product that owns it |
 | `projects` | `registered_projects` plus `sprints/active-repositories.json` | id, label, and `reserved_by`: the open sprints holding it |
 | `heads` | the installation's generated `<data>/heads/heads.yaml` | every profile with its model, effort, adapter and resource |
 
@@ -412,9 +413,9 @@ repeat finding a recorded reference answers from it without calling the writer. 
 operation and an input digest; a repeat with different product, goal or pin is `validation`. No
 distributed lock.
 
-**A partial failure is repeated, not restarted.** Between claim and recorded reference (and, one level
-down, between the writer's board row and its publishing reference) a sprint may exist unnamed. The
-repeat with the same request id resumes the writer's staged transaction. Such a create is refused with
+**A partial failure is repeated, not restarted.** Between the writer's
+commit and the recorded reference a sprint may exist that the request index does not name. The repeat with
+the same request id is answered from the writer's committed event. Such a create is refused with
 `backend_unavailable` and an `OperationPending` whose `data` says so:
 
 ```json
@@ -472,7 +473,7 @@ the sprint's executor cards.
 | `delivery` | the whole `sprint_comment_delivery` document below, embedded exactly as a create embeds the sprint |
 
 `SprintWriter.comment` owns the rules: allowed roles (`po`, `dispatcher`, `worker`, `reviewer`,
-`steward`, `retro`) and a non-empty body. A closed or stopped sprint accepts a comment; see
+`observer`, `steward`, `retro`) and a non-empty body. A closed or stopped sprint accepts a comment; see
 [A comment on a sprint that has ended](sprints.md#a-comment-on-a-sprint-that-has-ended).
 
 **Idempotency** is the audit's own claim: `SprintWriter._write` claims `request_id` in the committed
@@ -481,9 +482,8 @@ the mutation — no second comment, audit event, observer wake or head launch. T
 index. `sprint_comment` compares the event the id already owns (kind, sprint, actor, body digest) with
 the request and refuses a mismatch with `validation`.
 
-**A half-written comment is repeated.** `audit_pending` from the writer reaches the caller as an
-`OperationPending` (`backend_unavailable`) with a `data` action naming `sprint_comment` and this request
-id.
+**A comment is one transaction.** A store failure rolls it back and is `backend_unavailable`; repeat the
+same request id.
 
 ### What happened to a comment
 
@@ -538,25 +538,26 @@ and answers `kind: sprint_closed`. It takes the owner's reason, the decisions fi
 
 | field | what it carries |
 | --- | --- |
-| `request_id` | required; the idempotency key of this one close, and the id whose repeat resumes a half-finished one |
+| `request_id` | required; the idempotency key of this one close, and the id whose repeat answers a committed one |
 | `ref` | the sprint that was closed |
 | `event_id` | the **durable identifier of the close**: the committed audit event id, and what `sprint_close_result` takes back |
 | `definition_of_done` | `satisfied: false`, always, with the sentence saying why the question is not what a close answers |
 | `result` | the whole `sprint_close_result` document below, embedded exactly as a comment embeds its delivery |
 
 Every close rule (decisions, pre-write refusal, terminal phase order, admission lock, per-step request
-ids, `live_work`, `close_conflict`, confirmations, `audit_pending` with the staged plan retained, the
+ids, `live_work`, `close_conflict`, confirmations, rollback, the
 knowledge closeout) belongs to `SprintWriter.close` and `ummanu.sprint_close`; the operation adds no
 store, lock or scheduler.
 
 The closeout is required by this operation; its content is the caller's, verbatim.
 
-**Idempotency** is the staged close's own: a repeat resumes it, repeats no step whose derived id carries
-a committed event, and is refused with `validation` when it states other decisions, reason or closeout.
+**Idempotency** is the writer's: a repeat of a committed close is answered from its event, and is refused
+with `validation` when it states other decisions, reason or closeout. A close that failed left no plan, so
+a repeat is a fresh close.
 
-**A half-finished close is repeated.** `audit_pending` reaches the caller as an `OperationPending`
-(`backend_unavailable`) with a `data` action naming `sprint_close` and this request id. `live_work` and
-`close_conflict` are `owner_conflict`: settle the running head or the moved object, then repeat.
+**A failed close is repeated.** A store failure rolls it back and is `backend_unavailable`; repeat the same
+request id. `live_work` and `close_conflict` are `owner_conflict`: settle the running head or the moved
+object, then repeat.
 
 **The close ends no head.** It releases reservations; the production tick stops the observer of a sprint
 that is no longer open.
@@ -604,7 +605,7 @@ Pinned by `tests/test_web_sprint_protocol.py` (`SectionSeamTests`, `SourceIsolat
 | `installation` | `instance.yaml`, validated | where this installation keeps its data, and its own budget thresholds |
 | `sprints` | the sprint board, one pass with batched metadata | which sprints exist, and everything on their rows |
 | `cards` | the Pipeline, one listing with batched metadata | which column each of a sprint's cards stands in |
-| `journal` | `board/events.ndjson`, the committed audit | when the last significant event on an open sprint's cards happened, and when the current card last moved |
+| `journal` | the committed audit in the board store (`tasks.task_audit_for`) | when the last significant event on an open sprint's cards happened, and when the current card last moved |
 | `liveness` | `dispatcher/production-state.json` | whether a head is really behind a card, and behind a sprint |
 | `heads` | the installed head registry (`<data>/heads/heads.yaml`) | which adapter, model and effort each profile a sprint names configures |
 
@@ -633,10 +634,13 @@ A listing item and the watched sprint's `work` are built by the same call over t
 | `observer.declared` | `sprints` | `unknown` — never `absent`, which would be a claim about a row nobody has seen |
 | `observer.launch` | `liveness`, which also needs `sprints` | `unavailable`, sourced `sprints` or `liveness` — never `not_started` |
 | `comment` (delivery document) | `journal` | `unknown`, sourced `journal`; `id` still names which comment the answer would have been about |
-| `delivery` (delivery document) | `journal` when it holds no such comment; `liveness` otherwise, which also needs `journal` | `unknown` with `batch: null`, sourced by whichever of `journal`, `liveness` was missing first |
+| `delivery` (delivery document) | `journal` when it holds no such comment; `sprints` for a closed or stopped sprint, which also needs `journal`; `liveness` otherwise, which also needs `journal` | `unknown` with `batch: null`, sourced by whichever of `sprints`, `journal`, `liveness` was missing first |
 
-An unreadable `journal` marks only `decision.freshness`. An unavailable `sprints` yields no affirmative
-observer claim.
+In a sprint's `work`, an unreadable `journal` alone marks only `decision.freshness` and `current_card_state`
+(also inside `current_cards`), each only where it needs the journal. `waiting` is still answered, but a card
+in Post-merge CI whose merge CI was not green then reads as waiting for its green merge CI; `waiting` names
+`journal` only when `liveness` is missing too. An unavailable `sprints` yields no affirmative observer
+claim.
 
 **`waiting_on`** is what the sprint waits for, beside `waiting` (which is about the current card only): a
 list of `{kind, card, detail}`, one entry per waiting live card of the sprint, derived at read time from
@@ -671,6 +675,7 @@ and the sprint page draws it as "Waiting on", each entry linking its card and an
 | `blocked` | the sprint row | the sprint is stopped, with its stop reason |
 | `waiting` | the sprint row | the sprint has no current card |
 | `blocked` | the Pipeline listing | the current card stands in Blocked, with its `blocked_by` — answered before the production state is consulted at all, readable or not |
+| `waiting` | the Pipeline listing | the current card is a `decision` or `operation` card In progress: it is with the PO, handed to the owner, or has an unresolved owner escalation — answered before the production state is consulted |
 | `waiting` | the Pipeline listing | the current card is in Ready, Issues or Done, and the dispatcher has nothing to add: its state could not be read, or it holds no record for the card |
 | `blocked` | the production state | the current card stands in an active column with no worker the dispatcher can name |
 | `waiting` | the production state | the dispatcher holds no record for a card in an active column |
@@ -682,9 +687,9 @@ and the sprint page draws it as "Waiting on", each entry linking its card and an
 | `unknown` | the Pipeline listing | neither the listing nor the production state could be read: the listing is the first input the chain was missing, so it is what the section names |
 | `unknown` | the sprint row | the sprint board could not be read, so there is no sprint here to be waiting |
 
-A column is not evidence that a head is behind it, so the board alone settles only Blocked, Ready,
-Issues and Done. `checks` is `not_applicable` from the sprint row for an ended sprint or one with no
-current card, never under an unavailable production state.
+A column is not evidence that a head is behind it, so the board alone settles only Blocked, Ready, Issues,
+Done, Post-merge CI, and a `decision` or `operation` card In progress. `checks` is `not_applicable` from the
+sprint row for an ended sprint or one with no current card, never under an unavailable production state.
 
 A closed sprint has no current card: `current_task.ref` (and `sprint.value.current_task`) is null
 whatever its row stores, and the reason names no card (`ummanu.board.sprint_read.public_current_task`, the
@@ -692,13 +697,14 @@ same rule `ummanu sprint show` prints through). A stopped sprint may be resumed,
 card, and `current_task.live` qualifies it as the record of an ended sprint rather than work in
 progress. `sprint.value.current_tasks` is the whole stored set under the same rule.
 
-**`current_cards`** lists every current card in set order, each as `{current_task, current_card_state,
-checks}` decided by the same builders with that card as the current one; `current_task`,
-`current_card_state`, `checks` and `waiting` beside it are about the first. It is empty for a closed
-sprint or one with no current card, and `null` when the sprint board could not be read. The watched
-sprint document carries the sprint's `status` as its first key, so
-`ummanu sprint status` names it first. `cards.states` and `degraded_cards.items` are `null`, never `{}`, when their
-source is unreadable.
+**`current_cards`** lists every current card in set order, less those the Pipeline listing shows Done or
+closed, each as `{current_task, current_card_state, checks}` decided by the same builders with that card as
+the current one; `current_task`, `current_card_state`, `checks` and `waiting` beside it are about the first
+card of the stored set, which may be Done and so absent from this list. It is empty for a closed sprint, one
+with no current card or one whose current cards are all Done or closed, and `null` when the sprint board
+could not be read. With the Pipeline listing unreadable, no card is dropped. The watched sprint document
+carries the sprint's `status` as its first key, so `ummanu sprint status` names it first. `cards.states` and
+`degraded_cards.items` are `null`, never `{}`, when their source is unreadable.
 
 **`ready_skips`** is why the dispatcher does not take a Ready card: `items` maps each Ready card of the
 sprint that the claim pass skipped to `{reason, since}`, the latest skip reason (for example `blocked_by
@@ -771,13 +777,14 @@ The reads create nothing: sprints via `SprintReader.list(create=False)`, cards v
 
 ### Errors
 
-No new codes. The writer's `TaskError` codes are mapped once, in `ummanu.webproto.sprint_ops`:
+The writer's `TaskError` codes are mapped once, in `ummanu.webproto.sprint_ops`; the identity refusals
+`role_masquerade`, `observer_identity_unbound` and `observer_sprint_mismatch` keep their own codes:
 
 | writer code | exception | code | when |
 | --- | --- | --- | --- |
 | `validation`, `role_forbidden` | `ValidationRefused` | `validation` | a closed or foreign issue, an unregistered project, an unknown observer or executor profile, a missing request id, a repeat over different inputs |
 | `not_found` | `TaskNotFound` | `not_found` | the board holds no such product, issue or sprint |
-| `sprint_conflict`, `resource_conflict`, `closed` | `OwnerConflict` | `owner_conflict` | an open sprint already reserves one of these projects, this installation is at its open-sprint limit, or the sprint a resume or a current task names has ended (a comment on it is accepted, not refused) |
+| `sprint_conflict`, `resource_conflict`, `closed`, `live_work`, `close_plan_forbidden`, `close_conflict` | `OwnerConflict` | `owner_conflict` | an open sprint already reserves one of these projects, this installation is at its open-sprint limit, the sprint a resume or a current task names has ended (a comment on it is accepted, not refused), or a close would dispose of a card with live dispatcher work (`live_work`), needs a move or an early close its role may not make (`close_plan_forbidden`), or met a conflicting change (`close_conflict`) |
 | `audit_pending` | `OperationPending` | `backend_unavailable` | the create, the comment or the close is part-done and repairable with the same request id (above); a repeated close continues the same terminal phase and writes no second closeout; the `data` action names which operation |
 | `backend_error`, anything else | `RuntimeUnavailable` | `backend_unavailable` | a durable source of this installation refused |
 

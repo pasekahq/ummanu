@@ -27,12 +27,12 @@ already exists in the target; `ummanu doctor` names each stored scope directory 
 
 Write authority is split. `propose` stages a fact in the curator inbox
 (`<data_dir>/memory/.staging/<propose-id>`) and touches no canon; `commit` and `supersede` write
-`state/memory` of the live root as files, without Git, all or nothing
-([Recovery](../RECOVERY.md#writers)); their `commit` field is the canon's content revision. **Proposer** roles: `curator`, `ummanu`, `operator`,
-`butler`. **Canonical writer** roles: `curator`, `ummanu`, `operator`. A butler's `commit` or
-`supersede` is refused with a permission error saying butler proposals await curator review. Every actor
-may use only a `source` of its own role, so a butler proposal stays butler-sourced through commit. An
-actor commits its own proposal; a `ummanu` or `operator` actor may commit anyone's.
+`state/memory` of the live root as files, without Git, all or nothing ([Recovery](../RECOVERY.md#writers));
+their `commit` field is the canon's content revision. **Proposer** roles: `curator`, `ummanu`, `operator`,
+`butler`. **Canonical writer** roles: `curator`, `ummanu`, `operator`. A butler's `commit` or `supersede` is
+refused with a permission error saying butler proposals await curator review. Every actor except `ummanu`
+and `operator` may use only a `source` of its own role, so a butler proposal stays butler-sourced through
+commit. An actor commits its own proposal; a `ummanu` or `operator` actor may commit anyone's.
 
 Writer operations require an actor and go through the journal protocol; direct edits bypass the audit
 trail. `reindex` changes only the derived index and must not overlap another index writer. Model and
@@ -59,10 +59,10 @@ sets are `unknown`.
 
 Harvest, precheck and advance share one cursor-settlement transaction: a curator-local advisory flock
 serializes `watermark.json` and `pending.json` (released by the OS if its holder exits).
-`harvest --project <canonical-id|review:po>` filters routes before taking the deterministic bounded
+`harvest --project <canonical-id|unknown|review:po>` filters routes before taking the deterministic bounded
 prefix; omitting `--project` means all backlog. A pending batch records and signs its selector, so a
 retry or advance with a different selector fails closed.
-`curator backlog [--project <canonical-id|review:po>] [--json]` reports only aggregate route/head
+`curator backlog [--project <canonical-id|unknown|review:po>] [--json]` reports only aggregate route/head
 metadata (session, signal-turn and memory-file counts, timestamp bounds); for a selected project with
 no pending batch and baseline-valid cursors, JSON also carries `cutoff.id` and `cutoff.cursor_count`.
 It creates no pending record and moves no cursor.
@@ -85,8 +85,8 @@ successfully without dispatch or cleanup.
 ### Project baseline settlement
 
 `python3 -P -m ummanu automations curator baseline` settles existing curator input without running the
-curator, changing its schedule or writing facts. It takes one registered canonical project id or
-`review:po`, an explicit actor, a non-empty one-line reason, and exactly one evidence identity:
+curator, changing its schedule or writing facts. It takes one registered canonical project id,
+`unknown` or `review:po`, an explicit actor, a non-empty one-line reason, and exactly one evidence identity:
 
 ```bash
 python3 -P -m ummanu automations curator backlog --project PROJECT --json
@@ -112,12 +112,13 @@ bypass a pending record, and rejects a foreign, ambiguous, mismatched, malformed
 state changes.
 
 The callable API is `ummanu.automations.agents.curator.cli.baseline_settlement` with the same required
-`project`, `actor`, `reason` and exactly one of `cutoff_id` or `batch_id`, under the same
-cursor-settlement lock. The transition writes the watermark, removes the selected pending record when
-settling that batch, and appends to `baseline-audit.ndjson` in the curator state directory, rolling back
-on a local write failure. Each audit event records version, time, project, actor, redacted reason,
-evidence kind/id, outcome, and hashed affected cursor identities/count; no transcript, memory or fact
-text, raw source payload or credential. Output names only the selected project and cursor count.
+`project`, `actor`, `reason` and exactly one of `cutoff_id` or `batch_id`, under the same cursor-settlement
+lock. The transition first appends to `baseline-audit.ndjson` in the curator state directory, then publishes
+the watermark and, when settling that batch, removes the selected pending record. If that publication fails
+the cursors are unchanged and the audit record stays; a retry with the same evidence publishes without a
+duplicate record. Each audit event records version, time, project, actor, redacted reason, evidence kind/id,
+outcome, and hashed affected cursor identities/count; no transcript, memory or fact text, raw source payload
+or credential. Output names only the selected project and cursor count.
 
 ### Memory read identity
 

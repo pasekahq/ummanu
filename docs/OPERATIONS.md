@@ -592,11 +592,11 @@ writes anything.
 
 ## Record reconciliation and controlled divergences
 
-Before advancing cards, every production tick walks the dispatcher records whose card is not among
-the active (In progress / Validate) cards, re-reads that card from the board immediately before
-acting, and drops the record if the card really is out of the cycle (`record-removed` with the
-reference and state). It touches bookkeeping only: the workspace and terminal stay, and dealing with
-them is the PO's decision. If the board is unavailable the record is left for the next tick.
+Before advancing cards, every production tick walks the dispatcher records whose card is not among the
+active (In progress, Validate, CI, Review, Assessment) cards, re-reads that card from the board immediately
+before acting, and drops the record if the card really is out of the cycle (`record-removed` with the
+reference and state). It touches bookkeeping only: the workspace and terminal stay, and dealing with them is
+the PO's decision. If the board is unavailable the record is left for the next tick.
 
 A controlled divergence records a board answer the dispatcher did not expect (a claim mismatch and
 similar) with expected and actual values. While its card stays active it is open: `status --json` and
@@ -871,8 +871,8 @@ Exit statuses: unknown sprint or malformed filter `2` (`not_found` / `validation
 A code card of a project that declares `validation.e2e` waits for its e2e run after green CI and its
 review ([Protocols](protocols/e2e.md#the-e2e-stage)). While it does:
 
-- the code card stays in **Validate** (in **Assessment** when an accept decision is waiting for a run);
-  its heads are not re-launched and its gate is not re-read;
+- the code card stays in **Review** (in **CI** when its review is skipped, in **Assessment** when an accept
+  decision is waiting for a run); its heads are not re-launched and its gate is not re-read;
 - `task show --ref <card>` carries `e2e`: `runs_dispatched`, the sprint whose e2e budget it spends
   (`budget`) or, outside every sprint, its own `run_cap` (3 plus the owner's raises), and per run the
   SHA, the dispatch id, `state` (`dispatching`, `identifying`, `waiting`, then the conclusion or the
@@ -884,14 +884,14 @@ review ([Protocols](protocols/e2e.md#the-e2e-stage)). While it does:
   checked yet; at most 15 minutes; when GitHub's answer was lost, `recovery_settles_at` says when the
   lookup may attach a run) or `e2e-waiting`, with `run`, `wait_card`, `deadline`, `observation` and `runs_dispatched`.
 
-When the run concludes, the wait card goes Done (or Blocked for a missed deadline, an unreachable run
-or a cancel) and comments `[wait:<outcome>]` on the code card, and the code card moves on the next
-tick: Assessment or the release on `success` (with a `## E2E — green` comment), In progress for rework
-on `failure`, Blocked on anything else. A newer base merged in the meantime does not cost a new run
-when only base history came in and the card's own paths are unchanged: the attestation then carries an
-`E2E/base reconciliation` line. To give up on a run, `task cancel` its wait card; the code card
-is then Blocked. A Blocked card brought back on the same SHA dispatches a new run, charged like any
-other.
+When the run concludes, the wait card goes Done (or Blocked for a missed deadline, an unreachable run or a
+cancel) and comments `[wait:<outcome>]` on the code card, and the code card moves on the next tick:
+Assessment or the release on `success` (with a `## E2E — green` comment), In progress for rework on
+`failure` (Blocked instead when the failure is classified as infrastructure, or when the card was already in
+Assessment with an accept decision), Blocked on anything else. A newer base merged in the meantime does not
+cost a new run when only base history came in and the card's own paths are unchanged: the attestation then
+carries an `E2E/base reconciliation` line. To give up on a run, `task cancel` its wait card; the code card
+is then Blocked. A Blocked card brought back on the same SHA dispatches a new run, charged like any other.
 
 ### Gate attestation replay
 
@@ -904,12 +904,12 @@ Their SHA-256 identity covers candidate, base, mode, every check name/result/URL
 check-set digest, attempt/ref/actor/stage, report and review baselines, reviewed commit and
 e2e reconciliation facts. Observation time alone does not select another effect.
 
-The dispatcher saves the frozen effect before `TaskWriter.comment`, whose global audit claim
-remains strict. After the Assessment attestation commits, the normal exact-generation reviewer
-stop must succeed before the write-ahead park intent and its Assessment move. Stop refusal keeps
-Validate and the retained worker. A crash before the park intent re-admits the gate and replays
-the saved comment bytes. A crash after park intent, or after the move before state save, finishes
-the existing park and move identity. Release similarly replays its comment before the separate
+The dispatcher saves the frozen effect before `TaskWriter.comment`, whose global audit claim remains strict.
+After the Assessment attestation commits, the normal exact-generation reviewer stop must succeed before the
+write-ahead park intent and its Assessment move. Stop refusal keeps the card in Review and the retained
+worker; with review skipped there is no reviewer to stop. A crash before the park intent re-admits the gate
+and replays the saved comment bytes. A crash after park intent, or after the move before state save,
+finishes the existing park and move identity. Release similarly replays its comment before the separate
 merge effect. A frozen comment never supplies current gate admission.
 
 Released old-format comments, including an overwritten observation timestamp,
@@ -943,20 +943,23 @@ Every e2e run pays for stands, so each sprint has an e2e run budget: 3 runs unle
 cards that spent the runs (`cards`) and each run (`charges`). Contract in
 [Protocols](protocols/e2e.md#the-e2e-run-budget).
 
-When a card of the sprint needs a run and none is left, nothing is dispatched and the card is not
-Blocked. What you see:
+When a card of the sprint needs a run and none is left, nothing is dispatched. If a
+standing `e2e_refusal` of yours already covers the sprint, the card goes to Blocked with it and no
+decision card is cut. Otherwise the card is not Blocked. What you see:
 
-- a `decision` card titled `E2E budget spent: sprint:<N> — more runs? (money decision for the owner)`
+- a `decision` card titled `E2E budget spent: sprint:<N>: PO disposition`
   in the sprint, listing the card waiting for e2e, every run spent with its link and result, and the
-  question: raise the budget by how many runs, or no. The PO hands it to you (`task handover`): it
-  shows up in the bell as `card_handed_to_owner`;
-- the waiting card stays in Validate (or Assessment), and `task show` of it says `e2e: budget spent,
+  question: raise the budget by how many runs, or no. The PO first applies your standing decisions or
+  declines further runs, and hands it to you (`task handover`, `card_handed_to_owner` in the bell) only
+  when it needs a new decision of yours;
+- the waiting card stays in CI or Review (or Assessment), and `task show` of it says `e2e: budget spent,
   waiting on <decision card>`. Cards that need a run later join the same decision with a comment on
   it; there is one decision per spent budget.
 
-What you do: answer on the decision card as the owner (the card page's comment form, or `ummanu task
-comment --ref <decision card> --role owner --body-file ANSWER.md`) holding exactly one of these two
-lines, in any case, with anything else you want to say around it:
+What you do with a card handed to you: tell the PO in its session (it records your words with `ummanu sprint
+record-owner-decisions`), or answer on the decision card as the owner (the card page's comment form, or
+`ummanu task comment --ref <decision card> --role owner --body-file ANSWER.md`) holding exactly one of these
+two lines, in any case, with anything else you want to say around it:
 
 ```text
 e2e budget: raise <N>
@@ -968,18 +971,18 @@ the PO session with its event id, and:
 
 - on `e2e budget: raise <N>` the PO runs `ummanu sprint e2e-budget --ref sprint:<N> --role po
   --authorized-by <your comment's event id>` and completes the decision card. The raise is your N and
-  nothing else: an `--add` other than it is refused. The waiting cards dispatch on the next tick. The
-  PO cannot raise the budget without your comment: the command refuses any authorization but your
+  nothing else: an `--add` other than it is refused. The waiting cards dispatch on the next tick. This
+  command needs your comment: it refuses any authorization but your
   raise line on that sprint's budget decision card after its handover, and each of your comments
   raises once. `sprint show` then reads `e2e: <used> of <budget + N>`;
 - on `e2e budget: no` the PO completes the decision card without a raise, and every card waiting on it goes to
   Blocked with the PO's completion text (not charged to the card as a code defect).
 
-A card outside every sprint has its own cap of 3 runs; every dispatch attempt counts, one GitHub
-refused included. If a PO session cut it, the same decision card goes to that session, answered the
-same way, and the raise is `ummanu task e2e-budget --ref <card> --role po --authorized-by <event
-id>`. If nobody's PO session cut it, the card is Blocked with `e2e run cap
-reached (3)`.
+A card outside every sprint has its own cap of 3 runs; every dispatch attempt counts, one GitHub refused
+included. If a PO session cut it, the same decision card goes to that session, answered only by your comment
+on the card, and the raise is `ummanu task e2e-budget --ref <card> --role po --authorized-by <event id>`. If
+nobody's PO session cut it, the decision card is assigned to a PO session of its own and the card waits for
+it the same way.
 
 ### E2E after the merge
 
@@ -1014,14 +1017,16 @@ When the run ends:
 - **red**: one `code` card titled `Hotfix: after-merge e2e red on main @ <sha> (<workflow>)`, with the
   run, the failed jobs and steps, the log fragment, the SHA and every covered card with its merge SHA.
   It goes to the carrier's sprint while that is open (its observer wakes on it), else to the carrier's
-  PO session, else it is Blocked at once (`after-merge e2e red, no sprint or origin owns it`). Each
+  PO session, else it is Blocked at once (`after-merge e2e red, no sprint or origin owns it`) and one PO
+  operation, `PO disposition: after-merge e2e <dispatch id>`, owns its return route. Each
   covered card gets `## E2E after merge — red` and says `state: red ->
   <hotfix card>`;
-- **anything else** (cancelled, timed out, deadline passed, the run unreadable, refused, not identified,
-  or run on another SHA): no hotfix. Each covered card gets `## E2E after merge — requeued` (or `—
-  blocked` when the run was never attached), and the cards are pending
-  again: the next run, charged as usual, starts on the next tick. To stop that, pause the pipeline or
-  let the budget decision stop it.
+- **cancelled, timed out, skipped or deadline passed**: no hotfix. Each covered card gets `## E2E after
+  merge — requeued`, and the cards are pending again: the next run, charged as usual, starts on the next
+  tick. To stop that, pause the pipeline or let the budget decision stop it;
+- **anything else** (an infrastructure failure, the run unreadable, refused, not identified, or run on
+  another SHA): no hotfix and no automatic paid retry. The covered cards say `state: blocked`, and one PO
+  operation, `PO disposition: after-merge e2e <dispatch id>`, decides what follows.
 
 The dispatcher deletes the `pipeline-e2e/...` branch once the run was acted on. A branch whose delete
 GitHub did not confirm (no answer, or a refusal while the branch still exists) stays under
@@ -1143,17 +1148,17 @@ status; keep `event_id`.
 **A close is not a completed Definition of Done.** Whether the goal was reached is what your decisions
 and closeout say.
 
-**`--request-id` is the retry handle.** A part-done close exits `4` telling you to repeat this request
-id: run the identical command. It resumes without repeating committed steps or writing a second
-closeout. A new id would start a second close. A repeat with other decisions, reason or closeout is
+**`--request-id` is the retry handle.** A close that fails on the store exits `1` and rolls back its
+board writes: run the command again with the same id. If the close had committed, the repeat answers it.
+A repeat of a committed close with other decisions, reason or closeout is
 refused with `validation`, exit `2`.
 
 | exit | code | what to do |
 | --- | --- | --- |
 | `2` | `validation` | fix the file the message names and rerun |
 | `3` | `owner_conflict` (`live_work`) | settle the head still running on the disposed card, then repeat |
-| `3` | `owner_conflict` (`close_conflict`) | amend exactly those entries to `already_closed` / `already_moved` with `actual`, repeat the same request id |
-| `4` | pending | repeat the same request id |
+| `3` | `owner_conflict` (`close_conflict`) | state `already_closed` with the issue's reason, or `already_moved` with `actual: ready`; leave out a card now in Done; repeat |
+| `1` | `backend_unavailable` | repeat the same request id |
 
 The close stops no head. The next production tick stops the observer of a sprint that is no longer
 open and drops its record; after one tick confirm with `ummanu sprint status --ref sprint:ID` that
@@ -1549,11 +1554,11 @@ Timers:
 - A head with an admitted cursor has no ceiling; its no-progress ladder decides. An unbound Codex source
   is retried for binding on every poll under the launch-time rules.
 
-An observer is ready only when its supervisor reports no turn open and no delivery in flight, and idle
-only when it is ready and its last-output time (the supervisor journal's last event) is readable. A
-delivery left in `delivery-intent` by a dispatcher that died mid-send waits for the deadline rather than
-being sent twice. A card in Ready, In progress or Validate is never by itself an idle observer. Never
-clear a composer with Ctrl-C, Escape, a key chord or raw terminal input.
+An observer is ready only when its supervisor reports no turn open and no delivery in flight, and idle only
+when it is ready and its last-output time (the supervisor journal's last event) is readable. A delivery left
+in `delivery-intent` by a dispatcher that died mid-send waits for the deadline rather than being sent twice.
+A card in Ready, In progress, Validate, CI or Review is never by itself an idle observer. Never clear a
+composer with Ctrl-C, Escape, a key chord or raw terminal input.
 
 ### The observer role skill
 
@@ -1697,7 +1702,9 @@ finding on divergence, a blocked gate, or a change unpublished for more than 30 
 
 ### A checkpoint blocked by a Product/Issue transaction
 
-The checkpoint gate and board export refuse while a Product or Issue write is staged. Find and repair it
+A Product or Issue write is one PostgreSQL transaction and is never left staged. The checkpoint gate and
+board export refuse on staged `requests` rows only. A transaction document an earlier release left does not
+block them, but it refuses later writes to the same Product or Issue as `audit_pending`. Find and repair it
 through the CLI; never move files under `board/product-issue-transactions/` or `board/pending-audit/`:
 
 ```bash
@@ -1804,7 +1811,7 @@ Neither command reconciles or starts processes.
 
 A green verdict on a card whose sprint declares an observer parks the card in Assessment
 ([Tasks](protocols/tasks.md#tasks)) once the mechanical gate is green; the merge runs on the tick that performs
-a recorded `accept`. Red or pending gates resolve in Validate. A card with no observer merges on the
+a recorded `accept`. Red or pending gates resolve in CI or Review. A card with no observer merges on the
 verdict's tick. Gate receipt rules are in [Receipt names](protocols/delivery.md#receipt-names).
 
 A release the dispatcher cannot carry out takes the card to Blocked with the failure; it never sends the
@@ -1812,7 +1819,9 @@ card back for rework.
 
 On release the dispatcher:
 
-1. Pushes the worker branch to the default branch, fast-forward only; a diverged default branch is
+1. With `ci: github`, merges the card's pull request with a merge commit, only at the reviewed commit, or
+   the one its green gate attested when review is skipped (`gh pr merge --merge --match-head-commit`).
+   Otherwise pushes that same commit to the card's integration base, fast-forward only; a diverged base is
    rejected, never forced or resolved.
 2. Fast-forwards the project's local checkout onto the new tip (for the product repository this deploys
    the checkout it runs from). A card based on another card's branch lands on that base; the checkout is
@@ -1845,8 +1854,8 @@ bounds the wait. A card whose result is `red`, `absent` or `timeout` stays in Po
 observer or the PO closes it with `ummanu task dispose-post-merge`
 ([Protocols](protocols/sprints.md#manual-disposition)); its Done keeps the non-green result in history.
 
-Kill switch: `UMMANU_DISPATCHER_AUTOMERGE=off` disables push and fast-forward. The card still reaches
-done and needs a manual merge. Default on.
+Kill switch: `UMMANU_DISPATCHER_AUTOMERGE=off` disables the merge (pull request or push) and the
+fast-forward. The card still reaches done and needs a manual merge. Default on.
 
 ## Pausing the pipeline
 
@@ -1931,9 +1940,10 @@ lifted a pause reports its age and the heads it brought back.
 
 ## Waiting watchdogs
 
-The dispatcher waits for a worker report (In progress) and a review verdict (Validate). Vitality
-observation and the recovery ladder are in [Head vitality](HEAD_VITALITY.md); the headless-card contract
-is in [Protocols](protocols/delivery.md#a-card-in-an-active-state-with-no-worker).
+The dispatcher waits for a worker report (In progress) and a review verdict (Review, or Validate for
+research and infra). Vitality observation and the recovery ladder are in [Head vitality](HEAD_VITALITY.md);
+the headless-card contract is in
+[Protocols](protocols/delivery.md#a-card-in-an-active-state-with-no-worker).
 
 Each waiting tick reads the head as `head-status` does (`command_terminal_status`): its launch-identity
 pid heartbeat, the exact-run provider cursor and its child processes, reduced to one vitality verdict

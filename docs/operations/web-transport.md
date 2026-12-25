@@ -199,11 +199,12 @@ The bar also carries a doctor lamp, at its left, on every page. Its state follow
 
 - **red** — the installation cannot be trusted to run work, or its health is unknown. Any of
   `unit.failed`, `unit.missing`, `checkpoint.blocked`, `checkpoint.last_failed`,
-  `secret_store.key_unusable`, or
-  `health.unreadable` or `doctor.collection_stuck`.
-- **yellow** — it runs, but somebody should look. Any of `pipeline.paused`,
-  `dispatcher.divergences_open`, `host.inventory_unreadable`,
-  `memory.index_missing`. A problem whose code nobody has classified is yellow too — never green.
+  `checkpoint.rpo_exceeded`, `checkpoint.cut_lag_exceeded`, `checkpoint.unit_unhealthy`,
+  `snapshot.foreign_commit`, `secret_store.key_unusable`, `health.unreadable` or
+  `doctor.collection_stuck`.
+- **yellow** — it runs, but somebody should look. Any of `pipeline.paused`, `dispatcher.divergences_open`,
+  `host.inventory_unreadable`, `memory.index_missing`, `provider.red`. A problem whose code nobody has
+  classified is yellow too — never green.
 - **green** — health was read, and it reports no unaccepted problem.
 - **unknown**: recorded doctor is not yet collected and status reports no problems. This initial
   state uses a neutral grey lamp. A real status finding still makes it yellow or red.

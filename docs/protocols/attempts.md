@@ -65,7 +65,7 @@ The gate classes (`substantive` vs infrastructure) and the bring-up classes (`ta
 `infrastructure`, [below](dispatcher.md#bring-up-outcomes)) are separate axes: a host failure is not a verdict about
 the card in either.
 
-The audit trail is always written to the installation data directory: `--data-dir`, else
+The audit trail is always written to the board store. A command's data directory is `--data-dir`, else
 `UMMANU_DATA_DIR`, else `data_dir` from instance config. A relative `data_dir` resolves against the
 instance file. An unresolvable data directory is a usage error. The `data`, `backup` and `memory`
 commands skip `UMMANU_DATA_DIR` on purpose: they write the data plane of the installation `--instance`
@@ -142,9 +142,9 @@ attempt's heads. A previous head whose stop is unconfirmed makes the claim the c
 ```
 
 `phase` is `worker` (worker launch), `review` (reviewer launch) or `verdict` (the attempt's outcome,
-carrying both heads). A verdict `outcome` is `green` or `red` from the reviewer; a mechanical-gate
-bounce closes the attempt with its own value (`gate_red`, `merge-gate_red`, `review-freeze_red`). If
-the reviewer returned green and the merge gate then bounced, both events stay.
+carrying both heads). A verdict `outcome` is `green` or `red` from the reviewer; a mechanical-gate bounce
+closes the attempt with its own value (`gate_red`, `merge-gate_red`, `review-freeze_red`, `e2e-gate_red`).
+If the reviewer returned green and the merge gate then bounced, both events stay.
 
 Head choice is made at claim time, with no substitution at launch, except when a head's first turn
 ends on a provider error ([provider failure](delivery.md#provider-failure-of-a-heads-turn)): the role is then
@@ -181,8 +181,8 @@ session); if unavailable at bring-up it is `null` with `session_id_reason`. `pro
 document delivered, and `prompt_version` is its `sha256:` content address at that bring-up.
 
 Every launch inside an attempt writes its own event (respawn, restart after a pause, rework). The
-request id includes a configuration digest, so relaunching the same head commits once; a different
-adapter, model, effort or resource adds an event and replaces the attempt's active head. The verdict
+request id includes a digest of the launch configuration and its run id, so retrying the record of one
+launch commits once; every new launch adds an event and replaces the attempt's active head. The verdict
 carries the head that earned it.
 
 Reader: `ummanu.routing_journal.attempts(events, ref)` returns a finished card's attempts with heads
@@ -255,9 +255,9 @@ The resulting record follows [Attempt outcome ledger v1](#attempt-outcome-ledger
 
 ## Attempt outcome ledger v1
 
-`attempt.outcome` version 1 is append-only observational telemetry, written by the dispatcher
-lifecycle owner only after its terminal effect is confirmed. No card move, merge, retry, admission,
-gate, observer decision or recovery decision reads it.
+`attempt.outcome` (written as version 2; version 1 stays readable) is append-only observational telemetry,
+written by the dispatcher lifecycle owner only after its terminal effect is confirmed. No card move, merge,
+retry, admission, gate, observer decision or recovery decision reads it.
 
 Dispatcher terminal effects cross one forward-only typed taxonomy before observational fields are
 written. Disposition axis: `accept|rework|reslice|blocked|drop|operator_stop`; blocked-reason axis:
@@ -268,20 +268,23 @@ Invalid forward values are rejected at that boundary. Events with no taxonomy re
 `legacy`/`other` evidence, with no rewrite, backfill or inference from request ids, prose, timestamps or
 live state.
 
-The normalizer accepts the terminal cause once and persists a forward record with disposition,
-normalized reason, source evidence and budget class. That immutable record travels with the lifecycle
-effect, supplies its post-effect `attempt.outcome` obligation, and is the only forward input to budget
-reconciliation. Recovery reads the committed record's own disposition (an assessment `reslice` to
-Blocked stays `reslice` while its `blocked` budget class still charges). Only a classified head
-bring-up infrastructure outcome is uncharged `infrastructure_blocked`; worker-result, gate, merge,
-adoption and durable-state mismatch causes keep their charged class, and every other normalized block
-charges `blocked`. An event with no taxonomy keeps its durable action-token budget class. These
-consumers cannot gate, reorder, retry or undo the lifecycle effect; a malformed record yields the
-non-gating `terminal-taxonomy-invalid` budget diagnostic and later budget events continue.
+The normalizer accepts the terminal cause once and persists a forward record with disposition, normalized
+reason, source evidence and budget class. That immutable record travels with the lifecycle effect, supplies
+its post-effect `attempt.outcome` obligation, and is the only forward input to budget reconciliation.
+Recovery reads the committed record's own disposition (an assessment `reslice` to Blocked stays `reslice`
+while its `blocked` budget class still charges). A block whose normalized reason is `infrastructure` is
+uncharged `infrastructure_blocked`: a head bring-up failure of the `infrastructure` class, but also
+exhausted local gate timeout reruns, a repeated infrastructure-classified done report, a refused headless
+recovery (except `round_already_answered`, which is `operator` and charged) or an e2e run that ended on
+infrastructure. Every other normalized block charges `blocked`. An event with no taxonomy keeps its durable
+action-token budget class. These consumers cannot gate, reorder, retry or undo the lifecycle effect; a
+malformed record yields the non-gating `terminal-taxonomy-invalid` budget diagnostic and later budget events
+continue.
 
-Natural key: exactly `(card_ref, attempt_id, report_generation)`; `attempt` is the observed ordinal and
-not part of the key. The Card subject supplies `card_ref`; `data` carries `version: 1`, non-empty
-`attempt_id`, positive `attempt` and `report_generation`, nullable `sprint_ref` and
+Natural key: exactly `(card_ref, attempt_id, report_generation)`; `attempt` is the observed ordinal and not
+part of the key. The Card subject supplies `card_ref`; `data` carries `version: 2`, `lineage_required`
+(which lineage facts the outcome must carry: the specification revision and each source event; absent in
+version 1), non-empty `attempt_id`, positive `attempt` and `report_generation`, nullable `sprint_ref` and
 `specification_revision`, `terminal_state` (`done`, `blocked`, or `in_progress` for a rework), `verdict`
 (`green|red|blocked|missing|legacy`), `disposition` and nullable `blocked_reason` (present exactly when
 disposition is `blocked`).
@@ -319,11 +322,11 @@ dependency and never mutates a checkpoint. `cards.ndjson` and `sprints.ndjson` a
 for typed event subjects; repeated references and rows without a usable reference create no analytics
 identity and do not invalidate unrelated evidence.
 
-The versioned result has `checkpoint_id`, `rows`, `incomplete` and `incomplete_reasons`; `ndjson()`
-emits one deterministic object per row. Each row is keyed by `card_ref`, `attempt_id` and
-`report_generation` and carries the outcome's round fields, terminal taxonomy, `source_event_ids`,
-`usage_completeness`, and nullable `worker_usage` and `review_usage` objects (usage event id, typed
-phase identity, collection outcome and all three nullable token accounts; never synthesized or zeroed).
+The versioned result has `checkpoint_id`, `rows`, `incomplete` and `incomplete_reasons`; `ndjson()` emits
+one deterministic object per row. Each row is keyed by `card_ref`, `attempt_id` and `report_generation` and
+carries the outcome's round fields, terminal taxonomy, `source_event_ids`, `usage_completeness`,
+`lineage_completeness`, and nullable `worker_usage` and `review_usage` objects (usage event id, typed phase
+identity, collection outcome and all three nullable token accounts; never synthesized or zeroed).
 
 The only usage join is a non-null `source_event_ids.worker_usage` or `.review_usage`. The referred
 event must be a typed `attempt.usage` on the same Card with the same attempt id, attempt and report
@@ -335,9 +338,10 @@ The projection fails closed with `AnalyticsProjectionError` codes `analytics_mal
 `analytics_read_failed`, `analytics_invalid_typed_event`, `analytics_conflicting_event_identity`,
 `analytics_conflicting_request_ownership`, `analytics_conflicting_outcome_natural_key`,
 `analytics_dangling_card_ref`, `analytics_dangling_sprint_ref`, `analytics_dangling_source_event_ref`,
-`analytics_incompatible_source_event_ref` and `analytics_incompatible_usage_join`, each naming its file
-and record number. An exact replay of the same typed event and request is one occurrence. A cut with no
-v1 outcome reports no rows and `no_attempt_outcome_v1`; legacy outcome or usage evidence sets explicit
+`analytics_incompatible_source_event_ref`, `analytics_incompatible_lineage_specification`,
+`analytics_incompatible_lineage_effect` and `analytics_incompatible_usage_join`, each naming its file and
+record number. An exact replay of the same typed event and request is one occurrence. A cut with no
+outcome reports no rows and `no_attempt_outcome_v1`; legacy outcome or usage evidence sets explicit
 incompleteness. The checkpoint seal is in [Recovery](../RECOVERY.md#analytics-checkpoint-seal-v2).
 
 ## What a finished phase cost
@@ -347,11 +351,11 @@ board protocol event (`kind: "attempt.usage"`, Card subject) with no backend mut
 the append-only audit and carried by board/audit export. There is no backfill; a card without a usage
 record is not a zero.
 
-**When.** On the acceptance path, only for an accepted terminal outcome: a `report:done` or
-`report:blocked` the dispatcher accepts, and a `review:green` or `review:red` it acts on. A done report
-bounced at an already-rejected checkout writes nothing. The write happens while the completed run and
-its provider session are still on the record (a retained worker before its freeze; a reviewer after its
-head is confirmed stopped).
+**When.** On the acceptance path, only for an accepted terminal outcome: a `report:done`, `report:blocked`
+or `report:partial` the dispatcher accepts, and a `review:green` or `review:red` it acts on. A done report
+bounced at an already-rejected checkout writes nothing. The write happens while the completed run and its
+provider session are still on the record (a retained worker before its freeze; a reviewer after its head is
+confirmed stopped).
 
 **Fields.** Card ref and subject, numeric attempt and attempt id, the report generation closed, role
 (`worker`/`reviewer`) and phase (`worker`/`review`), head id, adapter, resolved model and
@@ -484,10 +488,10 @@ respawn inside a round does not advance it. A red transition reserves the round'
 intent it writes before moving the board, and the completing tick assigns that reservation, so a
 re-entered completion does not spend a second generation.
 
-The generation is the suffix of the `done` and `blocked` request ids in `TASK.md` and of the report body
-paths those commands name; each block classification gets its own id. It is persisted before any
-document names it, `TASK.md` is written from it, and the prompt waking a retained worker names it and
-the suffix the round's commands carry.
+The generation is the suffix of the `done`, `partial` and `blocked` request ids in `TASK.md` and of the
+report body paths those commands name; each block classification gets its own id. It is persisted before any
+document names it, `TASK.md` is written from it, and the prompt waking a retained worker names it and the
+suffix the round's commands carry.
 
 A stale command with a new body is refused with `validation` (exit 2); an identical retry is answered
 from its committed event with `replayed: true` and adds no marker. When the next round opens, all round
@@ -554,9 +558,10 @@ stopped at (`admission`, `worker`, `gate` or `review`). One reader, `resume_poin
 Blocked moves out of In progress, CI, Review, Validate or Assessment are read, and a claim made after one ends it:
 such a card resumes nothing and opens a fresh round at generation 1.
 
-A Blocked move out of In progress, a refusal before the card had a checkout, and a Blocked move out of
-CI, Review, Validate or Assessment that judged the candidate itself (a red review ceiling or repeated blockers, a
-rejected candidate, a reslice decision) resume at the worker stage. Any other Blocked move out of
+A refusal before the card had a checkout resumes at the `admission` stage. Any other Blocked move out
+of In progress resumes at the worker stage, and so does a Blocked move out of CI, Review, Validate or
+Assessment that judged the candidate itself (a red review ceiling or repeated blockers, a rejected
+candidate, a reslice decision). Any other Blocked move out of
 CI, Review, Validate or Assessment is a gate or review stage; the stage only names which check failed, since both
 continue in CI for code or Validate for research/infra.
 
@@ -743,7 +748,7 @@ records the continuation user turn. Terminal activity is only a recovery hint fo
 boundary. A delivery the runtime refuses as busy (the supervisor has a turn open) is busy evidence,
 not a transport failure: the check runs before SIGCONT, so HeadRun, handle binding, workspace and pending
 continuation stay as recorded, and its bounded retry delay authorizes no stop, replacement or new
-attribution. Unavailable transport, malformed evidence and `terminal_handle_stale` remain separately
+attribution. Unavailable transport, malformed evidence and `stale_handle` remain separately
 typed conservative failures; absent fields on older evidence are unknown, never busy. Recovery cannot
 mistake the previous `done` for a new completion, replay an incomplete delivery as confirmed, or
 overwrite a confirmed continuation. A checkpointed delivery finishes on the next tick, and reuse is

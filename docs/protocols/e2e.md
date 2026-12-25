@@ -276,8 +276,8 @@ Sprint show and snapshot export/restore retain the dispatch identity and charge 
   on an after-merge batch decision naming the card spent, [After merge](#after-merge)) after its handover; it is recorded on the
   card (bag field `e2e_cap`, `{raises: [{add, authorized_by, decision, at}]}`, one `e2e_cap_raised`
   audit record each) and raises that card's cap. The wait, the re-check and the decline are as above;
-- a card with no origin has nobody to hand the decision to: it is Blocked with `e2e run cap reached
-  (<cap>)` (`blocked_reason: other`).
+- a card with no origin gets the same decision card, executed in a PO session of its own
+  ([Standalone pipeline PO execution](po.md#standalone-pipeline-po-execution)).
 
 **`task show`.** A card that reached the stage carries `e2e`: `runs_dispatched`; `run_cap` (a card
 outside every sprint: 3 plus its raises; null for a card of a sprint) and `budget` (the sprint whose
@@ -314,7 +314,8 @@ observe` lists them. Each new pending mark commits against the latest native gre
 queue advances on its own (`reconcile_after_merge`); one project never waits on another. While a project
 has a run in flight its pending cards wait. When it has none and the set is not empty:
 
-- the target is the newest merge SHA in the set (by merge time); every card in the set has green
+- the target is the newest merge SHA in the set (by merge time, then by GitHub's ancestry: a pending
+  descendant of it is taken instead); every card in the set has green
   post-merge CI, or it would not be there;
 - the run covers every pending card whose merge SHA is the target or an ancestor of it (GitHub's
   compare, `ahead` or `identical`); a card off that line stays pending, and so does every card merged
@@ -375,7 +376,8 @@ of covered cards is the unit, and one decision card owns all of it:
   `task e2e-budget` command for each spent card. That decision authorizes a raise of each card it names
   spent (`e2e_budget.authorized_raise`), exactly as a card's own decision does; `task e2e-budget` also
   takes a card whose sprint is closed, since such a card spends its own cap here. With no origin anywhere
-  in the batch nobody can be handed the decision: every covered card is declined at once.
+  in the batch the decision is executed in a PO session of its own
+  ([Standalone pipeline PO execution](po.md#standalone-pipeline-po-execution)).
 
 Every covered card's mark says `e2e: budget spent, waiting on <decision>`, and cards queued while it is open
 join it with one comment each and are marked the same. Each tick the budget is re-checked first: a raise
@@ -401,7 +403,7 @@ charged sprint while it is open (else in none), returning to `card:<carrier>`, c
   - otherwise outside every sprint with the newest covered card's PO origin, so its Done or Blocked
     returns to that session ([PO delegation](po.md#po-delegation));
   - otherwise it is created and Blocked at once, reason `after-merge e2e red, no sprint or origin owns
-    it` (`blocked_reason: other`).
+    it` (`blocked_reason: other`), and one PO operation per run assigns its return route.
 
   Every covered card gets one `## E2E after merge — red` comment naming the hotfix, and its mark says
   `red -> <hotfix card>`. The cards do not go back to the pending set: the hotfix, once merged, is covered
@@ -413,18 +415,20 @@ charged sprint while it is open (else in none), returning to `card:<carrier>`, c
   `target_reached` (`deadline_passed`, `source_unreachable`, `cancelled`), a refused dispatch or branch,
   a run never identified, several candidates, or a run on another SHA (the run's state is `blocked`: it
   is never attached). No hotfix. One `## E2E after merge — <requeued|blocked>` comment on every covered
-  card with the outcome, and the covered cards go back
-  to the pending set; the next run covers them and is charged as usual.
+  card with the outcome. After a `cancelled`, `timed_out` or `skipped` conclusion, or a wait that ended
+  `deadline_passed` or `cancelled`, the covered cards go back
+  to the pending set; the next run covers them and is charged as usual. After anything else one PO
+  operation decides on any further paid run, and the covered cards are marked `blocked` on it.
 
 The resolution (`green`, `red`, `requeued`, `blocked`) is written on the run before any of its effects,
 each effect is idempotent (comments and the hotfix under request ids derived from the dispatch id), and
 the run is marked acted on only after all of them.
 
-**`task show`.** A covered card's `e2e` block carries `placement: after_merge`, `state` (`pending`,
-`covered by <run>`, `green`, `red -> <hotfix card>`, `e2e: budget spent, waiting on <decision>`,
-`declined`), `merge_sha`, `run` (the link), `covered_by` (the dispatch id), `carrier`, `hotfix`,
-`decision` and `note` (the last outcome that sent it back, or why it was declined), and `mark` with
-`waiting_on` while it waits on a budget decision. The carrier also lists `after_merge_runs`: per run the
-dispatch id, SHA, workflow, `ref` (the branch) and `ref_state` (`unanswered`, `created`, `deleted`), `covered`,
-`charged_to` (the sprint, or `cards`), `state` (the resolution once acted on), `run`, `wait_card`,
-`hotfix`, `reason` and `result`.
+**`task show`.** A covered card's `e2e` block carries `placement: after_merge`, `state` (`pending`, `covered
+by <run>`, `green`, `red -> <hotfix card>`, `e2e: budget spent, waiting on <decision>`, `declined`,
+`blocked`), `merge_sha`, `run` (the link), `covered_by` (the dispatch id), `carrier`, `hotfix`, `decision`
+and `note` (the last outcome that sent it back or blocked it, or why it was declined), and `mark` with
+`waiting_on` while it waits on a budget decision or a PO operation. The carrier also lists
+`after_merge_runs`: per run the dispatch id, SHA, workflow, `ref` (the branch) and `ref_state`
+(`unanswered`, `created`, `deleted`), `covered`, `charged_to` (the sprint, or `cards`), `state` (the
+resolution once acted on), `run`, `wait_card`, `hotfix`, `reason` and `result`.

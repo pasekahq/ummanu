@@ -4,8 +4,8 @@ Index of all protocol files: [Protocols](../PROTOCOLS.md).
 
 ## Sprints
 
-A sprint is a data entity on a separate `Ummanu sprints` board: one board task per sprint, board
-created lazily and idempotently. References have the form `sprint:ID`, separate from `PROJECT-N`.
+A sprint is a data entity of its own in the board store: one row of the `sprints` table per sprint.
+References have the form `sprint:ID`, separate from `PROJECT-N`.
 
 ```bash
 python3 -P -m ummanu sprint create --role po --goal GOAL --dod-file DOD.md \
@@ -83,7 +83,7 @@ report a declared broad-suite dependency on Docker on the card instead of weaken
 
 Create with `--local-run-exceptions-file EXCEPTIONS.json`, or pass `local_run_exceptions` to
 `SprintWriter.create` or `SprintOperationLayer.sprint_create`. The web creation form accepts the
-same JSON list. The default is `[]`, including released sprints and staged requests missing the
+same JSON list. The default is `[]`, including released sprints and recorded requests missing the
 field. An entry has exactly three keys:
 
 ```json
@@ -121,7 +121,7 @@ the head was launched for. A comment is stored under its role's marker, `[observ
 it does not wake the observer ([Resume and observer wakes](#resume-and-observer-wakes)). An observer's
 close takes the same `--reason`, `--decisions-file` and `--closeout-file` as the PO's, and every step it
 takes (archive, issue close, card disposition) is written with role `observer` and the observer's actor;
-the observer's disposition moves need no sprint override. Before anything is staged, every disposition
+the observer's disposition moves need no sprint override. Before anything is written, every disposition
 move the plan would make is checked against the Card transition table for the closing role; a close with
 a move its role may not make (for the observer, any card still in Assessment) is refused whole as
 `close_plan_forbidden` (exit 3, `owner_conflict` in the operation layer), naming each card and its
@@ -160,47 +160,41 @@ board row, metadata or audit event. A repeated `--request-id` returns the first 
 `create`, `reopen` and `close` hold one exclusive lock on the data directory
 (`sprints/admission.lock`) across check and write. The lock holds no sprint state.
 
-Admission order for `create` and `reopen` (both on the staged-intent journal):
+Admission order for `create` and `reopen` (each one PostgreSQL transaction):
 
 1. take the admission lock;
-2. settle the request id: a committed or staged intent with the same id is returned as is, before any
+2. settle the request id: a committed intent with the same id is returned as is, before any
    live-state check; the same id with a different payload is `validation`;
-3. for a fresh request only, check product, issues, registry and both conflict rules (a staged intent
-   resumes on the state it was admitted on);
-4. apply backend steps through the staged intent, each recognising what an earlier attempt did; a
-   metadata answer other than `True` is a backend refusal and the call reports `audit_pending` (the
-   staged intent stays; retry with the same request id);
+3. for a fresh request only, check product, issues, registry and both conflict rules;
+4. apply the steps; a store failure rolls all of them back and is `backend_error`, or
+   `backend_unavailable` when the store cannot be reached. Repeat the same request id: it is free again,
+   or answers the create or reopen if its commit had landed;
 5. commit one audit event.
 
 A caller-supplied sprint reference is used as given; otherwise `sprint:N` is allocated from the
-sprint board's high-water mark over open and archived rows, with the same claim check as a card, and
-remembered so a repeat writes the same reference.
+sprint board's high-water mark over open and archived rows, with the same claim check as a card. A
+create that rolled back allocates anew.
 
-The sprint reference is written last and publishes the sprint: a sprint-board row counts as a sprint
-only once it carries one, so an interrupted create is never observed as an open sprint.
+The row is inserted with its reference and becomes visible only at the commit, so an interrupted create is
+never observed as an open sprint.
 
-A step refused after the row was created takes the row back; only if that also fails does the row stay
-for repair. Before publishing, a resumed create or reopen re-checks both conflict rules; if another
-sprint took the slot or project meanwhile, it is refused as `sprint_conflict` or `resource_conflict`
-naming that sprint and publishes nothing — unless the row cannot be taken back or a refused `reopen`
-cannot restore its observer preimage, in which case the answer is `audit_pending` and the caller
-retries under the same request id until cleanup succeeds, then files the request again as a fresh one.
-An unfinished sprint create blocks the checkpoint until retried or dropped.
+A step refused after the row was created rolls the row back with everything else, so an unfinished
+create or reopen leaves nothing to repair and cannot block the checkpoint.
 
 Sprints without ownership fields stay readable, exportable and restorable; `show`, `status`, the board
 export and the checkpoint omit the three fields rather than answering `""`/`[]`. `reopen` re-checks
 every rule, so such a sprint is refused naming what it lacks (open a new sprint instead). `reopen` is
 also refused when the sprint's issues have closed or its projects are held elsewhere.
 
-`sprint close` freezes the active cards linked to the sprint, archives its terminal Done tasks with
-the normal archive audit, and returns that list. The Done transition clears the completed worker claim
-and resolved routing fields so terminal archival is not blocked; `archive` still refuses a live claim.
-Cards without that `sprint_ref` are not considered. Product and Issue records are never closure
-targets, even if malformed metadata links one to the sprint. The close request is staged: retrying the
-same request id after a lost archive, issue close, disposition or status reply resumes the same task
-set, repeats none of those writes and records one close event; a retry stating other decisions is
-refused. Sprints without reservations are closed without archiving cards and declare no issues, so they
-need no decisions.
+`sprint close` freezes the active cards linked to the sprint, archives its terminal Done tasks with the
+normal archive audit, and returns that list. The Done transition clears the completed worker claim and
+resolved routing fields so terminal archival is not blocked; `archive` still refuses a live claim. Cards
+without that `sprint_ref` are not considered. Product and Issue records are never closure targets, even if
+malformed metadata links one to the sprint. The close is one PostgreSQL transaction: a failure rolls back
+every archive, issue close, disposition and status write, and a retry is a fresh close that may state other
+decisions. A repeat of a committed close is answered from its one close event; a repeat stating other
+decisions, another reason or another closeout is refused. Sprints without reservations are closed without
+archiving cards and declare no issues, so they need no decisions.
 
 ### The decisions a close carries
 
@@ -244,19 +238,19 @@ and the archive carries it again. A card whose dispatcher work is still live is 
 `live_work`, naming it; settle the head first.
 
 `closed` is published as the last step. The terminal phase order is the verdicts on the declared issues, the archival of the Done cards, the dispositions, the knowledge closeout, then the
-status, then the reserved-project index and completion of the transaction. An interrupted close leaves
-the sprint open and still reserving its projects, so no successor can be created on them until the
-retry finishes. Because dispositions move cards of a still-open sprint, the close carries the guard's
+status, then the reserved-project index and completion of the transaction. An interrupted close rolls back:
+the sprint stays open and still reserves its projects, so no successor can be created on them until a
+close succeeds. Because dispositions move cards of a still-open sprint, the close carries the guard's
 own `sprint_override` with reason `disposed by the close of <sprint-ref>: <the disposition's reason>`.
 
-A terminal refusal discards the staged close only while nothing has been written. From the first issue
-write onward (the marker is durable before that write) a refusal is `audit_pending`, the staged plan
-stays, and a retry stating other decisions is still refused.
+A refusal at any step rolls back every board write of the close and keeps its own code; a store failure
+is `backend_error`, or `backend_unavailable` when the store cannot be reached. Only a closeout document
+already written stays on disk ([below](#the-closeout-a-close-writes)). No plan stays, so a retry may
+state other decisions.
 
 Every step — issue verdict, archival, disposition move and its archival — runs under a request id
-derived from the close's, and that id's committed event is the only proof the step happened. A pending
-event under it means the backend effect landed and the journal write did not; the close drives the
-same id again and does not finish while it is pending. Observed object state is never proof. Whether a
+derived from the close's, and that id's committed event is the only proof the step happened. A step
+without one fails the close, which rolls back. Observed object state is never proof. Whether a
 disposition needs its move is read from the state frozen into the close's plan.
 
 An object changed under a close with no committed step of this close to account for it is settled by
@@ -266,24 +260,24 @@ explicit decision:
   issue somebody else already closed is refused with `validation`, naming each ref and its reason. The
   closer confirms with `already_closed` and that reason in `actual`. Confirming an open issue, or naming
   a reason the issue does not carry, is refused the same way.
-- **In flight** (preflight passed, writes begun). The close stops with `close_conflict`, naming the
-  ref, the stated verdict and the actual fact, and records the conflict on its transaction. A retry
-  under the same request id may amend exactly those refs to the matching confirmation
-  (`already_closed` with the issue's reason, `already_moved` with the card's state) and nothing else.
+- **In flight** (preflight passed, writes begun). The close stops with `close_conflict`, naming the ref, the
+  stated verdict and the actual fact, and rolls back. The retry states what is now true: `already_closed`
+  with the issue's reason, or `already_moved` with `actual: ready` for a card now in Ready. A card now in
+  Done is left out of the file: the close archives it, and a disposition for it is refused.
 
 A confirmation writes nothing to its object. `already_closed` leaves the issue's reason;
-`already_moved` skips the move and archives the card where it stands, accepted only for `done` or
-`ready`. Both are recorded in the close event with their prose.
+`already_moved` skips the move and archives the card where it stands, accepted only for a card
+in Ready. Both are recorded in the close event with their prose.
 
 #### The closeout a close writes
 
 A close writes one knowledge document as a step of the close, into `state/knowledge` through
-`write_knowledge_document`. Its path, `closeouts/<day>-<sprint-ref>.md`, uses the day the close was
-staged and is frozen into the staged plan, so a retry on a later day writes the same document.
+`write_knowledge_document`. Its path, `closeouts/<day>-<sprint-ref>.md`, uses the UTC day of the close.
 
-The step runs under a derived request id like every other terminal step; a retry skips it when
-committed and re-drives the identical write when pending. Exactly one document results. It runs before
-the status, so a sprint that reads `closed` has its closeout.
+The step runs under a derived request id like every other terminal step, but the document is a file outside
+the SQL transaction: a close that fails after writing it leaves it there. A retry on the same day replaces
+it; a retry on a later day writes a second document under that day. The step runs before the status, so a
+sprint that reads `closed` has its closeout.
 
 The account of what was achieved, what is unfinished and the owner's decision about the remainder is
 supplied by the caller and carried verbatim. The close adds what only it knows: the sprint, who closed
@@ -468,7 +462,8 @@ combined status) and judges it in one place, `post_merge.read_merge_ci`, with th
 `validation.required_checks` when declared. The result is terminal only for a reading that is complete
 and exact: every answer a well-formed JSON object of the expected shape, every check run and the status
 naming the full merge commit, the check runs read across all pages adding up to `total_count`, every
-check run that has not passed belonging to a listed workflow run, and every required check present. The watch resolves to exactly one of:
+check run that has not passed belonging to a listed workflow run, and, for `green`, every required check
+present. The watch resolves to exactly one of:
 
 - `green` — every selected check finished successfully and, without `validation.required_checks`, every
   workflow run on the commit except `dynamic` ones has completed;
@@ -685,12 +680,12 @@ metadata names a sprint. Cards in no sprint keep running. Known gap: a sprint ad
 successful pass is in neither source, so a card in a project it reserves that does not name the sprint
 can advance or be claimed until the next pass that reads the sprint board.
 
-The fence writes one durable `observer_fence_raised` event with `outcome: critical` per reason
-(`deferred` under a drain or freeze while the launch only waits for the resume: no record yet, or the
-drain's own deferral; the cards stay fenced and the tick is not degraded), and
-`observer_fence_cleared` once adoption is confirmed: a record for that sprint naming exactly the
-declared profile, with a live pid on disk. An unwritten pid does not clear it, so clearing normally
-happens on a later tick than the launch.
+The fence writes one durable `observer_fence_raised` event with `outcome: critical` per reason (`deferred`
+while no observer record exists yet, its first launch being due or waiting for the resume, and for the
+drain's own deferral under a drain or freeze; the cards stay fenced and the tick is not degraded), and
+`observer_fence_cleared` once adoption is confirmed: a record for that sprint naming exactly the declared
+profile, with a live pid on disk. An unwritten pid does not clear it, so clearing normally happens on a
+later tick than the launch.
 
 If the fence check raises (e.g. its critical outcome cannot be staged on a full or unwritable volume),
 the tick returns `observer-fence-unavailable` and runs no reconciliation, advancement, budget
@@ -745,12 +740,12 @@ The `dod_item_bound` audit event names the card in `ref`, and the sprint and ite
 and `payload.dod_item`. Ordinary edit, report, rework and release paths preserve the saved link.
 The link uses `tasks.extensions.extra.dod_item` through the board metadata seam, with no migration.
 
-An open sprint holds every project in its `reservations`: only its observer may create a card of the
-sprint there, and only with `--sprint` naming that sprint. Observer and dispatcher may move and edit
-linked cards. The PO may create a card linked to the holding sprint, and move or edit a card linked to
-it, only with `--sprint-override` plus a non-empty `--sprint-override-reason-file` (the reason is stored
-as its own audit field). Without it the PO gets `sprint_write_forbidden`, as do retro, steward and
-every other role; the refusal names the holding sprint.
+An open sprint holds every project in its `reservations`: only its observer may create a card of the sprint
+there, and only with `--sprint` naming that sprint. Observer and dispatcher may move and edit linked cards.
+The PO may create a card linked to the holding sprint, and move or edit a card linked to it, only with
+`--sprint-override` plus a non-empty `--sprint-override-reason-file` (the reason is stored as its own audit
+field); creating a `decision`, `operation` or `wait` card needs none. Without it the PO gets
+`sprint_write_forbidden`, as do retro, steward and every other role; the refusal names the holding sprint.
 
 A PO create, move or edit of a card linked to no sprint (and a create that links none) is not refused
 because its project is reserved, for every kind and without an override; running it is decided at
@@ -791,12 +786,15 @@ sprint reference as `ref`, and a repeated `--request-id` returns the committed e
 
 Every write passes role guards and transition checks. A mutation first receives an append-only pending
 audit event, is checked against the live board, and only then counts as committed. An unresolved
-pending write blocks a consistent export and the recovery checkpoint until `reconcile-audit`.
+pending write blocks a consistent export and the recovery checkpoint until `reconcile-audit`, or until a
+checkpoint tick settles it once it is staged longer than 15 minutes: committed when its effect is proven,
+refused otherwise.
 
 Card state changes (`move`, `claim`) run through the board host and are recorded as typed protocol
-events in `events.ndjson`: `record_type` is `board.protocol_event`, the edge is
-`transition: {source, target}`, and the reason is text. Older generic `moved` and `claimed` rows stay
-readable as written; every other operation (`report`, `verdict`, `decide`, `routing`, comments,
+events in the board store (`requests` and `board_events`): `record_type` is `board.protocol_event`, the
+edge is `transition: {source, target}`, and the reason is text. Older generic `moved` and `claimed` rows
+stay readable as written; `report`, `verdict` and `decide` are typed events without a transition
+(`card.reported`, `card.verdict`, `card.decided`), and every other operation (`routing`, comments,
 create/edit/archive) keeps its generic record. Readers of card transitions must handle both shapes,
 distinguished by `record_type`. A request id recorded as a generic `move` or `claim` keeps that
 operation: a retry replays that record and finishes its cleanup.
@@ -804,23 +802,24 @@ operation: a retry replays that record and finishes its cleanup.
 One staged occurrence has one outcome owner, `MutationEventTransaction`, and one window in which its
 record may be discarded: the call that issues the single column operation. Everything before that call
 (reading the card, re-authorizing the edge) is inside the window. Everything after is fail-closed,
-including the confirming read: a read that times out or finds another writer's column keeps the exact
-pending typed record.
+including the confirming read: a read that times out or finds another writer's column is
+`backend_error`, and the surrounding SQL transaction takes back the column and the record together.
 
 Follow-up board work runs inside the same transaction, after the column effect is confirmed and before
-the event commits: claim metadata for `claim`, the routing and retry reset on a move into Ready or
-Done, clearing the review head on a move out of Validate or Review, and the move's reason comment. A refused or
-failed column move leaves nothing; a follow-up that does not land keeps the pending typed record.
+the event commits: claim metadata for `claim`, the routing and retry reset on a move into Ready, Done or
+Post-merge CI, clearing the review head on a move out of Validate or Review, and the move's reason comment.
+All of it is one SQL transaction: a refused or failed column move or follow-up rolls everything back and
+leaves nothing.
 
-Recovery re-reads the card and commits a pending typed transition's exact event only when the requested
-target is live. It never repeats a column move and refuses an unproven, contradicted or gone effect,
-leaving the pending record. Recomputable outstanding work (the Ready and Done reset) is finished first,
-and the record is not closed while incomplete. A claim's metadata (worker id, resolved heads) is not
-recomputable: recovery publishes the proven occurrence and leaves the missing claim to the dispatcher's
-live claim check, which reports a controlled divergence instead of launching. Retrying the same request
-id while the record is still pending also restores the metadata (no admission check or column move is
-repeated); once `reconcile-audit` has published the occurrence, the retry answers from the committed
-event and writes nothing.
+A Card move therefore leaves no pending typed transition. For one already in the audit, recovery re-reads
+the card and commits its exact event only when the requested target is live. It never repeats a column move
+and refuses an unproven, contradicted or gone effect, leaving the pending record. Recomputable outstanding
+work (the Ready and Done reset) is finished first, and the record is not closed while incomplete. A claim's
+metadata (worker id, resolved heads) is not recomputable: recovery publishes the proven occurrence and
+leaves the missing claim to the dispatcher's live claim check, which reports a controlled divergence instead
+of launching. Retrying the same request id while the record is still pending also restores the metadata (no
+admission check or column move is repeated); once `reconcile-audit` has published the occurrence, the retry
+answers from the committed event and writes nothing.
 
 A `--request-id` is an ownership claim over the operation it recorded. A retry under an id the audit
 holds, committed or staged, is answered from that record only for the same event kind, card and
@@ -834,9 +833,9 @@ overwrote, and a restored comment's body until confirmed on the card.
 Every task write result carries `replayed`: `false` when this call performed the write, `true` when it
 answered from an event an earlier call under the same id had committed or staged.
 
-`report --kind done` checks `git status --porcelain` of the worker's workspace first and refuses with
-`uncommitted` when there are uncommitted changes (an untracked runtime tail does not count). `--kind
-blocked` is not gated. The dispatcher's later check stays as defence in depth.
+`report --kind done` on a code card checks `git status --porcelain` of the worker's workspace first and
+refuses with `uncommitted` when there are uncommitted changes (an untracked runtime tail does not count).
+`--kind blocked` is not gated. The dispatcher's later check stays as defence in depth.
 
 `report --kind blocked` requires `--classification`: `external_fact` (a fact outside the card must
 change first) or `wrong_task_definition` (the card itself is wrong). It goes into the `reported` audit
@@ -845,7 +844,7 @@ in the one backend write the report makes; it is not card metadata. `--kind done
 classification. An observer moving a card out of Blocked must give a non-empty reason (as the steward
 must moving one in); it is a card comment carried by the transition event. The `reported` events are
 the authoritative copy of block classifications. The report vocabulary is defined once, in
-`ummanu.tasks`.
+`ummanu.board.marker_payload`.
 
 `report --kind partial` records progress the worker cannot finish in this card, as marker
 `report:partial` with status `partial` and no classification (`--classification` is refused). Its body
