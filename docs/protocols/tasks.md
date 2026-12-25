@@ -61,10 +61,10 @@ Which role may move a card along which edge is one registry, `CARD_TRANSITIONS` 
 `board/card_transitions.py`, with the conditions some edges carry declared beside it. `task move`
 admits a move through its one entry point, `admit_card_move`.
 
-- Only the dispatcher moves a card into In progress, Validate, CI, Review or Assessment: a claim, a report, a
-  verdict, a gate outcome or a decision it performs. Its other edges are Blocked moves out of its
-  stages, the live Validate migration to CI/Review, Validate or Assessment to Done, In progress to Ready,
-  Assessment to Review for a [targeted review round](delivery.md#targeted-review-round), and the two
+- Only the dispatcher moves a card into In progress, Validate, CI, Review or Assessment: a claim, a report,
+  a verdict, a gate outcome or a decision it performs. Its other edges are Blocked moves out of its stages,
+  the live Validate migration to CI/Review, Validate or Assessment to Done, In progress, CI or Review to
+  Ready, Assessment to Review for a [targeted review round](delivery.md#targeted-review-round), and the two
   [wait card](#wait-cards) edges. A code merge releases Assessment to Post-merge CI; the watch alone
   completes Post-merge CI to Done or resumes a confirmed live Done+watch obligation in Post-merge CI.
 - The PO moves a card along declared lifecycle edges to Issues, Ready, Blocked or Done;
@@ -76,7 +76,8 @@ admits a move through its one entry point, `admit_card_move`.
   to Done, each with a reason, from Blocked to Ready, and its own report card from In progress to Done.
 - Workers, reviewers and retro move nothing.
 
-Blocked is the emergency stop for the PO, the observer and the steward from every round column but Done. A
+Blocked is the emergency stop for the PO, the observer and the steward from every round column but
+Post-merge CI and Done, for the observer also not from Assessment. A
 refused move names the role, the edge and the handle to use instead: `task decide` for a parked card;
 for a Blocked card, a return to Ready, which continues the round at the stage it stopped
 ([Return from Blocked](attempts.md#return-from-blocked)), or `task decide --kind rework`; `task cancel` or
@@ -84,7 +85,7 @@ for a Blocked card, a return to Ready, which continues the round at the stage it
 
 ### Card kinds, live impact and the review choice
 
-`task create --type` takes one of five kinds:
+`task create --type` takes one of six kinds:
 
 - `code`: a change to a repository, delivered as a candidate branch.
 - `research`: an investigation or experiment; hypotheses and budget live in the description.
@@ -92,6 +93,8 @@ for a Blocked card, a return to Ready, which continues the round at the stage it
 - `decision` and `operation`: a question or a short action the PO answers inside a turn of its
   sprint's PO session. The PO service executes them, not a head; see
   [Decision and operation cards](#decision-and-operation-cards).
+- `wait`: a wait for one external or board fact, advanced by the dispatcher with no head; see
+  [Wait cards](#wait-cards).
 
 Kind, live-impact flag and review choice are set at create and shown by `task show` and `task list`
 as `type`, `live_impact` and `review`. None of them is editable afterwards.
@@ -219,16 +222,19 @@ A `decision` card asks the PO a question; an `operation` card asks it to do some
 executed by the PO service in a turn of the sprint's PO session, never by a head, and both are
 no-candidate kinds: no workspace, branch, pull request, CI or reviewer.
 
-**Create.** The observer or the PO creates one (`task create --type decision|operation`, no other
-role). The one exception is the dispatcher's own `decision` card for a spent e2e budget
-([The e2e run budget](e2e.md#the-e2e-run-budget)); it cuts no operation card. It must carry `--sprint`, except
-when the PO cuts it inside a PO turn: such a card carries its
-[origin](po.md#po-delegation) and may name no sprint, and the session of that turn executes it (below). The
-dispatcher's budget decision for a card outside every sprint carries that card's origin the same way.
-With no sprint and no origin it is refused (`validation`) as before. It refuses, each with its reason, `--head`, `--review-head`,
-`--review required`, `--live-impact`, `--seed-ref` and `--base-branch`. Its review is `skipped`, and
-a sprint's executor pins do not apply to it. The PO needs no `--sprint-override` to create one in its
-sprint.
+**Create.** The observer or the PO creates one (`task create --type decision|operation`, no other role). The
+exceptions are the dispatcher's own cards: the `decision` for a spent e2e budget ([The e2e run
+budget](e2e.md#the-e2e-run-budget)), and the `operation` for a refused production activation or for an
+after-merge e2e run without a confirmed result or with a red hotfix no sprint or origin owns ([After
+merge](e2e.md#after-merge)). A decision or operation card must carry `--sprint`, except when the PO cuts it
+inside a PO turn: such a card carries its [origin](po.md#po-delegation) and may name no sprint, and the
+session of that turn executes it (below). The dispatcher's budget decision for a card outside every sprint
+carries that card's origin the same way. With no sprint and no origin it is refused (`validation`), except
+the dispatcher's e2e cards with a `po_execution` assignment ([Standalone pipeline PO
+execution](po.md#standalone-pipeline-po-execution)). It refuses, each with its reason, `--head`,
+`--review-head`, `--review required`, `--live-impact`, `--seed-ref` and `--base-branch`. Its review is
+`skipped`, and a sprint's executor pins do not apply to it. The PO needs no `--sprint-override` to create
+one in its sprint.
 
 An `operation` card names the production it touches: `--touches-production <project>|none` is
 required on it, where `<project>` is a project of the instance registry (the check `sprint create
@@ -252,8 +258,9 @@ which counts heads. The dispatcher then:
    a successor that cannot be opened yet postpones the submit to the next tick (`po-service-unanswered`).
    Such a card's input says it belongs to no sprint and carries no sprint comments;
 2. submits one input to that session, `source: dispatcher`, carrying the card ref, kind and title, the
-   card body, the sprint's comments in board order, and the exact completion command, and beside the
-   text the card's structured facts (`card`, below):
+   card body (cut at 1500 characters; the input names the command that shows all of it) and the exact
+   completion command, and beside the text the card's structured facts (`card`, below). For a sprint's
+   card the PO service adds the sprint's comments the session has not had yet, in board order:
 
    ```text
    python3 -P -m ummanu task complete --ref <card> --role po --kind <kind> --body-file <file> --request-id <id>
@@ -266,7 +273,8 @@ The input also quotes the handover command, for a card only the owner can answer
 python3 -P -m ummanu task handover --ref <card> --role po --to owner --reason-file <file> --request-id <id>
 ```
 
-The facts are `{card_ref, kind, touches_production, sprint_ref, input}`: `touches_production` is the
+The facts are `{card_ref, kind, touches_production, sprint_ref, input, display_summary}`, with
+`deliver_sprint_comments: true` for a sprint's card: `touches_production` is the
 operation card's value (`null` on a decision card), `sprint_ref` is empty for a card with no sprint,
 and `input` is `card` for this submit and `owner_answer` for a follow-up carrying the owner's answer
 (below). A card with an origin records the session it is submitted to on itself (`po_return.executor`),
@@ -330,9 +338,9 @@ service claimed it. The outcomes:
 
 - the card left In progress (Done with its completion record): the dispatcher record is closed;
 - the card carries the handover mark: it waits for the owner (below), whatever its turn did;
-- the turn that took the input settled `completed`, `failed` or `interrupted` and the card is still In
+- the turn that took the input settled `completed` or `interrupted` and the card is still In
   progress without the mark: the card goes to Blocked with `PO turn <session>/<seq> ended <state> without
-  completing the card`;
+  completing the card`; a `failed` turn escalates to the owner instead and leaves the card In progress;
 - the input is in no turn and the service set it aside in `po-queue/refused/` (its session closed or
   gone, its id bound to something else): it will never run, so the card goes to Blocked with `the PO
   service set the card's input aside and will not run it: <the service's reason>` (`find_refused` of
@@ -355,7 +363,11 @@ turn's input says. On a submit whose facts say `kind: operation`, `input: card`,
 input with a **rights section** (`## Production rights (the PO service)`) that the turn's prompt, and
 the session's feed, carry after the dispatcher's text:
 
-- `touches_production` is `none`, or is in the sprint's `allowed_productions` (read through the
+- `touches_production` is `none`: the section says `touches production none: the sprint allows it. Touch
+  no production in this turn.`;
+- the sprint records a standing owner decision for that production: the section quotes it and says to
+  run the operation without further confirmation, or not to touch that production;
+- `touches_production` is in the sprint's `allowed_productions` (read through the
   service's sprint port): the section gives the rights line `touches production <p>; sprint <ref> allows
   [<list>]` and says the sprint allows it. The PO runs the operation with no confirmation;
 - otherwise the section gives the same rights line (the list comma-separated, `[]` when empty) and the
@@ -385,8 +397,8 @@ service journal says `<card> queued for the PO to decide: touches production <p>
 `none` reads `touches production none: nothing to allow`.
 
 A decision card gets no rights section. Neither does the owner's answer on a handed-over card (`input:
-owner_answer`): the owner decided, so the follow-up is queued as today, its production line says the
-owner decided, and the PO executes the card within the owner's answer. Inside a turn the PO touches
+owner_answer`): the owner decided, so the follow-up is queued as today, its production line says to
+follow the quoted owner answer, and the PO executes the card within it. Inside a turn the PO touches
 only the production the card names.
 
 **`sprint allow-production`.**
@@ -494,8 +506,8 @@ no-candidate kind: no workspace, branch, pull request, CI, reviewer or broad che
 **Create.** The PO, or the observer for its own sprint (`--sprint` required for the observer), runs
 `task create --type wait` with exactly one target, a deadline and at least one return address (none,
 for the PO inside a PO turn). The dispatcher is the one other creator, of one wait only: the wait of a
-code card's [e2e run](e2e.md#the-e2e-stage), returning to `card:<that card>`. It creates no other kind
-(`role_forbidden`), and no other role may name a `card:<ref>` address (`validation`); every other role
+code card's [e2e run](e2e.md#the-e2e-stage), returning to `card:<that card>`. No other role
+may name a `card:<ref>` address (`validation`); every other role
 still cannot create a wait card:
 
 | Flag | Meaning |
@@ -611,16 +623,18 @@ the same key, and the receiving side makes the repeat a no-op:
   board error postpones it. `dependents` would not reach that card: it is in CI, Review, Validate or Assessment,
   not Ready, and names no `blocked_by`;
 - `observer`: the wait card's terminal move, last, after every other address: Done for
-  `target_reached`, Blocked for every other outcome, with the result as the move's comment
+  `target_reached` and `cancelled`, Blocked for every other outcome, with the result as the move's comment
   (`[wait:<outcome>]`, the target, result, evidence and each address's delivery). The observer's wake on
   a sprint card's Done or Blocked is the delivery. No outcome leaves the card In progress with nothing
-  happening, and only `target_reached` reaches Done.
+  happening, and only `target_reached` and `cancelled` reach Done.
 
-The dispatcher takes two edges for these cards only, and `task move` refuses them anywhere else: In
-progress → Done for a wait card whose frozen result is `target_reached`, and Ready → Blocked for a card
-whose `blocked_by` names a wait card. Both moves, like a wait card's Blocked, carry `wait_outcome` in
-their transition data: the outcome of a wait, not a pipeline restart, so the sprint budget does not
-charge them, and they do not close the sprint or the project to claims for the tick.
+The dispatcher takes two edges for these cards, and `task move` refuses them anywhere else: In progress →
+Done for a wait card whose frozen result is `target_reached` or `cancelled`, and Ready → Blocked for a card
+whose `blocked_by` names a wait card, or for its own hotfix card of a red [after-merge
+run](e2e.md#after-merge) that no sprint or origin owns. The wait card's and the dependent's moves, like a
+wait card's Blocked, carry `wait_outcome` in their transition data (the hotfix's does not): the outcome of a
+wait, not a pipeline restart, so the sprint budget does not charge them, and they do not close the sprint or
+the project to claims for the tick.
 
 **Cancel.** `task cancel` (see `cancel` under the task commands) of a wait card that still waits, in
 Ready or In progress with no frozen result, records the cancel instead of archiving the card: the
@@ -794,29 +808,21 @@ the product id, created on demand. An Issue uses `issue_product`, a Product its 
 order, first lane, `Default swimlane` and the product's project bindings take no part. Execution cards
 stay in their project's lane.
 
-Rows placed otherwise (pre-existing, or restored into their checkpoint lane) are repaired by one
-idempotent command that plans by default:
+The lane is derived from the product, so no row can be placed otherwise. The repair command of the
+earlier board store remains and finds nothing to move:
 
 ```bash
 python3 -P -m ummanu product reconcile-lanes
 python3 -P -m ummanu product reconcile-lanes --apply
 ```
 
-The plan writes nothing and reports each misplaced row with its current and target lane, the lanes to
-create and a per-product summary. `--apply` performs exactly those moves, using the same
-`product_swimlane_id` every writer uses. A move is one `moveTaskPosition` into another lane of the same
-column, keeping reference, metadata, comments, column and open/closed state; moved rows land after the
-destination lane's rows, in plan order. A board already in order moves nothing; an interrupted run is
-continued by the next one. Closed records are counted, not moved. A record whose product is unstated or
-not a registered Product is listed for a human, never guessed; a closed unresolved row is both counted
-as closed and listed as unresolved.
+Both forms report the records, their products and the totals; `moves` is empty and `--apply` moves nothing.
 
-Every Product and Issue write is staged before it touches the backend, and an unfinished staged write
-blocks checkpoint and board export. A backend-declined create is reported as `backend_rejected`, and
-once the board shows no row for that request the staged document is dropped. `validation` and `closed`
-refusals before the first backend write also drop it.
+Every Product and Issue write is one PostgreSQL transaction: its claim, effect and event commit together
+or roll back together, so a failed write leaves nothing to repair. A store failure is `backend_error`, or
+`backend_unavailable` when the store cannot be reached; a refusal keeps its own code (`validation`, `closed`).
 
-A staged write that reached the backend stays under its request id. Repair:
+A transaction document an earlier release left in the journal stays under its request id. Repair:
 
 ```bash
 python3 -P -m ummanu product transaction list
@@ -826,13 +832,13 @@ python3 -P -m ummanu product transaction adopt --path FILE
 ```
 
 `list` includes typed Product/Issue pending events (read-only: request id, event kind, subject ref) and
-released transaction documents. `retry` finishes the staged operation where it stopped and commits its
-one audit event; an already committed request is answered with its record. `discard` drops a released
-transaction only after reading the board: a create whose row exists, or a priority/close change whose
-board comment exists, is refused as `live_write` and must be retried. A typed pending event is never
-discarded (`live_write`; repaired by retry). `adopt` files a released transaction document from outside
-the journal back under its request id. One journal covers Product and Issue writes. Runbook:
-[Operations](../OPERATIONS.md#a-checkpoint-blocked-by-a-productissue-transaction).
+released transaction documents. `retry` finishes the staged operation where it stopped and commits its one
+audit event; an already committed request is answered with its record. `discard` drops a released
+transaction only after reading the board: a create whose row exists, or a priority/close change whose board
+comment exists, is refused as `live_write` and must be retried. A typed pending event is never discarded
+(`live_write`; repaired by retry). `adopt` files a released transaction document from outside the journal
+back under its request id. Released Product and Issue documents share one journal; no current write adds to
+it. Runbook: [Operations](../OPERATIONS.md#a-checkpoint-blocked-by-a-productissue-transaction).
 
 ## Card protocol address
 

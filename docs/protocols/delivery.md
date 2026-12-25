@@ -328,19 +328,19 @@ boundary once; `unavailable`, malformed and stale-handle evidence keep their own
 
 ### Provider failure of a head's turn
 
-Every role keeps working when one subscription is down: a role's default profile is
-only the first one to try. A worker, reviewer, observer, standing automation or PO turn that ends on a
-provider error has failed on its provider. That is a provider verdict, not a stall
-(`src/ummanu/dispatch/provider_failure.py`). The provider errors in
-scope are a spent subscription (Codex `codex_error_info: usage_limit_exceeded`, "You've hit your usage
-limit ... try again at Oct 9th, 2026 9:11 PM"; Claude "You've hit your weekly limit · resets 1am
-(UTC)", "5-hour limit reached"), an HTTP 401/403, a 429, any 5xx (529 included), and a connection the
-client gave up on after its own retries ("Reconnecting... 5/5", "exceeded retry limit", "stream
-disconnected before completion"). A turn that ends on anything else (a context window, a tool failure,
-a refusal) keeps its old path. Classification is `ummanu.runtime.provider_errors`; a spent quota is kind
-`quota` and carries the reset time the provider named (`reset_time`), in the zone it named or this
-host's, counted from the moment of the refusal: the record's timestamp, or for a screen the end of the
-turn in the supervisor journal, never the moment it is read. A date without a year is the nearest one.
+Every role keeps working when one subscription is down: a role's default profile is only the first one to
+try. A worker, reviewer, observer, standing automation or PO turn that ends on a provider error has failed
+on its provider. That is a provider verdict, not a stall (`src/ummanu/dispatch/provider_failure.py`). The
+provider errors in scope are a spent subscription (Codex `codex_error_info: usage_limit_exceeded`, "You've
+hit your usage limit ... try again at Oct 9th, 2026 9:11 PM"; Claude "You've hit your weekly limit · resets
+1am (UTC)", "5-hour limit reached"), an HTTP 401/403, a 429, any 5xx (529 included), a connection the client
+gave up on after its own retries ("Reconnecting... 5/5", "exceeded retry limit", "stream disconnected before
+completion"), and a model the subscription's plan does not carry (kind `plan`, Codex "... is not supported
+when using Codex with a ChatGPT account"). A turn that ends on anything else (a context window, a tool
+failure, a refusal) keeps its old path. Classification is `ummanu.runtime.provider_errors`; a spent quota is
+kind `quota` and carries the reset time the provider named (`reset_time`), in the zone it named or this
+host's, counted from the moment of the refusal: the record's timestamp, or for a screen the end of the turn
+in the supervisor journal, never the moment it is read. A date without a year is the nearest one.
 
 Sources, read from the role's exact HeadRun, never from the workspace at large:
 
@@ -375,17 +375,17 @@ with no batch; a standing automation at the start of its next tick.
 
 **On detection, in this order:**
 
-1. The head's resource is recorded red in `<data>/dispatcher/resource_health.json`
-   (`HeadHealth.record`): `exhausted` for a spent quota, `unauthenticated` for a 401/403, `unavailable`
-   otherwise, with `until` = the
-   reset the provider named, else a bounded backoff (`QUOTA_BACKOFF_SECONDS`, 1 h;
-   `PROVIDER_FAILURE_BACKOFF_SECONDS`, 15 min). A refusal read after its reset came holds only those
-   15 min, and a standing automation then records nothing and lets the probe decide; one whose moment is
-   unknown holds at most 1 h. Writers lock the cache for the write alone, and a probe does not replace a
-   verdict recorded while it ran. Until then no probe runs over it: a cheap `ping` is no
-   proof there is quota for real work. Past it, a fresh probe decides. The `openai-sub` and `claude-sub`
-   probes read a spent quota as `status=exhausted` with its reset, too. An `unauthenticated` record
-   raises the owner's `provider_red` notice ([Owner events](po.md#owner-events-and-the-bell)).
+1. The head's resource is recorded red in `<data>/dispatcher/resource_health.json` (`HeadHealth.record`):
+   `exhausted` for a spent quota, `unauthenticated` for a 401/403, `unavailable` otherwise, with `until` =
+   the reset the provider named, else a bounded backoff (`QUOTA_BACKOFF_SECONDS`, 1 h;
+   `PROVIDER_FAILURE_BACKOFF_SECONDS`, 15 min). A refusal read after its reset came holds only those 15 min,
+   and a standing automation then records nothing and lets the probe decide; one whose moment is unknown
+   holds at most 1 h. Writers lock the cache for the write alone, and a probe does not replace a verdict
+   recorded while it ran. Until then a readiness check probes the resource again once the verdict is an hour
+   old (`HELD_VERDICT_REPROBE_SECONDS`): a `ready` probe ends it early, any other answer keeps it. Past it,
+   a fresh probe decides. The `openai-sub` and `claude-sub` probes read a spent quota as `status=exhausted`
+   with its reset, too. An `unauthenticated` record raises the owner's `provider_red` notice ([Owner
+   events](po.md#owner-events-and-the-bell)).
 2. The head is stopped (reviewer: initiator `provider-failure`; worker: the confirmed replacement stop).
 3. The same role is relaunched at once on the next launchable head of its chain: `resolve_head_chain`
    from the card's head override (`head_override` / `review_head_override`), else the role default, with

@@ -119,22 +119,25 @@ reviewer path (`start_review`). A closed set of causes decides the class:
   a supervisor that would not answer, a registry that cannot supply a usable broad-check contract);
 - `task` — `workspace_contract` (the checkout the card was requeued onto is gone, or is not the
   worktree on the branch its claim recorded); `base_branch_contract` (an integration base the project
-  cannot integrate into, or a seed the project remote does not carry).
+  cannot integrate into, or a seed the project remote does not carry); `project_not_enabled` (the
+  instance does not enable the card's project for workloads);
+- `admission` — `admission_refused` (the sprint admission refused the card before any bring-up: no host
+  failed and no attempt ran).
 
 The cause decides the class; no caller pairs them freely, and an unrecognised cause is ignored. A host
 failure carries no verdict about the card; only the card's own contract is a `task` failure.
 
-For a new transition the immutable taxonomy record is the durable budget classification: a classified
-head bring-up writes `infrastructure_blocked`; every other normalized blocked terminal (worker-result
-failure, gate exhaustion, merge failure, unavailable adopted head, durable-record mismatch) writes
-`blocked`. A transition without taxonomy keeps its action-token accounting and reads as `legacy`/`other`.
-The classification is not card metadata.
+For a new transition the immutable taxonomy record is the durable budget classification: a blocked terminal
+whose normalized reason is `infrastructure` (an infrastructure bring-up outcome among them) writes
+`infrastructure_blocked`; every other normalized blocked terminal writes `blocked`. A transition without
+taxonomy keeps its action-token accounting and reads as `legacy`/`other`. The classification is not card
+metadata.
 
 The card's Blocked reason and the tick's outcome are built from one object. The reason ends in a clause
-naming class, cause, stage (`claim`, `respawn`, `rework`, `review`), head and attempt id, followed by
-the class sentence (for infrastructure: the head never came up, so this is not a verdict about the
-card). The tick outcome carries `failure_class`, `failure_cause`, the same `failure_reason` string, and
-a `bring_up` object with the same fields plus the host's detail.
+naming class, cause, stage (`claim`, `respawn`, `rework`, `review`), head and attempt id (none for
+`admission`), followed by the class sentence (for infrastructure: the head never came up, so this is not a
+verdict about the card). The tick outcome carries `failure_class`, `failure_cause`, the same
+`failure_reason` string, and a `bring_up` object with the same fields plus the host's detail.
 
 The dispatcher classifies and presents the evidence and stops there: after an infrastructure outcome it
 opens no attempt, schedules no return and moves the card nowhere else. Whether to retry or block the
@@ -162,10 +165,10 @@ python3 -P -m ummanu pause-status --instance INSTANCE
 ```
 
 `drain` stops claiming new cards and dispatching background roles; running cards finish their cycle.
-`freeze` also stops live worker and reviewer heads (a stop, never a teardown) and freezes the tick:
-nothing advances and no watchdog fires on a head stopped on purpose. `resume` brings stopped heads back
-up in the same workspaces, hands a card whose report already arrived to the next tick, and restarts
-watchdog windows.
+`freeze` also stops live worker, reviewer and sprint observer heads (a stop, never a teardown) and freezes
+the tick: nothing advances and no watchdog fires on a head stopped on purpose. `resume` brings stopped
+worker and reviewer heads back up in the same workspaces, leaves observers to the next tick, hands a card
+whose report already arrived to the next tick, and restarts watchdog windows.
 
 The flag is `<data_dir>/dispatcher/pause.json`, read by every `production-tick`. Background roles read
 a mirror flag written and cleared by the same command. During a freeze `--exclude-workspace` excludes
@@ -234,7 +237,7 @@ render refuse after the pause took effect. The caller then gets the ordinary `pa
 its `action` and `changed`, the render refusal under `warnings`, and the embedded `state` with the
 failing source marked unavailable.
 
-That action is the one `dispatcher_pause_ops` decided inside the production tick lock, in the code that
+That action is the one `dispatch.pause_ops` decided inside the production tick lock, in the code that
 performed the command, and it travels out with the render failure on
 `dispatch.pause_ops.PauseCommandCompleted`. It is never inferred from observing the flag: a flag
 observed before and after an unlocked command is not evidence of which command set it (a concurrent

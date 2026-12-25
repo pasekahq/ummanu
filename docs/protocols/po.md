@@ -11,20 +11,21 @@ new input. Nothing waits in the turn, and a background job is not a way to wait:
 long wait is a [wait card](tasks.md#wait-cards).
 
 **Origin.** `task create --role po` inside a PO turn records the card's origin: the turn's session
-(`UMMANU_PO_SESSION`) and the request id of the input the turn answers (`UMMANU_PO_REQUEST`), both
-set by the PO service in every turn. There is no flag for it: the CLI reads the two variables for `--role
-po` only, any other role's create ignores them, and `TaskWriter.create(origin=...)` refuses an origin
-for any role but `po` (`validation`), with two dispatcher exceptions that carry an existing card's origin
-onto a card cut for it: the decision a spent e2e cap needs, and the hotfix of a red after-merge e2e run
-([After merge](e2e.md#after-merge)). Outside a PO turn no origin is recorded. The origin is one typed
-field of the extension bag, `extensions.extra.po_origin` (JSON `{session, request}`), written once by
-create and part of its request identity (`po_origin` in the create payload: the same turn's retry
-replays, another turn's is a conflict); nothing writes it afterwards. `task show` and `task list` carry
-an `origin` block: `po_session`, `request_id`, `current_session` (the session a result goes to now: the
-origin, or the successor that replaced it), `executor` (below) and `returns`, the card's outbox rows
+(`UMMANU_PO_SESSION`) and the request id of the input the turn answers (`UMMANU_PO_REQUEST`), both set by
+the PO service in every turn. There is no flag for it: the CLI reads the two variables for `--role po` only,
+any other role's create ignores them, and `TaskWriter.create(origin=...)` refuses an origin for any role but
+`po` (`validation`), with dispatcher exceptions that carry an existing card's origin onto a card cut for it:
+the decision a spent e2e cap needs, the hotfix of a red after-merge e2e run ([After
+merge](e2e.md#after-merge)), and the operation for a refused production activation, for an after-merge run
+without a confirmed result or for a red run's unowned hotfix. Outside a PO turn no origin is recorded. The
+origin is one typed field of the extension bag, `extensions.extra.po_origin` (JSON `{session, request}`),
+written once by create and part of its request identity (`po_origin` in the create payload: the same turn's
+retry replays, another turn's is a conflict); nothing writes it afterwards. `task show` and `task list`
+carry an `origin` block: `po_session`, `request_id`, `current_session` (the session a result goes to now:
+the origin, or the successor that replaced it), `executor` (below) and `returns`, the card's outbox rows
 (below), oldest first (`event_id`, `state`, `created_at`, `delivered_at`, `status`, `notice`, `session`,
-`request_id`). The dispatcher's side is a second bag field, `po_return` (`executor`, `successors`),
-written only by the dispatcher (`TaskWriter.record_po_return`).
+`request_id`). The dispatcher's side is a second bag field, `po_return` (`executor`, `successors`), written
+only by the dispatcher (`TaskWriter.record_po_return`).
 
 **The outbox.** What a delegated card owes is written down when it becomes owed. The board store keeps
 one table, `origin_returns` (revision `0022_origin_returns`, `board/origin_outbox.py`): one row per
@@ -225,8 +226,8 @@ that is not an existing, open PO session is refused (`validation`), and so is an
 that is not a project of the instance registry. Nothing is inferred: no production is allowed that was
 not named, the sprint's own reserved projects included. Both checks are reads made with the ownership
 checks, for a fresh request only, so a refused create writes nothing. Both fields are inputs of the
-request: the staged intent carries each only when set, so a repeat with a different value is
-`validation` and an intent staged before them replays unchanged.
+request: the recorded intent carries each only when set, so a repeat with a different value is
+`validation` and an intent recorded before them replays unchanged.
 
 `sprint show`, `sprint status`, `sprint list` and the sprint protocol documents carry `po_session` (a
 session id or `null`) and `allowed_productions` (a list); a sprint opened before `0016` reads `null` and

@@ -20,8 +20,9 @@ the literal resolved address is bound. External access goes only through the gua
 ([below](#publishing-the-pipeline-the-guarded-front)). Pages call operations in-process, so there is no
 second internal HTTP surface.
 
-HTTP/1.1 requests accept at most 64 KiB of body with one decimal `Content-Length`;
-`Transfer-Encoding` and ambiguous or malformed lengths are refused with 400, oversized bodies with
+HTTP/1.1 requests accept at most 64 KiB of body (10 MiB on the PO image route) with one decimal
+`Content-Length`; `Transfer-Encoding` and ambiguous or malformed lengths are refused with 400, oversized
+bodies with
 413. Every framing or size refusal closes the connection and advertises `Connection: close`, so unread
 body bytes cannot become another request. Successfully read requests retain ordinary keep-alive.
 Pages use inline styles and system font fallbacks, with no external font or stylesheet requests.
@@ -36,8 +37,8 @@ unrouted method on a routed path is 405; neither reaches a handler.
 | --- | --- | --- | --- |
 | GET | `/` | `reads.system_snapshot` (+ `po.po_running_count`) | the compact dashboard: pipeline controls and running PO turns, the current health problem, open sprints with their card, heads and budget, and links to the board and all sprints |
 | GET | `/board` | `reads.board_view` (+ `reads.board_filters`) | every work card in one column per state with its count, narrowed by `?project=<id>` and `?sprint=<ref>` or `?sprint=none` (вне спринта), each a tile: ref, title on one line, type, project, sprint or "вне спринта", current head, age in the column, a Blocked card's reason (two lines at most, the whole in its tooltip), a skipped Ready card's "not taken since <since>: <reason>" (two lines at most), a mark for a card waiting for the owner and a "no review" chip for a card whose review is skipped; the page takes the full width and an empty column collapses to its header and count; on a desktop screen the board fits the viewport, each column scrolls its tiles and the board keeps its scroll across a reload in the same tab; a narrow screen stacks the columns; above them the active filter and a GET form (the registered projects, вне спринта, the open sprints) with a reset to the whole board; a filter no card matches is an empty board; an unreadable board is a "board not readable" notice with its reason |
-| GET | `/tasks/{ref}` | `reads.task_snapshot` (+ `ops.run_list`, `po.po_session_titles`) | one card: its full description, state, attempt, heads with model and effort, product runs, worker and reviewer output, result, event tail; and, when the card carries them, the **Delegation** block ("Delegated by" the PO session's title linked to `/po/sessions/<id>`, its short id when untitled or gone, the successor the result goes to now, and each return: state, delivery, when, which session received it), the **Wait** block (the target as a run link, a card link with the awaited states, or a time; waiting since, deadline, state, the frozen result with its evidence link, and each return address with its delivery) and the **E2E** block (each run's SHA, link, state or result and wait card; the budget or cap, the budget mark with its decision card, and the after-merge state and runs). A PO store that does not answer marks the titles unavailable and leaves the rest of the page |
-| GET | `/tasks/{ref}/heads/{run_id}` | `reads.head_view` | one of the card's local-pty heads, read-only: its terminal's tail as redacted plain text and its journal's tail; a run id the card did not record is 404 |
+| GET | `/tasks/{ref}` | `reads.task_snapshot` (+ `ops.card_runs`, `po.po_session_titles`) | one card: its full description, state, attempt, heads with model and effort, product runs, worker and reviewer output, result, event tail; and, when the card carries them, the **Delegation** block ("Delegated by" the PO session's title linked to `/po/sessions/<id>`, its short id when untitled or gone, the successor the result goes to now, and each return: state, delivery, when, which session received it), the **Wait** block (the target as a run link, a card link with the awaited states, or a time; waiting since, deadline, state, the frozen result with its evidence link, and each return address with its delivery) and the **E2E** block (each run's SHA, link, state or result and wait card; the budget or cap, the budget mark with its decision card, and the after-merge state and runs). A PO store that does not answer marks the titles unavailable and leaves the rest of the page |
+| GET | `/tasks/{ref}/heads/{run_id}` | `reads.head_view` | one of the card's local-pty heads, read-only: its journal's tail; a run id the card did not record is 404 |
 | GET | `/sprints` | `sprint_reads.sprint_list` | active sprints or the searchable `?view=archive`, optionally filtered by `q` and `project` |
 | GET | `/projects` | `reads.system_snapshot` | registered projects |
 | GET | `/projects/{project}` | `reads.system_snapshot` (+ `sprint_reads.sprint_list`) | one project's registration details, a link to `/board?project=<id>` and collapsible sprint list |
@@ -68,8 +69,8 @@ unrouted method on a routed path is 405; neither reaches a handler.
 | POST | `/api/tasks/{ref}/comment` | `card_ops.task_comment` | one comment on a card, under role `po` and actor `web`, or role and actor `owner` on a card carrying `waiting_owner` (the owner's answer, which the dispatcher forwards to the PO; a repeated request id keeps its first role); body `{request_id, body}` |
 | POST | `/api/tasks/{ref}/move` | `card_ops.task_move` | move a card, the owner's intervention; body `{request_id, target, reason, sprint_override?, sprint_override_reason?}` |
 | POST | `/api/providers/codex/reset-limit` | `provider_ops.codex_reset_limit` | spend one Codex rate-limit reset credit, under role `po` and actor `web`; body `{request_id}`, sent to the provider as `redeem_request_id`. A committed record for the id is returned as it stands (`replayed: true`) and nothing is sent; otherwise the Codex usage is re-read past the cache, and no available credit is `refused` without a consume (whether a reset applies is the provider's call: `applicable_available_count` follows an undocumented rule and the provider's own client offers the reset on any available credit, so the consume is sent and the answer recorded); otherwise consume is POSTed (30 s) and its `outcome` recorded: `reset`, `nothing_to_reset`, `no_credit`, `already_redeemed`, or `error` with its `reason`. Every answer is a `codex_reset_limit` record of the board audit, so `/history` lists it and `/api/history/{request_id}` answers for it; a `reset` clears the provider cache |
-| GET | `/po` | `po.po_overview` | open PO sessions (with `?closed=1` the closed ones, with `closed_at` and a link back; the open list links to them with `closed_count`), newest `last_activity_at` first (latest of creation, turn start/finish, feed entry), each row linked by its `title` when set (then the start of its first message on a line of its own), else by the start of its `first_message` (earliest owner entry, 80 characters, `no message yet` without one), with last activity, CLI, model, state, running turn, short id and a `close` form; and the new-session form (CLI and model from `po.models`) |
-| POST | `/po/sessions` | `po.po_create_session` | open a PO session; form `request_id, cli, model`; 303 to it, or the page with the refusal |
+| GET | `/po` | `po.po_overview` | open PO sessions (with `?closed=1` the closed ones, with `closed_at` and a link back; the open list links to them with `closed_count`), newest `last_activity_at` first (latest of creation, turn start/finish, feed entry), each row linked by its `title` when set (then the start of its first message on a line of its own), else by the start of its `first_message` (earliest owner entry, 80 characters, `no message yet` without one), with last activity, CLI, model, state, running turn, short id and a `close` form; and the new-session form (CLI and model from `po.models`, effort from `po.efforts`) |
+| POST | `/po/sessions` | `po.po_create_session` | open a PO session; form `request_id, cli, model, effort`; 303 to it, or the page with the refusal |
 | GET | `/po/sessions/{session}` | `po.po_session` (+ `reads.po_delegated`) | one PO session: its title heading the page when set and a rename form beside the header, feed, turn states, message box, stop while a turn runs, close while none does; a closed one shows `closed_at`/`closed_by` and no message box or close; and the **Delegated cards** it delegated or inherited as a successor, each with its ref linked, title, kind, column and last return state, from one board listing (a board that refused is said as itself) |
 | POST | `/po/sessions/{session}/messages` | `po.po_send` | queue one message with the PO service; form `request_id, text, attachment*` (each `attachment` a stored image name; the text the head reads ends with their absolute paths and the feed shows their thumbnails); 303 to the session once it is on disk, where it runs at once or waits for the running turn; a closed session is refused (409 `session_closed`) and a stopped service (503 `backend_unavailable`, `the PO service is not running`), nothing written |
 | POST | `/po/sessions/{session}/attachments` | `po.po_attach` | store one image for an open session; the body is the raw bytes of a PNG, JPEG or WebP image (recognised by its signature), at most 10 MiB; answers `{kind: po_attachment, name, path}`, where `name` is `<sha256>.<ext>` and `path` its absolute place under `<data>/po/sessions/<session>/attachments`; other bytes 400 `validation`, a closed session 409 `session_closed`, nothing written |
@@ -77,7 +78,7 @@ unrouted method on a routed path is 405; neither reaches a handler.
 | POST | `/po/sessions/{session}/stop` | `po.po_stop` | stop turn `seq` if it is the running one; form `seq` |
 | POST | `/po/sessions/{session}/close` | `po.po_close` | close the session as actor `owner`; empty form, no request id; 303 to `/po`, also when already closed (first `closed_at`/`closed_by` kept); a running turn or a queued message renders the session refused (409 `owner_conflict`), nothing written; unknown session 404 |
 | POST | `/po/sessions/{session}/title` | `po.po_rename` | set the session's title, open or closed; form `title`, no request id (a repeat sets the same value); trimmed, one line, at most 120 characters, empty clears it; 303 to the session, or the session rendered with the refusal and the text kept (400 `validation`); unknown session 404 |
-| GET | `/po/api/sessions/{session}` | `po.po_session` (+ `reads.po_delegated`) | the session page's document with `delegated`, the `po_delegated` read, and `queue_hold` while messages are queued and a PO service restart is pending (`reason: restart_pending`, the restart's `detail`, `since`, and the `running` turns of any session it waits for; the page shows it beside the queued chip), else null; polled while a turn runs or a message is queued, the poll asking `?cards=0`, which reads no board and answers `delegated: null` |
+| GET | `/po/api/sessions/{session}` | `po.po_session` (+ `reads.po_delegated`) | the session page's document with `delegated`, the `po_delegated` read, and `queue_hold` while messages are queued and a PO service restart is pending (`reason: restart_pending`, the restart's `detail`, `since`, and the `running` turns of any session it waits for; the page shows it beside the queued chip) or PO recovery holds the service (`reason`, `detail`, `retryable`), else null; polled while a turn runs or a message is queued, the poll asking `?cards=0`, which reads no board and answers `delegated: null` |
 | GET | `/owner-events` | `owner_events.owner_event_list` | the owner's bell: the unread owner events by default, `?all=1` every event (unread highlighted); open `needs_owner` events first, then newest first, with its class badge and subject link; `?unread=1` or any other value is the unread default; the board without `owner_events` reads as no events with the source `unavailable` ([Owner events](po.md#owner-events-and-the-bell)) |
 | POST | `/owner-events/read-all` | `owner_events.mark_all_read` | mark every unread notice read; a `needs_owner` event is never touched; form `view?` (`all` returns to `?all=1`; missing or any other value to the unread default); 303 to the list |
 | POST | `/owner-events/{event_id}/read` | `owner_events.mark_read` | mark one event read; a `needs_owner` event whose card carries `waiting_owner` is refused (409 `owner_conflict`); form `view?` (`all` returns to `?all=1`; missing or any other value to the unread default); 303 to the list |
@@ -88,7 +89,7 @@ A JSON answer validates against the packaged schema of its layer: `web-read` (sy
 or a sprint's head view) and `web-po` (every document of the PO layer except an image's bytes, and the
 session route's `delegated`). `web-head` and `web-po` name every field, so a new one changes the schema.
 
-The dashboard (`GET /`) reads four documents — system snapshot, pause state, open sprints, last commands
+The dashboard (`GET /`) reads four documents — system snapshot, pause state, open sprints, running PO turns
 — and a refusing one marks only its own section; only the snapshot's refusal fails the page. Card and
 sprint pages carry the owner's actions as forms posting to the routes above: a comment, a move with its
 reason, and on an open sprint a close. There is no `decide` route: `TaskWriter.decide` is observer-only,
@@ -96,8 +97,9 @@ so the owner's intervention on a parked card is a move.
 
 A POST body is a JSON object with only the listed fields, except `/sprints`, which takes the submitted
 form (`application/x-www-form-urlencoded`) with `request_id`, `product`, `goal`, `definition_of_done`,
-`issues`, `projects`, `observer`, `worker` and `reviewer`, and the `/po` POSTs, which take forms too. An
-unknown field is refused.
+`issues`, `projects`, `observer`, `worker`, `reviewer` and `local_run_exceptions`, and the `/po` and
+`/owner-events` POSTs, which take forms too (the PO image route takes the image's raw bytes). An unknown
+field is refused.
 
 Instance checkpoints capture the complete PO SQL ledger and conversation, the PO queue and the
 session images. Recovery imports PO SQL with restored contexts and publishes native attachment
@@ -119,21 +121,21 @@ request id, so a resend is a replay; it gets a fresh one only after a refusal wh
 `nothing_written: true` — service not reached, validation before the id was reserved, `request_conflict`,
 unknown or closed session.
 
-**PO documents.** `po.po_create_session(request_id, cli, model, effort)` answers
-`{kind: "po_session_created", request_id, session_id, effort, repeated}`. `effort` is required and must be
-one of the installation's offered efforts for that CLI (`po.efforts`, `default` never among them); an
-empty effort, `default`, `none`, or one outside that list is refused (400 `validation`) and nothing is
-written. The effort is one of the inputs the request id is bound to. `default` survives only as the stored
-value of sessions opened before this rule: they resume with no effort flag, `effort` in their documents
-stays `default`, and the pages say their effort is `not set`. `po_models()` (and `po_overview`) carry
-`models` and `efforts`, each `{cli: [values]}`. Every session object (`po_overview.sessions[]`,
-`po_session.session`) carries `effort` and `resolved_model` — the model the latest turn that reported one
-ran, `null` before any did — and every turn object (`po_session.turns[]`, `last_turn`) its own
-`resolved_model`. `po_send(request_id, session_id, text)` answers `{kind, request_id, session_id, queued,
-seq, state, repeated}`: `kind` is `po_turn_started` with the turn's `seq` and `state` when the message
-became a turn at once, or `po_turn_queued` with `seq`/`state` null while it waits behind the running
-turn. `po_session` carries `queued`: the session's messages not yet taken, oldest first, each
-`{request_id, text, source, queued_at}`. [Operations](../operations/po-head.md#po-head-sessions-and-turns) says where each comes from.
+**PO documents.** `po.po_create_session(request_id, cli, model, effort)` answers `{kind:
+"po_session_created", request_id, session_id, effort, repeated}`. `effort` is required and must be one of
+the installation's offered efforts for that CLI (`po.efforts`, `default` never among them); an empty effort,
+`default`, `none`, or one outside that list is refused (400 `validation`) and nothing is written. The effort
+is one of the inputs the request id is bound to. `default` survives only as the stored value of sessions
+opened before this rule: they resume with no effort flag, `effort` in their documents stays `default`, and
+the pages say their effort is `not set`. `po_models()` (and `po_overview`) carry `models` and `efforts`,
+each `{cli: [values]}`. Every session object (`po_overview.sessions[]`, `po_session.session`) carries
+`effort` and `resolved_model` — the model the latest turn that reported one ran, `null` before any did — and
+every turn object (`po_session.turns[]`, `last_turn`) its own `resolved_model`. `po_send(request_id,
+session_id, text, attachments=())` answers `{kind, request_id, session_id, queued, seq, state, repeated}`:
+`kind` is `po_turn_started` with the turn's `seq` and `state` when the message became a turn at once, or
+`po_turn_queued` with `seq`/`state` null while it waits behind the running turn. `po_session` carries
+`queued`: the session's messages not yet taken, oldest first, each `{request_id, text, source, queued_at,
+metadata}`. [Operations](../operations/po-head.md#po-head-sessions-and-turns) says where each comes from.
 
 ### Opening a sprint from a browser
 
@@ -148,6 +150,7 @@ effort.
 | `issues`, `projects` | one value per checked box; at least one of each is required |
 | `observer` | required, and always a profile the layer marked eligible: the `none` spelling `heads.observer.none` publishes is **not** offered on this route and a crafted one is refused before the layer |
 | `worker`, `reviewer` | two independent optional selects whose default option is empty; an empty one reaches the layer as `None`, and never as the empty string |
+| `local_run_exceptions` | optional; a JSON list of project, argv and rationale entries, empty for none; anything else is refused by name |
 
 A field the form requires is refused by the transport, named field by field. What a sprint may be is
 judged by `SprintWriter.create` through the layer, and the transport shows the refusal. Either way the
@@ -194,11 +197,13 @@ One table, in `ummanu.web.statuses`; no status number elsewhere in the transport
 | `owner_conflict` | 409 | the request is well formed and refused on the state of the world |
 | `request_conflict` | 409 | a `/po` request id reused for another operation or other inputs |
 | `session_closed` | 409 | a message into a PO session the owner closed; no turn, feed entry, request row or process. It never clears by waiting |
+| `forbidden`, `role_masquerade`, `observer_identity_unbound`, `observer_sprint_mismatch` | 403 | a well-formed write refused on who is asking; nothing was written |
 | `backend_unavailable` | 503 | a source this request needs could not be reached at all, the installation's own config among them: an instance config that does not validate is 503 on every route |
 | anything else | 500 | a code this transport has never heard of — a defect of the transport, not of the client |
 
-The transport's own refusals are 404 (unrouted path) and 405 (unrouted method). A refusal on a page
-route is rendered as a page with the same status.
+The transport's own refusals are 404 (unrouted path), 405 (unrouted method), 403 `cross_origin`
+([above](#who-may-make-a-mutation)) and 503 `po_unavailable` (a process built without the PO layers). A
+refusal on a page route is rendered as a page with the same status.
 
 ### Watching a card over HTTP
 
@@ -277,8 +282,8 @@ python3 -P -m ummanu web-front check --instance INSTANCE [--config FILE]
 
 | verb | what it does |
 | --- | --- |
-| `set-password` | reads a password from stdin, or generates one from `secrets`; stores the value and its `caddy hash-password` bcrypt hash as two catalog entries. A plaintext never travels through argv and nothing here prints one. |
-| `render` | reads the *hash* from the store and writes the Caddyfile, mode 0600, under `<data-dir>/webfront/`. Refuses a non-https site address, a hash that is not bcrypt, an upstream that is not loopback, and any configuration it would then have to report as leaving a route unguarded. A file that already holds the same text at mode 0600 is not rewritten; the answer's `changed` says which. Install, recover and upgrade run this verb with the sites of `host.web_front.sites` ([Operations](../operations/web-front.md#web-front-sites)). |
+| `set-password` | reads a password from stdin, or generates one from `secrets`; stores the value, its `caddy hash-password` bcrypt hash and a new browser-session secret as three catalog entries. A plaintext never travels through argv and nothing here prints one. |
+| `render` | reads the *hash* and the browser-session secret from the store (creating that secret if an older installation has none) and writes the Caddyfile, mode 0600, under `<data-dir>/webfront/`. Refuses a non-https site address, a hash that is not bcrypt, an upstream that is not loopback, and any configuration it would then have to report as leaving a route unguarded. A file that already holds the same text at mode 0600 is not rewritten; the answer's `changed` says which. Install, recover and upgrade run this verb with the sites of `host.web_front.sites` ([Operations](../operations/web-front.md#web-front-sites)). |
 | `check` | parses a rendered file and reports every published route it would answer without a password check, and every address it proxies to. Exit 3 when there is a finding. |
 
 The front is the only listener on a public interface; the application refuses non-loopback addresses

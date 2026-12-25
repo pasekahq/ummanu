@@ -52,11 +52,11 @@ It prints, with the Definition of Done threshold beside each number and whether 
   breaches that in one round of three has not met it. Threshold: 2.0 s for each request of the
   worst round.
 
-The session it polls is not just any open one. The `/po` session page installs its three-second
-poll only while a turn is running and clears it when the turn ends, so the command picks the first
-session the overview lists **whose own JSON reports `running: true`**, read at the route that would
-be polled. An installation where nothing is running is one where no page is polling, and the
-concurrent half cannot be reproduced on it at all — see the exit statuses below.
+The session it polls is not just any open one. The `/po` session page installs its three-second poll only
+while a turn is running or a message is queued, and clears it when neither is left, so the command picks the
+first session the overview lists **whose own JSON reports `running: true`**, read at the route that would be
+polled. A session with only a queued message is not picked. Where no turn is running, the concurrent half is
+not measured at all — see the exit statuses below.
 
 ### The cadence, and how a round is scheduled against it
 
@@ -64,15 +64,13 @@ The concurrent number is only the DoD's number if the four requests ran *while* 
 polled every three seconds. Two things in the output say whether that happened, and the command
 refuses to judge anything if either of them says no.
 
-- **The cadence is an independent schedule, and it is observed.** The page polls with
-  `setInterval(async () => { await fetch(...) }, 3000)`, which starts a read every three seconds
-  whether or not the previous one has answered. The command does the same: poll *k* starts at
-  `anchor + 3k` s on a thread of its own, so a slow session read neither delays the next start nor
-  stretches an interval, and slow reads overlap each other as they would under the page. Every
-  poll's actual start is compared with its scheduled one, both ways, and the run is refused if any
-  is more than 100 ms off. The output prints the spacing and the furthest offset
-  (`start against schedule: furthest +1.2 ms …`) and says `the poll started every 3 s` only where
-  those numbers show it.
+- **The cadence is an independent schedule, and it is observed.** The page polls with `setInterval` every
+  3000 ms and skips a tick while its previous read has not answered. The command skips none: poll *k* starts
+  at `anchor + 3k` s on a thread of its own, so a slow session read neither delays the next start nor
+  stretches an interval, and slow reads overlap each other, which is never lighter than the page. Every
+  poll's actual start is compared with its scheduled one, both ways, and the run is refused if any is more
+  than 100 ms off. The output prints the spacing and the furthest offset (`start against schedule: furthest
+  +1.2 ms …`) and says `the poll started every 3 s` only where those numbers show it.
 - **Every round is launched by a poll that fell due, while it is in flight.** The four requests
   wait for the next poll on the cadence; when that poll's clock starts they are released, together
   with the poll's own request, so all five go out at once. A round therefore costs up to three
@@ -103,7 +101,7 @@ need not be an exact copy of the page — a heavier load can at worst turn a pas
 conservative fail, never a fail into a false pass.
 
 That standard is why a turn that **ends during the run** is reported and not refused. The page
-clears its timer when a poll answers `running: false`, which is zero load from then on; the command
+clears its timer when the turn has ended and nothing is queued, which is zero load from then on; the command
 keeps polling on schedule, which is more. It reads `running` from every poll and prints one line
 naming where it happened — `the turn ended during round 2 (a poll answered running: false);
 polling continued on schedule, at least as heavy as the page, which stops polling there` — and the

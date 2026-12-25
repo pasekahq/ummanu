@@ -15,8 +15,8 @@ python3 -P -m ummanu owner-events list --instance INSTANCE --json     # {unread,
 ```
 
 Each line is `*` for unread, `#id`, the moment, the class, the kind and the subject, then the text.
-Exit status `1` means the board store did not answer or has no `owner_events` table yet (migration
-`0018` not applied: `the board store has no owner_events table yet`).
+Exit status `1` means the board store did not answer or owes a migration of this build (`the board
+store is at schema revision ... it owes N migration(s), in order: ...`).
 
 What each kind means:
 
