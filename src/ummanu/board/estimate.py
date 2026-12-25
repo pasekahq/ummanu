@@ -1,9 +1,6 @@
 """The observer's expected worker time for a card, in minutes: a reference point, never a ceiling.
 
-A worker-executed card (`code`, `research`, `infra`) may carry `task create --estimate-minutes N`, a
-positive integer kept as one field of the card's extension bag (docs/BOARD_STORE.md §8.2). Only create
-writes it. A card without one reads as :data:`DEFAULT_ESTIMATE_MINUTES`, and :func:`estimate_view`
-says which of the two a reader sees. Nothing stops, parks or charges a card by this value.
+Only create writes it. Nothing stops, parks or charges a card by this value.
 """
 
 from __future__ import annotations
@@ -17,7 +14,7 @@ from ummanu.board.task_routing import TaskType
 
 ESTIMATE_MINUTES = "estimate_minutes"
 DEFAULT_ESTIMATE_MINUTES = 120
-#: The kinds a worker head executes, the only ones an estimate describes.
+#: The kinds a worker head executes.
 ESTIMATED_KINDS = frozenset({TaskType.CODE.value, TaskType.RESEARCH.value, TaskType.INFRA.value})
 _MINUTES = re.compile(r"^[0-9]+$")
 

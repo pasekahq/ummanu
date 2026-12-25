@@ -1,9 +1,4 @@
-"""Stable parsers for the legacy flat task wire format.
-
-Legacy readers, restore code, and the one-shot board importer all have to interpret
-old board rows exactly the same way.  Keep those small, pure normalization rules
-here instead of making feature packages import private helpers from ``tasks.py``.
-"""
+"""Parsers of the legacy flat task format, shared so every reader interprets old rows the same way."""
 
 from __future__ import annotations
 

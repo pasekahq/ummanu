@@ -1,10 +1,7 @@
-"""Offline, verifier-first analytics projection for sealed board checkpoints.
+"""Offline analytics projection of a sealed board checkpoint.
 
-This module deliberately accepts a copied ``state/board`` directory, not an
-installation.  It has no control-plane dependencies: after the manifest
-verifier seals the cut, it reads the checkpoint's NDJSON files -- through the
-checkpoint reader, in either the flat or the split layout -- and joins an
-outcome to usage only through the outcome's explicit event ids.
+It takes a copied ``state/board`` directory, never an installation, and joins an outcome to usage only
+through the outcome's explicit event ids.
 """
 
 from __future__ import annotations
@@ -33,7 +30,7 @@ _NON_USAGE_SOURCE_KINDS = {
 
 
 class AnalyticsProjectionError(ValueError):
-    """A named, fail-closed diagnostic for an untrustworthy analytics cut."""
+    """A named diagnostic for a checkpoint the projection cannot trust."""
 
     def __init__(self, code: str, path: Path, record: int | None, detail: str) -> None:
         self.code = code
@@ -48,7 +45,7 @@ class AnalyticsProjectionError(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class AnalyticsProjection:
-    """Versioned, NDJSON-ready rows and explicit evidence incompleteness."""
+    """The projected rows, and why their evidence is incomplete when it is."""
 
     version: int
     checkpoint_id: str
@@ -57,7 +54,7 @@ class AnalyticsProjection:
     incomplete_reasons: tuple[str, ...]
 
     def ndjson(self) -> str:
-        """Render the stable row objects without assigning any new identity."""
+        """The rows as NDJSON with sorted keys."""
         return "".join(json.dumps(row, sort_keys=True, separators=(",", ":")) + "\n" for row in self.rows)
 
 
@@ -71,13 +68,7 @@ class _RecordedEvent:
 
 
 def project_analytics_checkpoint(directory: str | Path) -> AnalyticsProjection:
-    """Project one sealed checkpoint without reading live board or provider state.
-
-    ``verify_analytics_checkpoint`` is intentionally the first operation.  A
-    failed manifest therefore prevents any analytics JSON parsing.  The only
-    later reads are the declared checkpoint rows below its verified directory;
-    ``export.json`` remains a verifier-checked summary, never row evidence.
-    """
+    """Project one sealed checkpoint; its manifest is verified before any row is parsed."""
     checkpoint = verify_analytics_checkpoint(Path(directory))
     cards = _references(checkpoint, "cards.ndjson")
     sprints = _references(checkpoint, "sprints.ndjson")
@@ -121,20 +112,16 @@ def _references(checkpoint: AnalyticsCheckpoint, name: str) -> set[str]:
     references: set[str] = set()
     for _, row in _read_ndjson(checkpoint, name):
         reference = row.get("reference")
-        # Board exports retain archived rows.  The projection only needs to
-        # establish that an event subject belongs to the cut, so this is a
-        # membership collection, not an identity table.  Ignore rows that do
-        # not contribute a usable reference, including unrelated board rows.
+        # Only membership of an event subject in the cut matters, so rows without a reference are skipped.
         if isinstance(reference, str) and reference.strip():
             references.add(reference)
     return references
 
 
 def _events(checkpoint: AnalyticsCheckpoint) -> dict[str, _RecordedEvent]:
-    """The typed records of the checkpoint's `events.ndjson`, the pre-2026-09-10 file journal.
+    """The typed records of `events.ndjson` by event id.
 
-    That file is stored history: nothing appends to it any more, so it holds the outcomes recorded
-    before the PostgreSQL cutover and none after.
+    That file is the closed journal of the store before PostgreSQL, so later outcomes are not in it.
     """
     path = checkpoint.board.path("events.ndjson")
     events: dict[str, _RecordedEvent] = {}
@@ -217,9 +204,6 @@ def _outcome_rows(
         sprint_ref = payload.sprint_ref
         if sprint_ref is not None and sprint_ref not in sprints:
             _fail("analytics_dangling_sprint_ref", recorded, f"outcome sprint {sprint_ref!r} is absent")
-        # Event.from_record already establishes the event's Card subject. Keep
-        # this local assertion so a future typed-boundary change cannot turn a
-        # projection join into a live-card lookup.
         if outcome.ref not in cards:
             _fail("analytics_dangling_card_ref", recorded, f"outcome card {outcome.ref!r} is absent")
         refs = payload.source_event_ids
@@ -377,7 +361,7 @@ def _validate_usage_completeness(
 
 
 def _lineage_completeness(payload: AttemptOutcomePayload) -> dict[str, Any]:
-    """Expose v2 forward-lineage gaps independently from provider usage."""
+    """The outcome's missing required lineage facts, apart from its usage completeness."""
     missing = list(payload.lineage_missing())
     return {"complete": not missing, "missing": missing}
 

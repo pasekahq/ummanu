@@ -63,8 +63,7 @@ class CardMarkerMixin:
             content = self.render_marker(event)
 
             def effect() -> None:
-                # Re-read before comment, `_card` refusing a non-Card; post-write transport failure is
-                # uncertain.
+                # `_card` refuses a row that is not a Card before anything is written.
                 task = TaskReader(self.client).show(operation.ref)
                 _card(task)
                 task_id = self._card_task_id(task)
@@ -76,7 +75,7 @@ class CardMarkerMixin:
                         content=content,
                     )
                 except Exception as exc:
-                    # Only unavailable transport can hide an applied effect.
+                    # Only an unavailable transport can hide an applied effect: leave it to `confirm`.
                     from ummanu.kernel.errors import TaskError
 
                     if isinstance(exc, TaskError) and exc.code == "backend_unavailable":
@@ -99,7 +98,7 @@ class CardMarkerMixin:
             return MutationResult(entity, event, replayed=replayed)
 
     def recover_marker_comment(self, request_id: str) -> MutationResult:
-        """Publish a pending marker only after its exact rendered comment exists."""
+        """Commit a pending marker event once its exact rendered comment is on the card."""
         if self.canon is None:
             raise BoardProtocolError("Card marker recovery requires a configured data directory")
         event = self.canon.event(request_id)
@@ -123,12 +122,7 @@ class CardMarkerMixin:
 
     @staticmethod
     def _card_task_id(task: dict[str, Any]) -> int:
-        """The card's number, read through the one identity parser rather than one prefix.
-
-        A literal identity prefix here once answered `None` for every card another store word
-        normalized, so `report`, `verdict` and `decide` refused while the reader that produced
-        the identity worked (`board/backend.py`).
-        """
+        """The card's number, through `entity_number`, which accepts the prefix of any store."""
         task_id = entity_number("task", task.get("id"))
         if task_id is None:
             raise BoardProtocolError("board store returned an invalid Card")
@@ -136,10 +130,9 @@ class CardMarkerMixin:
 
     @staticmethod
     def _marker_is_proven(event: Event, task: dict[str, Any]) -> bool:
-        """Whether the board has the precise marker occurrence event staged.
+        """Whether the card holds at least as many identical comments as the ordinal the event staged.
 
-        Earlier protocol events did not retain an occurrence witness; they stay readable as historical
-        records, while every new occurrence requires its staged matching-row ordinal.
+        An event without an ordinal is an older record, proven by any matching comment.
         """
         content = CardMarkerMixin.render_marker(event)
         matching = sum(
@@ -164,7 +157,7 @@ class CardMarkerMixin:
 
     @staticmethod
     def render_marker(event: Event) -> str:
-        """Render the established marker grammar from complete typed data."""
+        """`render_marker_comment` with its refusal as a `BoardProtocolError`."""
         try:
             return render_marker_comment(event)
         except ValueError as exc:
@@ -227,7 +220,7 @@ class CardMarkerMixin:
             for key, value in existing.data.items()
             if key not in {"request_related_refs", "marker_occurrence"}
         }
-        # Admission is mutable; check the stable decision owner first.
+        # The visit is read from live card state, so a replay that omits it still matches.
         if existing.kind is EventKind.CARD_DECIDED and "assessment_visit" not in data:
             expected_data.pop("assessment_visit", None)
         if expected_data != data:

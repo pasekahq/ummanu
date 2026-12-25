@@ -1,4 +1,4 @@
-"""Audited repair of references duplicated by the released row-id allocator."""
+"""Audited repair of duplicated card references."""
 
 from __future__ import annotations
 
@@ -39,8 +39,7 @@ def _request_id(batch_request_id: str, task_id: int) -> str:
 
 
 def _summary(title: Any) -> str:
-    # Titles already crossed the task protocol's board redaction boundary. Keep preview bounded
-    # and single-line; descriptions and comments never enter it.
+    # Titles were redacted when written to the board.
     clean = " ".join(_text(title).split())
     return clean[:77] + "..." if len(clean) > 80 else clean
 
@@ -66,8 +65,8 @@ def _companion_conflicts(writer: TaskWriter, rows: list[dict[str, Any]], refs: s
         for field in _DEPENDENT_TASK_FIELDS:
             if meta.get(field) in refs:
                 conflicts.append(f"task metadata {field} on backend ID {task_id}")
-    # These are the reference-keyed current run-state companions. Historical runs.ndjson is
-    # append-only evidence and is disambiguated by the repair event's creation boundary.
+    # The run state keyed by reference. The append-only runs.ndjson is not checked: the repair event tells
+    # its older rows apart.
     for name in ("cards.json", "claims.json"):
         path = writer.data_dir / "runs" / name
         if not path.is_file():

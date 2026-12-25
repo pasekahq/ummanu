@@ -1,8 +1,7 @@
-"""Explicit execution assignment for dispatcher e2e questions without a sprint/origin.
+"""The PO assignment of a dispatcher e2e question that has no sprint and no PO origin.
 
-This is assignment to the PO, never provenance of a PO turn. The create request,
-purpose and sources are immutable; service resolution/successors live on that card.
-The extension survives normalized task export without a separate routing store.
+It assigns the card to the PO and never proves a PO turn. Request, purpose and sources are immutable; the
+executing session and its successors are recorded on the same card.
 """
 
 from __future__ import annotations

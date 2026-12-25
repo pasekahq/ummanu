@@ -54,11 +54,7 @@ def test_compose_text(owner_pid: int) -> str:
 
 @dataclass(frozen=True)
 class ComposeInstallation:
-    """Read-only view of the shipped Compose definition as it exists on disk.
-
-    The file lives outside the instance and is installed by root, so the
-    provisioner inspects it rather than trusting that it matches the shipped text.
-    """
+    """The state of the Compose definition on disk, which root installs outside the instance."""
 
     path: Path
     status: str
@@ -202,9 +198,8 @@ def _write_compose(
                 write_text_atomic(path, expected_text)
                 path.chmod(0o600)
             else:
-                # Replacing a user-owned file still requires write access to its root-owned
-                # parent. Preserve its owner; the invoking installation account owns a new file
-                # so it can inspect the definition on the next upgrade.
+                # The parent is root-owned, so even a user-owned file needs privileges. Its owner is
+                # kept; a new file belongs to the invoking account, which inspects it on the next upgrade.
                 owner = (
                     (os.getuid(), os.getgid())
                     if installed.status == "missing"
@@ -296,10 +291,9 @@ def provision(
 ) -> ProvisionOutcome | None:
     """Create a fresh store or reconcile a configured one without rotating credentials.
 
-    An absent configuration is an ordinary no-op unless bootstrap explicitly sets
-    ``allow_create``.  A pre-existing volume without configuration is refused because the
-    entrypoint environment is not an authority for the password already stored in that volume.
-    A configuration without its volume is a lost store: only ``allow_create`` may start an empty one.
+    Without a configuration it does nothing unless ``allow_create`` is set, and refuses an existing
+    volume, whose stored password it cannot know. A configuration without its volume is a lost store: only
+    ``allow_create`` may start an empty one.
     """
     instance = Path(instance_dir)
     if test_owner_pid is not None:
@@ -321,7 +315,7 @@ def provision(
             f"board store volume {volume_name} exists without board-store.env; refusing new credentials"
         )
     config = store.resolve(instance) if present else None
-    # Compose would create the missing volume, and an empty board would pass for the lost one.
+    # Compose would create the volume, and an empty board would pass for the lost one.
     if present and not allow_create and not dry_run and not _exists("volume", volume_name):
         raise BoardStoreError(
             f"board store volume {volume_name} is missing although board-store.env exists; refusing to "
@@ -389,7 +383,7 @@ def provision(
 
 
 def verify_roles(instance_dir: Path | str) -> None:
-    """Verify logins and the public-schema privilege contract after Alembic reaches head."""
+    """Verify the roles' attributes, logins and public-schema privileges after the migrations ran."""
     config = store.resolve(instance_dir)
     try:
         import psycopg

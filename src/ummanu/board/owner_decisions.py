@@ -1,9 +1,8 @@
-"""Quoted sprint authority. Array order is owner-answer order, never timestamp order.
+"""A sprint's standing owner decisions, each with the owner's quotation, in the order of the answers.
 
-Latest production answer wins for that project. Latest e2e grant/refusal wins for admission;
-each grant adds its finite runs once, without erasing earlier charges or unused budget.
-Advance consents are bounded data for the PO/observer, not implicit budget grants.
-Released permissions/counters remain the baseline when there is no quoted answer.
+The latest `production` entry of a project wins over the sprint's own list, and the latest `e2e_grant` or
+`e2e_refusal` decides admission. Each grant adds its runs once. An `advance_consent` is data for the PO
+and the observer, never a budget grant.
 """
 
 from __future__ import annotations
@@ -20,7 +19,7 @@ INPUT_FIELDS = frozenset({"id", "scope", "kind", "value", "quotation"})
 
 
 def parse_decisions(value: Any) -> list[dict[str, Any]]:
-    """Validate the complete input before any write; preserve the quotation verbatim."""
+    """Validate the whole list; quotations are kept verbatim."""
     if not isinstance(value, list):
         raise ValueError("owner_decisions must be a JSON list")  # noqa: TRY004 - uniform JSON value validation
     result = []

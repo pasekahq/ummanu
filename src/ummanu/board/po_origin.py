@@ -1,26 +1,15 @@
-"""PO delegation: the PO session a card came from, and where its result went (secretary-1792).
+"""PO delegation: the PO session a card came from, and the sessions that succeeded it.
 
-A card created by `task create --role po` inside a PO turn records its **origin**: the PO session of
-that turn and the request id of the input the turn answers, both read from the turn's environment
-(`UMMANU_PO_SESSION`, `UMMANU_PO_REQUEST`, set by `PoRunner.session_environment`). Nothing else
-sets it: there is no flag, another role's create ignores the environment, and only create writes it.
+Two JSON fields of the card's extension bag:
 
-Two typed fields of the extension bag (`extensions.extra`, docs/BOARD_STORE.md §8.2), JSON text, no
-column:
+- `po_origin`: the PO session and input request of the turn that created the card, read from that turn's
+  environment. Only create writes it, only for the PO role, and no flag sets it.
+- `po_return`: the dispatcher's own record: `executor`, the session it handed the card to, which does not
+  prove who completed it, and `successors` of closed or missing sessions, each route recorded before the
+  successor is opened.
 
-- `po_origin`: `{session, request}`, written once by create and never again;
-- `po_return`: the dispatcher's side, written only by the dispatcher (`TaskWriter.record_po_return`):
-  `executor`, the session the dispatcher handed a decision/operation card to (shown, never a proof of
-  who completed it: the completion records its own `po_session`); `successors`, per closed
-  or missing session of the origin's line the session that succeeded it (route recorded before it is
-  opened, id right after).
-
-What the card owes its origin session, and what was delivered, is not here: it is the card's rows of
-the origin-return outbox (`board/origin_outbox.py`), written in the transaction of each transition
-into Done or Blocked. `task show` attaches them to the `origin` block as `returns`.
-
-The origin's **line** is the origin session followed through `successors`: the session a result or
-an out-of-sprint decision/operation card goes to now (:func:`line_head`).
+What the origin session is owed lives in the outbox (`board/origin_outbox.py`). The origin's line is its
+session followed through `successors`; :func:`line_head` is where results go.
 """
 
 from __future__ import annotations
@@ -66,7 +55,7 @@ class ReturnState:
     """The dispatcher's side of a delegated card, as `po_return` holds it."""
 
     executor: str = ""
-    # closed or missing session -> {replaces, via, session}
+    # Closed or missing session -> {replaces, via, session}.
     successors: dict[str, dict[str, str]] = field(default_factory=dict)
 
     def to_json(self) -> dict[str, Any]:
@@ -90,7 +79,7 @@ def return_state(task: Mapping[str, Any]) -> ReturnState:
 
 
 def line_head(origin_session: str, state: ReturnState) -> str:
-    """The session of the origin's line that takes what is sent to the origin now."""
+    """The last session of the origin's line, which takes what is sent to the origin."""
     session, seen = origin_session, {origin_session}
     while (following := (state.successors.get(session) or {}).get("session")) and following not in seen:
         session = following
@@ -110,10 +99,7 @@ def in_line(session: str, origin_session: str, state: ReturnState) -> bool:
 
 
 def origin_view(task: Mapping[str, Any]) -> dict[str, Any] | None:
-    """The `origin` block `task show` and `task list` carry, or None for a card with no origin.
-
-    `returns` is filled by the reader from the card's outbox rows (`TaskReader`), empty here.
-    """
+    """The `origin` block of `task show` and `task list`, or None; `TaskReader` fills the empty `returns`."""
     origin = po_origin(task)
     if origin is None:
         return None

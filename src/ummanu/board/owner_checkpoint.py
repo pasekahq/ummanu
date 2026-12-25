@@ -1,4 +1,4 @@
-"""Complete stored bell facts, with explicit coverage and database-local row identities."""
+"""The owner events in the board checkpoint; row ids are local to a database."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ LEGACY_OWNER_COVERAGE = "checkpoint has no owner events coverage; unknown bell f
 
 
 class OwnerCheckpointError(ValueError):
-    """Stored bell facts cannot be restored without changing their semantics."""
+    """Owner events cannot be restored without changing their meaning."""
 
 
 def _fail(index: int, field: str) -> None:
@@ -27,7 +27,7 @@ def _fail(index: int, field: str) -> None:
 
 
 def validate_owner_records(rows: list[dict[str, Any]]) -> None:
-    """Require canonical stored fields in source identity order, including historical kinds."""
+    """Require canonical fields in ascending id order; read-only kinds are valid too."""
     if not isinstance(rows, list):
         raise OwnerCheckpointError("owner events must be a list")
     last = 0
@@ -63,12 +63,12 @@ def validate_owner_records(rows: list[dict[str, Any]]) -> None:
 
 
 def owner_coverage(rows: list[dict[str, Any]], payload: bytes) -> dict[str, Any]:
-    """Bind declared complete coverage, including zero rows, to exact bytes."""
+    """The declaration that binds the row count to the exact payload bytes."""
     return {"version": 1, "count": len(rows), "sha256": hashlib.sha256(payload).hexdigest()}
 
 
 def read_checkpoint_owner_events(directory: Path) -> list[dict[str, Any]] | None:
-    """Validate declared bell coverage before writes; absence of both declaration and file is legacy."""
+    """The validated owner events, or None for a checkpoint with neither declaration nor file."""
     try:
         board = open_checkpoint_board(directory)
         summary = read_export_summary(board)
@@ -100,7 +100,7 @@ def read_checkpoint_owner_events(directory: Path) -> list[dict[str, Any]] | None
 
 
 def require_owner_parity(expected: list[dict[str, Any]], actual: list[dict[str, Any]]) -> None:
-    """Prove all semantic fields and relative order while allowing local ID remapping."""
+    """Require equal events in equal order; row ids may differ."""
     indexed = {row["dedup_key"]: row for row in actual}
     for index, row in enumerate(expected):
         other = indexed.get(row["dedup_key"])
@@ -114,7 +114,7 @@ def require_owner_parity(expected: list[dict[str, Any]], actual: list[dict[str, 
 
 
 def scan_owner_secrets(text: str, scrub: Callable[[str], str]) -> None:
-    """Scan decoded stored fields so JSON escaping cannot hide known secret values."""
+    """Scan the decoded fields, so JSON escaping cannot hide a known secret."""
     rows = [json.loads(line) for line in ndjson_lines(text) if line.strip()]
     validate_owner_records(rows)
     for index, row in enumerate(rows):

@@ -1,9 +1,4 @@
-"""Typed payloads for the three control-plane Card marker events.
-
-The durable board-event wire format remains a dictionary. This module owns the
-closed marker schemas so callers normalize once at the host boundary and only
-project back to the released dictionary shape when an event is staged.
-"""
+"""Typed payloads of the three Card marker events; the recorded event data stays a dictionary."""
 
 from __future__ import annotations
 
@@ -168,13 +163,7 @@ MarkerPayload: TypeAlias = ReportPayload | VerdictPayload | DecisionPayload
 
 
 def marker_payload_from_data(kind: str, reason: str, data: Mapping[str, Any]) -> MarkerPayload:
-    """Normalize one released marker dictionary without changing its wire projection.
-
-    The event may carry additional immutable evidence such as digests,
-    ``assessment_visit`` or adapter recovery fields. Those remain byte-for-byte
-    equivalent at the dictionary boundary while the closed marker vocabulary is
-    represented by a typed value internally.
-    """
+    """Parse one marker's event data; its extra fields, such as digests and visits, are kept unchanged."""
     body = data.get("body")
     if not isinstance(body, str) or not body.strip():
         raise ValueError("control-plane marker events require a non-empty body")

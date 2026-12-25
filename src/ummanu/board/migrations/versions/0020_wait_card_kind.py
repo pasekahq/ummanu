@@ -1,9 +1,7 @@
-"""Card kind `wait`: a durable, headless wait the dispatcher advances (secretary-1790).
+"""Card kind `wait`: a durable, headless wait the dispatcher advances.
 
-`task_type`'s named CHECK is restated with `wait`; NULL stays legal for the legacy row that never
-named a type, and every existing row loads unchanged. The kind adds no column: its spec and the
-dispatcher's state are typed fields of the extension bag (`wait`, `wait_state`, `wait_cancel`).
-The downgrade restores the 0017 constraint, and refuses while a `wait` card exists.
+Its spec and state are extension-bag fields, so there is no column. The downgrade refuses while a `wait`
+card exists.
 """
 
 from __future__ import annotations
@@ -19,7 +17,7 @@ TASK_TYPE_CHECK = "task_type_is_a_known_type_or_nothing"
 
 
 def upgrade() -> None:
-    # Spelled here, not imported: a revision is frozen at what it was when it shipped.
+    # Spelled here, not imported: a shipped revision is frozen.
     op.drop_constraint(TASK_TYPE_CHECK, "tasks", type_="check")
     op.create_check_constraint(
         TASK_TYPE_CHECK,

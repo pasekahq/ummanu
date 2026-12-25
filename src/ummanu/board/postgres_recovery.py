@@ -1,7 +1,7 @@
-"""Version-matched PostgreSQL dump and local restore primitives.
+"""Version-matched PostgreSQL dump and local restore.
 
-Passwords travel only through a mode-0600 pgpass file mounted into the pinned
-client container.  They are never command arguments, output, or archive data.
+Passwords travel only in a mode-0600 pgpass file mounted into the client container, never in command
+arguments, output or the archive.
 """
 
 from __future__ import annotations
@@ -76,13 +76,10 @@ def inspect_source(instance_dir: Path) -> tuple[BoardStoreConfig, dict[str, Any]
 
 
 def create_dump(config: BoardStoreConfig, destination: Path, metadata: dict[str, Any]) -> dict[str, Any]:
-    """Dump the store and count its tables at one instant.
+    """Dump the store and count its tables on one snapshot.
 
-    The counts are what restore compares the restored store with, so they must describe the
-    dump and not the store a moment earlier or later: a writer that commits between the two
-    (the pipeline pause's own freeze records, for one) would make an honest archive
-    unrestorable.  One REPEATABLE READ transaction exports its snapshot, counts inside it, and
-    holds it open while `pg_dump --snapshot` reads the same one.
+    Restore compares against the counts, so a commit between count and dump would make the archive
+    unrestorable: one REPEATABLE READ transaction counts and stays open while `pg_dump` reads its snapshot.
     """
     import psycopg
 
@@ -177,7 +174,6 @@ def restore_dump(
         stage = Path(temporary)
         stage.chmod(0o700)
         staged_dump = stage / "postgres.dump"
-        # copyfileobj keeps the archive-sized object out of Python memory.
         with dump.open("rb") as source, staged_dump.open("wb") as output:
             while chunk := source.read(1024 * 1024):
                 output.write(chunk)
@@ -233,7 +229,6 @@ def _table_counts(connection: Any) -> dict[str, int]:
     ).fetchall()
     result: dict[str, int] = {}
     for (name,) in rows:
-        # Names come only from pg_catalog and are identifier-quoted by psycopg.
         from psycopg import sql
 
         result[str(name)] = int(

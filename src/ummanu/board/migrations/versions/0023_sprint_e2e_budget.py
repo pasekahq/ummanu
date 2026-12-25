@@ -1,15 +1,7 @@
-"""A sprint's e2e run budget, and the bell kind of an e2e budget nobody can raise (secretary-1796).
+"""A sprint's e2e run budget and its charges, and the `needs_owner` event kind `e2e_budget_spent`.
 
-Two columns on `sprints`: `e2e_budget` (runs the sprint may dispatch, default 3) and `e2e_used` (runs it
-dispatched), with one CHECK that neither is negative. The server defaults give every existing sprint,
-open ones included, a budget of 3 and nothing used. The table-level grants on `sprints` cover them.
-One new table, `sprint_e2e_charges`: one row per charged run (its dispatch id is the key, the card, the
-sprint, when), written with the increment in the transaction of the run's intent.
-
-`owner_event_kind_in_vocabulary` and `owner_event_class_follows_kind` are restated with
-`e2e_budget_spent`, a `needs_owner` kind: a card outside every sprint, with no PO origin, whose per-card
-e2e cap is spent. The downgrade restores the 0021 constraints and drops the table and the columns; it refuses while an
-`e2e_budget_spent` event exists.
+Every existing sprint, open ones included, gets a budget of 3 and nothing used. The downgrade refuses
+while an `e2e_budget_spent` event exists.
 """
 
 from __future__ import annotations
@@ -47,7 +39,7 @@ def upgrade() -> None:
     # The dispatcher charges as the app role; nothing updates or deletes a charge.
     op.execute(f"GRANT SELECT, INSERT ON sprint_e2e_charges TO {APP_ROLE}")
     op.execute(f"GRANT SELECT ON sprint_e2e_charges TO {READ_ROLE}")
-    # Spelled here, not imported: a revision is frozen at what it was when it shipped.
+    # Spelled here, not imported: a shipped revision is frozen.
     op.drop_constraint(KIND_CHECK, "owner_events", type_="check")
     op.create_check_constraint(
         KIND_CHECK,

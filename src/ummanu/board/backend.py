@@ -1,9 +1,7 @@
-"""The board client and the identity vocabulary every normalized record shares.
+"""The board client of an installation and the identity vocabulary its callers share with it.
 
-There is one board backend, the PostgreSQL board store (`docs/BOARD_STORE.md`), and nothing selects
-it: `board_client` always builds the store's client for an installation.  What stays here is the
-vocabulary every caller shares with that client -- the capabilities a call site asks for, the
-integer key ranges of the transport, and the `<kind>_<store>_<n>` identities a row carries.
+The PostgreSQL board store (docs/BOARD_STORE.md) is the only backend. The vocabulary is the capabilities
+a call site asks for, the transport's integer key ranges and the `<kind>_<store>_<n>` row identities.
 """
 
 from __future__ import annotations
@@ -19,7 +17,7 @@ BOARD_STORE_KIND = "postgres"
 
 
 class BoardIdentityError(RuntimeError):
-    """A board identity or key is outside the vocabulary this build knows how to read."""
+    """A board identity or key is outside the vocabulary this build reads."""
 
 
 class BoardCapability(StrEnum):
@@ -30,7 +28,7 @@ class BoardCapability(StrEnum):
     PRODUCT_ISSUE = "product/issue"
 
 
-#: Compatibility exports for existing callers.  They are `str`-compatible enum members.
+#: Short names for the enum members.
 CARD = BoardCapability.CARD
 SPRINT = BoardCapability.SPRINT
 PRODUCT_ISSUE = BoardCapability.PRODUCT_ISSUE
@@ -39,11 +37,9 @@ PRODUCT_ISSUE = BoardCapability.PRODUCT_ISSUE
 POSTGRES_SERVES: frozenset[BoardCapability] = frozenset({CARD, PRODUCT_ISSUE, SPRINT})
 
 
-# Every normalized entity shares the integer-addressed board-client vocabulary.  These ranges
-# are its one namespace: Cards use an immutable stored key in the positive range below two
-# billion, while Sprint, Product and Issue keys are stored and indexed beside their string
-# identity.  Sprint reserves two disjoint
-# half-ranges so numbered references are reversible without colliding with custom references.
+# The integer keys of the board client are one namespace: Cards below two billion, then a range per
+# record kind. A Sprint range is split in half, so numbered references stay reversible and never collide
+# with hashed custom ones.
 CARD_KEY_BASE = 1
 CARD_KEY_LIMIT = 2_000_000_000
 RECORD_KINDS = ("sprint", "product", "issue")
@@ -54,7 +50,7 @@ _ASCII_NUMBERED_SPRINT_REF = re.compile(r"^sprint:([0-9]+)$")
 
 
 def sprint_reference_number(identifier: object) -> int | None:
-    """Return a canonical ASCII ``sprint:N`` number, or None for a custom Sprint ref."""
+    """The number of a canonical ``sprint:N`` reference, or None for a custom one."""
     text = str(identifier).strip()
     match = _ASCII_NUMBERED_SPRINT_REF.fullmatch(text)
     if match is None:
@@ -66,7 +62,7 @@ def sprint_reference_number(identifier: object) -> int | None:
 
 
 def record_key(kind: str, identifier: str) -> int:
-    """Return the stable SQL transport key for one normalized non-Card identity."""
+    """The stable transport key of one Sprint, Product or Issue identity."""
     if kind not in RECORD_KINDS:
         raise BoardIdentityError(f"a board record names one of {', '.join(RECORD_KINDS)}, not {kind!r}")
     text = str(identifier).strip()
@@ -86,7 +82,7 @@ def record_key(kind: str, identifier: str) -> int:
 
 
 def record_key_kind(value: object) -> str | None:
-    """Return the normalized non-Card kind for a transport key, or None for a Card key."""
+    """The record kind whose range holds this transport key, or None."""
     try:
         number = int(value)  # type: ignore[call-overload]
     except (TypeError, ValueError):
@@ -99,7 +95,7 @@ def record_key_kind(value: object) -> str | None:
 
 
 def card_transport_key(value: object) -> int | None:
-    """Return a valid Card transport key, or ``None`` outside the Card namespace."""
+    """The value as a Card transport key, or None outside the Card range."""
     try:
         number = int(value)  # type: ignore[call-overload]
     except (TypeError, ValueError):
@@ -113,14 +109,10 @@ def board_client(
     serves: tuple[BoardCapability, ...] = (CARD,),
     role: str = "app",
 ) -> Any:
-    """The board client for one installation: the PostgreSQL board store's.
+    """The board client of one installation, which its reader, writer, audit owner and host follow.
 
-    This is the single construction path: reader, writer, audit owner and host adapter all follow
-    the client that comes back.  Nothing here probes for `board-store.env`; a store with no
-    configuration refuses with the store's own reason, which is the diagnosis an operator needs.
-
-    `serves` is what the call site needs from the client it is asking for.  Every surface is served
-    by the store today, so a surface outside `POSTGRES_SERVES` is a programming error refused by name.
+    An unusable or unconfigured store raises `TaskError` with the store's own reason. `serves` names the
+    surfaces the call site needs; one outside `POSTGRES_SERVES` is refused.
     """
     from ummanu.kernel.errors import TaskError
 
@@ -147,13 +139,7 @@ def card_client(instance_dir: str | Path, *, role: str = "app") -> Any:
 
 
 def _store_refusal(exc: Exception) -> Exception:
-    """A store refusal, in the vocabulary `run_task_command` already prints (`TaskError`).
-
-    `BoardStoreError` is a `RuntimeError`, and a `RuntimeError` reaching a CLI handler is a
-    traceback.  Every command that reads or writes cards already renders `TaskError` as a named
-    refusal with an exit status, so a `board-store.env` that is missing, malformed or tracked by
-    git leaves here as `backend_unavailable` carrying the store's own sentence.
-    """
+    """The `TaskError` for a store refusal: CLI handlers print it, a `BoardStoreError` is a traceback."""
     from ummanu.kernel.errors import TaskError
 
     return TaskError("backend_unavailable", f"board store is not usable: {exc}", 1)
@@ -161,16 +147,15 @@ def _store_refusal(exc: Exception) -> Exception:
 
 ENTITY_KINDS = ("task", "sprint")
 
-#: `<kind>_<store word>_<n>`.  The store word is any lowercase word, so identities an earlier store
-#: minted before the cutover (`docs/BOARD_STORE.md` §9) still read back to their number.
+#: `<kind>_<store word>_<n>`. Any lowercase store word matches, because recorded history holds identities
+#: of an earlier store (docs/BOARD_STORE.md §9).
 _ENTITY_IDENTITY = re.compile(r"^(?P<kind>[a-z]+)_[a-z]+_(?P<number>[0-9]+)$")
 
 
 def entity_id(kind: str, number: int) -> str:
-    """Mint `<kind>_postgres_<n>`: the one identity a normalized row carries.
+    """The `<kind>_postgres_<n>` identity of a row, where `number` is its `board_key`.
 
-    `kind` says whether the row is a card or a sprint and `number` is the store's own number for it,
-    its `board_key`.  It is minted here and nowhere else, and `entity_number` reads it back.
+    Minted only here; `entity_number` reads it back.
     """
     if kind not in ENTITY_KINDS:
         raise BoardIdentityError(f"an entity identity names one of {', '.join(ENTITY_KINDS)}, not {kind!r}")
@@ -178,13 +163,9 @@ def entity_id(kind: str, number: int) -> str:
 
 
 def entity_number(kind: str, value: object) -> int | None:
-    """Read the number back out of a `<kind>_<store word>_<n>` identity, or out of a bare number.
+    """The positive number in a `<kind>_<store word>_<n>` identity, or None when it is not of this kind.
 
-    `None` means the value is not an identity of this kind, and every caller turns that into its
-    own refusal.  The store word is not checked against today's: history recorded before the
-    cutover carries another one, and those identities must keep resolving to the same number.  A
-    bare number is still accepted, because the file journal holds records written before the
-    identity carried a store at all.
+    A bare number is accepted too: old journal records carry no store word.
     """
     if kind not in ENTITY_KINDS:
         raise BoardIdentityError(f"an entity identity names one of {', '.join(ENTITY_KINDS)}, not {kind!r}")

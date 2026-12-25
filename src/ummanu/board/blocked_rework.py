@@ -1,8 +1,4 @@
-"""A rework decision recorded on a Blocked card, and the visit it belongs to.
-
-The decision carries the event id of the card's move into Blocked under `BLOCKED_VISIT_KEY`, where an
-Assessment decision carries `assessment_visit`. The same write returns the card to Ready.
-"""
+"""A rework decision recorded on a Blocked card, bound to its visit: the event id of the move into Blocked."""
 
 from __future__ import annotations
 
@@ -50,7 +46,7 @@ def decision_resolution(events: Iterable[dict[str, Any]]) -> tuple[str, dict[str
 
 
 def decision_visit(data: dict[str, Any]) -> str:
-    """The visit one decision payload names."""
+    """The Blocked or Assessment visit a decision payload names."""
     return str(data.get(BLOCKED_VISIT_KEY) or data.get("assessment_visit") or "")
 
 

@@ -107,7 +107,7 @@ def _entity_payload(entity: Product | Issue) -> dict[str, Any]:
         "description": entity.description,
         "close_reason": entity.close_reason,
     }
-    # Absent rather than null without a link, so the events of Issues without one keep their bytes.
+    # Absent rather than null without a link, so event data recorded without the field still matches.
     if entity.github_issue is not None:
         data["github_issue"] = entity.github_issue.payload()
     return data
@@ -119,7 +119,7 @@ def _event_data(
     edit: DescriptionEdit | None = None,
     fields: FieldEdit | None = None,
 ) -> dict[str, Any]:
-    """The normalized entity plus explicit description- or field-operation evidence, when present."""
+    """The entity payload plus the evidence of a description or field edit, when there is one."""
     data = _entity_payload(entity)
     if append is not None:
         data["append"] = append.event_data()

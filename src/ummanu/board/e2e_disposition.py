@@ -1,8 +1,7 @@
-"""Non-monetary after-merge dispositions, carried by native PO completion records.
+"""The PO's disposition of an unresolved after-merge e2e run, read from its operation card's completion.
 
-One run owns one operation. Completion evidence is historical; only an unresolved
-operation or concrete planned follow-up can be the active holder. The dispatcher
-applies this rule under card row locks and recovers pending work from durable marks.
+One run owns one operation card. Only that unresolved operation or its planned follow-up can hold the
+covered cards. The dispatcher applies these rules under card row locks.
 """
 
 from __future__ import annotations
@@ -33,7 +32,7 @@ def safe_retry(run: e2e_record.E2eRun) -> bool:
 
 
 def source_obligation(task: Mapping[str, Any], *, superseded: bool) -> bool:
-    """Retention is visibility, not disposition of a code card's e2e obligation."""
+    """Whether a card still owes its e2e result. Archiving by Done retention does not end that."""
     return task.get("type", "code") == "code" and not superseded
 
 
@@ -57,7 +56,7 @@ def owns_mark(
     superseded: bool = False,
     runs: list[e2e_record.E2eRun] | None = None,
 ) -> bool:
-    """Current merge/run/holder wins over old recovery, including released 0024 marks."""
+    """Whether this run's disposition may still change the mark: no newer merge, run or holder owns it."""
     if (
         superseded
         or (task is not None and not source_obligation(task, superseded=superseded))
@@ -92,10 +91,10 @@ def hotfix_obligation(
     created: Mapping[str, Any] | None,
     superseded: bool,
 ) -> bool:
-    """An actual released hotfix is independent of its covered source marks.
+    """Whether the run's hotfix card is still Blocked on this disposition.
 
-    The caller reads create authority under the same locks as run/card evidence.
-    Missing or inconsistent authority is degraded, never a terminal conclusion.
+    `created` is its create event, read under the same locks as the run and the card. One that does not
+    prove the dispatcher's create raises, never answers False.
     """
     if (
         not created
@@ -130,7 +129,7 @@ def completion_identity(operation: str, carrier: str, run: e2e_record.E2eRun) ->
 
 
 def parse_outcome(text: str, *, operation: str, carrier: str, run: e2e_record.E2eRun) -> dict[str, Any]:
-    """Strict finite record; no prose, budget grant, or truthy coercion is authority."""
+    """Parse the PO's disposition record; anything but its exact fields and values raises ValueError."""
     value = json.loads(text)
     identity = completion_identity(operation, carrier, run)
     if not isinstance(value, dict) or any(value.get(key) != expected for key, expected in identity.items()):
@@ -171,7 +170,7 @@ def disposition_effect(
     sprint: Callable[[str], dict[str, Any]],
     superseded: Callable[[str], bool],
 ) -> dict[str, str]:
-    """Authoritative outcome rule. Read failures propagate; they are never terminal evidence."""
+    """What the operation's state decides about the run; read failures propagate, never decide."""
     ref = str(operation["ref"])
 
     def neutral(why: str) -> dict[str, str]:
@@ -197,8 +196,7 @@ def disposition_effect(
         return neutral(
             "Operation completed without a structured E2E disposition; PO must reopen and natively complete this operation with a bound outcome"
         )
-    # A PO comment alone is not a completion. Require the native atomic In progress
-    # -> Done transition with this exact rendered record and its actual PO session.
+    # A PO comment alone is not a completion: the In progress to Done transition must carry this record.
     record = render_po_completion_record("operation", fields)
     completed = next(
         (event for event in reversed(events) if (edge := card_transition_of(event)) and edge[1] == "done"),

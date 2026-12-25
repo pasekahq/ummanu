@@ -1,19 +1,9 @@
-"""Production rights: the production an `operation` card touches, and the sprint's rule (secretary-1764).
+"""Production rights: the production an `operation` card touches, and the sprint's rule on it.
 
-An `operation` card names the production it touches at create (`task create --touches-production
-<project>|none`); no other kind carries it. The value is one typed field of the card's extension bag
-(`extensions.extra`, docs/BOARD_STORE.md §8.2), so no column and no migration: `touches_production`,
-a registered project id or `none`. Only create writes it, and it is read only through
-:func:`touches_production`, which treats a malformed value as no value rather than a guess.
-
-A sprint allows its operations some productions (`sprint create --allow-production`, and later
-`sprint allow-production --role po`, stored as `sprints.allowed_productions`). The PO service
-evaluates the rule, in one place, when it queues a dispatcher's input
-(`ummanu.po.service.PoService.submit`), and refuses nothing by it: every operation goes to the PO
-as a normal turn, and :func:`rights_note` tells the PO what the rule says. A production the sprint
-allows (or `none`) runs with no confirmation; any other one the PO decides under the owner's
-standing rule, and records with `sprint allow-production` or hands the card to the owner
-(secretary-1769).
+Only create writes the card's `touches_production` field (a registered project id or `none`). A sprint
+carries its allowed productions. The rule refuses nothing: every operation goes to the PO, and
+:func:`rights_note` tells it whether the production is allowed or its own decision under the owner's
+standing rule.
 """
 
 from __future__ import annotations
@@ -27,9 +17,9 @@ from ummanu.board.extension_bag import EXTENSION_BAG
 TOUCHES_PRODUCTION = "touches_production"
 #: The value of an operation card that touches no production.
 NO_PRODUCTION = "none"
-#: The one kind that names its production.
+#: The only kind that names a production.
 OPERATION_KIND = "operation"
-# A registered project id as the registry writes one; anything else is not a production.
+# A registered project id as the registry spells one.
 _PRODUCTION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 
@@ -45,8 +35,7 @@ def touches_production(task: Mapping[str, Any]) -> str | None:
 def create_refusal(kind: str, value: str, registered: Iterable[str] | None) -> str:
     """Why `--touches-production value` cannot go on a new card of `kind`, or `""`.
 
-    `registered` is the installation's project registry, read only for an operation card that names
-    a project; `sprint create --allow-production` validates its projects against the same registry.
+    `registered` holds the registry's project ids; only an operation card that names a project needs it.
     """
     if kind != OPERATION_KIND:
         return (
@@ -66,28 +55,25 @@ def create_refusal(kind: str, value: str, registered: Iterable[str] | None) -> s
     return ""
 
 
-#: What a dispatcher input is (`card_facts`'s `input`): the card itself, or the owner's answer to a
-#: card handed to the owner, which is not checked again (the owner decided).
+#: What a dispatcher input is: the card itself, or the owner's answer to a card handed to the owner, which
+#: is not checked again.
 CARD_INPUT = "card"
 OWNER_ANSWER_INPUT = "owner_answer"
 INPUTS = (CARD_INPUT, OWNER_ANSWER_INPUT)
-#: The one operation card the dispatcher itself cuts, and only under this request-id prefix
-#: (secretary-1824): the release whose production activation was refused (the target's board schema
-#: could not be applied) hands the PO one operation to recover it. The dispatcher creates no other
-#: operation, and this one touches the production of the card it released (`TaskWriter._create`).
+#: The request-id prefix of the only operation card the dispatcher creates: the recovery of a release whose
+#: production activation was refused. It touches the production of the released card.
 ACTIVATION_OPERATION_REQUEST_PREFIX = "dispatcher-release-activation-op-"
 
 #: The kinds a dispatcher input may be about.
 PO_CARD_KINDS = ("decision", OPERATION_KIND)
-#: A wait card's outcome delivered to a PO session its creator named (secretary-1790). The session
-#: may belong to no sprint, and the wait touches no production, so neither is asked of it.
+#: A wait card's outcome delivered to a PO session: it names no production, and the session may belong to
+#: no sprint.
 WAIT_KIND = "wait"
 WAIT_OUTCOME_INPUT = "wait_outcome"
-#: The result of a card a PO session delegated, returned to that session when the card settles in
-#: Done or Blocked (secretary-1792). Any kind, in a sprint or not; it is a result, not an operation,
-#: so it names no production and gets no rights section.
+#: The result of a card of any kind a PO session delegated, returned once it settles in Done or Blocked. It
+#: names no production and gets no rights section.
 DELEGATED_RESULT_INPUT = "delegated_result"
-#: The inputs the dispatcher is done with once the PO service took them; it follows the others to their
+#: The inputs the dispatcher is done with once the PO service took them. It follows the others to their
 #: end and escalates a turn that failed.
 HANDED_OVER_INPUTS = (DELEGATED_RESULT_INPUT, WAIT_OUTCOME_INPUT)
 
@@ -126,8 +112,7 @@ def facts_problem(card: Any) -> str:
         )
     if not isinstance(card.get("card_ref"), str) or not card["card_ref"].strip():
         return "the card facts name no card_ref"
-    # An empty sprint_ref is a decision/operation card a PO session cut outside every sprint
-    # (secretary-1792): that session executes it, and it has no sprint allowance.
+    # An empty sprint_ref is a card a PO session cut outside every sprint: that session executes it.
     if not isinstance(card.get("sprint_ref"), str):
         return "the card facts name no sprint_ref"
     if card.get("kind") not in PO_CARD_KINDS:
@@ -137,7 +122,7 @@ def facts_problem(card: Any) -> str:
     production = card.get("touches_production")
     if card["kind"] != OPERATION_KIND:
         return "" if production is None else f"a {card['kind']} card names no production"
-    # The owner's answer is not checked again, so it needs no production to check.
+    # The owner's answer is not checked again, so it needs no production.
     if production is None and card["input"] == OWNER_ANSWER_INPUT:
         return ""
     if not isinstance(production, str) or not _PRODUCTION.match(production):
@@ -151,7 +136,7 @@ def is_allowed(production: str, allowed: Iterable[str]) -> bool:
 
 
 def rights_line(production: str, sprint_ref: str, allowed: Iterable[str]) -> str:
-    """What the rule was evaluated on: the card's production and what its sprint allows."""
+    """The facts the rule was evaluated on, as one line."""
     return f"touches production {production}; sprint {sprint_ref} allows [{', '.join(allowed)}]"
 
 
@@ -160,7 +145,7 @@ RIGHTS_HEADING = "## Production rights (the PO service)"
 
 
 def allow_production_command(sprint_ref: str, production: str, request_id: str) -> str:
-    """The exact command the PO runs to allow a production on its sprint (`--reason` is the PO's)."""
+    """The command the PO runs to allow a production on its sprint; the PO fills in `--reason`."""
     return (
         f"python3 -P -m ummanu sprint allow-production --ref {sprint_ref} --role po --project {production} "
         f"--reason '<text>' --request-id {request_id}"
@@ -177,11 +162,8 @@ def rights_note(
 ) -> str:
     """The section the PO service adds to an operation card's input: the rule's verdict and what to do.
 
-    `allowed` is the sprint's list, or None for `none`, which is allowed without reading the sprint.
-    A production the sprint does not allow is not refused: the PO decides it under the owner's
-    standing rule and either records an allowance (`allow_production_command`, `request_id` its id)
-    or hands the card to the owner. An operation cut outside every sprint (`sprint_ref` empty) has
-    no allowance to read or record: the PO decides it under the same rule, with nothing to record.
+    `allowed` is the sprint's list, or None when no sprint was read. A standing owner decision on the
+    production wins over that list. `request_id` goes into the command that records a new allowance.
     """
     if not sprint_ref and production != NO_PRODUCTION:
         return (

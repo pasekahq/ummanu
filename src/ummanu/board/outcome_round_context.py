@@ -1,4 +1,4 @@
-"""Typed durable hand-off for attempt outcome round identity."""
+"""The durable record that hands a round's identity to attempt outcome freezing."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from typing import Any, Self, cast
 
 
 class OutcomeRoundPhase(StrEnum):
-    """A point whose exact round/source identity is handed to outcome freezing."""
+    """The point of a round that recorded the hand-off."""
 
     WORKER = "worker"
     REVIEW = "review"
@@ -53,12 +53,7 @@ def _string(value: object, message: str) -> str:
 
 @dataclass(frozen=True, slots=True)
 class OutcomeRoundContext:
-    """Immutable value for the released v1/v2 outcome-round hand-off document.
-
-    The journal dictionary is a compatibility boundary. Domain code carries this
-    value; ``to_data`` is the only place that projects it back to the historical
-    field set.
-    """
+    """The outcome-round hand-off record, version 1 or 2; ``to_data`` gives its recorded form."""
 
     version: int
     phase: OutcomeRoundPhase
@@ -114,7 +109,7 @@ class OutcomeRoundContext:
 
     @classmethod
     def from_data(cls, data: Mapping[str, object]) -> Self:
-        """Normalize one released wire document without accepting additive fields."""
+        """Parse one recorded document; a missing or additional field raises ValueError."""
         version_value = data.get("version")
         expected = _V2_FIELDS if version_value == 2 else _V1_FIELDS
         if set(data) != expected or version_value not in {1, 2}:
@@ -184,7 +179,7 @@ class OutcomeRoundContext:
         )
 
     def to_data(self) -> dict[str, Any]:
-        """Project the exact historical journal dictionary for this version."""
+        """The recorded document, with exactly the fields of this version."""
         data: dict[str, Any] = {
             "version": self.version,
             "phase": self.phase.value,

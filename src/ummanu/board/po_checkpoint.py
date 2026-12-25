@@ -1,4 +1,4 @@
-"""Complete, inert PO SQL records on the board cut's connection and snapshot."""
+"""The PO SQL records in the board checkpoint, read on the board export's connection and snapshot."""
 
 from __future__ import annotations
 
@@ -22,7 +22,6 @@ RESTORED_PO_COVERAGE = (
     "queue, attachments and provider readiness are not restored"
 )
 
-# Explicit SQL columns, including nullable values; no display projections or read limits.
 PO_COLUMNS = {
     "po_sessions": (
         "session_id",
@@ -82,7 +81,7 @@ def _fail(table: str, index: int, field: str) -> None:
 
 
 def export_po_records(client: Any) -> dict[str, list[dict[str, Any]]]:
-    """Read all four tables on the caller's active SQL read snapshot, without writes."""
+    """Read all four tables on the caller's active snapshot."""
     result = {}
     for table, columns in PO_COLUMNS.items():
         rows = client._query(f"SELECT {', '.join(columns)} FROM {table} ORDER BY {_ORDER[table]}")
@@ -97,7 +96,7 @@ def export_po_records(client: Any) -> dict[str, list[dict[str, Any]]]:
 
 
 def validate_po_records(records: Any) -> None:
-    """Require exact fields, SQL types, source identity/order and all PO foreign keys and states."""
+    """Require exact fields and SQL types, source order, consistent states and resolving foreign keys."""
     if not isinstance(records, dict) or set(records) != set(PO_COLUMNS):
         raise PoCheckpointError("PO SQL table coverage is invalid")
     for table, columns in PO_COLUMNS.items():
@@ -190,7 +189,7 @@ def validate_po_records(records: Any) -> None:
 
 
 def po_coverage(records: dict[str, list[dict[str, Any]]], payload: bytes) -> dict[str, Any]:
-    """Bind explicit complete table counts to the exact PO file bytes, including empty tables."""
+    """The declaration that binds every table's row count to the exact PO file bytes."""
     return {
         "version": 1,
         "counts": {table: len(rows) for table, rows in records.items()},
@@ -199,7 +198,7 @@ def po_coverage(records: dict[str, list[dict[str, Any]]], payload: bytes) -> dic
 
 
 def read_checkpoint_po(directory: Path) -> dict[str, list[dict[str, Any]]] | None:
-    """Validate declared PO coverage; only an absent declaration and file mean legacy absence."""
+    """The validated records, or None for a checkpoint with neither declaration nor file."""
     try:
         board = open_checkpoint_board(directory)
         summary = read_export_summary(board)
@@ -229,7 +228,7 @@ def read_checkpoint_po(directory: Path) -> dict[str, list[dict[str, Any]]] | Non
 
 
 def scan_po_secrets(text: str, scrub: Callable[[str], str]) -> None:
-    """Scan decoded fields as well as their serialized form, naming only table/ordinal/field."""
+    """Scan decoded fields and their serialized form, naming only the table, row index and field."""
     records = json.loads(text)
     validate_po_records(records)
     for table, rows in records.items():

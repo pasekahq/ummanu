@@ -1,8 +1,6 @@
-"""A real card decision/PO wait can publish its own needs_owner event.
+"""Owner event kind `card_waits_for_person`, a `needs_owner` kind, with one event for each existing wait.
 
-Only the vocabulary constraints widen. Previous rows, columns and kind/class meanings
-remain unchanged; the previous runtime reads unknown kinds as ordinary OwnerEvent rows.
-The releasing runtime already supports this additive declaration and these Alembic APIs.
+Additive: the previous release reads an unknown kind as an ordinary event.
 """
 
 from alembic import op
@@ -30,8 +28,7 @@ def upgrade() -> None:
         "(class = 'needs_owner') = (kind IN ('card_handed_to_owner','steward_needs_human','e2e_budget_spent',"
         "'e2e_after_merge','card_waits_for_person'))",
     )
-    # Existing real waits also need a bell after the upgrade. Backfill only open,
-    # unresolved sprint cards, with no already open needs_owner event; no GET writes.
+    # Existing waits need an event too: cards of open sprints with no unread needs_owner event.
     op.get_bind().exec_driver_sql(
         "INSERT INTO owner_events (kind, class, subject_ref, text, created_at, dedup_key) "
         "SELECT 'card_waits_for_person', 'needs_owner', t.task_ref, "

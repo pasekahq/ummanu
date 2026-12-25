@@ -1,11 +1,9 @@
-"""Durable owner turns on PO cards, written with card audit and owner events.
+"""Durable owner turns on PO cards, kept in the card's extension bag.
 
-The released three-field waiting_owner mark remains the unanswered explicit handover.
-An answer clears it atomically and stores owner_answer (JSON text) with the handover and
-answer audit IDs, verbatim quotation, original mark, session and answer time. Delivery
-uses this record even after the initial PO turn ended. owner_escalation (JSON text) names
-an unresolved PO ownership/answer episode and its explicit reason. Transitions settle it;
-new handovers replace it. No read creates or clears these facts.
+The three-field `waiting_owner` mark is an unanswered handover. The answer clears it in the same
+transaction and stores `owner_answer`, which delivery uses even after the PO turn ended.
+`owner_escalation` names an unresolved PO episode and its reason; a transition settles it and a new
+handover replaces it. No read creates or clears these facts.
 """
 
 from __future__ import annotations
@@ -21,7 +19,7 @@ WAITING_OWNER = "waiting_owner"
 WAITING_OWNER_REASON = "waiting_owner_reason"
 WAITING_OWNER_BY = "waiting_owner_by"
 MARK_KEYS = (WAITING_OWNER, WAITING_OWNER_REASON, WAITING_OWNER_BY)
-#: The metadata write that removes the mark: an empty value is a removal from the bag.
+#: The metadata write that removes the mark: an empty value removes the key from the bag.
 CLEAR_MARK = {key: "" for key in MARK_KEYS}
 OWNER_ANSWER = "owner_answer"
 OWNER_ESCALATION = "owner_escalation"
@@ -29,7 +27,7 @@ OWNER_ANSWER_RECORDED = "owner_answer_recorded"
 
 
 def attention_record(task: Mapping[str, Any], key: str) -> dict[str, Any] | None:
-    """Read the board's answer or escalation; these records are written with their audit."""
+    """The card's `owner_answer` or `owner_escalation` record, or None when absent or malformed."""
     try:
         value = json.loads(str(card_bag(task).get(key) or "null"))
     except ValueError:
@@ -46,7 +44,7 @@ def current_handover(events: Iterable[Mapping[str, Any]]) -> Mapping[str, Any] |
 
 
 def po_episode(events: Iterable[Mapping[str, Any]]) -> Mapping[str, Any] | None:
-    """Released generic claims and native card.started claims share their real audit clock."""
+    """The card's latest claim event, generic or typed, or None."""
     found = None
     for event in events:
         if event.get("kind") in {"claimed", "card.started"}:
@@ -54,13 +52,13 @@ def po_episode(events: Iterable[Mapping[str, Any]]) -> Mapping[str, Any] | None:
     return found
 
 
-#: The one recipient a card is handed to today.
+#: The one recipient a card is handed to.
 OWNER = "owner"
 #: The comment role, and actor, of the owner's answer on a card (`task comment --role owner`).
 OWNER_ROLE = "owner"
 #: The first content line of the PO comment `task handover` writes.
 HANDOVER_MARKER = "handover:owner"
-#: The audit kind of a handover; the owner-event card turns it into an owner event.
+#: The audit kind of a handover.
 HANDED_TO_OWNER = "handed_to_owner"
 
 
@@ -89,7 +87,7 @@ def waiting_owner(task: Mapping[str, Any]) -> dict[str, str] | None:
 
 
 def render_handover_comment(reason: str) -> str:
-    """The comment body `task handover` writes as the PO (the role line is added by the writer)."""
+    """The comment body `task handover` writes as the PO; the writer adds the role line."""
     return f"[{HANDOVER_MARKER}]\n\n{reason.strip()}\n"
 
 

@@ -1,4 +1,4 @@
-"""The protocol artifacts that cross role boundaries and their authoritative owners."""
+"""The protocol artifacts that cross role boundaries and the role that owns each."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ class ArtifactOwner(StrEnum):
 
 @dataclass(frozen=True)
 class ProtocolArtifact:
-    """One durable protocol artifact and its sole authoritative producer."""
+    """One durable protocol artifact and its only producer."""
 
     name: str
     owner: ArtifactOwner
@@ -41,8 +41,7 @@ _ARTIFACTS = (
     ProtocolArtifact("observer_decision", ArtifactOwner.OBSERVER, "observer decision"),
 )
 
-# The immutable registry is the authority. Decision prose is never consulted when resolving a
-# protocol prerequisite.
+# The only authority on a protocol prerequisite; decision prose is never consulted.
 PROTOCOL_ARTIFACTS: Mapping[str, ProtocolArtifact] = MappingProxyType(
     {artifact.name: artifact for artifact in _ARTIFACTS}
 )
@@ -50,7 +49,7 @@ PROTOCOL_ARTIFACTS: Mapping[str, ProtocolArtifact] = MappingProxyType(
 
 @dataclass(frozen=True)
 class ArtifactOwnershipViolation(Exception):
-    """A declared worker prerequisite crossed a registered owner boundary."""
+    """A declared prerequisite is owned by a role the requested one may not receive it from."""
 
     artifact: ProtocolArtifact
     requested_role: ArtifactOwner
@@ -67,12 +66,7 @@ class ArtifactOwnershipViolation(Exception):
 
 
 def resolve_protocol_prerequisites(declared: Iterable[str]) -> tuple[ProtocolArtifact, ...]:
-    """Resolve one decision's declared artifact names through the registry.
-
-    This deliberately accepts no prose aliases. The API boundary carries stable registry names,
-    so punctuation or wording in the explanatory decision cannot create, remove, or rename a
-    prerequisite.
-    """
+    """Resolve a decision's declared artifact names; an unknown or repeated name raises ValueError."""
     resolved: list[ProtocolArtifact] = []
     seen: set[str] = set()
     for name in declared:
@@ -91,7 +85,7 @@ def resolve_protocol_prerequisites(declared: Iterable[str]) -> tuple[ProtocolArt
 def validate_rework_prerequisites(
     declared: Iterable[str], *, specification_revision: str | None
 ) -> tuple[ProtocolArtifact, ...]:
-    """Resolve and admit only worker-local or genuinely external prerequisites for rework."""
+    """Resolve the prerequisites of a rework; only worker-owned and external ones are admitted."""
     prerequisites = resolve_protocol_prerequisites(declared)
     for artifact in prerequisites:
         if artifact.owner not in {ArtifactOwner.WORKER, ArtifactOwner.EXTERNAL}:

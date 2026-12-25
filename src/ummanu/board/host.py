@@ -35,11 +35,10 @@ _DESCRIPTION_APPEND_KEYS = ("body_sha256", "description_sha256_was", "descriptio
 
 @dataclass(frozen=True, slots=True)
 class DescriptionAppend:
-    """The evidence of an Issue description append: an added block.
+    """The evidence of a block appended to an Issue description, whose old text stays byte for byte.
 
-    The old text stays byte for byte and the block goes after it.  The replaced Issue already carries
-    the new description; these digests are the identity of the request, because once the block is on
-    the board the description alone cannot tell a replay of the same request from a second append.
+    The digests identify the request: once the block is on the board, the description alone cannot tell a
+    replay from a second append.
     """
 
     body_sha256: str
@@ -66,7 +65,7 @@ class DescriptionAppend:
 
 @dataclass(frozen=True, slots=True)
 class DescriptionEdit:
-    """Exact before/after evidence for a full Issue description replacement."""
+    """The digests before and after a full Issue description replacement."""
 
     description_sha256_was: str
     description_sha256: str
@@ -95,7 +94,7 @@ ISSUE_EDIT_FIELDS = ("github_issue", "issue_kind", "title")
 
 @dataclass(frozen=True, slots=True)
 class FieldEdit:
-    """The Issue fields one edit replaces, any of `ISSUE_EDIT_FIELDS`, each to a new value."""
+    """The fields of `ISSUE_EDIT_FIELDS` one edit replaces, each with a new value."""
 
     fields: tuple[str, ...]
 
@@ -122,8 +121,7 @@ class Replace:
     reason: str
     related_refs: RelatedRefs = field(default_factory=RelatedRefs)
     request_id: str | None = None
-    # Explicit description and field operations carry their own evidence; without any, an Issue
-    # replace is the priority change.
+    # The evidence of a description or field edit; an Issue replace without any changes the priority.
     description_append: DescriptionAppend | None = None
     description_edit: DescriptionEdit | None = None
     field_edit: FieldEdit | None = None
@@ -131,12 +129,9 @@ class Replace:
 
 @dataclass(frozen=True, slots=True)
 class SprintSupplement:
-    """The only non-state values a migrated Sprint edge may persist.
+    """The only non-state values a Sprint transition may persist.
 
-    These are domain values, not a board metadata bag.  The adapter owns
-    their storage spelling and rejects combinations that do not belong to an
-    edge, so callers cannot tunnel unrelated sprint fields through a lifecycle
-    transition.
+    The adapter refuses one that does not belong to the edge, so a transition cannot carry other fields.
     """
 
     observer: str | None = None
@@ -172,10 +167,7 @@ class TransitionRequest:
     related_refs: RelatedRefs = field(default_factory=RelatedRefs)
     request_id: str | None = None
     sprint: SprintSupplement | None = None
-    # A transition may carry immutable, non-control-plane evidence that is
-    # needed to repair observational work after the effect is confirmed.
-    # Card outcome obligations are deliberately kept with the effect they
-    # describe, rather than in a second dispatcher-state journal.
+    # Evidence recorded with the effect, such as an owed attempt outcome a later repair reads back.
     data: dict[str, object] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -185,12 +177,7 @@ class TransitionRequest:
 
 @dataclass(frozen=True, slots=True, init=False)
 class MarkerComment:
-    """One control-plane comment expressed as a typed marker payload.
-
-    Callers may still hand over the released dictionary shape.  The host
-    boundary normalizes it immediately to one of the closed marker payload
-    values; adapters serialize it back only when they stage the board event.
-    """
+    """One control-plane comment with its typed marker payload; a dictionary payload is normalized here."""
 
     ref: EntityRef
     kind: EventKind
@@ -232,7 +219,7 @@ class MarkerComment:
 
     @property
     def data(self) -> dict[str, object]:
-        """Released adapter projection of the typed payload."""
+        """The payload as board event data."""
         return self.payload.to_event_data()
 
 

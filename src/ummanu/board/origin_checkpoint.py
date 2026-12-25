@@ -1,4 +1,4 @@
-"""Portable origin obligations: complete state bound to the exported cards and audit."""
+"""The origin-return outbox in the board checkpoint, bound to the exported cards and audit."""
 
 from __future__ import annotations
 
@@ -18,11 +18,11 @@ LEGACY_COVERAGE = "checkpoint has no origin outbox coverage; unknown deliveries 
 
 
 class OriginCheckpointError(ValueError):
-    """An origin obligation cannot be transferred without changing delivery semantics."""
+    """An origin return cannot be carried without changing what is owed or delivered."""
 
 
 def _fail(row: dict[str, Any], field: str) -> None:
-    # Diagnostics identify the obligation without printing notice, session or request contents.
+    # Name the row without printing its notice, session or request.
     identity = [
         str(value)[:160] for value in (row.get("event_id", "?"), row.get("task_ref", row.get("ref", "?")))
     ]
@@ -36,7 +36,7 @@ def validate_outbox_records(
     cards: list[dict[str, Any]],
     history: list[dict[str, Any]],
 ) -> None:
-    """Validate delivery state, strict ordering and each obligation's card and committed audit link."""
+    """Require valid delivery states, ascending ids, and each row's card and committed audit event."""
     if any(
         not isinstance(card, dict)
         or not isinstance(card.get("metadata", {}), dict)
@@ -111,7 +111,7 @@ def validate_outbox_records(
 
 
 def read_checkpoint_outbox(directory: Path) -> list[dict[str, Any]] | None:
-    """Read a versioned complete outbox, or None for released checkpoints without coverage."""
+    """The validated outbox, or None for a version 1 checkpoint, which has none."""
     try:
         board = open_checkpoint_board(directory)
         summary = read_export_summary(board)
@@ -148,7 +148,7 @@ def read_checkpoint_outbox(directory: Path) -> list[dict[str, Any]] | None:
 
 
 def require_outbox_parity(expected: list[dict[str, Any]], actual: list[dict[str, Any]]) -> None:
-    """Prove all delivery fields and relative order; database-local identity numbers may differ."""
+    """Require equal rows in equal order; row ids may differ."""
     indexed = {row["event_id"]: row for row in actual}
     for row in expected:
         other = indexed.get(row["event_id"])

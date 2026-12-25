@@ -1,9 +1,4 @@
-"""Card kinds `decision` and `operation`: cards the PO service executes instead of a head.
-
-`task_type`'s named CHECK is restated with both; NULL stays legal for the legacy row that never
-named a type, and every existing row of `code`, `research` or `infra` loads unchanged. Neither kind
-adds a column: its review choice is `skipped`, stored in the `review` column from `0011`.
-"""
+"""Card kinds `decision` and `operation`: cards the PO service executes instead of a head."""
 
 from __future__ import annotations
 
@@ -18,7 +13,7 @@ TASK_TYPE_CHECK = "task_type_is_a_known_type_or_nothing"
 
 
 def upgrade() -> None:
-    # Spelled here, not imported: a revision is frozen at what it was when it shipped.
+    # Spelled here, not imported: a shipped revision is frozen.
     op.drop_constraint(TASK_TYPE_CHECK, "tasks", type_="check")
     op.create_check_constraint(
         TASK_TYPE_CHECK,

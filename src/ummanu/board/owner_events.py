@@ -1,31 +1,15 @@
-"""Owner events: what needs the owner, and what the owner should know, on the board (secretary-1770).
+"""Owner events: what needs the owner and what the owner should know, in the `owner_events` table.
 
-One table, `owner_events` (revision `0018_owner_events`), and this module is the only code that
-touches it. Producers write through :func:`record`; the web reads and marks through
-:class:`OwnerEventStore`; the stay-unread rule runs through :func:`settle`.
+Outside migrations only this module touches the table. The class follows from the kind
+(:data:`KIND_CLASS`): `needs_owner` is a fact only the owner can move on, `notice` one the owner should
+know, `stall` an open sprint idle past the dispatcher's threshold. The schema CHECKs hold the same lists.
 
-**Kinds and classes.** Every kind belongs to one class, and the class is derived from the kind here
-(:data:`KIND_CLASS`), never passed by a producer. `needs_owner` is a fact only the owner can move on:
-a current unanswered PO handover, an unresolved timed/failed PO episode, a steward's report with
-an explicit non-empty human escalation reason, or a PO turn moved off a refused account or left with none. `notice` is
-a fact the owner should know: a sprint closed or stopped, a PO session moved to the other CLI family, a
-provider login only the owner can renew. `stall` is an open sprint that has not moved for longer than the
-dispatcher's threshold; it reads and marks read like a notice. :data:`READ_ONLY_KINDS` are kinds older builds wrote: their
-rows stay readable, and :func:`record` refuses them. The database holds both vocabularies and the
-kind-to-class rule as CHECK constraints (`board/schema.py`), from the same lists.
+Advisory notices (:func:`record`) are logged and dropped on any failure, so a producer never depends on
+the bell. Required card waits (:func:`record_required_wait`, :func:`settle_required_wait`) raise and roll
+back the enclosing card mutation.
 
-**Advisory notices never fail their caller.** :func:`record` is idempotent under its dedup key (a unique
-column: a repeat inserts nothing) and swallows every failure after logging it: a store that does not
-answer, a board that owes migrations (merged code runs before the upgrade applies them; the schema
-gate refuses it as `OwnerEventsSchemaOwed`), a store that is not configured at all. A producer's own
-notice never depends on the bell. Required card waits use :func:`record_required_wait` and :func:`settle_required_wait` instead:
-failures escape the owner-event savepoint and roll back the enclosing card mutation and occurrence.
-
-**Stay-unread.** A `needs_owner` event whose subject card carries the `waiting_owner` mark
-(`board.owner_handover`) is never marked read by a click or by "mark all read": :meth:`mark_read`
-refuses it and :meth:`mark_all_read` never takes a `needs_owner` event. Its `read_at` is set by :func:`settle_required_wait` when
-the owner answer is recorded or the unresolved episode is replaced/ended, inside the card's
-transaction. A current unresolved escalation is held by the same rule.
+Stay-unread: the `needs_owner` event of a current handover or escalation is held. No click marks it read;
+the card transaction that records the answer or ends the episode does.
 """
 
 from __future__ import annotations
@@ -61,9 +45,8 @@ PO_SESSION_MOVED = "po_session_moved"
 PO_SESSION_MOVED_ACCOUNT = "po_session_moved_account"
 SPRINT_STALLED = "sprint_stalled"
 
-#: Every kind and the class it belongs to: the CHECKs `owner_event_kind_in_vocabulary` and
-#: `owner_event_class_follows_kind` (board/schema.py) are these two lists. A new kind joins it here
-#: and in a migration together.
+#: Every kind and its class, as the CHECKs `owner_event_kind_in_vocabulary` and
+#: `owner_event_class_follows_kind` (board/schema.py). A new kind joins here and in a migration together.
 KIND_CLASS: dict[str, str] = {
     CARD_HANDED_TO_OWNER: NEEDS_OWNER,
     PO_CARD_ESCALATED: NEEDS_OWNER,
@@ -105,7 +88,7 @@ NEEDS_OWNER_KINDS = tuple(kind for kind, value in KIND_CLASS.items() if value ==
 PO_SESSION_PREFIX = "po-session:"
 #: The longest text an event keeps; a producer's reason is cut, never refused.
 TEXT_LIMIT = 2000
-#: The most events one list read returns.
+#: The most events one list returns.
 LIST_LIMIT = 500
 
 _COLUMNS = 'id, kind, "class", subject_ref, text, created_at, read_at, dedup_key'
@@ -122,7 +105,7 @@ class OwnerEventsUnavailable(OwnerEventError):
 
 
 class OwnerEventsSchemaOwed(SchemaOwed, OwnerEventsUnavailable):
-    """The board store owes migrations this build reads owner events through (`board.schema_gate`)."""
+    """The board store owes migrations; merged code runs before the upgrade applies them."""
 
     def __init__(self, assessment: SchemaAssessment) -> None:
         self.assessment = assessment
@@ -147,7 +130,7 @@ class OwnerEvent:
     created_at: datetime
     read_at: datetime | None
     dedup_key: str
-    #: Whether the subject card carries the `waiting_owner` mark now (filled by the list read).
+    #: Whether an open handover or escalation of the subject card holds the event unread (`_HELD`).
     held: bool = False
 
     @property
@@ -198,11 +181,11 @@ def po_session_subject(session_id: str) -> str:
 
 
 def list_order_key(event: OwnerEvent) -> tuple[int, float, int]:
-    """The list order: open `needs_owner` events first, then newest first (the SQL read's ORDER BY)."""
+    """The list order, as the SQL reads' ORDER BY: open `needs_owner` events first, then newest first."""
     return (0 if event.pinned else 1, -event.created_at.timestamp(), -event.id)
 
 
-#: The heading of the steward report's section for what only a human can do (steward skill, step 5).
+#: The heading of the steward report's section for what only a human can do.
 NEEDS_HUMAN_HEADING = "needs a human"
 
 
@@ -211,11 +194,9 @@ def _heading(line: str) -> str:
 
 
 def needs_human_section(text: str) -> str | None:
-    """The body of a "Needs a human" section in `text` (a markdown heading or a line of its own), or None.
+    """The body of a "Needs a human" section (heading or own line) up to the next markdown heading, or None.
 
-    The body runs to the next markdown heading. The steward's report always carries the section, with a
-    one-line "none" when nothing needs a human (steward skill, report structure): an empty or "none"
-    body is no section here.
+    The steward's report always carries the section, so an empty, "none" or "nothing" body counts as none.
     """
     lines = str(text or "").splitlines()
     for index, line in enumerate(lines):
@@ -243,7 +224,7 @@ def card_holds_mark(card: Mapping[str, Any] | None) -> bool:
 
 
 def person_wait(card: Mapping[str, Any]) -> str | None:
-    """The board's actual human waits. Machine wait cards never mean a human decision."""
+    """Why an open card waits for a person, or None. A machine `wait` card is not a human wait."""
     if card.get("closed") or card.get("state") == "done":
         return None
     if waiting_owner(card) is not None:
@@ -256,7 +237,7 @@ def person_wait(card: Mapping[str, Any]) -> str | None:
 
 # --- the PostgreSQL store ------------------------------------------------------------------
 
-#: A card carrying the mark, spelled once for the SQL reads and the refusal.
+#: Unread event whose live, in-progress card carries the mark of the event's kind (handover or escalation).
 _HELD = (
     "(e.read_at IS NULL AND EXISTS (SELECT 1 FROM tasks t WHERE t.task_ref = e.subject_ref "
     "AND NOT t.archived AND t.state = 'in_progress' "
@@ -271,9 +252,8 @@ _HELD = (
 class OwnerEventStore:
     """`owner_events` over the board store: one short connection per operation.
 
-    `client` is a `SqlCardClient` whose open transaction a write on the same thread joins under a
-    savepoint (:func:`settle` inside a card transition): the settle then commits or rolls back with
-    the transition, and its own failure rolls back only the savepoint.
+    With a `SqlCardClient` in an open transaction, operations join it under a savepoint: they commit or
+    roll back with the card transition, and their own failure rolls back only the savepoint.
     """
 
     def __init__(self, credentials: Any, *, client: Any = None) -> None:
@@ -290,9 +270,7 @@ class OwnerEventStore:
     def _connection(self) -> Iterator[Any]:
         """A savepoint in the client's open transaction, or a short connection of its own.
 
-        The client's connection passed the schema gate when it opened; an own connection reads it
-        first, so a store that owes migrations is refused as :class:`OwnerEventsSchemaOwed` before
-        `owner_events` is touched.
+        An own connection passes the schema gate first; the client's passed it when it opened.
         """
         import psycopg
 
@@ -340,7 +318,7 @@ class OwnerEventStore:
         return result
 
     def restore(self, rows: list[dict[str, Any]]) -> None:
-        """Merge saved dedup identities and prove semantic parity inside the caller's transaction."""
+        """Insert the saved events whose dedup key is absent and prove parity, in the caller's transaction."""
         from ummanu.board.owner_checkpoint import (
             OWNER_FIELDS,
             OwnerCheckpointError,
@@ -408,11 +386,10 @@ class OwnerEventStore:
             )
 
     def snapshot(self) -> dict[str, Any]:
-        """List, count and scoped open human waits at one SQL statement snapshot.
+        """Lists, counts and the human waits of sprints, read in one SQL statement.
 
-        The attention facts are genuine unread rows, never manufactured by a page read.
-        A card subject is scoped through its real sprint foreign key; superseded/archived
-        subjects cannot make that sprint wait. New card-wait events must still be held.
+        A human wait is an unread `needs_owner` row scoped by its card's sprint or its sprint subject.
+        Superseded and archived cards never make a sprint wait, and a card wait must still be held.
         """
         with self._connection() as connection:
             document = connection.execute(
@@ -452,7 +429,7 @@ class OwnerEventStore:
             ).rowcount
 
     def mark_read(self, event_id: int) -> OwnerEvent:
-        """Mark one event read; an already read one answers as it is. Refuses a held `needs_owner` event."""
+        """Mark one event read; an already read one is returned as is, a held `needs_owner` one refused."""
         with self._connection() as connection:
             row = connection.execute(
                 f"SELECT {', '.join('e.' + column.strip() for column in _COLUMNS.split(','))}, {_HELD} "
@@ -473,7 +450,7 @@ class OwnerEventStore:
         return OwnerEvent(*row, held=event.held)
 
     def mark_all_read(self) -> int:
-        """Mark every unread notice and stall read; a `needs_owner` event is never touched here. How many were."""
+        """Mark every unread notice and stall read, never a `needs_owner` event; returns how many."""
         with self._connection() as connection:
             cursor = connection.execute(
                 "UPDATE owner_events SET read_at = now() WHERE read_at IS NULL AND \"class\" <> 'needs_owner'"
@@ -481,7 +458,7 @@ class OwnerEventStore:
             return cursor.rowcount
 
     def settle_subject(self, subject_ref: str) -> int:
-        """The stay-unread rule's end: every unread `needs_owner` event of this card is read now."""
+        """End the stay-unread rule: mark every unread `needs_owner` event of this subject read."""
         with self._connection() as connection:
             cursor = connection.execute(
                 "UPDATE owner_events SET read_at = now() "
@@ -512,11 +489,10 @@ def _iso(value: datetime | None) -> str | None:
 
 
 def _sink(to: Any) -> Any:
-    """Where `to` writes: an event store as given, a board client's, or an installation's; None for nowhere.
+    """Where `to` writes, or None for nowhere.
 
-    A card client names its own sink when it has an `owner_events` attribute (a test's fake does);
-    a PostgreSQL client (`credentials`) writes to its own store, joining its open transaction. A path
-    is an instance directory: its board store, or nowhere when it has none configured.
+    `to` is an event store, a client with an `owner_events` sink, a PostgreSQL client (`credentials`,
+    whose open transaction the store joins), or the path of an instance directory.
     """
     if to is None:
         return None
@@ -538,8 +514,10 @@ def _sink(to: Any) -> Any:
 
 
 def record_checked(kind: str, subject_ref: str | None, text: str, dedup_key: str, *, to: Any) -> bool:
-    """:func:`record` for a producer that reports its own failure: an unknown kind or a store that
-    refuses or does not answer raises. None, or an installation with no board store, writes nowhere."""
+    """:func:`record` that raises for an unknown or read-only kind, an empty key or a failing store.
+
+    None, or an installation with no board store, writes nowhere.
+    """
     writable_class_of(kind)
     if not str(dedup_key or "").strip():
         raise ValueError("an owner event needs a dedup key")
@@ -551,11 +529,9 @@ def record_checked(kind: str, subject_ref: str | None, text: str, dedup_key: str
 
 
 def record(kind: str, subject_ref: str | None, text: str, dedup_key: str, *, to: Any) -> bool:
-    """Write one owner event, at most once per `dedup_key`; True when this call wrote it.
+    """Write one advisory event to `to` (see :func:`_sink`), at most once per `dedup_key`.
 
-    The advisory writer. It never raises: an unknown kind is logged as the defect it
-    is, and a store that refuses or does not answer is logged and skipped. `to` is where to write
-    (see :func:`_sink`); None, or an installation with no board store, writes nowhere.
+    True when this call wrote it. Never raises: every failure is logged and skipped.
     """
     try:
         return record_checked(kind, subject_ref, text, dedup_key, to=to)
@@ -565,7 +541,7 @@ def record(kind: str, subject_ref: str | None, text: str, dedup_key: str, *, to:
 
 
 def settle(subject_ref: str, *, to: Any) -> int:
-    """Mark read every unread `needs_owner` event of a card whose mark just cleared; never raises."""
+    """Mark every unread `needs_owner` event of a subject read; never raises."""
     try:
         sink = _sink(to)
         if sink is None:
@@ -577,7 +553,7 @@ def settle(subject_ref: str, *, to: Any) -> int:
 
 
 def settle_kind(subject_ref: str, kind: str, *, to: Any) -> int:
-    """Mark read every unread event of one kind on a subject; a store that refuses raises."""
+    """Mark every unread event of one kind on a subject read; a store that refuses raises."""
     sink = _sink(to)
     if sink is None:
         return 0
@@ -586,7 +562,7 @@ def settle_kind(subject_ref: str, kind: str, *, to: Any) -> int:
 
 @contextlib.contextmanager
 def _required_wait_store(subject_ref: str, *, to: Any) -> Iterator[Any]:
-    """Let savepoint failures reach the card transaction with their backend cause intact."""
+    """The store of a required wait; every failure raises into the card transaction with its cause."""
     try:
         yield store_of(to)
     except Exception as exc:
@@ -594,7 +570,7 @@ def _required_wait_store(subject_ref: str, *, to: Any) -> Iterator[Any]:
 
 
 def record_required_wait(kind: str, subject_ref: str, text: str, dedup_key: str, *, to: Any) -> None:
-    """Create the card's authoritative unread fact inside its mutation transaction."""
+    """Write the card's authoritative unread event inside its mutation transaction."""
     with _required_wait_store(subject_ref, to=to) as sink:
         if kind not in {CARD_HANDED_TO_OWNER, PO_CARD_ESCALATED} or not dedup_key.strip():
             raise ValueError("a required card wait needs its established kind and occurrence key")
@@ -602,7 +578,7 @@ def record_required_wait(kind: str, subject_ref: str, text: str, dedup_key: str,
 
 
 def settle_required_wait(subject_ref: str, *, to: Any, kind: str | None = None) -> None:
-    """End or replace a human wait atomically with the card effect; never best effort."""
+    """Mark a card's wait events read inside the card transaction; a failure rolls the card back."""
     with _required_wait_store(subject_ref, to=to) as sink:
         if kind is None:
             sink.settle_subject(subject_ref)

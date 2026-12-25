@@ -1,4 +1,4 @@
-"""Canonical, retry-safe cleanup of old active Done execution cards."""
+"""Retry-safe retirement of old Done cards."""
 
 from __future__ import annotations
 
@@ -19,11 +19,7 @@ def close_old_done(
     now: float | None = None,
     retention_days: int = DONE_RETENTION_DAYS,
 ) -> dict[str, Any]:
-    """Return the legacy-shaped Done cleanup result through canonical ports.
-
-    The comparison intentionally remains strict: a card exactly at the retention
-    threshold stays open until a later run.
-    """
+    """Retire every Done card older than `retention_days`; one exactly at the threshold stays."""
     now_value = float(time.time() if now is None else now)
     cutoff = now_value - retention_days * 86400
     closed: list[str] = []
@@ -49,7 +45,7 @@ def close_old_done(
 
 
 class DoneRetentionBoard:
-    """Lazy canonical implementation of retro's narrow Done-retention port."""
+    """Retro's Done-retention port, which opens the board on first use."""
 
     def __init__(
         self,

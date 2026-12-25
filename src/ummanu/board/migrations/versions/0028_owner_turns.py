@@ -1,9 +1,6 @@
-"""Routine released notifications become notices without changing audit or read history.
+"""Reclassify three routine `needs_owner` kinds as notices, and add the kind `po_card_escalated`.
 
-0018/0023/0024/0025 producers used the three reclassified kinds for direct attention.
-Explicit handovers and steward escalations retain their IDs, text and unanswered state.
-The released runtime can still read every row. Its obsolete attention inserts during
-activation are normalized to notices before the current constraint is checked.
+A trigger turns the inserts of the previous release, which still passes `needs_owner`, into notices.
 """
 
 from alembic import op
@@ -21,8 +18,7 @@ def upgrade() -> None:
         "UPDATE owner_events SET class = 'notice' "
         "WHERE kind IN ('card_waits_for_person','e2e_budget_spent','e2e_after_merge')"
     )
-    # Actual released 0023/0024/0025 producers still pass needs_owner during activation.
-    # Accept their event and dedup identity without preserving their obsolete authority.
+    # The previous release still passes needs_owner during activation: accept its event as a notice.
     op.get_bind().exec_driver_sql("""
         CREATE FUNCTION owner_event_routine_notice() RETURNS trigger LANGUAGE plpgsql AS $$
         BEGIN

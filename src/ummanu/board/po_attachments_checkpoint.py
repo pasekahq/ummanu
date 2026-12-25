@@ -1,8 +1,7 @@
-"""The PO session images in the board checkpoint: inert exact bytes bound to the PO SQL cut.
+"""The PO session images in the board checkpoint: exact bytes bound to the PO SQL cut.
 
-A capture is every stored image of every session the captured PO SQL holds, inventoried inside the
-publication lock in the same hold as the PO SQL snapshot and read after it. Checkpoint and
-materialize carry it as data under `board/`; nothing here writes a session's attachments directory.
+A capture is every stored image of the sessions in that cut, inventoried in the same hold of the
+publication lock and read after it. Nothing here writes a session's attachments directory.
 """
 
 from __future__ import annotations
@@ -38,12 +37,12 @@ _HEX = re.compile(r"[0-9a-f]*")
 
 
 class PoAttachmentsCheckpointError(ValueError):
-    """Captured PO images cannot be carried without changing, losing or misbinding one."""
+    """PO images cannot be carried without changing, losing or misbinding one."""
 
 
 @dataclass(frozen=True)
 class CheckpointAttachments:
-    """A fully validated, SQL-bound capture retaining the selected source's immutable payload."""
+    """A validated capture with its payload and the digest of its PO SQL cut."""
 
     files: tuple[StoredAttachment, ...]
     sessions: int
@@ -76,7 +75,7 @@ class CheckpointAttachments:
 def attachments_coverage(
     inventory: AttachmentInventory, payload_bytes: int, sha256: str, po_sql_sha256: str
 ) -> dict[str, Any]:
-    """Bind the inventory's counts and the PO SQL cut to the exact payload bytes."""
+    """The declaration that binds the inventory's counts and the PO SQL cut to the payload bytes."""
     return {
         "version": 1,
         "sessions": inventory.sessions,
@@ -92,9 +91,9 @@ def attachments_coverage(
 def write_attachments_capture(
     directory: Path, data_dir: Path, inventory: AttachmentInventory, po_sql_sha256: str
 ) -> dict[str, Any]:
-    """Stage one line per inventoried image, read one at a time, and return the coverage that declares them.
+    """Stage one line per inventoried image, read one at a time, and return its coverage.
 
-    The bytes are hex, not base64, so the escaped file itself cannot match a credential shape.
+    The bytes are hex, not base64, so the file cannot match a credential shape.
     """
     digest = hashlib.sha256()
     size = 0
@@ -160,7 +159,7 @@ def _records(payload: bytes) -> Iterator[tuple[StoredAttachment, bytes]]:
 
 
 def read_checkpoint_attachments(directory: Path) -> CheckpointAttachments | None:
-    """Validate the declared capture before any write; no declaration and no payload is legacy."""
+    """The validated capture, or None for a checkpoint with neither declaration nor payload."""
     try:
         board = open_checkpoint_board(directory)
         summary = read_export_summary(board)
@@ -187,7 +186,7 @@ def read_checkpoint_attachments(directory: Path) -> CheckpointAttachments | None
                 "PO attachment coverage is not bound to this checkpoint's PO SQL cut"
             )
         sessions = {row["session_id"] for row in json.loads(po_payload)["po_sessions"]}
-        # A split checkpoint stores an empty payload as no parts; the digest proves which was declared.
+        # A split checkpoint stores an empty payload as no parts; the digest below tells it from a lost one.
         payload = (
             board.read_bytes(ATTACHMENTS_CHECKPOINT_FILE) if board.has(ATTACHMENTS_CHECKPOINT_FILE) else b""
         )
@@ -214,10 +213,10 @@ def read_checkpoint_attachments(directory: Path) -> CheckpointAttachments | None
 
 
 def scan_attachment_secrets(text: str, scrub: Callable[[str], str]) -> None:
-    """Scan each image's decoded bytes as text, naming only the record ordinal and image name."""
+    """Scan each image's bytes as text, naming only the record ordinal and image name."""
     try:
         for index, (item, data) in enumerate(_records(text.encode("utf-8"))):
-            # Text metadata an image carries (PNG text chunks, EXIF) is scanned where its bytes hold it.
+            # An image may carry text metadata (PNG text chunks, EXIF).
             decoded = data.decode("utf-8", errors="replace")
             if scrub(item.session_id) != item.session_id or scrub(decoded) != decoded:
                 raise PoAttachmentsCheckpointError(

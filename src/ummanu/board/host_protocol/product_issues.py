@@ -58,7 +58,7 @@ class ProductIssueMixin(ProductIssueRowsMixin):
         existing = self._existing(request_id, entity, operation.actor, operation.reason)
         if existing is not None and self.canon.committed(request_id) is not None:
             return MutationResult(self.read(entity.kind, entity.ref), existing)
-        # Pending occurrence is validated recovery evidence, independent of mutable inputs.
+        # A pending occurrence was validated when staged; mutable inputs must not refuse its recovery.
         if existing is None:
             self._validate_create(entity)
         event = existing or self._entity_event(
@@ -71,9 +71,6 @@ class ProductIssueMixin(ProductIssueRowsMixin):
         def effect() -> None:
             if self._raw_by_ref(entity.ref) is not None:
                 raise BoardProtocolError(f"{entity.kind.value} already exists")
-            # This is preparatory evidence, not part of the uncertain write
-            # window.  A failure here proves that createTask was never issued,
-            # so MutationEventTransaction must discard the staged occurrence.
             reply = self.client.call(
                 "createTask",
                 project_id=board_id,
@@ -85,7 +82,7 @@ class ProductIssueMixin(ProductIssueRowsMixin):
             )
             task_id = _positive_int(reply)
             if task_id is None:
-                # Discard only after both reads prove absence; otherwise retain pending.
+                # Raise, which discards the staged event, only when both reads prove absence.
                 try:
                     reference_row = self._raw_by_ref(entity.ref)
                     marker_row = self._raw_by_marker(request_id)
@@ -239,10 +236,7 @@ class ProductIssueMixin(ProductIssueRowsMixin):
         return MutationResult(self.read(EntityKind.ISSUE, entity.ref), event)
 
     def _replace_product(self, operation: Replace) -> MutationResult:
-        """Change a Product's project set, title or description, under one `entity.updated` event.
-
-        The lifecycle state is never changed here: archiving is the `product.archived` transition.
-        """
+        """Change a Product's projects, title or description, never its lifecycle state."""
         self._require_product_issue_configuration()
         entity = operation.entity
         assert isinstance(entity, Product)
@@ -299,11 +293,9 @@ class ProductIssueMixin(ProductIssueRowsMixin):
         return MutationResult(self.read(EntityKind.PRODUCT, entity.ref), event)
 
     def _transition_product(self, operation: TransitionRequest) -> MutationResult:
-        """Archive an active Product along its one declared edge, with the PO's reason.
+        """Archive an active Product with the PO's reason; it stays readable with all its fields.
 
-        The audit comment and the closed row are the effect; the archived Product stays readable and
-        keeps its projects, title and description. Its Issues and sprints are the caller's to settle
-        first.
+        The caller settles its Issues and sprints first.
         """
         self._require_product_issue_configuration()
         if operation.target is not ProductState.ARCHIVED:
@@ -387,14 +379,13 @@ class ProductIssueMixin(ProductIssueRowsMixin):
     def _append_description(
         self, entity: Issue, append: DescriptionAppend, event: Event, request_id: str
     ) -> MutationResult:
-        """Write the appended description over exactly the text its block was computed from."""
+        """Write the appended description, only over the text its block was computed from."""
 
         def effect() -> None:
             row = self._raw_by_ref(entity.ref)
             if row is None:
                 raise BoardProtocolError("Issue was not found")
             if _digest(str(row.get("description") or "")) != append.description_sha256_was:
-                # Nothing is written over a description that changed since the block was computed.
                 raise BoardProtocolError("Issue description changed before the block was appended")
             saved = self.client.call("updateTask", id=self._row_id(row), description=entity.description)
             if not saved:
@@ -414,14 +405,13 @@ class ProductIssueMixin(ProductIssueRowsMixin):
     def _edit_description(
         self, entity: Issue, edit: DescriptionEdit, event: Event, request_id: str
     ) -> MutationResult:
-        """Replace the description over exactly the text named in the edit evidence."""
+        """Replace the description, only over the text named in the edit evidence."""
 
         def effect() -> None:
             row = self._raw_by_ref(entity.ref)
             if row is None:
                 raise BoardProtocolError("Issue was not found")
             if _digest(str(row.get("description") or "")) != edit.description_sha256_was:
-                # Refuse to overwrite a description that changed since this edit was prepared.
                 raise BoardProtocolError("Issue description changed before the edit")
             saved = self.client.call("updateTask", id=self._row_id(row), description=entity.description)
             if not saved:
@@ -479,7 +469,7 @@ class ProductIssueMixin(ProductIssueRowsMixin):
         return MutationResult(self.read(EntityKind.ISSUE, entity.ref), event)
 
     def recover_product_issue(self, request_id: str) -> MutationResult:
-        """Resume one typed Product/Issue occurrence without consulting legacy journals."""
+        """Resume one Product/Issue occurrence from its staged event."""
         self._require_product_issue_configuration()
         assert self.canon is not None
         event = self.canon.event(request_id)
@@ -538,10 +528,9 @@ class ProductIssueMixin(ProductIssueRowsMixin):
         raise BoardProtocolError("pending event is not a recoverable Product/Issue occurrence")
 
     def _transition_issue(self, operation: TransitionRequest) -> MutationResult:
-        """Close an open Issue with its reason, or reopen a closed one, along a declared edge.
+        """Close an open Issue with its reason, or reopen a closed one.
 
-        The audit comment is the effect; the closed state and its reason, one fact on the row, follow
-        in ``finish``: written on close, cleared on reopen.
+        The audit comment is the effect; the row's closed state and reason follow in ``finish``.
         """
         self._require_product_issue_configuration()
         if not isinstance(operation.target, IssueState):

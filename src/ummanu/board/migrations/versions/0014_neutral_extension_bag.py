@@ -1,26 +1,12 @@
-"""The extension bag's top-level key becomes neutral: current rows move onto `extra`.
+"""Move the extension bag of every `tasks`, `products` and `issues` row onto the key `extra` (§8.2).
 
-`tasks`, `products` and `issues` keep every metadata key the model does not name in one bag under
-one top-level key of `extensions` (docs/BOARD_STORE.md §8.2).  Until this revision that key was the
-retired board's name.  This revision moves the bag of every current row onto `extra`, merging with a
-bag already there, inside the migration's one transaction.
+The old key is not spelled here: it must be the only top-level key besides `extra` and the markers of
+§3.10. The revision refuses a store where that does not hold or where the two bags cannot merge.
 
-The revision does not spell the old key.  It relies on a premise instead: across the three tables
-the only top-level key other than `extra` and the documented markers (`board_never_named`, §3.10,
-which stay where they are) is the old one.  The premise is checked on the input, and
-the revision refuses, naming what it found, when it does not hold — more than one other key, a
-non-object `extensions` or bag, or a field both bags name with different values.  A store with no
-other key has nothing to move.
+The identity of the done-retention request changes in the same release, so a store with a non-committed
+`done-retention-` request is refused too: the request would be orphaned.
 
-The done-retention retry key's identity changes in the same release (`tasks.
-_done_retention_request_id`), so a retirement staged under the old identity would be orphaned.  The
-revision refuses a store holding any non-committed `done-retention-` request and names it.
-
-History is not rewritten: `board_events`, committed `requests` and checkpoints keep what they
-recorded.  A record written before this revision is read through `ummanu.board.extension_bag.
-fold_extension_bags`.
-
-The downgrade is refused: board-store migrations are forward-only.
+History is not rewritten; `ummanu.board.extension_bag.fold_extension_bags` reads older records.
 """
 
 from __future__ import annotations
@@ -32,11 +18,10 @@ down_revision = "0013_budget_candidates"
 branch_labels = None
 depends_on = None
 
-#: `ummanu.board.extension_bag.EXTENSION_BAG` as it stood at this revision, copied rather than
-#: imported so the revision never changes after it is applied.  A test compares the two.
+#: `ummanu.board.extension_bag.EXTENSION_BAG`, copied so the applied revision never changes.
 NEW_KEY = "extra"
 
-#: `ummanu.board.extension_bag.EXTENSION_MARKERS` at this revision, copied for the same reason.
+#: `ummanu.board.extension_bag.EXTENSION_MARKERS`, copied for the same reason.
 MARKERS = ("board_never_named",)
 
 #: The rows this revision moves, and the column that names each one in a refusal.
@@ -46,7 +31,7 @@ DONE_RETENTION_PREFIX = "done-retention-"
 
 
 class ExtensionBagMigrationRefused(RuntimeError):
-    """The input does not satisfy this revision's premise; nothing was changed."""
+    """The store does not satisfy this revision's premise; nothing was changed."""
 
 
 def _named(rows: list[tuple[str, ...]], limit: int = 10) -> str:

@@ -1,34 +1,12 @@
-"""The gaps the first import of real data found, closed in the schema.
+"""Schema for board records `0001_initial` cannot carry (docs/BOARD_STORE.md).
 
-`secretary-1583` ran the importer against today's whole board — 1513 Pipeline rows with 15 571
-comments and 102 sprint rows — and named every record the `0001_initial` schema could not carry.
-This revision is that list, and nothing else:
+* `issue_comments`, and `issues.extensions` for an Issue's leftover metadata.
+* `sprints.ref` as the primary key, because a custom reference has no number; `sprint_number` becomes
+  nullable, and every key that carried it carries the reference.
+* A nullable `tasks.project_id`, and a `task_dependencies` reference that is kept even when it names no
+  card on the board.
 
-* **`issue_comments`** — 479 comments live on Issue rows and §3.7 declared two comment tables,
-  both foreign-keyed to their own entity.  A re-read of the live board on 2026-09-07 counted the
-  Product side too: **0** comments on the 8 Product rows, so there is no `product_comments` table
-  and §3.7 records the counted zero instead of a third table nothing would fill.
-* **`issues.extensions`** — nine leftover metadata keys ride on 158 Issue rows, and 72 Issues sit
-  in a lane that is not their product's.  A card keeps that provenance in `tasks.extensions`
-  (§8.2); an Issue had nowhere to keep it.
-* **the sprint's identity** — `sprints.sprint_number integer PRIMARY KEY` cannot hold
-  `sprint:canary-terra-20260813` or `sprint:canary-terra-final-20260813`, both live rows on the
-  board, and `secretary-1438` / `secretary-1439` lost their sprint link with them.  §9's stable
-  reference becomes the identity: `sprints.ref` is the primary key, `sprint_number` is a nullable
-  unique column, `sprint_number_seq` still allocates numbers for numbered sprints, and every
-  composite key that carried `sprint_number` now carries `ref` — the same scope, spelled with the
-  identity that can hold every reference the board has.
-* **two records with no representable field** — `secretary-583` carries no `project` metadata
-  against a `NOT NULL` `tasks.project_id`, and nine `blocked_by` values name cards that are not
-  on the board against a foreign key into `tasks`.  `project_id` becomes nullable and
-  `task_dependencies` splits the reference it always keeps from the foreign key it can only
-  sometimes resolve.
-
-It is a revision *on top of* `0001_initial`, not a rewrite of it: an installation that ran the
-initial revision arrives here by `ALTER TABLE`, which is why the sprint identity is converted
-column by column with a backfill rather than by recreating the tables.  §5.5's grants are not
-repeated — `0001` left `ALTER DEFAULT PRIVILEGES` behind for exactly this, so `issue_comments`
-is reachable by `ummanu_app` and `ummanu_read` without a further grant.
+`0001`'s default privileges cover the new table, so no grant is needed.
 """
 
 from __future__ import annotations
@@ -44,9 +22,8 @@ depends_on = None
 
 ISSUE_REF = sa.Computed("'issue:' || issue_id", persisted=True)
 
-#: The tables whose scoping column was `sprint_number` and is now the sprint's reference, with the
-#: primary key each one has to be given back once the old column is gone.  `None` means the table
-#: keeps its own key and only the scoping column changes.
+#: The tables whose scoping column changes from `sprint_number` to the sprint's reference, with the primary
+#: key to recreate once the old column is gone. `None`: the table keeps its own key.
 SPRINT_CHILDREN = (
     ("sprint_repositories", ("sprint_ref", "repository_id")),
     ("sprint_issues", ("sprint_ref", "issue_id")),
@@ -55,8 +32,7 @@ SPRINT_CHILDREN = (
     ("tasks", None),
 )
 
-#: The three tables that already carried a *generated* `sprint_ref` for §3.9's claim key.  The
-#: column stays, stops being generated, and becomes the scoping column itself.
+#: The tables with a generated `sprint_ref` (§3.9's claim key), which becomes the stored scoping column.
 SPRINT_REF_ALREADY = ("sprint_comments", "sprint_budget_events", "sprint_decisions")
 
 
@@ -93,10 +69,8 @@ def upgrade() -> None:
     _sprint_identity()
 
     # === §3.5: the two records that had no representable field. ===
-    # `secretary-583` has no `project` metadata; a NOT NULL column would drop the card.
     op.alter_column("tasks", "project_id", existing_type=sa.Text(), nullable=True)
-    # Nine `blocked_by` values name cards the board does not hold.  The reference is always kept;
-    # the foreign key is set only when it resolves.
+    # The reference is always kept; the foreign key is set only when it resolves.
     op.drop_constraint("task_dependencies_depends_on_fkey", "task_dependencies", type_="foreignkey")
     op.add_column("task_dependencies", sa.Column("depends_on_task", sa.Text(), nullable=True))
     op.execute("UPDATE task_dependencies SET depends_on_task = depends_on")
@@ -118,11 +92,10 @@ def upgrade() -> None:
 
 
 def _sprint_identity() -> None:
-    """`sprints.ref` becomes the primary key, and every scoped key follows it there.
+    """`sprints.ref` becomes the primary key, and every scoped key follows it.
 
-    The order is forced: a key cannot be dropped while something references it, and a column
-    cannot be dropped while a key uses it.  So the step-2 constraints go first, then the plain
-    child foreign keys, then the sprint's own key, and only then does each child swap its column.
+    A key cannot be dropped while something references it, which forces the order: step-2 constraints,
+    child foreign keys, the sprint's own key, then each child's column.
     """
     for name, table in (
         ("sprint_current_task_is_in_this_sprint", "sprints"),
@@ -137,8 +110,7 @@ def _sprint_identity() -> None:
     for table in SPRINT_REF_ALREADY:
         op.drop_constraint(f"{table}_sprint_number_fkey", table, type_="foreignkey")
 
-    # `ref` stops being computed from the number and starts being the identity.  The stored values
-    # survive `DROP EXPRESSION`, so no sprint is renamed by this.
+    # The stored values survive `DROP EXPRESSION`, so no sprint is renamed.
     op.execute("ALTER TABLE sprints ALTER COLUMN ref DROP EXPRESSION")
     op.execute("ALTER TABLE sprints ALTER COLUMN ref SET NOT NULL")
     op.drop_constraint("sprints_ref_key", "sprints", type_="unique")
@@ -157,8 +129,7 @@ def _sprint_identity() -> None:
     for table, primary_key in SPRINT_CHILDREN:
         op.add_column(table, sa.Column("sprint_ref", sa.Text(), nullable=True))
         op.execute(f"UPDATE {table} SET sprint_ref = 'sprint:' || sprint_number")
-        # Dropping the column takes the keys built on it with it, which is why the primary key and
-        # `tasks`' scoped unique key are recreated below rather than altered.
+        # Dropping the column drops the keys built on it, so they are recreated below.
         op.drop_column(table, "sprint_number")
         if primary_key is not None:
             op.alter_column(table, "sprint_ref", existing_type=sa.Text(), nullable=False)
@@ -171,7 +142,7 @@ def _sprint_identity() -> None:
             ["ref"],
             ondelete=None if table == "tasks" else "CASCADE",
         )
-    # The two tables that keep their own primary key and owe a NOT NULL or a scoped unique key.
+    # The two tables that keep their own primary key.
     op.alter_column("sprint_resumes", "sprint_ref", existing_type=sa.Text(), nullable=False)
     op.create_unique_constraint(
         "sprint_resumes_resume_id_sprint_ref_key", "sprint_resumes", ["resume_id", "sprint_ref"]
@@ -242,7 +213,7 @@ def _step_two() -> None:
         ["task_ref", "sprint_ref"],
         ["task_ref", "sprint_ref"],
     )
-    # §3.9's claim key for the new comment table, on the generated ref it joins `requests` by.
+    # §3.9's claim key for the new comment table.
     op.add_column("issue_comments", sa.Column("issue_ref", sa.Text(), ISSUE_REF, nullable=True))
     op.create_foreign_key(
         "issue_comment_claims_its_request",
@@ -254,12 +225,7 @@ def _step_two() -> None:
 
 
 def downgrade() -> None:
-    """There is none, for `0001_initial`'s reason (§7.4).
-
-    A revision that fails rolls back whole, so the recovery is to fix the revision and run it
-    again.  Unwinding this one would put back a primary key that cannot hold two of the sprints
-    the board carries.
-    """
+    """There is none (§7.4): a failed revision rolls back whole, so fix it and run it again."""
     raise NotImplementedError(
         "the board store has no down migration: a failed revision rolls back whole (§7.4), and "
         "unwinding this one would restore a sprint key that cannot hold every sprint on the board"

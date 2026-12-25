@@ -18,7 +18,7 @@ class SprintTransitionMixin:
     """One checked Sprint transition and the recovery of a pending one."""
 
     def _transition_sprint(self, operation: TransitionRequest) -> MutationResult:
-        """Apply one checked Sprint status edge through the typed event canon."""
+        """Apply one checked Sprint status edge under one typed event."""
         if self.canon is None:
             raise BoardProtocolError("Sprint transitions require a configured data directory")
         if not isinstance(operation.target, SprintState):
@@ -108,7 +108,7 @@ class SprintTransitionMixin:
         return MutationResult(entity, event)
 
     def recover_sprint(self, request_id: str) -> MutationResult:
-        """Commit a pending Sprint occurrence only after its exact state is live."""
+        """Commit a pending Sprint event once the Sprint is in its target state."""
         if self.canon is None:
             raise BoardProtocolError("Sprint recovery requires a configured data directory")
         event = self.canon.event(request_id)
@@ -134,7 +134,7 @@ class SprintTransitionMixin:
 
     @classmethod
     def _sprint_event_data(cls, operation: TransitionRequest) -> dict[str, object]:
-        """Keep the caller's immutable link payload with the occurrence."""
+        """The supplement's data plus the refs the caller passed, which a replay must match."""
         data = cls._sprint_data(operation)
         data["request_related_refs"] = list(operation.related_refs.refs)
         return data
