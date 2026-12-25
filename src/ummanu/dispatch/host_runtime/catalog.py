@@ -87,8 +87,8 @@ class InstanceCatalog:
             if binding.get("enabled") is True
         }
         try:
-            # The installation's own snapshot, not the checkout this module was imported from:
-            # judging the live registry by that tree makes an unmerged commit stop production ticks.
+            # The installation's own snapshot, not the checkout this module was imported from: an
+            # unmerged commit there must not stop production ticks.
             self._heads = installed_heads(self.instance_path)
         except HeadRegistryConfigError as exc:
             raise DispatcherError("invalid_heads", str(exc), 2) from None
@@ -119,8 +119,7 @@ class InstanceCatalog:
     def code_concurrency(self, project: str) -> int:
         """How many code cards of `project` may be active at once (`policy.code_concurrency`).
 
-        A project with no registered binding declares no policy and has the default; the claim's
-        contract preflight refuses its card anyway.
+        A project with no registered binding has the default; the claim's preflight refuses its card.
         """
         return code_concurrency(self.registered_bindings.get(project) or {})
 
@@ -154,24 +153,18 @@ class InstanceCatalog:
         return loaded
 
     def broad_check_verdict(self, project: str) -> ContractVerdict:
-        """This project's broad-check contract as one of the three named states (secretary-1458).
-
-        Use projects.contract as the single authority; unknown contracts are not approvals.
-        """
+        """This project's broad-check contract as a named state decided by `projects.contract`."""
         return _decide_broad_check_contract(
             self.binding(project), instance=self.instance_dir or Path("."), workspace=None
         )
 
     def project_default_branch(self, project: str) -> str:
-        """The branch this project's binding declares as its own default. No card is consulted."""
+        """The branch this project's binding declares as its default; no card is consulted."""
         branch = self.binding(project).get("default_branch")
         return str(branch or "main")
 
     def integration_base(self, project: str, override: str | None) -> str:
-        """Where this card's increment lands: its PR base, history range, receipt base and merge.
-
-        Apply one integration base to PR, receipt, history and merge.
-        """
+        """The one base of a card's increment: its PR base, history range, receipt base and merge."""
         binding = self.binding(project)
         declared = binding.get("integration_bases")
         try:
@@ -218,7 +211,7 @@ class InstanceCatalog:
             raise HostError(str(exc)) from None
 
     def _resolved_head(self, head: str) -> str:
-        """The profile in this snapshot that serves a head id somebody else wrote down: that id."""
+        """The profile id in this snapshot that serves a head id written down elsewhere."""
         profiles = self._heads.get("profiles")
         try:
             return _resolve_head_id(head, profiles if isinstance(profiles, dict) else {})
@@ -245,9 +238,9 @@ class InstanceCatalog:
         key: str,
         current: Callable[[dict[str, Any]], str],
     ) -> str:
-        """The head the card was claimed with, for a card the dispatcher is picking back up.
+        """The head recorded at claim for a card being picked back up, never today's default for it.
 
-        Retain claim-time head identity; never substitute today's default.
+        A card with no recorded head falls back to `current`.
         """
         claimed = (task.get("routing") or {}).get(key)
         if not claimed:
@@ -268,9 +261,8 @@ class InstanceCatalog:
         workspace: str = "",
         failover: bool = False,
     ) -> HeadRun:
-        """The launch record for one head of `role`: the profile id plus the configuration it is
-        launched with, read from the same snapshot the launcher renders its command from.
-        """
+        """The launch record for one head of `role`: its profile id and launch configuration, read from
+        the same snapshot the launcher renders its command from."""
         routing = task.get("routing") or {}
         if role == "worker":
             override = routing.get("head_override")
@@ -342,7 +334,7 @@ class InstanceCatalog:
         identity: dict[str, str] | None = None,
         local_run_policy: str | None = None,
     ) -> HeadCommand:
-        """The command this workspace's pane will run, with its workspace made fit to run it in."""
+        """The command this workspace's pane will run, after preparing the workspace for its CLI."""
         profile = self._head_profile(head)
         try:
             self.prepare_head_workspace(head, workspace, role=role)

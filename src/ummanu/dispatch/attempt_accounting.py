@@ -1,8 +1,7 @@
-"""Attempt usage/outcome accounting and terminal lifecycle effects.
+"""Attempt usage and outcome accounting, and the terminal lifecycle effects that owe it.
 
-This package-owned boundary freezes durable outcome lineage, records phase usage,
-publishes staged accounting obligations, and performs terminal board effects.
-Routing/adoption/provider ingress remain collaborators of DispatcherRuntime.
+Accounting obligations are staged durably before the card can advance past them. An outcome failure
+never gates a lifecycle effect; a usage occurrence that cannot be made durable does.
 """
 
 from __future__ import annotations
@@ -53,8 +52,8 @@ def _usage_fallback_snapshot(
 ) -> dict[str, Any]:
     """A minimal routing-shaped snapshot for a phase whose launch record was lost.
 
-    Everything here comes from the head's own attested run, never from the registry as it reads
-    now: the model is recorded as unresolved rather than as a value some later edit supplied.
+    It reads only the head's attested run, never the current registry, whose model may since have
+    changed; the model source is therefore recorded as unknown.
     """
     spec = lifecycle_run.get("spec") if isinstance(lifecycle_run, dict) else None
     spec = spec if isinstance(spec, dict) else {}
@@ -86,11 +85,9 @@ def _attempt_outcome_obligation(
     terminal_path: OutcomeTerminalPath,
     taxonomy: TerminalTaxonomy,
 ) -> dict[str, Any] | None:
-    """Freeze the forward lineage before its lifecycle effect is issued.
+    """Freeze the outcome lineage before its lifecycle effect is issued.
 
-    The finisher and recovery path consume this exact object only.  They
-    never reopen a card, walk comments, or search the journal for a newer
-    source after the effect has happened.
+    The finisher and recovery consume exactly this object and never search for a newer source.
     """
     reference = str(task.get("ref") or "")
     if not record.attempt_id or record.attempt_round < 1:
@@ -111,9 +108,8 @@ def _attempt_outcome_obligation(
         if worker_context is not None
         else None
     )
-    # Select requiredness before source lookup. The dispatcher persists
-    # this typed path when it accepts the report; it never consults the
-    # handoff being validated, so a missing handoff remains incomplete.
+    # The persisted terminal path decides what is required, never the handoff being validated, so a
+    # missing handoff reads as incomplete lineage.
     report_relevant = (
         terminal_path is OutcomeTerminalPath.FOLLOWS_ACCEPTED_REPORT
         or verdict in {"green", "red", "blocked"}
@@ -138,10 +134,7 @@ def _attempt_outcome_obligation(
             continue
         source[f"{role}_usage"] = usage.event_id
         completeness[role] = "collected" if usage.data.get("outcome") == "collected" else "degraded"
-    # Requiredness is selected from the path before source resolution. A
-    # null source is evidence of incomplete lineage, never permission to
-    # redefine the path as one that did not consume it. Verdict and
-    # decision paths are necessarily report-derived.
+    # A null source is evidence of incomplete lineage and never relaxes what the path requires.
     required = {
         "specification_revision": report_relevant,
         "report": report_relevant,
@@ -179,11 +172,9 @@ def _outcome_lineage_sources(
     verdict_required: bool,
     decision_required: bool,
 ) -> tuple[dict[str, str | None], str]:
-    """Read only the already-durable exact source handoff.
+    """Resolve the source event ids already recorded in the durable round handoff.
 
-    Source handlers recorded the event ids before they selected a terminal
-    effect.  This method deliberately does not search marker history or
-    reconstruct a request id, so it remains valid after dispatcher adoption.
+    It never searches marker history or rebuilds a request id, so it stays valid after adoption.
     """
     source: dict[str, str | None] = {
         "report": None,
@@ -270,11 +261,9 @@ def persist_outcome_round_context(
     source_revision: str | None = None,
     freeze_source_revision: bool = False,
 ) -> None:
-    """Write a stable forward round handoff at a launch or source boundary.
+    """Write a round handoff at a launch or source boundary, never from ``terminal_effect``.
 
-    This method is intentionally never called from ``terminal_effect``.
-    The worker launch creates the stable identity; review and source records
-    carry that identity forward without consulting mutable dispatcher state.
+    The worker launch creates the round identity; review and source records carry it forward.
     """
     reference = str(task.get("ref") or "")
     if not reference or not record.attempt_id or record.attempt_round < 1 or record.report_generation < 1:
@@ -286,8 +275,8 @@ def persist_outcome_round_context(
         context_request = _outcome_round_context_request_id(runtime, record, reference, phase)
         round_id = context_request
     elif not round_id:
-        # A pre-v2 or unavailable launch handoff cannot be repaired from a
-        # terminal path.  Its terminal outcome is honestly incomplete.
+        # Without a launch handoff the identity cannot be reconstructed; the outcome stays
+        # incomplete.
         return
     else:
         context_request = _attempt_request_id(round_id, f"outcome-round-context-{phase}", reference)
@@ -354,12 +343,10 @@ def capture_outcome_source(
     marker: str,
     assessment_visit: str = "",
 ) -> None:
-    """Attach the exact marker id as soon as this dispatcher consumes it.
+    """Attach the exact event id of a report or verdict as soon as the dispatcher consumes it.
 
-    A journal outage here must not veto the later lifecycle effect.  In
-    that case there is no invented identity: the effect carries the named
-    missing-source diagnostic and projection marks the required lineage
-    incomplete.
+    A failure here must not veto the later lifecycle effect: the source stays missing, and the
+    lineage is reported incomplete.
     """
     reference = str(task.get("ref") or "")
     context = _outcome_round_context(runtime, reference, record)
@@ -400,13 +387,11 @@ def capture_outcome_source(
 def _outcome_round_context(
     runtime: Any, reference: str, record: DispatcherRecord
 ) -> dict[str, OutcomeRoundContext]:
-    """Find one unsettled durable handoff without re-estimating its identity.
+    """Find the round handoff of this record, or of the only unsettled round.
 
-    The fast path keeps ordinary dispatch cheap. Adoption can lose the
-    process-local attempt id and report generation, so its fallback uses
-    only durable handoffs and excludes rounds already sealed by a lifecycle
-    effect. It never uses card comments, workspace text, event order or
-    request-id grammar to choose a source.
+    Adoption can lose the attempt id and generation, so the fallback takes the single durable worker
+    handoff not sealed by a lifecycle effect. Card comments, workspace text and event order never
+    choose a source.
     """
     payloads: list[OutcomeRoundContext] = []
     for event in runtime.audit.events(reference, kind="outcome_round_context"):
@@ -468,14 +453,13 @@ def _outcome_usage_source(
 
 
 def _finish_attempt_outcome(runtime: Any, obligation: dict[str, Any], effect_event_id: str) -> dict[str, Any]:
-    """Stage/append one owed row, reporting degradation without lifecycle work."""
+    """Append one owed outcome row; any failure is returned as degraded and the row stays owed."""
     try:
         canon = runtime.writer.board_host.canon
         if canon is None:
             raise RuntimeError("board event canon is unavailable")
         reference = str(obligation.get("card_ref") or "")
-        # Transition obligations inherit their Card subject; immediate
-        # callers add it below so recovery never consults live card state.
+        # The obligation carries its card ref, so recovery never consults live card state.
         if not reference:
             raise ValueError("attempt outcome obligation has no card ref")
         source = dict(obligation["source_event_ids"])
@@ -533,19 +517,18 @@ def terminal_effect(
     rejected_candidate: dict[str, Any] | None = None,
     automatic_release: AcceptedGreenGate | None = None,
 ) -> dict[str, Any]:
-    """The lifecycle-owned terminal effect and its non-blocking finisher.
+    """Perform the terminal move, then finish its outcome obligation without gating the move.
 
-    `release_merge` marks a release that landed a commit on the base; the observer is then
-    woken on that commit's post-merge CI result instead of on this move. `release_claim` clears
-    the claim of a Blocked card no work ever held. `rejected_candidate` is the ledger entry of the
-    rejection this move acts on (`dispatch/candidate_ledger.py`).
+    `release_merge` marks a release that landed a commit on the base: the observer then wakes on
+    that commit's post-merge CI result instead of on this move. `release_claim` clears the claim of
+    a Blocked card no work ever held. `rejected_candidate` is the candidate ledger entry of the
+    rejection this move acts on.
     """
     taxonomy: TerminalTaxonomy | None = None
     try:
         taxonomy = normalize_terminal_taxonomy(disposition=disposition, blocked_reason=blocked_reason)
     except TerminalTaxonomyValidationError:
-        # The effect is authoritative. A malformed observational value is
-        # rejected at its typed boundary but cannot delay or retract it.
+        # The effect is authoritative: a malformed taxonomy drops the outcome, never the move.
         pass
     obligation = (
         _attempt_outcome_obligation(
@@ -564,9 +547,8 @@ def terminal_effect(
     if obligation is not None:
         obligation = {"card_ref": task["ref"], **obligation}
     if decision in {"accept", "reslice"}:
-        # These paths have no frozen continuation. Their native transition intent owns
-        # the reason once staged, including full-body reasons written by released code.
-        # The writer/host still checks the complete operation identity and data below.
+        # These decisions have no frozen continuation, so a replay must reuse the reason of the
+        # staged transition. The writer still checks the complete operation identity and data.
         canon = runtime.writer.board_host.canon
         existing = canon.event(request_id) if canon is not None else None
         if (
@@ -604,10 +586,9 @@ def terminal_effect(
 
 
 def publish_pending_attempt_outcomes(runtime: Any) -> list[dict[str, Any]]:
-    """Recover committed terminal-effect obligations, then exact staged rows.
+    """Finish the outcomes owed by committed terminal effects, then the staged rows.
 
-    This is journal-only and fail-open: malformed analytics history is a
-    diagnostic, never a reason to abort the production tick.
+    Journal-only and fail-open: malformed analytics history is a diagnostic, never an aborted tick.
     """
     try:
         canon = runtime.writer.board_host.canon
@@ -637,19 +618,9 @@ def publish_pending_attempt_outcomes(runtime: Any) -> list[dict[str, Any]]:
 def publish_pending_attempt_usage(runtime: Any) -> list[dict[str, Any]]:
     """Publish every staged `attempt.usage` occurrence the installation still owes.
 
-    The single enforcement site of the durability order. A phase is accounted for as soon as its
-    occurrence is staged, and the card is then free to advance — including into Blocked or Done,
-    which no later step of the tick looks at again. So the obligation is finished from the
-    pending set itself: no dispatcher record, no board lookup, no card state, nothing a terminal
-    card has already given up. It runs before observer fencing, before the active cycle is read
-    and before any phase boundary is, because every one of those reads a journal these records
-    belong in.
-
-    The canonical committed-plus-pending projection is also the source of recovery obligations;
-    recovery does not interpret the pending directory independently. Publishing the exact staged
-    record is the whole of it. A failure publishes nothing in its
-    place: the record stays pending, stays exact, and is eligible again on every later permitted
-    tick, whatever state its card has reached by then.
+    A card may advance, even to a terminal state, once its occurrence is staged, so recovery works
+    from the pending set alone and consults no dispatcher record or card state. A failed record
+    stays pending unchanged and is retried on later ticks.
     """
     try:
         owed = _pending_attempt_usage(runtime)
@@ -697,28 +668,18 @@ def publish_pending_attempt_usage(runtime: Any) -> list[dict[str, Any]]:
 def record_attempt_usage(
     runtime: Any, ref: str, record: DispatcherRecord, *, role: str, attempt_id: str
 ) -> None:
-    """Persist what the phase that just finished cost, before the card can advance past it.
+    """Make the finished phase's usage durable before the card can advance past it.
 
-    Called on the acceptance paths themselves — a terminal worker report, a reviewer verdict —
-    because that is the last point at which the exact run that did the work is still on the
-    record with its bound provider session.
-
-    Two failures, and they are not the same failure. Reading the provider never decides
-    anything: an unbound session, an unreadable journal and malformed records are named degraded
-    outcomes inside the occurrence, and the report or verdict is accepted exactly as it would
-    have been. Failing to make the occurrence durable is an audit failure, and this method
-    refuses to swallow it: the control event and the transition may not outrun the account of
-    the phase they close. A staged-but-unappended obligation is durable enough to advance past,
-    because the canonical occurrence projection makes it authoritative immediately and the global
-    publication reconciler later appends that exact record.
+    A provider read failure is a degraded outcome inside the occurrence and changes no acceptance.
+    Failing to persist the occurrence raises, because a transition may not outrun the account of the
+    phase it closes; a staged but unpublished occurrence is durable enough.
     """
     try:
         _write_attempt_usage(runtime, ref, record, role=role, attempt_id=attempt_id)
     except TaskError as exc:
         if exc.code != "audit_pending":
             raise
-        # The exact occurrence is staged in the append-only audit. The phase is accounted for;
-        # only its publication is outstanding, and a later tick finishes it.
+        # The occurrence is staged; a later tick publishes it.
         return
 
 
@@ -727,27 +688,23 @@ def _write_attempt_usage(
 ) -> None:
     phase = "worker" if role == Role.WORKER.value else "review"
     journal_role = WORKER if role == Role.WORKER.value else REVIEWER
-    # A round is what binds the occurrence to a phase. Every accepted terminal report has one;
-    # a record rebuilt without one still owes the phase an account, so the first round answers
-    # for it rather than the occurrence being dropped.
+    # A record rebuilt without a round still owes the phase an account, so the first round answers.
     attempt = max(record.attempt_round or runtime._journal_round(ref), 1)
     generation = max(record.report_generation, 1)
     snapshot = dict(record.worker_run if role == Role.WORKER.value else record.review_run)
     lifecycle = dict(record.worker_head_run if role == Role.WORKER.value else record.review_head_run)
     if not snapshot:
-        # A recovered record can hold the head's own run without the routing snapshot of its
-        # configuration. The head's attested launch spec answers for the adapter; re-reading
-        # today's `heads.toml` for a head launched hours ago would not.
+        # A recovered record can lack the routing snapshot. The head's attested launch spec answers
+        # for the adapter; the current `heads.toml` may differ from what was launched.
         snapshot = _usage_fallback_snapshot(journal_role, record, lifecycle, role=role)
     try:
         run = _routing_head_snapshot_from_launch(snapshot, lifecycle_run=lifecycle)
     except ValueError:
-        # An incomplete launch attestation is not a reason to drop the occurrence: the routing
-        # snapshot still reports its adapter, model and whatever session identity it already held.
+        # An incomplete launch attestation does not drop the occurrence; the snapshot still
+        # identifies it.
         run = HeadRun.from_json(snapshot)
-    # One order, for every provider and every lifecycle path. Projection integrity and causal
-    # identity first, because neither depends on what a provider journal says and a phase slot
-    # owned by another attempt may not be written whatever that journal would have said.
+    # Causal identity is checked before the provider read: a phase slot owned by another attempt may
+    # not be written whatever the journal says.
     try:
         occurrences = runtime.writer.board_host.canon.attempt_usage_occurrences(ref=ref)
         predecessor = _causal_predecessor(
@@ -762,12 +719,10 @@ def _write_attempt_usage(
         )
     except (OSError, TypeError, ValueError, TaskError) as exc:
         raise TaskError("audit_unavailable", f"attempt usage projection is unreadable: {exc}", 4) from None
-    # The provider read second: a whole-session total, with no arithmetic of its own.
     collection = _collect_usage(
         adapter=run.adapter,
         source=_provider_usage_source(lifecycle, adapter=run.adapter),
     )
-    # Attribution and cross-account validation third, in the one place that does either.
     try:
         collection = _attribute_phase(collection, predecessor)
     except (TypeError, ValueError) as exc:
@@ -796,8 +751,7 @@ def _write_attempt_usage(
         reference=ref,
         data=data,
         reason=_attempt_usage_reason(data),
-        # One occurrence per completed phase: the round it closed names it, so a re-entered
-        # acceptance and a replayed request commit the same event rather than a second one.
+        # The closed round names the occurrence, so a replayed acceptance commits the same event.
         request_id=_attempt_request_id(
             record.attempt_id or attempt_id,
             f"attempt-usage-{phase}",

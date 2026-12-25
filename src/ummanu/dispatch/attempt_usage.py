@@ -1,41 +1,17 @@
-"""What one completed worker or review phase cost, read from the provider's own records.
+"""Token usage of one completed worker or review phase, read from the provider's own journal.
 
-The dispatcher already knows which run served a phase: the routing snapshot holds the launch
-configuration and the lifecycle run holds the bound provider source. This module is the only place
-that turns those two into a token account, and it is deliberately the whole adapter-specific part
-of the feature — everything downstream of it is one typed board event.
+A provider journal describes a session, not a phase. A phase owns the usage after the previous
+terminal boundary recorded for its session and through its own, so a resumed session is never
+charged twice; a session with no recorded predecessor starts at zero.
 
-Both providers write a journal that describes a *session*, not a phase, so the module reads a
-session total and then subtracts the boundary the previous phase on that same session already made
-durable. One rule for both adapters: a phase owns the usage after the previous authoritative terminal
-boundary for its provider session and through its own terminal boundary, and a session nobody has
-accounted for yet starts at zero. That is what keeps a retained worker — the same conversation
-resumed for a second round — from being charged twice for its first round.
+Session totals differ by adapter:
 
-The two session shapes still differ in how the running total is obtained, and the difference matters:
+- Codex writes cumulative snapshots that can reset mid-session: sum the last snapshot of each
+  segment.
+- Claude writes per-message usage and repeats messages: count each message id's last usage object
+  once.
 
-* Codex writes cumulative ``token_count`` snapshots, but can reset those counters after a new user
-  turn without changing the session or journal. The session total is the sum of each reset segment's
-  last snapshot. Repeated snapshots within a segment still cost nothing.
-* Claude writes one ``usage`` object per assistant message, so the session total is their sum. A
-  streamed message is written more than once and a resumed session repeats earlier messages, so
-  each message id contributes its last usage object exactly once.
-
-A provider dimension is optional in a way a session total is not: Claude publishes its reasoning
-subset in ``output_tokens_details``, and a real journal streams a detail-less record of a message
-before the completed duplicate that carries it. A phase can therefore end inside that gap and see no
-reasoning at all while the next phase on the same retained session sees the whole of it. So the
-attribution rule is per dimension and lives in exactly one place, :func:`phase_interval`: absence of a
-predecessor *occurrence* is not absence of one predecessor *dimension*, and neither is ever spelled
-zero. What a phase cannot own it owns as ``null``, while the session total it did read stays on the
-occurrence so the phase after it has a boundary to subtract from again.
-
-The same records name the model and reasoning effort the CLI actually resolved
-(:mod:`ummanu.runtime.provider_models`), which the occurrence carries beside the configured
-``model``: the alias `opus` is what the head asked for, `claude-opus-5-5` is what ran.
-
-Nothing here reads report or verdict prose, and nothing here decides anything: every failure is a
-named degraded outcome, never an exception the caller has to survive.
+Every failure is a named degraded outcome, never an exception the caller has to survive.
 """
 
 from __future__ import annotations
@@ -60,8 +36,7 @@ CODEX_ADAPTER = "codex"
 CLAUDE_ADAPTER = "claude"
 CODEX_SOURCE_KIND = "codex_session_event_jsonl"
 CLAUDE_SOURCE_KIND = "claude_session_jsonl"
-# Which fan-out policy key holds the structured record source for each adapter. The same split the
-# routing journal uses to resolve a session id, so both read one run the same way.
+# Fan-out policy key of each adapter's structured record source, shared with the routing journal.
 SOURCE_POLICY_KEYS = {
     CODEX_ADAPTER: "provider_source",
     CLAUDE_ADAPTER: "provider_progress_source",
@@ -70,9 +45,8 @@ SOURCE_KINDS = {
     CODEX_ADAPTER: CODEX_SOURCE_KIND,
     CLAUDE_ADAPTER: CLAUDE_SOURCE_KIND,
 }
-# The Codex snapshot's own spelling of the dimensions it reports. Its input total contains its cache
-# subcounts, which ``_canonical_codex_totals`` removes. Its output total is retained unchanged;
-# reasoning is a contained subset used for analysis, not another additive cost bucket.
+# Raw Codex input contains both cache counts, which ``_canonical_codex_totals`` splits out;
+# reasoning stays a contained subset of output.
 CODEX_TOKEN_FIELDS = {
     "input": "input_tokens",
     "cache_input": "cache_write_input_tokens",
@@ -80,8 +54,7 @@ CODEX_TOKEN_FIELDS = {
     "output": "output_tokens",
     "reasoning": "reasoning_output_tokens",
 }
-# The Claude usage object's own spelling of the additive dimensions it reports. Thinking tokens live
-# under ``output_tokens_details`` and are handled separately as a contained subset of output.
+# Additive dimensions only: thinking tokens are a contained subset of output, read separately.
 CLAUDE_TOKEN_FIELDS = {
     "input": "input_tokens",
     "cache_input": "cache_creation_input_tokens",
@@ -127,9 +100,9 @@ class SessionUsage:
     """What a provider journal says about the whole session it describes."""
 
     totals: TokenTotals = field(default_factory=TokenTotals)
-    # How many usable structured usage records the aggregation counted.
+    # Usable structured usage records counted.
     records: int = 0
-    # How many records declared themselves usage records and carried no usable schema.
+    # Records that declared usage but carried no usable schema.
     invalid: int = 0
 
 
@@ -140,20 +113,16 @@ class UsageCollection:
     outcome: AttemptUsageOutcome
     detail: str = ""
     source_kind: str = ""
-    # How many provider usage records the aggregation actually counted, and how many source records
-    # were unusable. Both are evidence about the read, not about the phase.
+    # Evidence about the read, not about the phase.
     records: int = 0
     skipped_records: int = 0
-    # What the phase owns: the session total at its terminal boundary minus the boundary the
-    # previous phase on this session already made durable.
+    # What the phase owns: its session total minus its baseline.
     tokens: TokenTotals = field(default_factory=TokenTotals)
-    # The session total this phase ends at, which is the next phase's starting boundary.
+    # The session total at the phase's end, which is the next phase's boundary.
     session_totals: TokenTotals = field(default_factory=TokenTotals)
-    # The boundary this phase started from: zero for a session nobody has accounted for yet, and
-    # null for a dimension whose starting point no predecessor occurrence actually recorded.
+    # Zero for a session with no predecessor; null for a dimension no predecessor recorded.
     baseline: TokenTotals = field(default_factory=TokenTotals)
-    # What the journal says actually ran, read from the same records whatever the token outcome:
-    # a journal holding no usable usage record can still name its model.
+    # What actually ran. Set even when the journal holds no usable usage record.
     models: ProviderModels = field(default_factory=ProviderModels)
 
     @property
@@ -181,16 +150,10 @@ def causal_predecessor(
     phase: str,
     role: str,
 ) -> AttemptUsageOccurrence | None:
-    """The occurrence that causally precedes this phase on this provider session, if there is one.
+    """Return the occurrence that causally precedes this phase on this provider session, if any.
 
-    Committed and staged occurrences have equal semantic authority. Their append order is irrelevant:
-    the phase identity carried by each event decides which occurrence precedes this one. Selecting
-    the predecessor is causal-identity validation and nothing else: it reads no provider journal and
-    no token count, so it runs before the provider is read at all.
-
-    A held candidate reviewed again under a new attempt id repeats the round and generation of the
-    earlier attempt on a provider session of its own, and the two accounts are independent. One
-    session in the same slot of two attempts has no causal order to subtract by, so it fails closed.
+    Order comes from the phase identity in each event, never from append order. The same slot under
+    two attempt ids on one session has no causal order, so it raises ``ValueError``.
     """
     if not session_id:
         return None
@@ -223,13 +186,10 @@ def causal_predecessor(
 
 
 def predecessor_boundary(predecessor: AttemptUsageOccurrence | None) -> TokenTotals | None:
-    """The boundary one causal predecessor left behind, or ``None`` when there is no predecessor.
+    """Return the predecessor's session totals, or ``None`` without a predecessor.
 
-    A predecessor whose whole occurrence carries no session total is a degraded phase, not a session
-    that starts over: reading it as ``None`` here would be indistinguishable from having no
-    predecessor at all, so it is an audit failure rather than permission to restart at zero. A
-    predecessor that recorded *some* dimensions and not others is a different thing entirely, and
-    :func:`phase_interval` owns it dimension by dimension.
+    A predecessor with no session total at all raises ``ValueError``: ``None`` would restart the
+    session at zero and charge its earlier usage again.
     """
     if predecessor is None:
         return None
@@ -249,7 +209,7 @@ class PhaseAttribution:
     tokens: TokenTotals
     phase_baseline: TokenTotals
     session_totals: TokenTotals
-    # Empty when the accounts are consistent; otherwise why they may not be published at all.
+    # Empty when the accounts are consistent; otherwise why they may not be published.
     contradiction: str = ""
 
 
@@ -257,28 +217,14 @@ def phase_interval(
     session_totals: TokenTotals,
     baseline: TokenTotals | None,
 ) -> PhaseAttribution:
-    """The one phase-attribution rule, applied per dimension to every provider and lifecycle path.
+    """The one phase-attribution rule, applied to each dimension separately.
 
-    The lattice has one axis for the predecessor and one for each dimension, and the two are not the
-    same question:
-
-    * No predecessor occurrence at all. Every dimension this phase knows begins at a boundary of
-      zero and the phase owns its whole current value, because nothing before it was ever accounted
-      for. A dimension the provider did not report stays ``null`` — an unknown is not a zero.
-    * A predecessor, and both its value and the current one are known and nondecreasing. The phase
-      owns the difference, which is the ordinary retained-session case.
-    * A predecessor, and either value is unavailable. The phase owns ``null`` for that dimension and
-      no zero is invented in either account: it cannot be charged for work whose starting point
-      nobody recorded, and the predecessor cannot be retroactively credited with a zero it never
-      reported. The session total this phase actually read is kept exactly as read, so the dimension
-      re-establishes a boundary here and the next phase subtracts from it normally.
-    * A predecessor, and the current value is numerically below it. That is contradictory evidence
-      about an immutable earlier occurrence, so the whole occurrence degrades and publishes no
-      account rather than disguising the contradiction as a zero interval.
-
-    Cross-account containment is checked here too, because it is a property of the attributed
-    accounts rather than of either provider read: ``reasoning`` is a subset of ``output`` in each of
-    the three accounts wherever both are known.
+    - No predecessor: the phase owns its whole current value from a zero baseline.
+    - Both values known and nondecreasing: the phase owns the difference.
+    - Either value unknown: tokens and baseline are null, never an invented zero. The session total
+      is kept as read, so the next phase has a boundary again.
+    - Current value below the predecessor's, or reasoning above output in any account: a
+      contradiction that voids the whole occurrence.
     """
     tokens: dict[str, int | None] = {}
     start: dict[str, int | None] = {}
@@ -287,7 +233,6 @@ def phase_interval(
         current = getattr(session_totals, name)
         previous = None if baseline is None else getattr(baseline, name)
         if current is None:
-            # Nothing to own and nothing to say about where it would have started.
             tokens[name] = start[name] = None
         elif baseline is None:
             tokens[name], start[name] = current, 0
@@ -321,12 +266,7 @@ def apply_phase_boundary(
     collection: UsageCollection,
     baseline: TokenTotals | None,
 ) -> UsageCollection:
-    """Apply one projected predecessor to an already-read provider session total.
-
-    Keeping this separate from the provider read preserves failure precedence without rereading the
-    provider journal: a degraded current read needs no arithmetic, while a collected one must have
-    its causal predecessor resolved before it becomes the phase occurrence.
-    """
+    """Subtract the baseline from a collected session total; a degraded read is returned unchanged."""
     if not collection.collected:
         return collection
     attribution = phase_interval(collection.session_totals, baseline)
@@ -351,11 +291,9 @@ def attribute_phase(
     collection: UsageCollection,
     predecessor: AttemptUsageOccurrence | None,
 ) -> UsageCollection:
-    """Turn one provider read plus its already-selected causal predecessor into the three accounts.
+    """Attribute one provider read against its causal predecessor; every adapter goes through here.
 
-    The single attribution site every lifecycle path goes through: first phase and retained phase,
-    Codex and Claude, a live acceptance and a replayed one. A degraded read is returned untouched, so
-    the predecessor's boundary is not even consulted for a phase that has no interval to compute.
+    A degraded read keeps its own outcome: the predecessor's boundary is not consulted for it.
     """
     if not collection.collected:
         return collection
@@ -378,15 +316,10 @@ def _uncontained_reasoning(attribution: PhaseAttribution) -> str:
 
 
 def collect_usage(*, adapter: str, source: Mapping[str, Any] | None) -> UsageCollection:
-    """Read one finished phase's usage out of its bound provider source.
+    """Read the whole session total a finished phase ended at, without attributing any of it.
 
-    Collection is the provider read and only the provider read: what comes back is the whole session
-    total this phase ended at, with no boundary subtracted and no account attributed. Attribution is
-    :func:`attribute_phase`, one step later and in one place, so no adapter path can grow arithmetic
-    of its own.
-
-    Never raises: every way this can fail is one of the declared degraded outcomes, because the
-    caller runs on the path that accepts a worker report or a reviewer verdict.
+    Provider failures come back as degraded outcomes, never as exceptions: the caller is on the path
+    that accepts a worker report or a reviewer verdict.
     """
     kind = SOURCE_KINDS.get(adapter, "")
     if not kind:
@@ -465,10 +398,9 @@ def collect_usage(*, adapter: str, source: Mapping[str, Any] | None) -> UsageCol
 
 
 def read_jsonl(path: Path) -> tuple[list[Any], int]:
-    """Parse one provider JSONL file, returning its records and how many lines would not parse.
+    """Parse a provider JSONL file into its records and the number of unparsable lines.
 
-    A truncated final line — the normal shape of a journal read while its writer is still around —
-    is one skipped line, not a failed read: the records before it are complete records.
+    A truncated final line is normal while the writer is alive and costs only that line.
     """
     records: list[Any] = []
     skipped = 0
@@ -484,13 +416,10 @@ def read_jsonl(path: Path) -> tuple[list[Any], int]:
 
 
 def codex_usage(records: Iterable[Any]) -> SessionUsage:
-    """Aggregate cumulative Codex snapshots into a monotone whole-session total.
+    """Aggregate cumulative Codex snapshots into a monotone session total.
 
-    Counters are cumulative only until Codex starts a new reset segment, which can happen after a
-    new user turn in the same session and rollout. A decrease in any reported raw counter closes the
-    prior segment; summing segment endpoints produces a monotone session total. Equal/replayed
-    snapshots remain in one segment. The canonical buckets are derived at each endpoint because
-    Codex's raw input includes cache counts and raw output includes reasoning counts.
+    A decrease in any raw counter closes a segment; the total sums the segment endpoints, so
+    replayed snapshots cost nothing.
     """
     latest: dict[str, Any] | None = None
     completed: list[TokenTotals] = []
@@ -507,7 +436,7 @@ def codex_usage(records: Iterable[Any]) -> SessionUsage:
             continue
         if latest is not None and _codex_snapshot_reset(latest, snapshot):
             endpoint = _canonical_codex_totals(latest)
-            if endpoint is None:  # Every assigned ``latest`` was validated above.
+            if endpoint is None:  # Unreachable: every assigned ``latest`` was validated above.
                 invalid += 1
             else:
                 completed.append(endpoint)
@@ -527,18 +456,11 @@ def codex_usage(records: Iterable[Any]) -> SessionUsage:
 
 
 def claude_usage(records: Iterable[Any]) -> SessionUsage:
-    """Aggregate Claude assistant ``usage`` objects, which are per message and additive.
+    """Sum Claude assistant usage, counting each message id once by its last usage object.
 
-    A message id contributes once: its last usage object, because a streamed message is written
-    repeatedly and only the final record carries the finished counts. A dimension no counted message
-    reported stays unavailable, and an assistant record whose declared ``usage`` is not the object
-    this adapter publishes is a malformed structured record rather than a message that cost nothing.
-
-    ``output_tokens_details`` is optional metadata about an otherwise valid usage object, so it can
-    only ever cost the reasoning subset. A message whose detail is missing, malformed or out of range
-    still contributes its input, cache and total-output counts; it makes aggregate ``reasoning``
-    unavailable for the session and is reported as a skipped record. Malformed *core* usage is the
-    documented malformed outcome and is unchanged: there, the whole record carries nothing usable.
+    A dimension no message reported stays unavailable. Missing or malformed
+    ``output_tokens_details`` costs only the session's reasoning total, never the message's other
+    counts.
     """
     latest: dict[str, dict[str, Any]] = {}
     order: list[str] = []
@@ -562,7 +484,6 @@ def claude_usage(records: Iterable[Any]) -> SessionUsage:
         usage = latest[key]
         thinking, malformed = _claude_thinking_tokens(usage)
         if malformed:
-            # Optional reasoning metadata may not discard usage the provider did report.
             invalid += 1
         for name, provider_field in CLAUDE_TOKEN_FIELDS.items():
             value = _count(usage, provider_field)
@@ -654,11 +575,10 @@ def _codex_snapshot(record: Any) -> tuple[dict[str, Any] | None, bool]:
 
 
 def _canonical_codex_totals(snapshot: Mapping[str, Any]) -> TokenTotals | None:
-    """Convert one Codex endpoint to the canonical protocol dimensions.
+    """Convert one Codex snapshot to canonical dimensions, or ``None`` if it is unusable.
 
-    Codex defines both cache counts inside ``input_tokens`` and reasoning inside ``output_tokens``.
-    Cache counts are split out of input, while output stays inclusive and reasoning remains its
-    contained subset. All five raw fields and valid containment are required for a usable snapshot.
+    All five raw fields and valid containment are required. Cache counts are split out of input;
+    output stays inclusive of reasoning.
     """
     raw = {name: _count(snapshot, field) for name, field in CODEX_TOKEN_FIELDS.items()}
     if any(value is None for value in raw.values()):
@@ -715,11 +635,10 @@ def _claude_usage_object(record: Any) -> tuple[dict[str, Any] | None, bool]:
 
 
 def _claude_thinking_tokens(usage: Mapping[str, Any]) -> tuple[int | None, bool]:
-    """One deduplicated message's reasoning subset and whether its detail is malformed.
+    """One message's reasoning subset, and whether its detail is malformed.
 
-    An omitted detail makes aggregate reasoning unavailable without losing the known total output,
-    and so does a malformed one: the caller keeps this message's additive counts either way. A
-    present detail must be a non-negative integer contained in that message's output total.
+    An omitted detail is unavailable, not malformed; a present one must be a count within the output
+    total.
     """
     details = usage.get("output_tokens_details")
     if details is None:

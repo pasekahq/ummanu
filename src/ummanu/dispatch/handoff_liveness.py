@@ -1,21 +1,14 @@
-"""One liveness rule for a pending production head handoff, whichever caller owns it (ummanu-142).
+"""The one liveness rule for a pending production head handoff, whichever caller owns it.
 
-A production handoff (`runtime.head.handoff`) may stay pending across ticks: at settle, typed or
-submitted, or with its supervisor not answering within the pass's allowance (`deferred`). Whether
-the handoff has delivered is the head's own status and journal; whether the head is alive at all is
-a separate question, and this module is the one place it is asked, for the retained worker's
-continuation (`worker_continuation._production_liveness_step`) and the reviewer's launch
-(`review.reviewer_pending_liveness`) alike:
+Whether the handoff delivered is the head's own status and journal; whether the head is alive is
+asked only here, for the retained worker's continuation and the reviewer's launch alike:
 
-- The only evidence is the exact-source provider cursor of the exact HeadRun the handoff is for
-  (`WorkerContinuationLiveness.observe_provider`). A heartbeat, a valid advisory ingress event, an
-  echo, a spinner, an accepted Enter or a pending receipt is not provider progress.
-- A cursor that does not move spends one no-progress attempt each time the stall outlasts the next
-  step of the busy schedule (30 s, then 90 s, then 210 s since the last progress or the episode's
-  first observation), at most one per pass. The schedule is read off durable times, so a restart
-  neither resets nor repeats it, and a pass that spends nothing writes nothing.
-- Nothing about the handoff can stop this: its stage, its deferral, its allowance. Each caller maps
-  the verdict onto its own existing terminal machinery, always behind a confirmed stop.
+- The only evidence is the exact-source provider cursor of the exact HeadRun the handoff is for. A
+  heartbeat, an advisory event, an echo, a spinner, an accepted Enter or a receipt is not progress.
+- A still cursor spends one no-progress attempt per step of the busy schedule, at most one per pass.
+  The schedule is read off durable times, so a restart neither resets nor repeats it.
+- No handoff stage, deferral or allowance suspends the rule. Each caller maps the verdict onto its
+  own terminal machinery, always behind a confirmed stop.
 """
 
 from __future__ import annotations
@@ -37,11 +30,10 @@ PENDING_PROGRESSED = "progressed"
 PENDING_QUIET = "quiet"
 #: One no-progress attempt was spent by this look.
 PENDING_ATTEMPT = "attempt"
-#: The source cannot be trusted for this HeadRun (identity, legacy binding, or, where the caller
-#: does not count it, unavailability): the caller's terminal outcome for an unprovable source.
+#: The source cannot be trusted for this HeadRun; the caller takes its terminal outcome for that.
 PENDING_UNPROVABLE = "unprovable"
 
-#: Where the episode is kept on a reviewer launch's delivery record, and its pre-baseline schedule.
+#: Keys of the episode and its pre-baseline schedule on a reviewer launch's delivery record.
 LAUNCH_LIVENESS_KEY = "liveness"
 LAUNCH_UNPROVEN_KEY = "unproven"
 
@@ -72,11 +64,10 @@ def no_progress_attempts_due(stalled_for: float) -> int:
 class UnprovenSchedule:
     """The no-progress schedule of a head whose provider record does not exist yet.
 
-    A head raised for this handoff (a reviewer) has no provider record until it takes its prompt,
-    so its source may be unavailable before its episode can be baselined. Its episode must stay a
-    clean, unbaselined one until then (`WorkerContinuationLiveness.from_json` refuses anything else),
-    so the looks it gets meanwhile are counted here, on the same schedule, from the first of them.
-    Once the episode is baselined its own schedule takes over.
+    A head raised for this handoff has no record until it takes its prompt, and
+    `WorkerContinuationLiveness.from_json` refuses an unbaselined episode that is not clean, so the
+    looks before the baseline are counted here. Once baselined, the episode's own schedule takes
+    over.
     """
 
     since: float = 0.0
@@ -114,10 +105,9 @@ def observe_pending_handoff(
 ) -> PendingLiveness:
     """Apply the rule to one exact-source answer; the caller persists what it passed in, if changed.
 
-    `unproven`: the caller counts an unavailable source as no progress on the same schedule rather
-    than taking an immediate terminal outcome (a head raised for this handoff, see
-    `UnprovenSchedule`). A retained worker was baselined before it was woken, passes none, and keeps
-    the immediate outcome. A source that names another HeadRun is never counted: it is unprovable.
+    With `unproven` an unavailable source counts as no progress on the same schedule; without it (a
+    retained worker, baselined before it was woken) it is an immediate terminal outcome. A source
+    that names another HeadRun is always unprovable.
     """
     if unproven is not None and not liveness.baseline_established and not _admissible(evidence):
         if isinstance(evidence, dict) and str(evidence.get("state") or "") == "identity_mismatch":
@@ -135,7 +125,7 @@ def observe_pending_handoff(
     admitted = liveness.admitted and observation in {"baseline", "stalled"}
     if not admitted:
         if unproven is not None and observation == "unavailable" and liveness.baseline_established:
-            # An episode already baselined, whose source has gone: no progress, on its own schedule.
+            # A baselined episode whose source has gone counts as no progress.
             return _schedule(liveness, now, observation)
         return PendingLiveness(PENDING_UNPROVABLE, observation)
     if liveness.state != ContinuationLivenessState.STALLED:
@@ -180,10 +170,9 @@ def provider_evidence(runtime: Any, task: dict[str, Any], record: Any, kind: str
 
 
 def durable_view(record: Any) -> dict[str, Any]:
-    """The record as written, less the one stamp every provider read refreshes.
+    """The record as written, less `last_provider_observed_at`, which every provider read refreshes.
 
-    `last_provider_observed_at` says only when a cursor was last read, on the worker's episode and
-    on a reviewer launch's alike; a pass whose read changed nothing else has nothing to write.
+    A pass whose read changed nothing else has nothing to write.
     """
     view = record.to_json()
     liveness = view.get("worker_continuation_liveness")

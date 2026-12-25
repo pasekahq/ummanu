@@ -1,7 +1,6 @@
-"""Durable cleanup obligations, layout and replay eligibility below the effect engine.
+"""Durable cleanup obligations, their file layout and replay eligibility.
 
-Board/tasks/sprints request settlement here. Only CleanupOwner in dispatch.cleanup performs it.
-Compaction reads the existing typed HeadRun evidence policy, preserving malformed evidence.
+Board, tasks and sprints request settlement here; only CleanupOwner in dispatch.cleanup performs it.
 """
 
 from __future__ import annotations
@@ -62,8 +61,8 @@ def _compact_heads(heads: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return compact
 
 
-#: An open obligation (pending, or preserved without a terminal outcome) is attempted at most once
-#: per this many seconds, by every entrypoint, across restarts and concurrent owners.
+#: An open obligation is attempted at most once per this many seconds, by every entrypoint, across
+#: restarts and concurrent owners.
 RETRY_COOLDOWN = 3600.0
 #: Final outcomes decided from current facts: dead ends or a proved transfer of the old obligation.
 TERMINAL_KINDS = (
@@ -92,7 +91,7 @@ CLOSE_UNFINISHED = "observer closeout has no completed close handoff"
 
 
 def _next_attempt(intent: dict[str, Any]) -> float | None:
-    """The stored due time, or None when there is none this clock could have written or none applies."""
+    """The stored due time, or None when it is absent, malformed or does not apply."""
     if intent.get("reason") == CLOSE_UNFINISHED:
         return None
     retry = intent.get("retry")
@@ -100,7 +99,7 @@ def _next_attempt(intent: dict[str, Any]) -> float | None:
     if isinstance(due, bool) or not isinstance(due, (int, float)):
         return None
     try:
-        # Total on any JSON number: an integer beyond float range is malformed, not a crash.
+        # An integer beyond float range is malformed, not a crash.
         value = float(due)
     except OverflowError:
         return None
@@ -113,13 +112,11 @@ def _attempt_open(intent: dict[str, Any]) -> bool:
 
 
 def _attempt_due(intent: dict[str, Any], now: float) -> bool:
-    """The one replay eligibility policy, for automatic replay, replay_one and targeted replay.
+    """The one replay eligibility policy: only an open obligation is ever due.
 
-    Only an open obligation is due: owned, completed and terminal intents never are. With no
-    stored due time (a legacy intent, or a malformed value) the first attempt is now. A due time
-    more than one cooldown ahead of `now` cannot have been written by this clock (it moved back, or
-    the value is hostile): it is distrusted and the obligation is due, so one early attempt
-    re-anchors it and nothing is hidden forever.
+    Without a usable due time the attempt is due now. A due time more than one cooldown ahead cannot
+    come from this clock, so it is distrusted: one early attempt re-anchors it and nothing stays
+    hidden.
     """
     if not _attempt_open(intent):
         return False
@@ -142,15 +139,13 @@ def _never_launched(intent: dict[str, Any]) -> bool:
 
 
 def _begin_attempt(intent: dict[str, Any]) -> None:
-    """Current refusal revokes admission's settlement signal before any effect of an attempt.
+    """Revoke the previous settlement signal before any effect of a new attempt.
 
-    `heads_proven` keeps an earlier proof until the attempt looks at the heads itself: a refusal
-    before that says nothing about them and gives the signal back, after a crash too.
+    `heads_proven` keeps an earlier proof until this attempt looks at the heads itself: a refusal
+    before that, or a crash, says nothing about them and gives the signal back.
     """
     intent["status"] = "pending"
     intent["reason"] = ""
-    # Retained receipts survive, but current refusal must revoke admission's
-    # settlement signal rather than exposing a prior successful observation.
     if intent["progress"].get("heads_stopped"):
         intent["progress"]["heads_proven"] = True
     intent["progress"]["heads_stopped"] = False
@@ -160,9 +155,11 @@ def _begin_attempt(intent: dict[str, Any]) -> None:
 
 
 def _json_names(directory: Path, what: str) -> list[str]:
-    """The stems of `directory`'s `*.json` files, sorted, read entry by entry from the native
-    iterator with the current allowance checked before each. A scan cut short raises `Deferred`:
-    no caller ever takes a partial listing for the whole directory. A missing directory has none."""
+    """The sorted stems of `directory`'s `*.json` files; a missing directory has none.
+
+    The allowance is checked per entry and a scan cut short raises `Deferred`, so no caller takes a
+    partial listing for the whole directory.
+    """
     names: list[str] = []
     try:
         scan = os.scandir(directory)
@@ -176,15 +173,14 @@ def _json_names(directory: Path, what: str) -> list[str]:
     return sorted(names)
 
 
-#: Every active file of the journal (intents, generated buckets, meta) stays under this bound,
-#: checked at the one publication seam; the archived v1 document does not.
+#: Bound on every active journal file, checked at the one publication seam; the archived v1 document
+#: is exempt.
 INTENT_FILE_LIMIT = 1_000_000
 _LAYOUT_VERSION = 2
 _HEX = "0123456789abcdef"
 _MAX_GENERATED_DEPTH = 64
-# The fan-out attestation a cleanup head keeps: its verdict, the binding a HeadRun read checks,
-# and the first events. The provider source (with its session baseline), progress source and
-# prompt identity are launch telemetry that no stop, fence or settlement reads.
+# The fan-out attestation a cleanup head keeps: its verdict, the binding a HeadRun read checks, and
+# the first events. The rest is launch telemetry that no stop, fence or settlement reads.
 _FANOUT_KEPT = (
     "version",
     "state",
@@ -202,11 +198,10 @@ _FANOUT_KEPT = (
 )
 _FANOUT_EVENTS_KEPT = 8
 _HEAD_RUN_FIELDS = ("head_run", "worker_head_run", "review_head_run")
-# The dispatcher record fields CleanupOwner, admission, stop and settlement read: attempt and
-# workspace ownership, every head field that proves a head may have run, the launch intent's run
-# and the observer generation/launch order. `gate_pr_authorship` names the card's pull request to a
-# cancel that comes after the record is gone; `gate_published_ref` proves to a later attempt which
-# commit of the card's remote branch is the gate's own. Everything else in a record is its own telemetry.
+# The dispatcher record fields CleanupOwner, admission, stop and settlement read; the rest is the
+# record's own telemetry. `gate_pr_authorship` names the card's pull request to a cancel that comes
+# after the record is gone; `gate_published_ref` proves to a later attempt which commit of the
+# card's remote branch is the gate's own.
 _RECORD_KEPT = (
     "attempt_id",
     "worker",
@@ -271,7 +266,7 @@ def cleanup_record(record: dict[str, Any]) -> dict[str, Any]:
 
 def _compact_intent(intent: dict[str, Any]) -> None:
     """In place, so the caller's copy and the stored one compare equal afterwards."""
-    # Compacts lists that grew before heads were keyed by run and generation.
+    # Stored lists can predate keying heads by run and generation.
     intent["heads"] = _compact_heads([_compact_run(head) for head in intent["heads"]])
     intent["record"] = _compact_record_runs(intent["record"])
 
@@ -289,9 +284,9 @@ def _generated_buckets(generated: dict[str, str], depth: int) -> dict[str, bytes
 
 
 def _generated_layout(generated: dict[str, str], depth: int) -> tuple[int, dict[str, bytes]]:
-    """The shallowest depth from `depth` at which every bucket fits the file bound, with its buckets.
+    """The shallowest depth from `depth` whose every bucket fits the file bound, with its buckets.
 
-    Every entry is kept: a map that cannot fit at any depth is refused before anything is written.
+    A map that fits at no depth is refused before anything is written.
     """
     while depth <= _MAX_GENERATED_DEPTH:
         buckets = _generated_buckets(generated, depth)
@@ -343,14 +338,13 @@ def _valid_intent(value: Any) -> bool:
 class CleanupJournal:
     """One file per obligation under dispatcher/cleanup/, each atomically replaced with fsync.
 
-    `cleanup/meta.json` holds the replay cursor and the generated depth d; the generated-file digests
-    live in buckets named by the first d hex digits of each path's hash (`cleanup/generated/` at
-    d=1, `cleanup/generated-<d>/` deeper); `cleanup/intents/<key>.json` holds one intent. A bucket
-    that would outgrow the file bound deepens the whole map: it is rebuilt at the next depth, the
-    meta switch publishes it and only then is the old depth removed. A mutation reads and replaces only
-    its own intent file; inventory and replay walk the directory. The directory is published by one
-    rename, so it exists only complete. The released v1 `cleanup.json` is migrated into it once,
-    under the ownership lock, and then archived beside it; the archive is never read again.
+    `meta.json` holds the replay cursor and the generated depth d, `intents/<key>.json` one intent,
+    and `generated/` (d=1) or `generated-<d>/` the generated-file digests, in buckets named by the
+    first d hex digits of each path's hash. A bucket that would outgrow the file bound deepens the
+    whole map: the meta switch publishes the new depth and only then is the old one removed.
+
+    One rename publishes the directory, so it exists only complete. A v1 `cleanup.json` is migrated
+    into it once under the ownership lock, then archived beside it and never read again.
     """
 
     def __init__(self, data_dir: Path):
@@ -363,14 +357,15 @@ class CleanupJournal:
         self._targets: contextvars.ContextVar[set[str] | None] = contextvars.ContextVar(
             "cleanup_targets", default=None
         )
-        # Successful replacements made through this instance, by file class, and the bytes they wrote.
+        # Completed replacements made through this instance, by file class, and the bytes they
+        # wrote.
         self.writes: dict[str, int] = {"intent": 0, "meta": 0, "generated": 0, "bytes": 0}
-        # What `due_keys` last read of each intent file, by the file's stat identity, and how many
-        # intent files its last scan found.
+        # What `due_keys` last read of each intent file, keyed by the file's stat identity, and how
+        # many files its last scan found.
         self._due: dict[str, tuple[tuple[int, ...], dict[str, Any]]] = {}
         self.selection_size = 0
 
-    # Layout ------------------------------------------------------------------------------------
+    # Layout
 
     def _intent_path(self, key: str, root: Path | None = None) -> Path:
         if len(key) != 64 or any(character not in _HEX for character in key):
@@ -419,7 +414,7 @@ class CleanupJournal:
             raise HostError("cleanup evidence has an unsupported shape")
         return meta
 
-    # Reads -------------------------------------------------------------------------------------
+    # Reads
 
     def read(self) -> dict[str, Any]:
         """The whole journal as one value, for inventory, replay selection and whole-journal proofs."""
@@ -427,7 +422,7 @@ class CleanupJournal:
             legacy = self._read_legacy()
             if legacy is not None:
                 return legacy
-            # A concurrent migration may have published the layout and archived the file meanwhile.
+            # A concurrent migration may have archived the legacy file after publishing the layout.
             if not self._published():
                 return {"version": _LAYOUT_VERSION, "intents": {}, "generated": {}, "replay_cursor": ""}
         meta = self._meta()
@@ -467,14 +462,11 @@ class CleanupJournal:
         return intent
 
     def due_keys(self, now: float, cursor: str = "", read: list[str] | None = None) -> Iterator[str]:
-        """The automatic replay's selection: the keys `_attempt_due` admits at `now`, in rotation
-        order from `cursor`, yielded as they are read, every key read appended to `read`.
+        """Yield the keys `_attempt_due` admits at `now`, in rotation order from `cursor`.
 
-        The caller pulls only as many as it can attempt, and the allowance is checked before each
-        read: what was read is always a prefix of the full rotation, and the next invocation goes on
-        from where this one got (`replay`), so slow reads never starve the attempts. Only a file
-        replaced since this instance last read it (any producer's replacement changes its stat
-        identity, as `intent_state`) is read again, and only its eligibility fields are kept.
+        Every key read is appended to `read`, which is always a prefix of the rotation: the
+        allowance is checked before each read, and the next replay continues after it, so slow reads
+        never starve the attempts. An intent file is read again only when its stat identity changed.
         """
         read = [] if read is None else read
         if not self._published():
@@ -529,9 +521,10 @@ class CleanupJournal:
         return stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size
 
     def generated_digests(self) -> dict[str, str]:
-        """The generated-file digests alone, without reading any intent file.
+        """The generated-file digests, without reading any intent file.
 
-        Unlocked readers see the depth the meta names; a deepening published meanwhile is read again.
+        An unlocked reader sees the depth the meta names and retries when a deepening is published
+        meanwhile.
         """
         if not self._published():
             return self.read()["generated"]
@@ -555,13 +548,12 @@ class CleanupJournal:
                 return generated
         raise HostError("cleanup generated digests kept changing depth while being read")
 
-    # Writes ------------------------------------------------------------------------------------
+    # Writes
 
     def _replace(self, path: Path, body: bytes) -> None:
         """The one publication seam of every journal file, migration staging included.
 
-        The file bound is checked before the replace, and only a completed replace is counted, by
-        what the file is: an intent written by a migration is an intent write.
+        The file bound is checked before the replace, and only a completed replace is counted.
         """
         if len(body) > INTENT_FILE_LIMIT:
             raise HostError(
@@ -582,7 +574,7 @@ class CleanupJournal:
         _compact_intent(intent)
         body = json.dumps(intent, sort_keys=True).encode()
         if len(body) > INTENT_FILE_LIMIT:
-            # Fields of the record no cleanup path reads go first; ownership evidence never does.
+            # Shed the record fields no cleanup path reads; ownership evidence is never shed.
             intent["record"] = cleanup_record(intent["record"])
             body = json.dumps(intent, sort_keys=True).encode()
         if len(body) > INTENT_FILE_LIMIT:
@@ -609,10 +601,10 @@ class CleanupJournal:
         self._replace(self.path / "meta.json", json.dumps(meta, sort_keys=True).encode())
 
     def _ensure(self) -> None:
-        """Under ownership_lock: publish the layout, migrating the v1 journal once if there is one."""
+        """Publish the layout, migrating a v1 journal once. The caller holds the ownership lock."""
         if self._published():
             if os.path.lexists(self.legacy):
-                # Publication finished before a crash; the legacy file is already fully migrated.
+                # A crash after publication: the legacy file is already fully migrated.
                 self._archive_legacy()
             return
         legacy = self._read_legacy()
@@ -622,8 +614,10 @@ class CleanupJournal:
             self._archive_legacy()
 
     def _stage(self, value: dict[str, Any]) -> None:
-        """Build the complete new layout beside the journal. An earlier unpublished copy is discarded:
-        until publication the v1 document stays the only evidence."""
+        """Build the complete layout beside the journal, discarding an earlier unpublished copy.
+
+        Until publication the v1 document stays the only evidence.
+        """
         if os.path.lexists(self._staging):
             shutil.rmtree(self._staging)
         root = self._staging
@@ -631,7 +625,6 @@ class CleanupJournal:
         for key, intent in sorted(value["intents"].items()):
             if not _valid_intent(intent):
                 raise HostError("cleanup evidence has an unsupported shape: intent " + str(key))
-            # Freshly parsed and owned here: compaction replaces record and heads, nothing else changes.
             migrated = {**intent, "record": cleanup_record(intent["record"])}
             files.append((self._intent_path(key, root), self._encode_intent(key, migrated)))
         depth, buckets = _generated_layout(value["generated"], 1)
@@ -665,16 +658,15 @@ class CleanupJournal:
 
     @serialized
     def migrate(self) -> bool:
-        """Migrate a v1 journal now, if there is one; True when this call migrated it.
-
-        With no v1 journal nothing is written: the layout is created by the first mutation.
+        """Migrate a v1 journal if there is one; True when this call migrated it. Otherwise nothing
+        is written.
         """
         if not os.path.lexists(self.legacy):
             return False
         allowance = _allowance()
         if allowance is not None:
-            # A one-time whole-document migration is no automatic replay's work: the dispatcher's
-            # ordinary journal writers migrate it, and the replay waits for them.
+            # A whole-document migration is not automatic replay's work: replay waits for an
+            # ordinary writer.
             raise allowance.defer("v1 cleanup journal migration")
         pending = not self._published()
         self._ensure()
@@ -682,7 +674,7 @@ class CleanupJournal:
 
     @contextlib.contextmanager
     def targeted(self, keys: set[str]) -> Iterator[None]:
-        """Saves inside write back only these intents; every other stored value stays as it was read."""
+        """Limit saves inside to these intents; every other stored value stays as it was read."""
         token = self._targets.set(set(keys))
         try:
             yield
@@ -691,10 +683,9 @@ class CleanupJournal:
 
     @serialized
     def save(self, value: dict[str, Any], *, generated: bool = False) -> None:
-        """Fsync each changed intent file and its publication before allowing effects.
+        """Write each selected intent whose bytes differ, durable before the caller's effects.
 
-        Only intents named by the value (or the current targets) are written, each only if its bytes
-        differ; every other intent file is left untouched.
+        Only intents named by the value, or the current targets, are written.
         """
         self._ensure()
         targets = self._targets.get()
@@ -732,8 +723,10 @@ class CleanupJournal:
         self._deepen_generated(depth, {**self.generated_digests(), name: digest})
 
     def _deepen_generated(self, depth: int, generated: dict[str, str]) -> None:
-        """Rebuild the whole map one or more levels deeper, publish it by the meta switch, then drop
-        the old depth. Until the switch the old depth stays authoritative and complete."""
+        """Rebuild the whole map deeper, publish it by the meta switch, then drop the old depth.
+
+        Until the switch the old depth stays authoritative and complete.
+        """
         deeper, buckets = _generated_layout(generated, depth + 1)
         directory = _generated_directory(self.path, deeper)
         if os.path.lexists(directory):
@@ -790,8 +783,8 @@ class CleanupJournal:
     ) -> tuple[str, bool]:
         """Stage the obligation in `value` only; the effect manifest plans against this same copy."""
         key = _intent_key(str(task["ref"]), str(record.get("attempt_id") or ""))
-        # Only what cleanup reads is retained, so record telemetry (cursors, timestamps, evidence of
-        # other subsystems) never changes the obligation or causes a write.
+        # Only what cleanup reads is retained, so record telemetry never changes the obligation or
+        # its file.
         record = cleanup_record(record)
         previous = value["intents"].get(key)
         if previous and previous.get("disposition") != "owned":
@@ -802,7 +795,8 @@ class CleanupJournal:
                 and run.get("run_id")
                 and all(run["run_id"] != head.get("run_id") for head in previous["heads"])
             ):
-                # An aborted bring-up keeps its launch count, so its head can arrive under a settled key.
+                # An aborted bring-up keeps its launch count, so a new head can arrive under a
+                # settled key.
                 _merge_head(previous["heads"], run)
                 previous.update(
                     record=copy.deepcopy(record),
@@ -821,9 +815,9 @@ class CleanupJournal:
             return key, False
         published = previous["record"].get("gate_published_ref") if previous else None
         if published and not record.get("gate_published_ref"):
-            # A record rebuilt after its state was lost does not know what the attempt published.
+            # A record rebuilt after state loss does not know what the attempt published.
             record["gate_published_ref"] = copy.deepcopy(published)
-        # Each save fsyncs this intent's file: report a change only when this intent differs.
+        # Each save fsyncs the file, so report a change only when the intent differs.
         before = copy.deepcopy(previous)
         intent = previous or {
             "task": copy.deepcopy(task),
@@ -862,7 +856,7 @@ class CleanupJournal:
             launch.get("head_run"),
         ):
             if isinstance(head, dict) and head.get("run_id"):
-                # Keep all generations, including heads replaced during this attempt.
+                # Includes heads replaced during this attempt.
                 _merge_head(intent["heads"], head)
         intent["disposition"] = disposition
         if disposition != "owned":
@@ -872,15 +866,15 @@ class CleanupJournal:
 
     @journal_mutation
     def commit_intent(self, key: str, intent: dict[str, Any]) -> None:
-        """Commit one replay result into the latest journal, retaining other producers.
+        """Commit one replay result into the latest journal, keeping heads other producers added.
 
-        Identity acquired by a concurrent remember is new admission evidence. A
-        replay planned without it cannot overwrite it or publish stale settlement.
+        Refused when identity, record or disposition changed meanwhile: a replay planned on older
+        evidence must not overwrite it or publish a stale settlement.
         """
         value = self._single(key)
         previous = value["intents"].get(key)
-        # A direct exact-run stop can checkpoint a receipt without a cleanup
-        # obligation. Never resurrect a missing admitted cleanup obligation.
+        # A direct exact-run stop may checkpoint a receipt with no stored obligation, but a missing
+        # admitted obligation is never resurrected.
         if (previous is None and "disposition" in intent) or (
             previous is not None
             and any(
@@ -897,7 +891,9 @@ class CleanupJournal:
 
     @journal_mutation
     def defer_intent(self, key: str, attempted: dict[str, Any], reason: str) -> dict[str, Any]:
-        """Retain a failed replay against fresh evidence without reverting its owner."""
+        """Keep a failed replay pending with its reason, without reverting a concurrent owner's
+        update.
+        """
         value = self._single(key)
         current = value["intents"].get(key)
         if current is None:
@@ -908,8 +904,8 @@ class CleanupJournal:
                 _merge_head(pending["heads"], head)
         else:
             pending = copy.deepcopy(current)
-            # Exact stop receipts remain true even if a producer updated the
-            # obligation. Never carry destructive progress to a changed owner.
+            # An exact stop receipt stays true under a changed owner; destructive progress never
+            # carries over.
             for head in attempted["heads"]:
                 if head.get("lifecycle") == "exited" and any(
                     all(
@@ -928,12 +924,11 @@ class CleanupJournal:
 
     @journal_mutation
     def reserve_attempt(self, key: str, now: float, *, force: bool = False) -> dict[str, Any] | None:
-        """Reserve this intent's next attempt, or None when it is not due (nothing is written then).
+        """Reserve this intent's next attempt, or return None, writing nothing, when it is not due.
 
-        Under the ownership lock, so of concurrent owners only one reserves a due attempt. The due
-        time is durable before any effect: a crash after it waits out the cooldown like a refusal.
-        The same write begins the attempt, so no extra publication precedes the effects.
-        `force` admits an open obligation before its due time and leaves that time as it is.
+        The ownership lock lets only one concurrent owner reserve. The due time is durable before
+        any effect, so a crash waits out the cooldown like a refusal. `force` admits an open
+        obligation early and leaves its due time unchanged.
         """
         intent = self.load_intent(key)
         if intent is None:
@@ -941,7 +936,7 @@ class CleanupJournal:
         due = _attempt_due(intent, now)
         if not due and not (force and _attempt_open(intent)):
             return None
-        # A spent allowance reserves nothing: the intent keeps its due time (`Deferred`).
+        # A spent allowance raises `Deferred` before anything is reserved, so the due time stays.
         _check("attempt reservation")
         intent["retry"] = {
             "last_attempt_at": now,
@@ -966,8 +961,8 @@ class CleanupJournal:
             except (OSError, ValueError, TypeError, AttributeError) as exc:
                 raise HostError("cleanup cannot read dispatcher ownership") from exc
         if not record:
-            # Attach to the retained obligation whatever its disposition: a completed or
-            # preserved intent keeps its settlement; only a live owned one is requested.
+            # A completed or preserved intent keeps its settlement; only a live owned one is
+            # requested.
             value = self.read()
             matches = [
                 key
@@ -1016,8 +1011,10 @@ class CleanupJournal:
 
     @journal_mutation
     def release_handoff(self, key: str) -> None:
-        """The dispatcher stops this launch while its sprint is open, so the stop no longer waits for
-        the close that staged it. A rolled back close leaves its handoff here, outside its transaction.
+        """Turn a close handoff into a plain stop that no longer waits for the close that staged it.
+
+        The dispatcher calls this when it stops the launch while the sprint is open; a rolled back
+        close leaves its handoff here, outside its transaction.
         """
         intent = self.intent(key)
         if intent["disposition"] == "observer-close" and intent["status"] in {"pending", "preserved"}:
@@ -1059,7 +1056,7 @@ def _summary_row(key: str, intent: dict[str, Any]) -> dict[str, Any]:
         "identity": intent.get("identity"),
         "commit_proof": intent.get("commit_proof"),
         "progress": intent["progress"],
-        # A terminal outcome is retained residue no replay will act on, named as such.
+        # Names retained residue that no replay will act on.
         "terminal": (_terminal(intent) or {}).get("kind", ""),
         "next_attempt_at": _next_attempt(intent) if _attempt_open(intent) else None,
     }

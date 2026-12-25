@@ -34,12 +34,8 @@ def advance_assessment(
     payload: dict[str, Any],
     attempt_id: str,
 ) -> dict[str, Any]:
-    """Advance a parked card through its recorded Assessment decision.
-
-    Decision intake/replay and the rework/reslice effects live here. A release delegates to the
-    package-owned release/merge/completion lifecycle.
-    """
-    # The parent of the release stages: what they leave of the advance is its own measured cost.
+    """Advance a parked card through its recorded Assessment decision."""
+    # The parent of the release stages: its own cost is what they leave of the advance.
     with tick_stage("assessment"):
         return _advance_assessment(runtime, task, records, payload, attempt_id)
 
@@ -62,13 +58,13 @@ def _advance_assessment(
 
     continuation = record.worker_continuation
     if continuation.red_transition_pending:
-        # A rework decision whose move did not commit: finish it before any decision is read.
+        # A rework decision whose move did not commit is finished before any decision is read.
         return _complete_red_transition(runtime, task, record, records, payload, attempt_id, ref=ref)
     if continuation.assessment_pending:
         # The move landed but the checkpoint did not; re-issuing is a no-op by request id.
         return _complete_park(runtime, record, records, payload, attempt_id, ref=ref)
     if record.targeted_review and not continuation.parked:
-        # A targeted review round left the park but its move to Review did not commit.
+        # A targeted review round left the park, but its move to Review did not commit.
         return open_targeted_review(
             runtime,
             task,
@@ -80,8 +76,8 @@ def _advance_assessment(
             step="assessment",
         )
     if not continuation.parked:
-        # A record lost while parked, or a card an operator parked by hand: the board is the fact.
-        # A session this record cannot prove is held is not held, so it owns no worker.
+        # A record lost while parked, or a card parked by hand: the board is the fact. This record
+        # cannot prove a held session, so it owns no worker.
         continuation.begin_park("review", len(task.get("comments") or []), "adopted parked card", "unknown")
         continuation.confirm_park()
         record.state = "assessment"
@@ -118,8 +114,8 @@ def _advance_assessment(
                 marker=f"decision:{decision}",
             )
         except (OSError, TaskError, ValueError):
-            # The decision has already committed. Do not turn a journal outage into a new
-            # lifecycle authority; terminal projection retains the missing-decision diagnostic.
+            # The decision has already committed: a journal outage must not veto it, and the outcome
+            # reports the missing decision.
             pass
 
     if decision == "rework":
@@ -165,8 +161,7 @@ def recorded_decision(runtime: Any, task: dict[str, Any]) -> tuple[str, str, tup
     if decision not in {"accept", "rework", "reslice"} or not isinstance(body, str) or not body.strip():
         return "", "", ()
 
-    # A missing field is the released empty declaration; a present malformed value is never
-    # allowed to turn into an authoritative worker instruction.
+    # A missing field is an empty declaration; a malformed one never becomes a worker instruction.
     declared = data.get("protocol_prerequisites", [])
     if not isinstance(declared, list):
         return "", "", ()
@@ -202,8 +197,7 @@ def _admitted_prerequisites(
             specification_revision=specification_revision(events, str(task.get("description") or "")) or None,
         )
     except (ValueError, ArtifactOwnershipViolation):
-        # An invalid declaration is never a worker instruction. The writer rejects it before
-        # commit; this is the recovery fence for a malformed historical audit record.
+        # The writer rejects this before commit; here it fences a malformed historical audit record.
         return None
     return tuple(artifact.name for artifact in prerequisites)
 
@@ -221,12 +215,12 @@ def rework_parked(
 ) -> dict[str, Any]:
     """Release the retained worker round for an accepted rework decision."""
     ref = task["ref"]
-    # Before stopping an adopted reviewer or opening a generation: the accepted
-    # park's pin and this visit's canonical evidence travel with the rework intent.
+    # Before stopping an adopted reviewer or opening a generation: the park's pin and this visit's
+    # evidence travel with the rework intent.
     retain_rework_review(task, runtime.audit.events(ref), record, reason)
     verdict = record.worker_continuation.verdict_outcome
-    # A parked card should have no reviewer left; an adopted one may still name a pane nobody
-    # stopped. Either way nothing is woken beside a head the host will not confirm gone.
+    # An adopted card may still name a reviewer pane nobody stopped. Nothing is woken beside a head
+    # the host will not confirm gone.
     if record.owns_head("review"):
         unconfirmed = runtime._end_review_pane_confirmed(
             record,
@@ -240,8 +234,7 @@ def rework_parked(
         if unconfirmed is not None:
             return unconfirmed
 
-    # Findings are not repeated in the move: packets use the frozen predecessor.
-    # The decision is frozen with the round so recovery cannot substitute a later instruction.
+    # The decision is frozen with the round, so recovery cannot substitute a later instruction.
     return _begin_red_transition(
         runtime,
         task,

@@ -11,11 +11,9 @@ from pathlib import Path
 
 import yaml
 
-# Workflow trigger analysis: the difference between "checks have not appeared yet" and "no workflow
-# can ever post them for this base".
 _WORKFLOW_DIR = Path(".github") / "workflows"
 _PR_EVENTS = ("pull_request", "pull_request_target")
-# The event a release merge raises on the integration base, read by the post-merge CI watch.
+# The event a release merge raises on the integration base.
 _PUSH_EVENTS = ("push",)
 
 
@@ -38,12 +36,12 @@ def _branch_pattern_matches(pattern: str, branch: str) -> bool:
 def _event_triggers_base(spec: object, base: str, *, event: str = "pull_request") -> bool:
     """Would this `on: <event>:` block fire for `base` (the PR's base, or the pushed branch)?"""
     if not isinstance(spec, dict):
-        # `pull_request:` or `push:` with no filter at all fires for every base.
+        # No filter at all: fires for every base.
         return True
     include = spec.get("branches")
     exclude = spec.get("branches-ignore")
     if event == "push" and include is None and exclude is None and ("tags" in spec or "tags-ignore" in spec):
-        # A push filter that names only tags never fires for a branch push.
+        # A push filter that names only tags never fires for a branch.
         return False
     if isinstance(exclude, list) and any(_branch_pattern_matches(str(item), base) for item in exclude):
         return False
@@ -53,9 +51,9 @@ def _event_triggers_base(spec: object, base: str, *, event: str = "pull_request"
 
 
 def _workflow_triggers_base(document: object, base: str, events: tuple[str, ...] = _PR_EVENTS) -> bool:
-    """Does one parsed workflow declare a trigger among `events` that admits `base`?
+    """Whether one parsed workflow declares a trigger among `events` that admits `base`.
 
-    YAML 1.1 reads a bare `on:` key as the boolean true, which is why both spellings are looked up.
+    YAML 1.1 reads a bare `on:` key as the boolean true, so both spellings are looked up.
     """
     if not isinstance(document, dict):
         return False
@@ -72,9 +70,10 @@ def _workflow_triggers_base(document: object, base: str, events: tuple[str, ...]
 
 
 def _workflows_missing_base(workspace: str, base: str, events: tuple[str, ...]) -> list[str] | None:
-    """The workflow files read when it is established that none of them fires on `events` for
-    `base`, or None when that cannot be established (no directory, no files, an unparsable file, or
-    one workflow that does fire)."""
+    """The workflow files read when none of them fires on `events` for `base`, else None.
+
+    None also covers a missing directory, no files and an unparsable file: nothing is established.
+    """
     root = Path(workspace) / _WORKFLOW_DIR
     try:
         files = sorted(path for path in root.iterdir() if path.suffix in (".yml", ".yaml") and path.is_file())
@@ -99,12 +98,7 @@ def _listed_workflows(names: list[str]) -> str:
 
 
 def _impossible_trigger_reason(workspace: str, base: str) -> str:
-    """Explain when this candidate has no workflow capable of checking a PR to base.
-
-    Only conclude impossibility if every workflow parses and none matches.
-    Missing, invalid or admitting workflows remain pending: external checks
-    may also supply evidence.
-    """
+    """Why no workflow of this candidate can check a PR into `base`, or "" when that is not proven."""
     names = _workflows_missing_base(workspace, base, _PR_EVENTS)
     if names is None:
         return ""
@@ -116,12 +110,7 @@ def _impossible_trigger_reason(workspace: str, base: str) -> str:
 
 
 def push_trigger_absent_reason(workspace: str, base: str) -> str:
-    """Why a push to `base` starts no workflow of this checkout, or "".
-
-    The same trigger analysis as `_impossible_trigger_reason`, asked about the `push` event a
-    release merge raises on the integration base, with the same rule: only a positive answer counts,
-    and anything unreadable leaves the post-merge watch waiting for a run.
-    """
+    """Why a push to `base` starts no workflow of this checkout, or "" when that is not proven."""
     names = _workflows_missing_base(workspace, base, _PUSH_EVENTS)
     if names is None:
         return ""

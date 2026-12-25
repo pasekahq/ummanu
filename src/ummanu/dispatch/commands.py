@@ -1,15 +1,8 @@
 """CLI handlers for the production dispatcher.
 
-`pause`, `resume` and `pause-status` are clients rather than implementations, in the sense
-`sprint list`, `sprint status` and `sprint comment` are: the soft pause, the resume and the pause
-state read go through the named operations of :mod:`ummanu.webproto.pause_ops` and
-:mod:`ummanu.webproto.pause_reads`, and what is left here is argument parsing, the document on
-stdout, and the typed-code-to-exit-status table `ummanu web-run` already uses -- so the exit
-status a script reads for a refusal is unchanged.
-
-`pause freeze` is deliberately not routed through that layer. The layer exposes no freeze operation
-at all, because a freeze stops live heads and must never be reachable as a variant of the soft path;
-the freeze path is the one that was here before and is unchanged.
+The soft pause, the resume and the pause reads are clients of :mod:`ummanu.webproto.pause_ops` and
+:mod:`ummanu.webproto.pause_reads`. `pause freeze` is deliberately not routed through that layer: it
+stops live heads and must never be reachable as a variant of the soft path.
 """
 
 from __future__ import annotations
@@ -69,11 +62,9 @@ def add_dispatcher_subcommands(subparsers) -> None:
 
 
 def add_pause_commands(subparsers) -> None:
-    """The one door to the pipeline-wide pause.
+    """The one door to the pipeline-wide pause, top level because it is an operator action.
 
-    Top level rather than under `dispatcher`, because pausing is an operator action on the pipeline
-    and not one of the dispatcher's own steps. The legacy `pipeline pause` entry refuses and points
-    here, so the two implementations cannot drift apart in silence.
+    The legacy `pipeline pause` entry refuses and points here, so no second implementation exists.
     """
     pause = add_command_parser(subparsers, "pause")
     add_common(pause)
@@ -105,12 +96,7 @@ def add_pause_commands(subparsers) -> None:
 def add_head_status_command(subparsers) -> None:
     """The operator's read-only answer to "is there a head in this workspace?".
 
-    Top level, beside `pause-status`, for the same reason that one is: this is a question an
-    operator asks about the pipeline, not a step of the dispatcher's tick, and the person asking it
-    is usually standing in front of a workspace that looks empty. It lives with the dispatcher's
-    commands rather than with `reconcile plan/apply/adopt` because the heads it reports on are
-    dispatcher state -- the records naming which head serves which card in which workspace -- while
-    `host_commands` is about host resources the dispatcher does not own.
+    Lives with the dispatcher's commands because the records naming those heads are its own state.
     """
     command = add_command_parser(subparsers, "head-status")
     add_common(command)
@@ -124,11 +110,8 @@ def add_head_status_command(subparsers) -> None:
 
 def add_common(parser: argparse.ArgumentParser) -> None:
     add_instance_argument(parser)
-    # Same pair, same order, as `ummanu task` (task_commands._add_data_dir_args) and as the
-    # background agents' production-telemetry reader: an installation that
-    # points its data plane elsewhere through the environment must move the dispatcher's writes
-    # and its readers together, or health and steward scan would report a file nobody writes
-    # (secretary-833 review, round 3).
+    # Same environment default as `ummanu task` and the production-telemetry reader: an installation
+    # that moves its data plane must move the dispatcher's writes and their readers together.
     parser.add_argument("--data-dir", default=os.environ.get("UMMANU_DATA_DIR"))
     parser.add_argument("--owner", default=os.environ.get("UMMANU_DISPATCHER_OWNER", "ummanu-dispatcher"))
     parser.add_argument("--actor", default=os.environ.get("BOARD_ACTOR", "operator"))
@@ -183,12 +166,9 @@ def run_dispatcher_production_run(args: argparse.Namespace) -> int:
 
 
 def run_pause(args: argparse.Namespace) -> int:
-    """The soft pause through the named operation; the freeze through the path it always had.
+    """The soft pause through the named operation, the freeze through the runtime.
 
-    The split is the point. `pause_drain` takes no mode and there is no freeze operation beside it,
-    so no argument, default or fallback of this command can turn a request for a soft pause into a
-    freeze: the two spellings reach two different implementations, and the freeze one is the
-    deliberate `pause freeze` an operator types.
+    `pause_drain` takes no mode, so no argument or default can turn a soft pause into a freeze.
     """
     try:
         reason = (args.reason or "").strip() or _read_reason_file(args.reason_file).strip()
@@ -237,12 +217,7 @@ def _pause_reads(args: argparse.Namespace) -> PauseReadLayer:
 
 
 def _answer(call) -> int:
-    """One protocol document on stdout, or one typed refusal on stderr with its exit status.
-
-    The statuses are `web-run`'s, which are the ones these commands already answered with: a
-    `pause_conflict` is an `owner_conflict` and keeps the exit status 3 it has always had, a
-    validation refusal keeps 2, and anything a durable source refused keeps 1.
-    """
+    """One protocol document on stdout, or one typed refusal on stderr with `web-run`'s exit status."""
     try:
         document = call()
     except ReadError as exc:
@@ -256,8 +231,8 @@ def run_head_status(args: argparse.Namespace) -> int:
     return _run_production(args, lambda runtime: head_status(runtime, workspace=args.workspace))
 
 
-#: A degraded tick ran to its end and reports the degradation in its JSON and tick telemetry, so the
-#: oneshot unit records success; any other status is a tick that did not finish its work.
+#: A degraded tick ran to its end and reports itself in its JSON and tick telemetry, so the oneshot
+#: unit records success; any other status is a tick that did not finish its work.
 _TICK_COMPLETED = frozenset({"ok", "skipped", "degraded"})
 _OPERATION_COMPLETED = frozenset({"ok", "skipped"})
 

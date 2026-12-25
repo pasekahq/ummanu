@@ -21,10 +21,10 @@ def open_targeted_review(
     label: str,
     step: str,
 ) -> dict[str, Any]:
-    """Open a review round, at Validate or from a park, of the base move since the green on `review_commit`.
+    """Open a review round, at Validate or from a park, of the base move since `review_commit`.
 
-    That pin moves to the round, and the round's reviewer pins the HEAD it judges at its launch.
-    Every effect is keyed on the reviewed SHA, so a replayed tick ends the same.
+    That pin moves to the round, and its reviewer pins the HEAD it judges at launch. Every effect is
+    keyed on the reviewed SHA, so a replayed tick ends the same.
     """
     ref = task["ref"]
     # Read before the reviewer is ended: ending it forgets the commit it judged.
@@ -93,7 +93,7 @@ def open_targeted_review(
 def close_unreviewable_round(record: DispatcherRecord) -> None:
     """Close an open targeted round whose reviewed SHA is not exact.
 
-    No targeted packet can be built on such a pin, so its reviewer judges the current HEAD in full.
+    No targeted packet can be built on such a pin, so the reviewer judges the current HEAD in full.
     """
     if record.targeted_review and not is_exact_sha(record.targeted_review["reviewed_sha"]):
         record.targeted_review = {}

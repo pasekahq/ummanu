@@ -73,16 +73,13 @@ from ummanu.runtime.prompt_document import (
 from ummanu.runtime.role_env import WORKSPACE_ENV_DIR
 
 _PYTHONPATH_PREFIX = pythonpath_prefix()
-# A head reads a long document in pages; a review prompt longer than this loses its tail.
+# A head reads a long document in pages; a longer review prompt loses its tail.
 REVIEW_PROMPT_LINE_BUDGET = 240
 MIN_EVIDENCE_EXCERPT_LINES = 5
 
 
 def _interrupted_command_section(record: DispatcherRecord | None) -> list[str]:
-    """The one factual line a respawned head gets about the command its predecessor was running.
-
-    Only ephemeral respawn context; never persist it.
-    """
+    """The one line a respawned head gets about its predecessor's running command; never persisted."""
     line = _safe_one_line(getattr(record, "respawn_interrupted_command", "") or "", limit=600)
     if not line:
         return []
@@ -94,10 +91,9 @@ def _gate_attestation_for_prompt(
     current_sha: str = "",
     candidate: dict[str, object] | None = None,
 ) -> dict[str, object]:
-    """Return a complete persisted receipt, never a guessed substitute.
+    """Return a complete persisted receipt for `current_sha`, or `{}`.
 
-    A record carrying only the old boolean ``gate_state`` is unavailable evidence rather than an
-    invented SHA: the exact binding is the safety property.
+    A record without that exact SHA binding is unavailable evidence; no SHA is ever guessed.
     """
     if isinstance(candidate, dict):
         return _accepted_gate_receipt(candidate, current_sha)
@@ -109,9 +105,11 @@ def _gate_attestation_for_prompt(
 
 
 def _body_file_path(data_dir: Path, kind: str, reference: str, review_round: int) -> str:
-    """Where a head writes its report/verdict body: a directory private to this user, never the
-    shared `/tmp`, where another account could plant the predictable name first. Each card has its
-    own subdirectory, so a sandboxed head is given its card's bodies and no other card's."""
+    """Where a head writes its report or verdict body.
+
+    Private to this user, never the shared `/tmp`, where another account could plant the predictable
+    name first. One subdirectory per card, so a sandboxed head is given no other card's bodies.
+    """
     override = os.environ.get("UMMANU_DISPATCHER_BODY_DIR", "").rstrip("/")
     root = override or str(Path(data_dir) / "artifacts" / "bodies")
     token = _request_token(reference)
@@ -121,10 +119,8 @@ def _body_file_path(data_dir: Path, kind: str, reference: str, review_round: int
 def _private_body_dir(directory: Path) -> None:
     """Create the body directory 0700, or take an existing one only when this user owns it.
 
-    The head writes the body file itself (its editing tool refuses to overwrite a file it has not
-    read, which is why the dispatcher clears it before launch), so the privacy lives on the
-    directory: nobody else can create, replace or read a name inside it. The card's directory and
-    the bodies root above it are both held to that.
+    The head creates the body file itself, so privacy lives on the card's directory and the bodies
+    root above it: nobody else can create, replace or read a name inside.
     """
     for path in (directory.parent, directory):
         try:
@@ -139,7 +135,7 @@ def _private_body_dir(directory: Path) -> None:
 
 
 def _no_candidate_review_subject(task: dict[str, Any]) -> list[str]:
-    """What a reviewer of a research/infra card reviews, in place of a branch and its commits."""
+    """What a reviewer of a research or infra card reviews instead of a branch."""
     if str(task.get("type") or "") == "research":
         return [
             "This research card has no candidate: there is no branch, diff or pull request to review.",
@@ -163,9 +159,9 @@ def _round_section(
     round_owes: list[str],
     previous: tuple[str, str],
 ) -> list[str]:
-    """The operative summary a worker reads first: this generation, what it owes, what is new.
+    """The summary a worker reads first: this generation, what it owes, what is new.
 
-    New is judged against the TASK.md this checkout already holds, which is the one the worker read.
+    New is judged against the TASK.md already in this checkout, the one the worker read.
     """
     workspace = record.workspace if record else ""
     if not workspace or not (Path(workspace) / "TASK.md").is_file():
@@ -198,9 +194,7 @@ def _round_section(
 
 
 def _body_file_instructions(body_file: str) -> list[str]:
-    """Spell out the delivery path: file first with a normal editing tool, then one plain command.
-    The codex runtime refuses an inline mktemp/rm assembly.
-    """
+    """Body file first with an editing tool, then one plain command: codex refuses inline mktemp/rm."""
     return [
         f"Write the body to {body_file} with your file-writing tool,",
         "then run the command below verbatim. Do not assemble the body inside the shell command",
@@ -267,7 +261,7 @@ class PromptPacketMixin:
         *,
         local_run_policy: tuple[dict[str, Any] | None, bool] | None = None,
     ) -> tuple[Path, str]:
-        """This round's review task, on disk, and the one line that points a reviewer at it."""
+        """This round's review task on disk, and the one line that points a reviewer at it."""
         document = self._prompt_document_path(REVIEW_ROLE, task["ref"], record.review_baseline)
         prompt = self._review_prompt(
             task,
@@ -291,14 +285,14 @@ class PromptPacketMixin:
         return (base / _request_token(reference) / name).resolve()
 
     def _clear_body_file(self, kind: str, reference: str, review_round: int) -> None:
-        """Drop the body file before launching the head that is supposed to write it."""
+        """Drop the body file before launching the head that will write it."""
         try:
             Path(_body_file_path(self.data_dir, kind, reference, review_round)).unlink(missing_ok=True)
         except OSError:
             pass
 
     def _clear_report_bodies(self, reference: str) -> None:
-        """Drop every report body file this card has, the round about to start included."""
+        """Drop every report body file this card has, the starting round's included."""
         sample = _body_file_path(self.data_dir, "report", reference, 0)
         directory, name = os.path.split(sample)
         prefix = name[: -len("0.md")]
@@ -326,14 +320,11 @@ class PromptPacketMixin:
         )
 
     def _broad_check_invocation(self, project: str) -> tuple[str, str]:
-        """The exact `check broad`/`check show` commands this project's contract resolves to.
-
-        Resolve commands through the declared project contract, including missing-suite refusals.
-        """
+        """The exact `check broad` and `check show` commands this project's contract resolves to."""
         return self._broad_check_commands(self._packet_check_contract(project))
 
     def _broad_check_commands(self, contract: Any) -> tuple[str, str]:
-        """Render commands from the same resolved declaration as the packet header."""
+        """Render commands from the resolved declaration the packet header uses."""
         if contract is None or not contract.module:
             return "", ""
         broad_arguments = ["check", "broad", "--reuse", "--module", contract.module]
@@ -352,15 +343,14 @@ class PromptPacketMixin:
         )
 
     def _packet_check_contract(self, project: str) -> Any:
-        """Share the adapter verdict with all packet command renderers."""
+        """The adapter verdict's contract, shared by all packet command renderers."""
         if not project:
             return None
         try:
             verdict = self.catalog.broad_check_verdict(project)
         except (HostError, DispatcherError):
-            # Rendering a task document never fails over a registry question. A project whose
-            # binding or adapter cannot be read reaches the worker with the honest wording below,
-            # and the refusal itself is the preflight's to report, not this packet's.
+            # Rendering a task document never fails over a registry question: the packet states the
+            # gap and the preflight reports the refusal.
             return None
         contract = verdict.contract if verdict.fit else None
         if verdict.undecidable and verdict.question == UNDECIDABLE_RELATIVE_INTERPRETER:
@@ -536,7 +526,7 @@ class PromptPacketMixin:
         return f"{_PYTHONPATH_PREFIX} {interpreter} {_PYTHON_SAFE_PATH_FLAG} -m ummanu{suffix}"
 
     def _local_run_policy(self, task: dict[str, Any]) -> tuple[dict[str, Any] | None, bool]:
-        """The same creation-only authority read for packets and ordinary head launches."""
+        """The creation-only authority read shared by packets and ordinary head launches."""
         from ummanu.board.local_run import parse_local_run_exceptions, parse_local_run_policy
 
         reference, project = task.get("sprint"), task.get("project")
@@ -577,7 +567,7 @@ class PromptPacketMixin:
         round_number: int,
         retained: dict[str, Any],
     ) -> dict[str, Any]:
-        """Capture once for a fresh round; keep the same result on retries and recovery."""
+        """Capture once for a fresh round; retries and recovery keep the same result."""
         identity = {
             "card": task.get("ref"),
             "sprint": task.get("sprint") or "",
@@ -586,8 +576,8 @@ class PromptPacketMixin:
             "round": round_number,
         }
         if retained.get("role") == role and retained.get("round") == round_number:
-            # A corrupt or changed identity in the current round must not trigger a new read that
-            # could grant authority to a guard already bound with a different result.
+            # Even a corrupt identity in the current round must not trigger a new read, which could
+            # grant authority to a guard already bound with a different result.
             return dict(retained)
         policy, unavailable = self._local_run_policy(task)
         return {**identity, "policy": policy, "unavailable": unavailable}
@@ -638,7 +628,7 @@ class PromptPacketMixin:
         new_round: int,
         snapshot: dict[str, Any],
     ) -> dict[str, Any]:
-        """Carry the existing head's guard policy into a new report round on that same head."""
+        """Carry the existing head's guard policy into its new report round."""
         policy, unavailable = self._frozen_local_run_policy(task, WORKER_ROLE, previous_round, snapshot)
         return {
             "card": task.get("ref"),
@@ -742,14 +732,14 @@ class PromptPacketMixin:
         local_run_policy: tuple[dict[str, Any] | None, bool] | None = None,
     ) -> str:
         branch = _legacy_worker_branch(task["ref"])
-        # The generation keeps the report request-id distinct per round: a rework reuses the same
-        # attempt_id, so without it the second done-report is deduped and the dispatcher waits on.
+        # The generation keeps the request id distinct per round: a rework reuses attempt_id, so without
+        # it the second done-report is deduped and the dispatcher waits on.
         request = _attempt_request_id(attempt_id, "worker-report-done", task["ref"], str(generation))
         partial_request = _attempt_request_id(
             attempt_id, "worker-report-partial", task["ref"], str(generation)
         )
-        # One id per classification: a worker restating a block under the other classification is
-        # filing a different report, and a shared id would answer the second call with `validation`.
+        # One id per classification: restating a block under the other one is a different report, and a
+        # shared id would answer the second call with `validation`.
         blocked_requests = {
             classification: _attempt_request_id(
                 attempt_id, f"worker-report-blocked-{classification}", task["ref"], str(generation)
@@ -807,8 +797,7 @@ class PromptPacketMixin:
                 for classification in ("external_fact", "wrong_task_definition")
             },
         }
-        # Read from the board on every document, like the description above it: a comment that
-        # arrived since the previous round is in this one (secretary-1768).
+        # Read from the board on every document, so a comment since the previous round is in this one.
         comments = self.worker_comments(task)
         sections = [
             f"# Task {task['ref']}",
@@ -842,7 +831,7 @@ class PromptPacketMixin:
             decision_id=feedback.decision_id,
         )
         if decision:
-            # Rendered above the findings it was made on, and named as the thing to follow.
+            # Rendered above the findings it was made on, as the thing to follow.
             sections += [
                 "## Observer rework decision to follow",
                 "",
@@ -887,11 +876,10 @@ class PromptPacketMixin:
                 *data_block(review_red),
                 "",
             ]
-        # The board keeps every gate-red comment of every attempt; this round inherits one only when
-        # a mechanical gate rejected this attempt's checkout, read from the record (`rejected_sha`)
-        # that goes with the attempt. A rejection of an earlier attempt is refused at report
-        # admission from the card's ledger (`dispatch/candidate_ledger.py`). A later review red
-        # replaces the rejection, and its rework reads the review findings above.
+        # The board keeps gate-red comments of every attempt. A round inherits one only when the gate
+        # rejected this attempt's checkout, read from the record (`rejected_sha`). Report admission
+        # refuses earlier attempts' rejections (`dispatch/candidate_ledger.py`), and a later review red
+        # replaces the rejection.
         gate_red = (
             _last_gate_red_body(task)
             if record is not None
@@ -1094,7 +1082,7 @@ class PromptPacketMixin:
                 if has_candidate(task)
                 else []
             ),
-            # In the packet every worker gets: a home file reaches only one model family.
+            # In every worker's packet, because a home file reaches only one model family.
             "No AI attribution anywhere, whatever your harness defaults ask for: no `Co-Authored-By:`",
             "trailer naming Claude, Codex, an assistant or any model or vendor, and no generated-by",
             "line, in a commit message or a PR body. The gate checks every commit message before",
@@ -1135,15 +1123,15 @@ class PromptPacketMixin:
             else "Worker branch: none (no branch or PR is expected)",
             "",
             # Last, after anything the card description or decision can write into, so
-            # `_task_doc_decision` reads the dispatcher's own record. Written on every document,
-            # empty body included: a round with no decision has to read back as none.
+            # `_task_doc_decision` reads the dispatcher's own record. Written even when empty: a round
+            # with no decision must read back as none.
             _decision_record_line(generation, decision),
             _protocol_prerequisites_record_line(generation, (artifact.name for artifact in prerequisites)),
-            # And the round's own ids, on the same terms: the report commands above are prose in a
-            # document that also renders the card description, so they cannot be the authority.
+            # The round's own ids, on the same terms: the report commands above share a document with
+            # the card description, so they cannot be the authority.
             _round_record_line(generation, [request, partial_request, *blocked_requests.values()]),
-            # Which comments this document carries, so the mid-round arm points the live worker
-            # only at the ones it has not been handed.
+            # Which comments this document carries, so mid-round delivery points the live worker only at
+            # the ones it lacks.
             worker_comments_record_line(comments),
             "",
         ]
@@ -1181,7 +1169,7 @@ class PromptPacketMixin:
         decision_id: str = "",
         review_id: str | None = None,
     ) -> ReviewEvidence:
-        """One round/spec resolution for both worker instructions and reviewer evidence."""
+        """The one round resolution behind both worker instructions and reviewer evidence."""
         return resolve_review_evidence(
             task,
             self._card_audit().events(task["ref"]),
@@ -1199,8 +1187,8 @@ class PromptPacketMixin:
         """This review round's verdict body file and its green and red `task verdict` commands."""
         body_file = _body_file_path(self.data_dir, "verdict", reference, review_round)
         _private_body_dir(Path(body_file).parent)
-        # The round belongs in the key like it does in the worker report id: a card that goes red
-        # twice in one attempt reuses attempt_id, and a round-less id replays the first verdict.
+        # A card that goes red twice in one attempt reuses attempt_id, and an id without the round would
+        # replay the first verdict.
         commands = {
             kind: self._control_plane_command(
                 "task",
@@ -1277,8 +1265,8 @@ class PromptPacketMixin:
         prompt = assemble(render_review_evidence(evidence))
         if len(prompt.splitlines()) <= REVIEW_PROMPT_LINE_BUDGET:
             return prompt
-        # Over budget: the full prior-round material goes to a file beside the prompt document and
-        # the prompt keeps an excerpt of each body sized to what the budget leaves.
+        # Over budget: the full prior-round material goes to a file beside the prompt, which keeps
+        # excerpts sized to what the budget leaves.
         full_text = self._prompt_document_path(REVIEW_ROLE, task["ref"], review_round).with_suffix(
             ".evidence.md"
         )
@@ -1318,7 +1306,7 @@ class PromptPacketMixin:
     ) -> str:
         """One review document: the submission protocol first, the card and the evidence after it.
 
-        `targeted` is a targeted review round's packet, which takes the place of the re-review packet.
+        `targeted` is a targeted round's packet, which replaces the re-review packet.
         """
         protocol = [
             f"# Review {task['ref']}",
@@ -1389,8 +1377,7 @@ class PromptPacketMixin:
             *(style_checklist() if has_candidate(task) else []),
             *(
                 [
-                    # Deliberately duplicates the gate's own deterministic preflight: a check that only
-                    # ever runs in one place has no second opinion.
+                    # Deliberately duplicates the gate's own deterministic preflight as a second opinion.
                     "Read the commit messages on this branch, not only the diff. AI co-authorship is",
                     "forbidden: a `Co-Authored-By:` trailer naming a model or vendor, or a generated-by",
                     "attribution line, is a RED blocker. Ordinary human co-authors are not. Say what you",
@@ -1427,7 +1414,7 @@ class PromptPacketMixin:
             *protocol,
         ]
         if not has_candidate(task):
-            # No candidate: no branch, diff or gate to point at. A re-review keeps only the blockers.
+            # No candidate means no branch, diff or gate; a re-review keeps only the blockers.
             if prior:
                 sections[4:4] = [
                     "## Re-review packet",
@@ -1501,7 +1488,7 @@ class PromptPacketMixin:
         current_sha: str,
         assemble: Any,
     ) -> str:
-        """A targeted round's document; diffs that do not fit the line budget go to the evidence file."""
+        """A targeted round's document; diffs over the line budget go to the evidence file."""
         diffs = self._targeted_review_diffs(task, record, current_sha)
         prompt = assemble(targeted=_targeted_section(record, current_sha, diffs, full_text=""))
         if len(prompt.splitlines()) <= REVIEW_PROMPT_LINE_BUDGET:
@@ -1606,7 +1593,7 @@ class PromptPacketMixin:
         )
 
     def _review_delta(self, record: DispatcherRecord, previous: str, current: str) -> str:
-        """A small re-review packet; failure to read it is evidence, never a broad test fallback."""
+        """A small re-review packet; a failed read is stated in it, never a reason to rerun tests."""
         if (
             self.mode == "noop"
             or not record.workspace

@@ -1,7 +1,7 @@
-"""An open sprint whose cards and decisions have not moved for `STALL_THRESHOLD_SECONDS` rings the bell.
+"""Ring the bell for an open sprint that has not moved for `STALL_THRESHOLD_SECONDS`.
 
-Movement (:func:`is_movement`) is read over the sprint and its cards, the sprint's creation when it has
-none. A paused dispatcher or a paused observer records nothing. One `sprint_stalled` event per stall,
+Movement (:func:`is_movement`) is read over the sprint and its cards, falling back to the sprint's
+creation. A paused dispatcher or observer records nothing. Each stall is one `sprint_stalled` event
 keyed by the last movement; the next movement, or the sprint leaving `open`, settles it.
 """
 
@@ -20,12 +20,12 @@ from ummanu.board.tick_snapshot import select_sprints
 from ummanu.dispatch.observer_state import ObserverRecord, load_observers
 from ummanu.dispatch.ready_skips import ready_skip_reasons
 
-#: Longer than a routine gate wait on this host, which reaches 14 minutes.
+#: Longer than a routine gate wait.
 STALL_THRESHOLD_SECONDS = 30 * 60
 #: The production-state key holding the dedup key of each sprint's open stall event: `{sprint ref: key}`.
 STALLS_KEY = "sprint_stalls"
 STEP = "sprint-stall"
-#: Every event of these roles is work on the sprint: reports, verdicts, decisions, cards, comments, resumes.
+#: Every event of these roles counts as work on the sprint.
 MOVING_ROLES = frozenset({Role.WORKER, Role.REVIEWER, Role.OBSERVER, Role.PO, Role.STEWARD})
 
 

@@ -1,18 +1,7 @@
-"""Time ceilings for the dispatcher's two open-ended waits.
+"""Time ceilings, heartbeat fencing and bookkeeping for the dispatcher's two open-ended waits.
 
-`waiting-worker-report` and `waiting-review-verdict` watch the persisted terminal identity on
-every tick. A missing pane is restarted immediately. A pane whose head process has exited while
-the pane itself is still connected is caught the same tick via `head_process_status`. When Orca
-supplies `lastOutputAt`, a head must also produce its first output shortly after launch; later
-output renews the ordinary, generous silence ceiling. A runtime that cannot supply activity
-timestamps, or cannot expose the pid heartbeat, uses that ceiling as its fallback.
-
-Since S1-4 the wait tick's decision is the persisted vitality episode's verdict
-(`dispatcher.DispatcherRuntime._decide_wait_by_verdict`), which replaced this module's
-continuous-idle fence (`idle_outcome`) and its clock-only wait ladder (`wait_outcome`): the
-fence fields the fence used to own are still cleared by `reset_idle`/`reset_wait`, but nothing
-advances them any more. A confirmed pid answers whether the process runs, not whether it is
-doing anything — that question now belongs to the reducer and the recovery policy.
+The wait tick itself is decided by the persisted vitality episode
+(`wait_vitality._decide_wait_by_verdict`): a confirmed pid proves a running process, not work.
 """
 
 from __future__ import annotations
@@ -28,9 +17,8 @@ from ummanu.dispatch.heartbeat import run_heartbeat_identity
 from ummanu.dispatch.state import request_token
 from ummanu.infra.env import positive_int
 
-# The launch-identity record is written by the head's own shell (`head.command.with_pid_heartbeat`)
-# and classified beside that writer, so this module names the one reader rather than keeping a
-# second one. Re-exported here because every caller in the control plane reaches it by this name.
+# The head's own shell (`head.command.with_pid_heartbeat`) writes the launch-identity record and its
+# reader lives beside that writer; control-plane callers reach the one reader through this module.
 from ummanu.runtime.head.identity import (
     HEARTBEAT_DEAD as HEARTBEAT_DEAD,
     HEARTBEAT_IDENTITY_MISMATCH as HEARTBEAT_IDENTITY_MISMATCH,
@@ -44,39 +32,30 @@ from ummanu.runtime.head.identity import (
     heartbeat_is_mismatch as heartbeat_is_mismatch,
 )
 
-# A missing pane is handled immediately. These ceilings remain deliberately generous for a head
-# that has made progress and then goes quiet, and are the fallback for old Orca runtimes without
-# `lastOutputAt`.
+# Generous silence ceilings for a head that made progress and went quiet, and the outer bound on a
+# wait nobody can observe.
 REVIEW_VERDICT_STALL_DEFAULT = 90 * 60
 WORKER_REPORT_STALL_DEFAULT = 6 * 60 * 60
-# A live head prints a prompt or launch output within a few dispatcher ticks. This only applies
-# when an activity timestamp exists and has not advanced beyond the launch timestamp.
+# A live head prints something within a few ticks. Applies only when the activity timestamp has not
+# advanced beyond the launch, and as the grace for a heartbeat not yet written.
 INITIAL_OUTPUT_STALL_DEFAULT = 3 * 60
-# How long a head that is ready for input, with nothing delivered for the round the dispatcher is
-# waiting on, is left alone before the watchdog acts (secretary-1063). A head between turns reads
-# as ready for a moment — a delivered prompt whose turn has not started, a retained conversation
-# just resumed — so this is a window rather than a single reading. It is short next to the silence
-# ceilings above because it is not measuring silence: readiness says the head is not working.
+# How long a head ready for input with nothing delivered is left alone. A window rather than one
+# reading, because a head between turns is briefly ready; short, because readiness already says it is
+# not working.
 IDLE_STALL_DEFAULT = 5 * 60
 
-# How many consecutive `review-launch-aborted` ticks a card is given before one operator
-# escalation is emitted (issue:aa9a8ae4). This abort never blocks the card on its
-# own, because the reviewer pane came up and its worker could not be confirmed gone, so the loop is
-# otherwise silent to everyone but the steward's degraded-health line. The count is one tick each,
-# so this is also how many ticks the recovery path is given to freeze or adopt before an operator
-# is asked to look.
+# Consecutive `review-launch-aborted` ticks before one operator escalation. The abort never blocks the
+# card, since the reviewer pane is up and its worker is not confirmed gone, so the loop is otherwise
+# silent.
 REVIEW_LAUNCH_ABORT_STUCK_DEFAULT = 10
 
-# How many consecutive ticks may fail to bring a reviewer up over a green candidate before the card
-# is blocked for an operator (secretary-1401). Each failure is one tick, so this is also how long
-# the reviewer's runtime is given to come back. These are failures of the review stage's own
-# machinery, and the alternative to waiting them out is a green candidate re-run from Ready.
+# Consecutive ticks that may fail to bring a reviewer up over a green candidate before the card is
+# blocked. The review machinery failed, not the candidate, which would otherwise re-run from Ready.
 REVIEW_INFRA_RETRY_ATTEMPTS_DEFAULT = 10
 
 
 def stall_seconds(kind: str) -> int:
-    """Ceiling for a wait, read per call. A typo in the env var falls back to the default rather
-    than raising out of module import and taking the whole dispatcher down with it."""
+    """The ceiling for a wait, read per call; an unparseable env value falls back to the default."""
     if kind == "review":
         name, default = "UMMANU_REVIEW_VERDICT_STALL_SECONDS", REVIEW_VERDICT_STALL_DEFAULT
     else:
@@ -85,20 +64,17 @@ def stall_seconds(kind: str) -> int:
 
 
 def initial_output_stall_seconds() -> int:
-    """Short grace period for a pane whose activity has never passed its launch timestamp."""
+    """The grace period for a pane whose activity has never passed its launch timestamp."""
     return positive_int("UMMANU_INITIAL_OUTPUT_STALL_SECONDS", INITIAL_OUTPUT_STALL_DEFAULT)
 
 
 def idle_stall_seconds() -> int:
-    """How long an idle head with nothing delivered is given before the watchdog acts."""
+    """How long an idle head with nothing delivered is given."""
     return positive_int("UMMANU_HEAD_IDLE_STALL_SECONDS", IDLE_STALL_DEFAULT)
 
 
-# How long a suspended head is given to answer its SIGCONT before the recovery policy
-# escalates to the operator (S1-5). Deliberately minutes-scale: the whole rung exists so a
-# stopped head reaches a human far below the six-hour ceilings, while a resuming head gets
-# many tick cadences to show life. An unparseable value falls back rather than raising out of
-# module import and taking the dispatcher with it, like every ceiling here.
+# How long a suspended head has to answer SIGCONT before the recovery policy escalates. Far below the
+# silence ceilings so a stopped head reaches a human, yet many ticks long for a resuming one.
 SUSPENSION_RESPONSE_WINDOW_DEFAULT = 5 * 60
 
 
@@ -111,12 +87,12 @@ def suspension_response_window_seconds() -> int:
 
 
 def review_launch_abort_stuck_ticks() -> int:
-    """How many consecutive aborted reviewer launches pass before an operator is escalated to."""
+    """Consecutive aborted reviewer launches before the operator is escalated to."""
     return positive_int("UMMANU_REVIEW_LAUNCH_ABORT_STUCK", REVIEW_LAUNCH_ABORT_STUCK_DEFAULT)
 
 
 def review_infra_retry_attempts() -> int:
-    """How many reviewer bring-up failures a green candidate absorbs before the card is blocked."""
+    """Reviewer bring-up failures a green candidate absorbs before the card is blocked."""
     return positive_int("UMMANU_REVIEW_INFRA_RETRY_ATTEMPTS", REVIEW_INFRA_RETRY_ATTEMPTS_DEFAULT)
 
 
@@ -129,9 +105,8 @@ def reset_idle(record, kind: str) -> None:
 def pid_file_path(kind: str, reference: str) -> str:
     """Where a launched head's pid-heartbeat file lives.
 
-    Outside the workspace, like the report and verdict bodies, so it never dirties `git status` for
-    the done-report check. Keyed on kind and reference only: a respawn in the same workspace reuses
-    the same path on purpose, since the dispatcher clears it before every fresh launch.
+    Outside the workspace, so it never dirties `git status` for the done-report check. A respawn
+    reuses the path, which the dispatcher clears before every fresh launch.
     """
     root = os.environ.get("UMMANU_DISPATCHER_BODY_DIR", "/tmp").rstrip("/") or "/tmp"
     return f"{root}/ummanu-{kind}-pid-{request_token(reference)}.pid"
@@ -163,9 +138,8 @@ def head_run_process_status(
 ) -> dict[str, Any]:
     """Classify one pid file against the durable HeadRun expected to own it.
 
-    The dispatcher boundary for every lifecycle and recovery consumer: it builds the expected
-    identity from the recorded run rather than leaving each caller to combine a PID probe with an
-    unrelated liveness boolean.
+    Lifecycle and recovery consumers use this instead of pairing a PID probe with an unbound liveness
+    boolean.
     """
     return head_process_status(
         pid_file,
@@ -181,7 +155,7 @@ def guard_head_run_identity(
     task: str = "",
     leaf: str = "",
 ) -> dict[str, Any]:
-    """Return the common classification or fence a readable foreign live process."""
+    """Classify like `head_run_process_status`, raising for a readable foreign live process."""
     status = head_run_process_status(pid_file, run=run, role=role, task=task, leaf=leaf)
     if heartbeat_is_mismatch(status):
         raise HeadRunIdentityMismatch(pid_file)
@@ -189,16 +163,12 @@ def guard_head_run_identity(
 
 
 def _heartbeat_handoff_path(pid_file: str) -> Path:
-    """The launcher's durable leaf handoff beside its heartbeat.
-
-    A terminal create may answer with its leaf before the shell running inside that terminal has
-    reached the heartbeat writer, and the handoff covers that ordering.
-    """
+    """The leaf handoff beside the heartbeat, for a leaf known before the shell writes its record."""
     return Path(f"{pid_file}.leaf")
 
 
 def clear_head_heartbeat(pid_file: str) -> None:
-    """Forget both halves of a completed launch identity before a fresh launch reuses its path."""
+    """Forget both halves of a launch identity before a fresh launch reuses its path."""
     for path in (Path(pid_file), _heartbeat_handoff_path(pid_file)):
         try:
             path.unlink(missing_ok=True)
@@ -207,7 +177,7 @@ def clear_head_heartbeat(pid_file: str) -> None:
 
 
 def _replace_json(path: Path, payload: Mapping[str, Any]) -> bool:
-    """Replace one small protocol record without exposing a partial JSON document."""
+    """Atomically replace one small protocol record; False on a storage error."""
     temporary = ""
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -230,10 +200,9 @@ def _replace_json(path: Path, payload: Mapping[str, Any]) -> bool:
 def bind_head_heartbeat(pid_file: str, *, expected: Mapping[str, Any], leaf: str) -> bool:
     """Durably hand a pane leaf to the heartbeat writer and bind an existing record.
 
-    The shell and terminal-create reply have no ordering guarantee. First write the handoff, so a
-    writer that has not reached its base record yet incorporates the leaf itself; if its base record
-    already exists, re-read and match it before the guarded second replace. The shell also rechecks
-    the handoff after its base replace.
+    The shell and the terminal-create reply are unordered: write the handoff first, for a writer that
+    has no base record yet, then match and replace an existing record. The shell rechecks the handoff
+    after its own replace.
     """
     handoff = {
         "version": HEARTBEAT_VERSION,
@@ -244,8 +213,7 @@ def bind_head_heartbeat(pid_file: str, *, expected: Mapping[str, Any], leaf: str
         return False
     status = head_process_status(pid_file, expected=expected)
     if not heartbeat_is_live_match(status):
-        # The handoff is the successful part in the writer-after-create ordering.  A missing or
-        # unreadable base heartbeat remains inconclusive to readers until that writer publishes it.
+        # The handoff suffices when the writer runs later; readers stay inconclusive until it publishes.
         return True
     record = dict(status["record"])
     record["leaf"] = str(leaf or "")
@@ -261,12 +229,10 @@ def reset_wait(record, kind: str) -> None:
 
 
 def wait_cycle_token(record) -> str:
-    """Per-cycle discriminator for every request-id the watchdog path can emit.
+    """Per-cycle discriminator for every request id the watchdog path can emit.
 
-    attempt_id outlives the card and the record is dropped whenever the card lands in Blocked, so a
-    bare attempt-scoped id repeats on the next stall. TaskWriter answers a repeated request-id with
-    success and no mutation, so the tick would report "blocked" while the card stays put and the next
-    tick re-adopts it. comment_baseline is re-read on adoption and every cycle leaves at least one
-    comment behind, so it is stable within a cycle and distinct across them.
+    TaskWriter answers a repeated id with success and no mutation, so an attempt-scoped id would
+    report "blocked" while the card stays put. comment_baseline is re-read on adoption and every cycle
+    leaves a comment, so the token is stable within a cycle and distinct across them.
     """
     return f"{record.comment_baseline}-{record.worker_respawns}-{record.review_respawns}"

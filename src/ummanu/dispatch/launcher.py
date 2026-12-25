@@ -1,6 +1,4 @@
-"""What a dispatcher-launched head needs around its command: workspace preflight, and the model
-and environment its bring-up is journalled with.
-"""
+"""Claude and Codex workspace preflight, and the model and environment a head's bring-up journals."""
 
 from __future__ import annotations
 
@@ -56,7 +54,7 @@ def ensure_codex_workspace_trusted(
     workspace: str,
     config: Path | None = None,
 ) -> None:
-    """The dispatcher's way in to the shared Codex interactive preflight."""
+    """The dispatcher's entry to the shared Codex interactive preflight."""
     try:
         _preflight_codex_workspace(profile, workspace, config)
     except CodexPreflightError as exc:
@@ -69,17 +67,11 @@ def claude_launch_model(
     workspace: str = "",
     env: Mapping[str, str] | None = None,
 ) -> tuple[str, str]:
-    """The model a `claude` bring-up will run under, and where that value came from.
+    """The model a `claude` bring-up will run under, and the source that named it.
 
-    A profile without `model` renders a command without `--model`, so the CLI picks the model itself.
-    The routing journal has to name that model as of the bring-up, so this reads the same sources the
-    CLI reads, in the CLI's own precedence. When nothing pins a model anywhere the value stays empty
-    under a `cli_default` source.
-
-    `env` is the environment the head itself will run with, which is not the dispatcher's own: heads
-    run through the role env wrapper, and `role_env.runtime_env` drops every `runtime.env` variable
-    that is not role-allowlisted, so reading `os.environ` here would journal a variable the CLI never
-    receives.
+    Reads the CLI's own sources in the CLI's precedence; nothing pinned gives an empty model under
+    `cli_default`. `env` must be the head's environment: the role wrapper drops variables that are not
+    role-allowlisted, so `os.environ` could name a model the CLI never receives.
     """
     environ = os.environ if env is None else env
     managed = _settings_model(
@@ -193,8 +185,7 @@ def _save_claude_config(config: Path, data: dict[str, Any]) -> None:
 
 
 def _reject_symlinked_claude_config(config: Path) -> None:
-    """The same guard the codex preflight writes its config behind, answered in this module's own
-    failure type so a Claude bring-up still raises what its callers catch."""
+    """The codex preflight's symlink guard, raising this module's failure type."""
     try:
         _reject_symlinked_config(config, "Claude")
     except CodexPreflightError as exc:
@@ -202,10 +193,10 @@ def _reject_symlinked_claude_config(config: Path) -> None:
 
 
 def role_launch_env(role: str) -> dict[str, str]:
-    """The environment the role env wrapper will actually hand a head of `role`.
+    """The environment the role env wrapper will hand a head of `role`.
 
-    Same call the wrapper makes, so a snapshot taken here sees what the head sees. A role the
-    allowlist does not know is not launchable through the wrapper at all.
+    Uses the wrapper's own call. A role the allowlist does not know falls back to `os.environ`; the
+    wrapper cannot launch it.
     """
     try:
         return runtime_env(role)

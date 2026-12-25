@@ -1,9 +1,6 @@
-"""What the dispatcher reads about its heads' prompts and progress from the provider's own journal.
+"""Prompt and progress evidence the dispatcher reads from the provider's own journal, never a pane.
 
-The delivery vocabulary (`runtime.tui_delivery`) is re-exported for the dispatch modules that
-classify a delivery receipt. Nothing here reads a pane: the pane half -- the Orca prompt path and
-the screen fallback that guessed a started turn from a pane's text -- is gone with the pane
-inventory (A20 step 6, secretary-1723).
+Re-exports the delivery vocabulary (`runtime.tui_delivery`) for modules that classify a receipt.
 """
 
 from __future__ import annotations
@@ -103,10 +100,8 @@ def provider_turn_started(
 ) -> bool | None:
     """Whether the provider itself recorded a user turn in this workspace after ``since``.
 
-    Three answers, because two would have to lie about one of them: ``True`` is a turn the provider
-    wrote down, ``False`` is a journal that exists and does not hold one yet, and ``None`` is no
-    journal to read — an adapter that keeps none, or a head whose sessions are not where this
-    dispatcher looks. Only the third leaves a caller with no proof either way.
+    ``False`` is a journal without one yet. ``None`` is no readable journal, which proves nothing
+    either way.
     """
     if not workspace or not since:
         return None
@@ -174,9 +169,8 @@ def latest_claude_user_turn_for(workspace: str, since: float) -> float | None:
 def prepare_claude_provider_progress_source(run: HeadRun) -> HeadRun:
     """Persist the pre-pane Claude baseline for this exact HeadRun.
 
-    The provider journal does not carry a Ummanu run id, so selecting a transcript has to start
-    with the files that existed before this run's pane was opened. A missing root is a durable
-    unavailable source, not permission to inspect the workspace later.
+    The journal carries no Ummanu run id, so binding must know which transcripts existed before the
+    pane opened.
     """
     if run.spec.adapter != "claude":
         return run
@@ -196,13 +190,12 @@ def prepare_claude_provider_progress_source(run: HeadRun) -> HeadRun:
     policy["provider_progress_source"] = {
         "version": 1,
         "kind": "claude_session_jsonl",
-        # Claude may create its projects root only when the pane first starts.  The empty
-        # pre-pane baseline is still a real launch baseline; later binding accepts exactly one
-        # new transcript beneath this recorded root and never scans another location.
+        # Claude may create its projects root only when the pane starts, so an empty baseline is still
+        # a real one: binding accepts exactly one new transcript beneath this root and scans no other.
         "state": "unbound",
         "reason": "",
-        # The pane and its JSONL are not one atomic provider operation.  Retain a small retry
-        # budget on the exact run instead of permanently downgrading the first empty scan.
+        # The pane and its JSONL do not appear atomically, so an empty first scan gets a small retry
+        # budget on the exact run.
         "bind_attempts": 0,
         "bind_max_attempts": 3,
         "run_id": run_id,
@@ -219,10 +212,8 @@ def prepare_claude_provider_progress_source(run: HeadRun) -> HeadRun:
 def bind_claude_provider_progress_source(run: HeadRun) -> HeadRun:
     """Boundedly bind one exact-run Claude transcript without a workspace fallback.
 
-    Claude can create the transcript and write its session id after its pane comes up.  A missing
-    file or temporarily blank session id is therefore retried a small, durable number of times;
-    ambiguity and every identity failure remain terminal rather than choosing another workspace
-    session.
+    A missing file or blank session id is retried a small, durable number of times. Ambiguity and
+    every identity failure are terminal rather than choosing another session of the workspace.
     """
     source = _progress_source(run)
     pending_states = {"unbound", "awaiting_transcript", "awaiting_session_id"}
@@ -380,7 +371,7 @@ def _pending_claude_candidate(source: dict[str, Any], root: Path) -> Path | None
 
 
 def _claude_session_id(path: Path) -> str:
-    """Read the jsonl session identifier without treating its absence as a bad transcript."""
+    """The first session id in the transcript, or "" while none is written or readable."""
     try:
         with path.open(encoding="utf-8", errors="replace") as source:
             for line in source:
@@ -406,7 +397,7 @@ def _claude_session_id(path: Path) -> str:
 
 
 def provider_progress_for_run(run: HeadRun) -> dict[str, str]:
-    """Resolve one exact run-bound provider source, never a workspace activity maximum."""
+    """Read one exact run-bound provider source, never a workspace activity maximum."""
     run_json = run.to_json()
     run_id, fingerprint = head_run_binding(run_json)
     if not run_id:
@@ -419,11 +410,9 @@ def provider_progress_for_run(run: HeadRun) -> dict[str, str]:
 
 
 def provider_progress_for_persisted_run(run: Any) -> dict[str, str]:
-    """The same run-bound cursor read, for a caller holding only a record's HeadRun payload.
+    """The same run-bound cursor read for a record's HeadRun payload; nothing is rebound or written.
 
-    Read-only by construction: a persisted run is promoted and asked for its cursor, and nothing is
-    rebound or written back. A payload that is not a HeadRun is a channel that cannot answer, which
-    is a statement about the channel and never about the head.
+    A payload that is not a HeadRun makes the channel unavailable and says nothing about the head.
     """
     try:
         return provider_progress_for_run(HeadRun.from_json(run))
@@ -452,8 +441,8 @@ def _codex_bound_source(
 ) -> tuple[dict[str, Any], Path, os.stat_result, list[Any]] | dict[str, str]:
     """This run's bound Codex session journal, re-proved and read, or the typed reason it is not.
 
-    The one verification both run-bound Codex readers share: the provider cursor and the first-turn
-    provider-failure reader (secretary-1799) must never disagree about which journal is this head's.
+    The one verification for every run-bound Codex reader (provider cursor, first-turn failure), so
+    they cannot disagree about which journal is this head's.
     """
     from ummanu.codex_provider_events import _initial_range_matches, _read_source
 
@@ -612,9 +601,8 @@ def _observed(
 def _legacy_unbound_v1_codex_source(source: dict[str, Any], run: HeadRun) -> bool:
     """Whether ``source`` is the exact v1 preflight descriptor left unbound on a legacy run.
 
-    Checks structure and the HeadRun fence rather than a diagnostic string: an unbound descriptor
-    whose baseline is malformed, or whose immutable fields belong to another run, cannot start a
-    replacement.
+    Checks structure and the HeadRun fence: a malformed baseline or another run's descriptor cannot
+    start a replacement.
     """
     root = source.get("root")
     baseline = source.get("baseline")
@@ -769,17 +757,9 @@ def _record_timestamp(record: dict[str, Any]) -> float | None:
 def _is_user_turn(record: dict[str, Any]) -> bool:
     """Whether one Codex rollout record is a user turn, in either shape Codex writes them.
 
-    `event_msg`/`user_message` is what `codex exec` writes. The interactive Codex TUI never
-    writes it: at cli 0.147.0 the same submission is persisted as `response_item`/`message` with
-    `role: "user"`, and only the `originator` in the session header tells the two apart. Reading
-    the first shape alone therefore answered "no user turn" for every interactive head this product
-    runs — checked across the eleven observer sessions of 2026-08-15, where `user_message` appears
-    0 times and the user-role message 5 to 19 times — and left the durable half of the delivery
-    proof dead while the screen fallback quietly carried it.
-
-    A user-role message is written when a turn begins, so it is proof of a submission and not of a
-    session merely existing: a rollout whose head was never prompted holds developer records and
-    nothing else.
+    `codex exec` writes `event_msg`/`user_message`; the interactive TUI writes only
+    `response_item`/`message` with `role: "user"`. Either proves a submission: a head that was never
+    prompted has only developer records.
     """
     payload = record.get("payload")
     if not isinstance(payload, dict):

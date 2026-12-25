@@ -1,12 +1,11 @@
 """`task cancel` and `task supersede`: end any non-Done card in one bounded operation.
 
-Under one allowance the operation takes the dispatcher tick lock and the card's effect lock, stops
-the card's heads through the reconcile stop, archives the card with a `cancelled` audit event,
-requests workspace disposal and drops the dispatcher record. With the locks released it closes the
-card's own pull request; one it could not close is named in the result. A wait card that still waits records
-its cancel instead, and the dispatcher delivers `cancelled` to its return addresses. A supersede is
-that cancel with a successor: the archive transaction also moves every open dependent's
-`blocked_by` to the successor and records the supersession, under a `superseded` audit event.
+Under one allowance, holding the dispatcher tick lock and the card's effect lock, it stops the
+card's heads, archives the card, requests workspace disposal and drops the dispatcher record. With
+the locks released it closes the card's own pull request; one it could not close is named in the
+result. A wait card that still waits only records its cancel, and the dispatcher delivers
+`cancelled` to its return addresses. A supersede is a cancel whose archive transaction also moves
+every open dependent's `blocked_by` to the successor and records the supersession.
 """
 
 from __future__ import annotations
@@ -62,7 +61,8 @@ class _Progress:
     """How far one cancel got, for a refusal to say truthfully what it left behind."""
 
     asked: list[str] = field(default_factory=list)
-    # The archive transaction was started; until it answers, its COMMIT may or may not have landed.
+    # Set once the archive transaction starts: until it answers, its COMMIT may or may not have
+    # landed.
     writing: bool = False
     archived: str = ""
 
@@ -79,8 +79,8 @@ def cancel_card(
 ) -> dict[str, Any]:
     """Cancel a non-Done card as the PO, or as the observer of the card's own sprint.
 
-    `runtime` builds the dispatcher runtime whose host stops the card's heads; it is called only
-    when the card's dispatcher record still names a head, a launch or an unsettled workspace.
+    `runtime` builds the dispatcher runtime that stops the card's heads; it is called only when the
+    dispatcher record still names a head, a launch or an unsettled workspace.
     """
     admitted, reason, request_id, current = _request(writer, role, actor, reference, reason, request_id)
     prior = writer.audit.committed_event(request_id) or writer.audit.pending_event(request_id)
@@ -110,10 +110,10 @@ def supersede_card(
     request_id: str | None = None,
     runtime: Callable[[], Any] | None = None,
 ) -> dict[str, Any]:
-    """Cancel `reference` in favour of `successor`, which takes its place in every open dependent's
-    `blocked_by` and records that it supersedes it, all in the cancel's archive transaction.
+    """Cancel `reference` in favour of `successor`, which takes its place in every open dependent.
 
-    The PO supersedes any card; the observer only when both cards are of its own sprint.
+    The repoint and the supersession are part of the cancel's archive transaction. The PO supersedes
+    any card; the observer only when both cards are of its own sprint.
     """
     admitted, reason, request_id, current = _request(writer, role, actor, reference, reason, request_id)
     successor = successor.strip()
@@ -184,8 +184,9 @@ def _bounded(
     replay: bool,
     successor: str,
 ) -> dict[str, Any]:
-    """The archive path of both verbs under one allowance, with the tick lock and the card's lock held,
-    then the card's pull requests with both released."""
+    """Archive under one allowance with the tick and card locks held, then close pull requests
+    unlocked.
+    """
     state = ProductionState(Path(writer.data_dir))
     allowance = Allowance(CANCEL_ALLOWANCE)
     token = _ALLOWANCE.set(allowance)
@@ -238,8 +239,8 @@ def _cancel_held(
 ) -> dict[str, Any]:
     """The cancel with both locks held: heads, then the archive, then the dispatcher record.
 
-    A supersede's successor is checked before any head is stopped and again inside the archive
-    transaction, whose repoint is the one that transaction computes.
+    A successor is checked before any head is stopped and again inside the archive transaction,
+    which computes the repoint.
     """
     payload = state.load()
     if payload.get("phase") == "unavailable":
@@ -390,8 +391,10 @@ def _successor(writer: Any, reference: str, successor: str) -> dict[str, Any]:
 def _succession(
     writer: Any, old: dict[str, Any], successor: str
 ) -> tuple[dict[str, Any], list[tuple[dict[str, Any], str]]]:
-    """The successor, and each open dependent of `old` with the `blocked_by` it gets with the successor
-    in `old`'s place; refused when that would make the successor wait for itself."""
+    """The successor, and each open dependent of `old` with its repointed `blocked_by`.
+
+    Refused when the repoint would make the successor wait for itself.
+    """
     reference = old["ref"]
     new = _successor(writer, reference, successor)
     cards = [card for card in writer.reader.list() if card.get("record_type") not in _TYPED_RECORD_TYPES]
@@ -445,8 +448,10 @@ def _stop_heads(
     records: dict[str, DispatcherRecord],
     progress: _Progress,
 ) -> None:
-    """Stop every head the record names, each stop receipt saved as it lands; `progress.asked`
-    names the runs once the first is asked to stop."""
+    """Stop every head the record names, saving each stop receipt as it lands.
+
+    `progress.asked` names the runs once the first is asked to stop.
+    """
     if not launch_intent(record) and not record.needs_settling():
         return
     if runtime is None:
@@ -475,7 +480,8 @@ def _stop_heads(
     except HostError as exc:
         raise TaskError("live_work", f"{reference}: {exc}; nothing was archived", 3) from None
     if failure is not None and allowance is not None and allowance.deferrals:
-        # A receipt flush that ran out of allowance surfaces as a refused stop; it is a held lock.
+        # A receipt flush that ran out of allowance surfaces as a refused stop; report it as a held
+        # lock.
         raise allowance.defer(allowance.deferred_at)
     if failure is not None:
         raise TaskError(
@@ -564,8 +570,9 @@ def _command(pid: int) -> str:
 def _cancel_wait(
     writer: Any, role: Role, actor: str, reference: str, reason: str, request_id: str
 ) -> dict[str, Any]:
-    """Record the cancel of a waiting wait card: `wait_cancel`, `[wait:cancel]` and `wait_cancelled`
-    in one write. The dispatcher freezes `cancelled`, delivers it and closes the card."""
+    """Record the cancel of a waiting wait card in one write; the dispatcher delivers it and closes
+    the card.
+    """
     at = _now()
 
     def payload(task: dict[str, Any]) -> dict[str, Any]:
@@ -634,8 +641,7 @@ def _returns(task: dict[str, Any]) -> str:
 
 
 def finish_pending_cancel(writer: Any, event: dict[str, Any], retry_payload: dict[str, Any] | None) -> None:
-    """Finish a staged cancel's or supersede's board effect: the recorded repoint and supersession,
-    the claim settled, the reason comment, the card closed."""
+    """Finish a staged cancel's or supersede's board effect without repeating its reason comment."""
     payload = event["payload"] if isinstance(event.get("payload"), dict) else {}
     expected = text(payload.get("reason_sha256"))
     successor = text(payload.get("successor"))

@@ -51,12 +51,10 @@ def resolve_review_evidence(
     review_id: str | None = None,
     review_round: int | None = None,
 ) -> ReviewEvidence:
-    """Use the frozen decision and exact report request, not the latest card comment.
+    """Resolve evidence from the frozen decision and exact report request, not the latest comment.
 
-    Resolve the canonical Assessment or Blocked rework instruction before independent review/report
-    supporting data. Every selected marker must have its spec binding and board comment.
-    Missing supporting evidence cannot revoke a valid instruction. Legacy text stays
-    visible without supplying authority or invented dispositions.
+    Every selected marker must have its spec binding and board comment. Missing supporting evidence
+    never revokes a valid instruction, and legacy text stays visible without supplying authority.
     """
     description = str(task.get("description") or "")
     revision = specification_revision(events, description)
@@ -105,8 +103,8 @@ def resolve_review_evidence(
         for i, e in enumerate(events)
         if e.get("request_id") == report_request and bound(e, "report:done")
     ]
-    # The first exact report bounds this frozen worker round even if report support
-    # is duplicated. Ambiguous claims remain unavailable without losing its instruction.
+    # The first exact report bounds this frozen round even when a duplicate makes the report
+    # ambiguous.
     report_index = reports[0][0] if reports else len(events)
     report = reports[0][1] if len(reports) == 1 else {}
     selected_decision: dict[str, Any] = {}
@@ -117,8 +115,8 @@ def resolve_review_evidence(
             for i, e in enumerate(events[:boundary])
             if decision_id and e.get("event_id") == decision_id
         ]
-        # An exact persisted source fixes the visit even before a report exists, or
-        # when a later visit repeats the same instruction. It must still be canonical.
+        # An exact persisted source fixes the visit even before a report exists or when a later
+        # visit repeats the instruction. It must still be canonical.
         decision_boundary = decisions[0][0] + 1 if len(decisions) == 1 else boundary
         visit, canonical = decision_resolution(events[:decision_boundary])
         if (
@@ -137,8 +135,8 @@ def resolve_review_evidence(
             )
         selected_decision = canonical
         boundary = events.index(canonical)
-        # Review evidence belongs before the park of this decision's visit, never
-        # to a verdict injected between the park and its canonical instruction.
+        # Review evidence belongs before the park of this decision's visit, never between the park
+        # and its instruction.
         parks = [
             i
             for i, e in enumerate(events[:boundary])
@@ -156,7 +154,7 @@ def resolve_review_evidence(
         marker: attempt_request_id(attempt, "review-" + marker.split(":")[1], task["ref"]) + "-"
         for marker in ("review:red", "review:green")
     }
-    # No review from an earlier Assessment round can become this visit's predecessor.
+    # A review from an earlier Assessment round is never this visit's predecessor.
     prior_park, _ = assessment_resolution(events[:boundary])
     start = next(
         (
@@ -182,8 +180,8 @@ def resolve_review_evidence(
         diagnostic.append("no applicable prior review")
     else:
         review_index, candidate = reviews[-1]
-        # A foreign/intervening verdict does not supply adjudicated findings, but
-        # cannot erase the independently canonical instruction selected above.
+        # An intervening verdict supplies no findings, but cannot erase the canonical instruction
+        # selected above.
         later = events[review_index + 1 : boundary]
         if review_id is not None and candidate.get("event_id") != review_id:
             diagnostic.append("frozen prior review mismatch")
@@ -230,10 +228,10 @@ def resolve_review_evidence(
 def retain_rework_review(
     task: dict[str, Any], events: list[dict[str, Any]], record: DispatcherRecord, decision: str
 ) -> None:
-    """Freeze predecessor/source identities with the existing rework transition write.
+    """Freeze predecessor and source identities with the rework transition write.
 
-    The accepted park owns the SHA. Audit evidence supplies supporting data, never
-    a worktree pin. Empty released fields recover through the canonical current visit.
+    The accepted park owns the reviewed SHA; audit evidence supplies supporting data, never a
+    worktree pin.
     """
     evidence = resolve_review_evidence(
         task,
@@ -246,8 +244,8 @@ def retain_rework_review(
     )
     outcome = record.worker_continuation.verdict_outcome
     applicable = bool(evidence.review_id and evidence.verdict == outcome and outcome in {"green", "red"})
-    # A confirmed stop may have saved the capture before the transition's own
-    # write failed. Only that same bound capture can replace the now-cleared pin.
+    # A confirmed stop may have saved the capture before the transition's own write failed. Only
+    # that same bound capture can replace the cleared pin.
     pinned = record.review_commit or (
         record.previous_reviewed_sha
         if record.previous_review_id == evidence.review_id
@@ -257,8 +255,8 @@ def retain_rework_review(
     record.previous_reviewed_sha = pinned if applicable else ""
     record.previous_review_id = evidence.review_id if applicable else ""
     record.previous_blockers = evidence.findings or evidence.historical
-    # Even an unsupported legacy decision source must not be replaced by a newer
-    # identical instruction. Its id freezes the source without granting authority.
+    # Even an unsupported legacy source must not be replaced by a newer identical instruction. Its
+    # id freezes the source without granting authority.
     _visit, canonical = assessment_resolution(events)
     record.report_decision_id = evidence.decision_id or (
         str(canonical.get("event_id") or "") if canonical is not None else ""
@@ -301,8 +299,8 @@ def dispositions(evidence: ReviewEvidence) -> list[tuple[str, str]]:
                     invalid = True
             else:
                 invalid = True
-        # Released prose reports remain readable. Only the explicit repair-commit assertion
-        # supplies a legacy fixed claim; reviewer prose never supplies observer rejection.
+        # Of a prose report only the explicit repair-commit assertion supplies a fixed claim;
+        # reviewer prose never supplies an observer rejection.
         legacy = re.findall(
             rf"Repair commit `?([0-9a-f]{{7,40}})`? fixes {re.escape(blocker)}(?![A-Za-z0-9_-])",
             report,

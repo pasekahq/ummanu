@@ -1,17 +1,7 @@
-"""One projection of headless work in progress, for every surface that reports it.
+"""The one projection of headless work in progress, shared by every surface that reports it.
 
-A card standing in an active column whose worker no dispatcher record can name is degraded, and
-saying so is the whole point of `worker_headless` (secretary-1544). It has to be said in each place
-an operator actually looks: the installation snapshot (`ummanu status`) and the sprint summary
-(`ummanu sprint status`, the command the observer skill opens with).
-
-It lives here rather than in `status.py` because the first round put it there and `sprint status`
-then silently answered `degraded_cards: {}` for every sprint — an affirmative claim of health in the
-one surface the actor who creates this state reads. Two call sites cannot disagree about a fact they
-both take from one function, and this module deliberately imports nothing heavy, so a CLI path that
-only wants the projection does not pull in the doctor stack to get it. It sits in
-`ummanu.dispatch` because that is where dispatcher-adjacent vocabulary belongs; the flat package
-root is closed to new modules (docs/ARCHITECTURE.md, "Source layout and module boundaries").
+`ummanu status` and `ummanu sprint status` must agree about degraded cards. Keep imports light: a CLI
+path that only wants the projection must not load the doctor stack.
 """
 
 from __future__ import annotations
@@ -24,11 +14,9 @@ from ummanu.dispatch.state import HeadlessRecoveryEpisode
 
 
 def headless_worker(record: dict[str, Any]) -> dict[str, Any] | None:
-    """Work a board column shows as in progress that no head on this record is doing.
+    """The degradation of a card shown in progress that no head is doing, else None.
 
-    None when the card owns a worker identity. Otherwise the whole degradation an operator needs
-    without opening a transcript: the record state, that there is no handle and no heartbeat, how
-    long it has been like that, and the retained checkout and candidate a recovery would bind.
+    Includes the retained checkout and candidate a recovery would bind.
     """
     episode = HeadlessRecoveryEpisode.from_json(record.get("worker_headless"))
     if episode is None:
@@ -50,10 +38,7 @@ def headless_worker(record: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def headless_cards(production: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """Every card in this production state whose worker no record can name, keyed by reference.
-
-    Takes the raw `production-state.json` object, which is what both callers already hold.
-    """
+    """Headless cards in a raw `production-state.json` object, keyed by reference."""
     records = production.get("records")
     if not isinstance(records, dict):
         return {}

@@ -1,16 +1,9 @@
-"""The card comments a worker is handed: the PO's, the owner's and the observer's (secretary-1768).
+"""The card comments a worker is handed: the PO's, the owner's and the observer's only.
 
-A comment from one of these roles reads, to the person who wrote it, as an instruction to whoever
-executes the card. Until this module the worker never saw one: TASK.md was built from the
-description, the observer decision and the red bodies only, so a comment that narrowed the scope
-was silently ignored (issue:bf753bbad004921bab5d). The selector here is the one answer to "which
-comments does the worker get": TASK.md renders it on every launch and rework, and a comment that
-lands while the worker runs is pointed at mid-round (`worker_report.deliver_worker_comments`).
-
-Every other role is left out on purpose. The dispatcher's comments are its own bookkeeping and the
-observer's Assessment decision reaches the worker through the dispatcher's prose; the worker's are
-its own reports; the reviewer's verdict has its own section; steward and retro do not address the
-worker.
+TASK.md renders them on every launch and rework, and one that lands while the worker runs is pointed
+at mid-round. Every other role is left out on purpose: dispatcher comments are bookkeeping, the
+worker's are its own reports, the reviewer's verdict has its own section, and the observer's
+Assessment decision arrives through the dispatcher's prose.
 """
 
 from __future__ import annotations
@@ -59,11 +52,9 @@ def select_worker_comments(
 ) -> tuple[WorkerComment, ...]:
     """Every `po`, `owner` and `observer` comment on the card, oldest first.
 
-    The board lists a card's comments in creation order, so that order is kept. Each comment is
-    keyed by the audit event that wrote it, paired by marker and body digest, the n-th comment with
-    a given pair taking the n-th such event. A comment no event accounts for (a restored or
-    migrated one) is keyed by that same pair and its occurrence instead, which is as stable across
-    ticks as an event id.
+    Each is keyed by the audit event that wrote it, the n-th comment of a marker and body digest
+    taking the n-th such event. One no event accounts for (restored or migrated) is keyed by that
+    pair and its occurrence, which is as stable across ticks.
     """
     comments = [
         comment
@@ -118,10 +109,9 @@ def worker_comments_section(comments: Iterable[WorkerComment]) -> list[str]:
     return lines
 
 
-# The keys of the comments a TASK.md renders, recorded once more on a hidden line so the mid-round
-# arm can tell which comments the live worker's document already carries. Base64 for the reason the
-# observer-decision line gives in `helpers`: a comment body is arbitrary Markdown and must not be
-# able to end or forge the field. Written last, so the final line in the file is the dispatcher's.
+# The rendered comments' keys on a hidden line, so the mid-round arm knows what the live worker's
+# document carries. A comment body is arbitrary Markdown and must not end or forge the field, so the
+# keys are Base64 and the line is written last: the reader takes the last match.
 _COMMENTS_RECORD_RE = re.compile(r"^<!-- worker-comments keys=([A-Za-z0-9+/]*={0,2}) -->$", re.MULTILINE)
 
 
@@ -152,6 +142,6 @@ def task_doc_comment_keys(workspace: str) -> frozenset[str]:
 def worker_comments_note(generation: int) -> str:
     """The tail of the mid-round pointer: what changed, and that the round is the same one.
 
-    Short on purpose: `nudge_for` refuses a line over its ceiling, path included.
+    Kept short: `nudge_for` refuses a line over its ceiling, path included.
     """
     return f"Re-read its comments section: new PO/owner/observer comments. Same generation {generation}."

@@ -1,32 +1,17 @@
 """Advancing the Ummanu production checkout: the target's board schema first, then the code.
 
-Both release paths of `CommandHostRuntime.complete_green` end by fast-forwarding a project's
-checkout: the push path to the integration base it pushed, the GitHub path to the default branch
-after `gh pr merge`. When that checkout is the production checkout the dispatcher itself runs from
-(`production_runtime.product_root`), moving it activates the merged code for every later tick, so
-both paths reach :func:`advance`, which keeps one order:
+Moving the checkout the dispatcher runs from (`production_runtime.product_root`) activates the merged
+code for every later tick, so both release paths reach :func:`advance`, which keeps one order:
 
-1. pin the target: the ref just fetched is resolved once to a full commit id, and everything after
-   names that id, never the ref (which another merge may move);
-2. refuse a checkout that cannot fast-forward to it before touching the board, as the plain
-   ``merge --ff-only`` it replaces would have;
-3. refuse a target that does not keep the entrypoint the live units execute
-   (`dispatch.entrypoint_guard`, reason ``entrypoint_moved``): it lands on the remote, and only the
-   installation operation guidance (`docs/OPERATIONS.md` §Entrypoint activation) activates it;
-4. bring the board store to the target's schema (`board.release_migrations.prepare`: the target's
-   own migration bundle, additive revisions only, under the migration advisory lock, verified at
-   the target's head);
-5. only then ``merge --ff-only <target>``, and read ``HEAD`` back to confirm it is the target.
+1. pin the fetched ref to a full commit id and never name the ref again, since another merge may move it;
+2. refuse a checkout that cannot fast-forward to it, before touching the board;
+3. refuse a target that drops the live units' entrypoint (`dispatch.entrypoint_guard`);
+4. bring the board store to the target's schema (`board.release_migrations.prepare`);
+5. only then ``merge --ff-only``, and confirm ``HEAD`` is the target.
 
-A refused entrypoint or schema raises `ProductionActivationRefused` and the checkout stays where it was; the
-release turns it into a Blocked card, a typed reason and one operation card for the sprint's PO
-(`dispatch.release_lifecycle`). Every other failure is the `HostError` the plain fast-forward
-raised before, so each path keeps its own handling of it. A replay is safe at every step: the
-owed revisions are read under the lock, so a revision applied before an interrupted tick is not
-applied again, and the checkout still moves only through this function.
-
-Checkouts other than the production one (other projects, a checkout of another product root) keep
-their plain fast-forward (`CommandHostRuntime._advance_checkout`).
+A refused entrypoint or schema raises `ProductionActivationRefused` with the checkout unmoved; every other
+failure is a plain `HostError`. A replay is safe at every step: owed revisions are read under the
+migration lock. Other checkouts keep a plain fast-forward (`CommandHostRuntime._advance_checkout`).
 """
 
 from __future__ import annotations
@@ -44,10 +29,9 @@ from ummanu.dispatch.types import HostError, MergeLanding
 class ProductionActivationRefused(HostError):
     """The production checkout was not advanced: the target's entrypoint or board schema was refused.
 
-    `refusal` is the `EntrypointMoved` or `ReleaseSchemaRefused` behind it; its `facts()` carry the
-    `code`, `reason`, `target`, `revision` and `message` every consumer reads. `landing` is what the release had already delivered to the remote before this (the pushed or
-    merged commit), set by `complete_green`: the remote merge happened, the production activation
-    did not, and the two are reported apart.
+    `refusal` is the cause; its `facts()` carry what every consumer reads. `landing` is what the release
+    already delivered to the remote, set by `complete_green`: the merge happened, the activation did not,
+    and the two are reported apart.
     """
 
     def __init__(
@@ -84,9 +68,9 @@ def advance(
     *,
     instance_dir: Path | str,
 ) -> str:
-    """Move the production checkout `repo` to `ref`'s commit, its board schema first. Returns the commit.
+    """Move the production checkout `repo` to `ref`'s commit, board schema first; return the commit.
 
-    `run` is the host's command runner (`CommandHostRuntime._run`): it raises `HostError` on failure.
+    `run` is the host's command runner (`CommandHostRuntime._run`) and raises `HostError` on failure.
     """
     target = run(
         ["git", "-C", str(repo), "rev-parse", "--verify", f"{ref}^{{commit}}"], "post-merge target"

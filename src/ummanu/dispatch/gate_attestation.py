@@ -1,7 +1,7 @@
-"""Immutable comment selection after fresh gate admission, including deployed legacy effects.
+"""Select the one attestation comment after fresh gate admission, adopting verified legacy ones.
 
-This is a caller-local effect fence, not an audit repair path. The board supplies original
-bytes, the committed request supplies ownership, and GateReceipt supplies semantic evidence.
+This fences the caller's effect and never repairs the audit. The board supplies the original bytes,
+the committed request ownership, and GateReceipt the semantic evidence.
 """
 
 from __future__ import annotations
@@ -33,8 +33,8 @@ def delivery_context(
     stage: str,
     e2e_reconciliation: dict[str, Any] | None,
 ) -> dict[str, Any]:
-    # `review_reconciliation` stays None: no review verdict carries across a moved HEAD. The key
-    # keeps the identity of committed attestations and the grammar of deployed release bodies.
+    # `review_reconciliation` stays None: no verdict carries across a moved HEAD. The key keeps the
+    # identity of committed attestations and the grammar of deployed release bodies.
     return copy.deepcopy(
         {
             "ref": ref,
@@ -228,7 +228,7 @@ def recover_legacy(
     request_id = legacy_request(receipt, context)
     event = read_committed(runtime, request_id)
     if event is None:
-        # Pending old-format effects have no authoritative immutable completion to adopt.
+        # A pending old-format effect has no immutable completion to adopt.
         try:
             pending = runtime.audit.pending_event(request_id)
         except Exception:  # noqa: BLE001 - any unreadable pending audit refuses adoption
@@ -282,7 +282,7 @@ def recover_legacy(
         if semantic_identity(original, original_context) != semantic_identity(receipt, context) or (
             context["stage"] == "release" and index < context["review_baseline"]
         ):
-            return None  # verified old effect; this admitted receipt needs its own identity
+            return None  # A verified old effect; this admitted receipt needs its own identity.
         return {"receipt": original.as_dict(), "context": context, "body": body, "request_id": request_id}
     raise AttestationRefusal(
         request_id,

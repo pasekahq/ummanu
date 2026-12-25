@@ -169,7 +169,7 @@ class WorkspaceEnvironmentMixin:
         return environment
 
     def _exclude_workspace_environment(self, root: Path) -> None:
-        """Keep everything the pipeline writes here out of this repository's candidate content."""
+        """Keep everything the pipeline writes here out of the repository's candidate content."""
         located = self._run(
             ["git", "-C", str(root), "rev-parse", "--git-path", "info/exclude"],
             "workspace Git exclude",
@@ -195,7 +195,7 @@ class WorkspaceEnvironmentMixin:
             raise HostError(f"workspace Git exclude could not be written: {exc}") from None
 
     def _candidate_environment_install_required(self, project: str) -> bool:
-        """Use the adapter's existing default-interpreter choice, never a project-name heuristic."""
+        """Whether the adapter leaves the interpreter to the default; never a project-name heuristic."""
         if not project:
             return False
         broad_check = self.catalog.adapter(project).get("broad_check")
@@ -209,8 +209,8 @@ class WorkspaceEnvironmentMixin:
         environment = self._claim_workspace_environment(workspace)
         if self._workspace_environment_ready(workspace):
             self._require_workspace_environment(workspace)
-            # A venv made ready before the startup file existed stays acceptable; it gains the file
-            # here when its layout allows, and keeps working without it otherwise.
+            # An older ready venv without the startup file stays acceptable and gains the file here
+            # when its layout allows.
             self._install_workspace_pycache_prefix(root, environment, required=False)
             self._install_workspace_test_guards(root, project=project)
             return
@@ -325,7 +325,7 @@ class WorkspaceEnvironmentMixin:
         return Path(workspace) / WORKSPACE_ENV_DIR / "bin" / "python3"
 
     def _decide_workspace_environment_ownership(self, workspace: str) -> str:
-        """Classify the reserved namespace without requiring a pre-upgrade environment."""
+        """Classify the reserved namespace as absent or the dispatcher's own; anything else raises."""
         if self.mode == "noop":
             return "absent"
         root = Path(workspace).resolve(strict=False)
@@ -378,14 +378,14 @@ def _optional_guard_prefix(root: Path, interpreter: str) -> tuple[Path | None, s
     """The candidate-local venv prefix a declared interpreter may guard, or why it may not."""
     path = Path(interpreter)
     path = path if path.is_absolute() else root / path
-    # Setup may not have created the adapter-owned venv yet; worker preparation repeats this
-    # step after setup, and retained environments take this same path.
+    # Setup may not have created the adapter-owned venv yet; worker preparation repeats this step
+    # after setup.
     if not path.is_file():
         return None, "interpreter is absent"
     if path.parent.name != "bin":
         return None, "interpreter is not in a bin directory"
-    # Resolve the bin directory, not the executable symlink: a local venv normally links Python
-    # to its system binary. External declarations stay supported but never receive guard writes.
+    # Resolve the bin directory, not the executable, which a local venv normally links to a system
+    # Python. External declarations stay supported but never receive guard writes.
     try:
         prefix = path.parent.resolve(strict=True).parent
         if not prefix.is_relative_to(root.resolve(strict=True)):

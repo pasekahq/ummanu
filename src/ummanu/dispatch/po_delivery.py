@@ -1,21 +1,13 @@
-"""One dispatcher input to a PO session, or to the session that succeeds it (secretary-1790, secretary-1792).
+"""One dispatcher input to a PO session, or to the session that succeeds it.
 
-The one path a result reaches a PO session by: a wait card's outcome (`dispatch/wait_cards.py`), a
-delegated card's result returned to its origin (`dispatch/origin_returns.py`), and the successor an
-out-of-sprint decision/operation card is submitted to when its origin session is closed
-(`dispatch/po_cards.py`).
+Shared by wait outcomes, results returned to their origin and out-of-sprint cards. The caller derives
+the request id from what is delivered, and the service deduplicates by it.
 
-- The input goes through `PoService.submit`, `source: dispatcher`, under a request id the caller
-  derives from what is delivered; the service deduplicates it, and a `request_conflict` on an id the
-  service already holds for that session (a turn, or an input still queued) is the earlier submit.
-- A session that is closed or missing gets one successor (:func:`open_successor`) and the input goes
-  there under the same request id: a closed session reserves nothing, so the id is still free. The
-  sprint's own recorded session is succeeded through `sprint_session`, any other through
-  `create_session` with the closed session's CLI, model and effort (`PoChannel.successor_choice`).
-  The route is written to the caller's record before the call and the successor's id right after,
-  under a request id the caller derives, so a repeat after a crash opens no second successor.
-- Anything else the service answers, or its silence, postpones the delivery: nothing here gives a
-  result up.
+A closed or missing session gets one successor, and the input goes there under the same id, which a
+closed session leaves free. The route is persisted before the open call and the session right after,
+under a caller-derived id, so a repeat after a crash opens no second successor.
+
+Any other answer, or silence, postpones the delivery; nothing here gives a result up.
 """
 
 from __future__ import annotations
@@ -39,10 +31,9 @@ SUCCESSORS_PER_TICK = 2
 
 
 def already_submitted(runtime: Any, request_id: str, session_id: str) -> dict[str, Any] | None:
-    """What a request id this record owns already is at the service, or None when it is not ours.
+    """The input this record already submitted under `request_id`, or None when there is none of ours.
 
-    A turn in `po_requests`, or an input still pending in the queue for the same session: both are
-    the input this record submitted before it lost its answer, whatever the text says now.
+    A turn or an input still queued for the same session counts, whatever the text says by then.
     """
     try:
         known: PoRequest | None = runtime.po.request(request_id)
@@ -67,8 +58,8 @@ def deliver(
 ) -> tuple[str | None, str, str]:
     """One input to `session_id`, or to its successor: `(status, detail, received_by)`.
 
-    `(None, why, "")` postpones it to the next tick. `successor(closed)` answers `(session, "")` with
-    the session that succeeds a closed or missing one, or `("", why)` when it cannot open one yet.
+    `(None, why, "")` postpones it to the next tick. `successor(closed)` answers `(session, "")`, or
+    `("", why)` when it cannot open one yet.
     """
     for _ in range(SUCCESSORS_PER_TICK + 1):
         try:
@@ -82,7 +73,7 @@ def deliver(
             session_id = following
             continue
         except RequestConflict as exc:
-            # This key already carries an input: the one an earlier tick submitted before it lost the answer.
+            # The key may carry the input an earlier tick submitted before it lost the answer.
             if already_submitted(runtime, request_id, session_id) is not None:
                 return ACCEPTED, request_id, session_id
             return None, f"request id {request_id} is bound to another input: {exc}", ""
@@ -115,10 +106,9 @@ def open_successor(
 ) -> tuple[str, str]:
     """The one session that succeeds `closed`: `(session, "")`, or `("", why)`.
 
-    `record` is the caller's durable record of this succession, `{replaces, via, session}`, and
-    `persist` writes it: the route before the call, the session right after it. A record that already
-    replaces `closed` keeps its route, so a repeat after a crash takes the same one; the service
-    answers the repeated `request_id` with the session it already opened.
+    `record` is the caller's durable `{replaces, via, session}` and `persist` writes it. A record that
+    already replaces `closed` keeps its route, and the service answers the repeated `request_id` with
+    the session it already opened.
     """
     if record.get("replaces") != closed:
         try:

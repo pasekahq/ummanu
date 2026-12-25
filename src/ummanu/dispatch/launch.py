@@ -1,14 +1,8 @@
 """Durable launch intents for dispatcher worker and reviewer heads.
 
-Write the role, reserved round/attempt, workspace and pid-file identity before
-asking the host to start a process. Resolve the intent before advancing the card:
-adopt a confirmed live pid, wait through heartbeat grace if unknown, and clean up
-a confirmed-dead or abandoned launch before retrying.
-
-Record the actual pane, launched profile and HeadRun while the intent remains.
-A failed state write prevents launch; a post-pane failure preserves the intent.
-Never treat a refused stop as complete or start a second head without resolving
-its predecessor.
+Persist the intent before the host starts a process and settle it before advancing the card:
+adopt a confirmed live head, wait out heartbeat grace, or clean up before retrying. A failed intent
+write prevents launch, a post-pane failure keeps the intent, and a refused stop is never complete.
 """
 
 from __future__ import annotations
@@ -68,16 +62,13 @@ REVIEW_BUSY_RETRY_MAX_SECONDS = 5 * 60
 
 # The delivery state of a launch whose pointer the composer took.
 LAUNCH_DELIVERY_CONFIRMED = "confirmed"
-# The delivery state of a launch whose production handoff is still in progress (`runtime.head.handoff`):
-# not a refusal and not busy, so it spends no attempt and waits for no backoff. Its own bounds are the
-# handoff's (`prompt_settle`, `SUBMIT_ATTEMPTS`), which end it in a refusal this ladder counts.
+# The production handoff (`runtime.head.handoff`) is still in progress: neither refused nor busy, so it
+# spends no attempt and waits for no backoff. Its own bounds end it in a refusal this ladder counts.
 LAUNCH_DELIVERY_HANDOFF_PENDING = "handoff_pending"
-# Set on a launch's delivery once the worker was shut down, confirmed, before its reviewer was given
-# anything (`CommandHostRuntime._fence_worker_for_reviewer`); a retained worker is confirmed anew.
+# Set once the worker was confirmed shut down before its reviewer was given anything
+# (`CommandHostRuntime._fence_worker_for_reviewer`); a retained worker is confirmed anew.
 LAUNCH_DELIVERY_WORKER_FENCED = "worker_fenced"
-# How many ticks a launch may hold its card while its pointer is still unaccepted. Past this the
-# head is stopped and relaunched: a head that cannot be made sendable is replaced, and it never
-# sits indefinitely while the card reports progress.
+# Ticks a launch may hold its card with an unaccepted pointer before its head is stopped and relaunched.
 LAUNCH_DELIVERY_MAX_ATTEMPTS = int(os.environ.get("UMMANU_LAUNCH_DELIVERY_MAX_ATTEMPTS", "5") or 5)
 
 # Catch only storage failures: other errors must not masquerade as unwritable state.
@@ -85,7 +76,7 @@ STORAGE_ERRORS = (OSError, ValueError, TypeError, UnicodeError)
 
 
 def launch_pid_file(role: str, reference: str) -> str:
-    """The heartbeat file the head of this role writes. Known before the head exists."""
+    """The heartbeat file the head of this role writes, known before the head exists."""
     return pid_file_path(card_kind(role), reference)
 
 
@@ -95,7 +86,7 @@ def launch_intent(record: DispatcherRecord) -> dict[str, Any]:
 
 
 def launch_delivery(intent: dict[str, Any]) -> dict[str, Any]:
-    """The delivery record this intent carries, whatever it says."""
+    """The delivery record this intent carries."""
     delivery = intent.get("delivery") if isinstance(intent, dict) else None
     return dict(delivery) if isinstance(delivery, dict) else {}
 
@@ -109,10 +100,9 @@ def busy_launch_delivery(intent: dict[str, Any]) -> dict[str, Any]:
 
 
 def launch_delivery_state(evidence: Any) -> str:
-    """Name what one delivery boundary receipt says, in the words an intent keeps.
+    """The delivery state an intent keeps for one boundary receipt.
 
-    A pane the boundary found busy or held in a dialog keeps that state, because the retry schedule
-    reads it; anything else the composer did not accept is simply `refused`.
+    Busy and blocked panes keep their state because the retry schedule reads it.
     """
     receipt = delivery_receipt_state(evidence)
     if receipt == DELIVERY_RECEIPT_ACCEPTED:
@@ -124,11 +114,7 @@ def launch_delivery_state(evidence: Any) -> str:
 
 
 def launch_delivery_receipt(evidence: Any) -> dict[str, Any] | None:
-    """Return durable delivery evidence, or None when delivery was not observed.
-
-    None does not prove delivery: the launch may have failed before a prompt existed
-    or the head may not have received it.
-    """
+    """Durable delivery evidence, or None when delivery was not observed (which proves nothing)."""
     if delivery_receipt_state(evidence) == DELIVERY_RECEIPT_UNOBSERVED:
         return None
     return {
@@ -141,8 +127,7 @@ def launch_delivery_receipt(evidence: Any) -> dict[str, Any] | None:
 def undelivered_launch_delivery(intent: dict[str, Any]) -> dict[str, Any]:
     """Evidence of an unaccepted launch delivery, or an empty mapping.
 
-    Adoption, recovery and reviewer retry use the same boundary verdict; a live
-    pid or writable pane never overrides a refused or unconfirmed prompt.
+    A live pid or writable pane never overrides a refused or unconfirmed prompt.
     """
     delivery = launch_delivery(intent)
     if not delivery:
@@ -192,10 +177,9 @@ def defer_launch_delivery(
 def defer_pending_launch_delivery(
     record: DispatcherRecord | None, evidence: dict[str, Any], *, worker_fenced: bool = False
 ) -> bool:
-    """Keep a pending production handoff for the next tick.
+    """Keep a pending production handoff for the next tick, counting neither an attempt nor a backoff.
 
-    Do not count it as an unsuccessful delivery or pane busy retry.
-    A persisted worker_fenced value remains set once the host established the fence.
+    A persisted worker_fenced value stays set. Returns whether the intent changed.
     """
     intent = dict(launch_intent(record))
     if not intent:
@@ -207,7 +191,7 @@ def defer_pending_launch_delivery(
         "attempts": int(previous.get("attempts") or 0),
         "next_at": 0.0,
         "evidence": dict(evidence),
-        # Kept through the confirmation, so adoption can tell this launch is `start_review` continued.
+        # Survives confirmation, so adoption can tell this launch continues `start_review`.
         "handoff": True,
         **(
             {LAUNCH_DELIVERY_WORKER_FENCED: True}
@@ -247,10 +231,10 @@ def write_launch_intent(
     round_number: int | None = None,
     task: dict[str, Any] | None = None,
 ) -> str | None:
-    """Persist a launch intent before invoking the host.
+    """Persist a launch intent before invoking the host; return the refusal that prevents launch.
 
-    A failed write leaves the record unchanged and prevents launch. Reserve the
-    new round here so an interrupted rework cannot resume in its rejected round.
+    A failed write restores the record. The new round is reserved here so an interrupted rework
+    cannot resume in its rejected round.
     """
     role = card_kind(role)
     previous = dict(getattr(record, "launch_intent", None) or {})
@@ -329,9 +313,8 @@ def confirm_launch_intent(
 ) -> None:
     """Persist the pane, actual launch snapshot and HeadRun after host bring-up.
 
-    Save identity in both intent and record before further effects so recovery can
-    adopt exactly the running head. The pre-launch intent remains sufficient if
-    this write fails.
+    Identity goes into both intent and record so recovery adopts exactly the running head; the
+    pre-launch intent suffices if this write fails.
     """
     intent = dict(launch_intent(record))
     if not intent:
@@ -361,7 +344,7 @@ def confirm_launch_intent(
 
 
 def _remember_head_run(record: DispatcherRecord, role: str, head_run: dict[str, Any] | None) -> None:
-    """Put one role's head run on the record. The caller's save is what makes it durable."""
+    """Put one role's head run on the record; the caller's save makes it durable."""
     if head_run is None or not role:
         return
     setattr(record, role_field(role, "head_run"), dict(head_run))
@@ -373,11 +356,10 @@ def _canonical_launch_head_run(
     intent: dict[str, Any],
     reported: dict[str, Any],
 ) -> dict[str, Any]:
-    """Return the one post-delivery HeadRun a launch intent is permitted to write.
+    """The one post-delivery HeadRun a launch intent may write.
 
-    The ingress writer and the pane operation own different facts, and both must describe the exact
-    same launch identity. A foreign or damaged persistent copy is a fence, never a prompt to
-    reconstruct or attribute a different head.
+    Every stored and reported copy must describe the same launch identity; a foreign or damaged
+    persistent copy raises and is never reconstructed.
     """
     values: list[dict[str, Any]] = []
     stored = intent.get("head_run")
@@ -407,11 +389,7 @@ def _has_provider_source(value: dict[str, Any]) -> bool:
 
 
 def launch_left_a_head(record: DispatcherRecord) -> bool:
-    """Does this launch's heartbeat prove a head exists, whatever the failure claimed?
-
-    The heartbeat is the one piece of evidence that can contradict a host claiming no head is
-    running, and where it does the intent has to survive.
-    """
+    """Whether the heartbeat proves this launch's head runs, even when the host reported failure."""
     intent = launch_intent(record)
     if not intent:
         return False
@@ -426,10 +404,10 @@ def role_field(role: str, suffix: str) -> str:
 
 
 def clear_launch_intent(record: DispatcherRecord) -> None:
-    """Take back an intent whose host call has answered. The caller's own save persists it.
+    """Take back an intent whose host call has answered; the caller's save persists it.
 
-    The heartbeat the intent named stays on the record as that role's head identity: it is what every
-    later stop falls back on when the pane handle is missing, and an adopted head never had one.
+    The heartbeat stays on the record as the role's identity: later stops fall back on it when the
+    pane handle is missing, as it can be for an adopted head.
     """
     intent = launch_intent(record)
     typed = record.launch_intent.intent
@@ -462,11 +440,9 @@ def mark_launch_aborted(
     record: DispatcherRecord,
     exc: HeadLaunchAborted,
 ) -> None:
-    """Keep the intent when bring-up fails after opening a pane.
+    """Keep the intent and its pane, run and delivery evidence when bring-up fails after opening a pane.
 
-    Preserve observed pane/pid and delivery evidence for the next tick: a live,
-    writable head may still have received no prompt. An interrupted reviewer
-    document nudge is retried under its original identity.
+    A live, writable head may still have received no prompt, so the next tick reads that evidence.
     """
     intent = dict(launch_intent(record))
     if not intent:
@@ -499,7 +475,7 @@ def launch_aborted(*, step: str, ref: str, attempt_id: str, role: str, reason: s
 
 
 def role_label(role: str) -> str:
-    """What this role's head is called in a line an operator reads."""
+    """The operator-facing name of this role's head."""
     return head_role(card_kind(role))
 
 
@@ -516,8 +492,7 @@ FAILURE_CLASS_ADMISSION = "admission"
 CAUSE_LAUNCH_ABORTED = "launch_aborted"
 CAUSE_HOST_UNAVAILABLE = "host_unavailable"
 CAUSE_WORKSPACE_CONTRACT = "workspace_contract"
-# The card names an integration base this project cannot integrate into (secretary-1541). Nothing
-# about the code was judged, but no host repairs it either: it is the card's own contract.
+# The card names an integration base this project cannot integrate into: a card contract no host repairs.
 CAUSE_BASE_BRANCH_CONTRACT = "base_branch_contract"
 # The card names a project the instance does not enable for workloads.
 CAUSE_PROJECT_NOT_ENABLED = "project_not_enabled"
@@ -551,7 +526,7 @@ def infrastructure_action(action: str) -> str:
 
 
 def bring_up_blocked_action(action: str, failure: BringUpFailure) -> str:
-    """The action token a blocked bring-up writes into its transition, per its class."""
+    """The transition action token of a blocked bring-up, per its class."""
     return infrastructure_action(action) if failure.infrastructure else action
 
 
@@ -561,7 +536,7 @@ def bring_up_terminal_reason(failure: BringUpFailure) -> str:
 
 
 def bring_up_failure_class(request_id: str) -> str:
-    """Read a blocked bring-up's class back off the transition it wrote. The consumer's half."""
+    """The class of a blocked bring-up, read back from its transition's request id."""
     return (
         FAILURE_CLASS_INFRASTRUCTURE
         if f"-{INFRASTRUCTURE_ACTION_TOKEN}-blocked" in request_id
@@ -571,7 +546,7 @@ def bring_up_failure_class(request_id: str) -> str:
 
 @dataclass(frozen=True)
 class BringUpFailure:
-    """What one bring-up that produced no head was, in the words both paths use for it."""
+    """The typed description of one bring-up that produced no head."""
 
     failure_class: str
     cause: str
@@ -597,7 +572,7 @@ class BringUpFailure:
         return evidence
 
     def clause(self) -> str:
-        """The one sentence that names the class on the card, in the tick, and nowhere differently."""
+        """The sentence that names the class, identical on the card and in the tick."""
         if self.failure_class == FAILURE_CLASS_ADMISSION:
             return (
                 f"[admission outcome: class={self.failure_class}, cause={self.cause}, "
@@ -616,7 +591,7 @@ class BringUpFailure:
         )
 
     def outcome_fields(self, reason: str) -> dict[str, Any]:
-        """The tick outcome's half of the same statement, carrying the card's exact reason string."""
+        """The tick outcome's fields, carrying the card's exact reason string."""
         return {
             "failure_class": self.failure_class,
             "failure_cause": self.cause,
@@ -634,10 +609,9 @@ def classify_bring_up_failure(
     attempt_id: str,
     detail: str = "",
 ) -> BringUpFailure:
-    """Classify bring-up failures with a typed cause and evidence.
+    """Classify a bring-up failure from its exception or an explicit preflight refusal.
 
-    An exception or an explicit preflight refusal supplies the details. Accept
-    only recognized HostError bring_up_cause values; unknown causes are not proof.
+    An unrecognized `bring_up_cause` is not proof of a card fault: it reads as host unavailable.
     """
     cause = ""
     if isinstance(exc, HeadLaunchAborted):
@@ -664,19 +638,13 @@ def bring_up_blocked_reason(
 ) -> str:
     """The card's Blocked reason for a bring-up that will not be retried.
 
-    `failure` is required rather than derived here, so no caller can write this reason without
-    having classified the failure first: the class the observer reads on the card is the same
-    object the tick outcome and the request id are built from.
+    `failure` is required so the card, the tick outcome and the request id name one class.
     """
     return f"{default}: {scrub_host_output(str(exc))}\n{failure.clause()}"
 
 
 def head_stop_unconfirmed(*, step: str, ref: str, attempt_id: str, role: str, reason: str) -> dict[str, Any]:
-    """The outcome of a tick that refused to launch because a stop was not confirmed.
-
-    A head the host would not promise is gone may still be editing the checkout, so nothing takes
-    its place this tick.
-    """
+    """The outcome of a tick that refused to launch because the previous head's stop was not confirmed."""
     return {
         "status": "degraded",
         "step": step,
@@ -692,8 +660,8 @@ def stop_card_heads(
 ) -> dict[str, Any] | None:
     """Stop both heads of a card about to go Blocked, or answer with the refusal.
 
-    The record is what names the heads, so a caller drops it only after None. A legacy record's heads
-    are beyond any stop here, and no retry changes that: its card still goes to Blocked.
+    Drop the record only after None. A legacy record's heads cannot be stopped here or by a retry,
+    so its card still goes to Blocked.
     """
     try:
         runtime.host.stop_workspace(record)
@@ -727,8 +695,7 @@ def launch_intent_unwritable(
 def launch_intent_liveness(intent: dict[str, Any], *, now: float | None = None) -> dict[str, Any]:
     """Whether the head this intent was written for is running, and on what evidence.
 
-    `pid_known: False` means the heartbeat is not readable yet, which a head launched seconds ago has
-    not written, so it reads as alive until the grace window has passed.
+    `pid_known: False` means an unreadable heartbeat, which reads as alive until grace has passed.
     """
     now = time.time() if now is None else now
     typed = LaunchIntent.from_json(intent)
@@ -760,8 +727,7 @@ def resolve_launch_intent(
 ) -> dict[str, Any] | None:
     """Settle an unresolved bring-up before the tick acts on this card.
 
-    Returns the tick's outcome when the intent takes the tick, and None when there is nothing pending
-    or the launch left nothing running, in which case the ordinary path relaunches.
+    None means nothing is pending or the launch left nothing running, so the ordinary path proceeds.
     """
     ref = task["ref"]
     record = records.get(ref)
@@ -774,8 +740,8 @@ def resolve_launch_intent(
     step = "review" if role == REVIEW_ROLE else "advance"
     liveness = launch_intent_liveness(intent)
     if liveness.get("identity_mismatch"):
-        # The pid is a living process, but not this launch.  It cannot be signalled or attributed
-        # to this HeadRun, and a replacement over the still-owned pane would be just as unsafe.
+        # A live process that is not this launch can be neither signalled nor attributed to this
+        # HeadRun, and a replacement over the still-owned pane would be as unsafe.
         return {
             "status": "degraded",
             "step": step,
@@ -786,9 +752,8 @@ def resolve_launch_intent(
             "reason": "launch heartbeat names a live process with a mismatching launch identity",
         }
     if role == REVIEW_ROLE and liveness["alive"]:
-        # A reviewer whose production handoff is pending answers to the shared liveness rule before
-        # anything below (the heartbeat grace, the retry's backoff, a pending receipt, adoption) can
-        # return in its place. Delayed import avoids the dispatcher_review launch-intent cycle.
+        # Shared reviewer liveness comes before grace, backoff, pending receipt and adoption, any of
+        # which would return in its place. Delayed import avoids the review launch-intent cycle.
         from ummanu.dispatch.review import reviewer_pending_liveness
 
         settled = reviewer_pending_liveness(runtime, task, records, payload, record, intent, step)
@@ -821,7 +786,7 @@ def resolve_launch_intent(
             )
         return None
     if role == REVIEW_ROLE and undelivered_launch_delivery(intent):
-        # Delayed import avoids the dispatcher_review launch-intent cycle.
+        # Delayed import avoids the review launch-intent cycle.
         from ummanu.dispatch.review import retry_busy_reviewer_launch_delivery
 
         deferred = retry_busy_reviewer_launch_delivery(runtime, task, records, payload, record, intent, step)
@@ -834,9 +799,8 @@ def resolve_launch_intent(
 def _retained_worker_kept_for_review(runtime: Any, record: DispatcherRecord, intent: dict[str, Any]) -> bool:
     """Whether an adopted reviewer keeps its previously retained worker.
 
-    Only a completed production handoff qualifies, and only when the worker is
-    confirmed stopped or still suspended. An inconclusive answer is handled by
-    the caller's stop path.
+    Requires a completed production handoff and a worker confirmed stopped or still suspended;
+    the caller stops the worker otherwise.
     """
     if not launch_delivery(intent).get("handoff") or not record.worker_continuation.retained:
         return False
@@ -849,29 +813,23 @@ def _retained_worker_kept_for_review(runtime: Any, record: DispatcherRecord, int
 
 
 def keep_reserved_round(runtime: Any, record: DispatcherRecord, intent: dict[str, Any]) -> None:
-    """Apply the round reserved by an abandoned worker launch intent.
-
-    A failed rework still consumes its reserved round; do not restart rework
-    under the round whose red verdict initiated it.
-    """
+    """Consume the round an abandoned rework launch reserved, so rework never resumes in its red round."""
     if str(intent.get("role") or "") == REVIEW_ROLE:
         return
     reserved = int(intent.get("round") or 0)
     if not intent.get("opens_round") or not reserved or record.attempt_round == reserved:
         return
     runtime.open_worker_round(record, round_number=reserved)
-    # The state the rework bring-up would have written. The head is not up, so the wait watchdog
-    # owns the relaunch from here, and it does it inside the round opened above.
+    # The state the rework bring-up would have written: the wait watchdog relaunches in this round.
     record.state = "claimed"
 
 
 def stop_launch_intent(
     runtime: Any, record: DispatcherRecord, intent: dict[str, Any], role: str
 ) -> str | None:
-    """Stop a launch's residual head and remove its intent if confirmed.
+    """Stop a launch's residual head and remove its intent if confirmed, else return the reason.
 
-    Retain identity after a refused stop, avoiding a second process in the same
-    workspace. Fall back from pane/heartbeat evidence to the owned workspace.
+    Identity survives a refused stop, so no second process opens in the same workspace.
     """
     _remember_launch_identity(record, intent, role)
     handle = getattr(record, "review_handle" if role == REVIEW_ROLE else "handle", "")
@@ -884,8 +842,7 @@ def stop_launch_intent(
     named = bool(handle or leaf) or bool(status.get("known"))
     try:
         if role == REVIEW_ROLE and named:
-            # Imported here rather than at module scope: `dispatcher_review` writes the reviewer's
-            # intent through this module, and a top-level import either way would be a cycle.
+            # `dispatch.review` imports this module, so a top-level import would be a cycle.
             from ummanu.dispatch.review import end_review_pane
 
             end_review_pane(runtime.host, record, STOPPED_BY_LAUNCH_RECOVERY)
@@ -893,8 +850,7 @@ def stop_launch_intent(
             runtime.host.stop_head(record, WORKER_ROLE, STOPPED_BY_LAUNCH_RECOVERY)
             forget_role_head(record, WORKER_ROLE)
         else:
-            # A legacy launch without a role identity can only be settled by its workspace.  A
-            # worker or reviewer that has a leaf is always stopped through that exact pane above.
+            # A launch with neither pane nor heartbeat can only be settled by its workspace.
             runtime.host.stop_workspace(record)
             forget_role_head(record, WORKER_ROLE)
             forget_role_head(record, REVIEW_ROLE)
@@ -909,8 +865,7 @@ def _remember_launch_identity(record: DispatcherRecord, intent: dict[str, Any], 
     pid_file = str(intent.get("pid_file") or "")
     handle = str(intent.get("handle") or "")
     leaf = str(intent.get("leaf") or "")
-    # A first claim writes its intent before the record knows where the head runs, so the
-    # workspace comes back off the intent here: without it the stop has no worktree to address.
+    # A first claim writes its intent before the record knows its workspace, which the stop needs.
     record.workspace = record.workspace or str(intent.get("workspace") or "")
     if pid_file:
         setattr(record, role_field(role, "pid_file"), pid_file)
@@ -951,8 +906,8 @@ def _adopt_launch_intent(
 ) -> dict[str, Any]:
     """Adopt an interrupted launch as this card's head for its role.
 
-    Restore the durable HeadRun first, then re-address pane, leaf and heartbeat.
-    Do not reconstruct identity or overwrite an existing stop initiator.
+    The durable HeadRun is restored first. A reviewer is adopted only after its worker is retained or
+    confirmed stopped, and the intent is kept until routing is recorded.
     """
     ref = task["ref"]
     undelivered = undelivered_launch_delivery(intent)
@@ -984,9 +939,8 @@ def _adopt_launch_intent(
         record.review_handle = handle
         record.review_leaf = leaf
         record.review_pid_file = str(intent.get("pid_file") or "")
-        # A launch a production handoff finished over several ticks is `start_review` continued,
-        # and it ends the way `start_review` ends: a retained worker whose suspension is confirmed
-        # stays suspended for the red verdict to continue. Anything less certain is stopped.
+        # A handoff finished over several ticks ends as `start_review` does: a worker confirmed
+        # suspended stays so for the red verdict to continue. Anything less certain is stopped.
         kept = _retained_worker_kept_for_review(runtime, record, intent)
         if not kept:
             try:
@@ -1004,8 +958,8 @@ def _adopt_launch_intent(
         record.state = "reviewing"
         record.review_started_at = record.review_progress_at = launched_at
         if not record.review_commit:
-            # The worker is down and the reviewer writes no commits, so the checkout still sits
-            # where the launch pinned it. The merge gate needs that sha to accept the verdict.
+            # The worker is down and the reviewer writes no commits, so HEAD is still the sha the
+            # launch pinned, which the merge gate needs to accept the verdict.
             record.review_commit = runtime.host.head_commit(record)
         deferred = _record_adopted_routing(runtime, task, records, payload, record, intent, role, step)
         if deferred is not None:
@@ -1017,13 +971,11 @@ def _adopt_launch_intent(
         record.state = "claimed"
         reserved = int(intent.get("round") or 0)
         if intent.get("opens_round") and reserved:
-            # The launch was a rework: it reserved the next round before calling the host, and the
-            # adopted head belongs to that round. Opening it here is what keeps the rework's
-            # routing and its verdict apart from the round the red result closed.
+            # The adopted head belongs to the round its rework reserved. Opening it keeps its routing
+            # and verdict apart from the round the red result closed.
             runtime.open_worker_round(record, round_number=reserved)
-        # Whatever pane identity the launch got as far as reporting. Usually none: the tick died
-        # before the host answered. The heartbeat `clear_launch_intent` keeps is what the freeze,
-        # the respawn and the red-verdict bounce then stop this head by.
+        # Often empty: the tick can die before the host answers. Later stops then address this head by
+        # the heartbeat `clear_launch_intent` keeps.
         record.handle = handle
         record.worker_leaf = leaf
         record.worker_started_at = record.worker_progress_at = launched_at
@@ -1060,11 +1012,9 @@ def stop_undeliverable_launch(
     attempts: int,
     reason: str,
 ) -> dict[str, Any]:
-    """The bounded end of a launch that will not be given its pointer: stopped, then made again.
+    """Stop a launch that never accepted its pointer, so the ordinary path makes it again.
 
-    The head is stopped through its own intent first, and only a confirmed stop takes the intent
-    back for the ordinary path to relaunch; an unconfirmed stop keeps it, so no second head opens
-    beside the first.
+    Only a confirmed stop releases the intent; otherwise no second head may open beside the first.
     """
     failure = stop_launch_intent(runtime, record, intent, role)
     if failure is None:
@@ -1101,9 +1051,8 @@ def refuse_undelivered_launch(
 ) -> dict[str, Any]:
     """Do not adopt a head whose prompt delivery was refused or unconfirmed.
 
-    No routing claim, reviewer transition, freeze or intent consumption occurs
-    until delivery is accepted. After LAUNCH_DELIVERY_MAX_ATTEMPTS, stop through
-    the intent before allowing a later relaunch; retain it when stop is unconfirmed.
+    Until acceptance nothing is routed, frozen, transitioned or consumed. After
+    LAUNCH_DELIVERY_MAX_ATTEMPTS the head is stopped through its intent.
     """
     attempts = int(undelivered.get("attempts") or 0)
     state = str(undelivered.get("state") or "")
@@ -1179,11 +1128,7 @@ def _record_adopted_routing(
     role: str,
     step: str,
 ) -> dict[str, Any] | None:
-    """Record routing for an adopted head, returning an outcome on failure.
-
-    Reconstruct the launch's durable routing identity rather than claiming a new
-    head or discarding a recovered launch.
-    """
+    """Record an adopted head's durable routing identity, returning an outcome on failure."""
     ref = task["ref"]
     run = intent.get("run") if isinstance(intent.get("run"), dict) else None
     try:
@@ -1207,11 +1152,7 @@ def _record_adopted_routing(
 
 
 def _persist_quietly(runtime: Any, payload: dict[str, Any], records: dict[str, DispatcherRecord]) -> bool:
-    """Flush records during a launch/adoption tick.
-
-    When the flush fails, the tick's final save remains responsible; avoid
-    raising a failure after an already running head was admitted.
-    """
+    """Flush records without raising, since a head already runs; the tick's final save stays responsible."""
     try:
         runtime.save_records(payload, records)
     except STORAGE_ERRORS:

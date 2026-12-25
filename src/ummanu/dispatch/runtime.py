@@ -180,7 +180,7 @@ class DispatcherRuntime:
         self.checkpoint = checkpoint
         self.checkpoint_push = checkpoint_push
         self.head_health = HeadHealth(catalog, data_dir, owner_events=reader.client)
-        # Sprint entities live on their own board, so they need their own reader, not the card one.
+        # Sprint entities live on their own board and need their own reader.
         instance = getattr(catalog, "instance", {})
         limits = budget_thresholds(instance if isinstance(instance, dict) else None)
         self.owner_inbox = owner_inbox_config(instance if isinstance(instance, dict) else None)
@@ -189,7 +189,7 @@ class DispatcherRuntime:
             if sprints is not None
             else SprintReader(reader.client, data_dir=self.data_dir, thresholds=limits)
         )
-        # The PO service and its store, for the decision and operation cards the PO executes.
+        # For the decision and operation cards the PO executes.
         self.po = (
             po if po is not None else ServicePoChannel(self.data_dir, getattr(catalog, "instance_dir", None))
         )
@@ -261,8 +261,8 @@ class DispatcherRuntime:
             self.save_records(payload, records)
 
         def stop(updated: head_ops.HeadRun, reason: str) -> None:
-            # The head operation re-reads the heartbeat identity before signalling. A mismatch is
-            # swallowed here: the block still records the unknown source, no foreign process is hit.
+            # The head operation re-reads the heartbeat identity before signalling, so a mismatch hits
+            # no foreign process; the block still records the unknown source.
             try:
                 with self.host.committing(lambda: self.save_records(payload, records)):
                     self.host.stop_head(record, "worker" if role == WORKER_ROLE else "review")
@@ -379,30 +379,25 @@ class DispatcherRuntime:
                 self, task, record, records, payload, attempt_id
             )
         if is_po_executed(task):
-            # A decision/operation card has no head, workspace or launch intent to settle: the PO
-            # service executes it, and the dispatcher only submits it and watches the turn.
+            # No head, workspace or launch intent to settle: the PO service executes it.
             return _advance_po_card(self, task, records, payload, attempt_id)
         if is_wait(task):
-            # A wait card has no head either: the dispatcher observes its target and delivers its
-            # outcome itself (dispatch/wait_cards.py).
+            # No head either: the dispatcher observes the target and delivers the outcome itself.
             return _advance_wait_card(self, task, records, payload, attempt_id)
         task = reconcile_validation(self, task, records, payload, attempt_id)
-        # Staged usage obligations are deliberately not settled here: a card can finish its last
-        # phase and leave `ACTIVE_STATES` in the same tick, so no per-card pass can be the site that
-        # guarantees publication. `publish_pending_attempt_usage` owns that, over the whole pending
-        # set, at the top of the production tick.
+        # Staged usage obligations are not settled here: a card can leave `ACTIVE_STATES` in the tick
+        # that finishes its last phase, so `publish_pending_attempt_usage` owns the whole pending set.
         #
-        # A launch intent can outlive its tick. Re-establish the exact provider source before
-        # adoption reads a heartbeat, not after a mismatched session was attributed to this card.
+        # A launch intent can outlive its tick: re-establish the exact provider source before adoption
+        # reads a heartbeat.
         record = records.get(ref)
         if record is not None:
             with tick_stage("ingress"):
                 fanout = self.poll_codex_provider_ingress(record, records, payload, reference=ref)
             if fanout is not None:
                 return fanout
-        # A record carrying a launch intent is a bring-up whose tick did not live to record its
-        # outcome. It is settled before anything else: until it is, neither "this card has a head"
-        # nor "this card is headless" is known, and the wrong answer gives one workspace two heads.
+        # An unsettled launch intent comes first: until it resolves, whether the card has a head is
+        # unknown, and the wrong answer gives one workspace two heads.
         with tick_stage("launch"):
             pending_launch = _resolve_launch_intent(self, task, records, payload)
         if pending_launch is not None:
@@ -446,7 +441,7 @@ class DispatcherRuntime:
         attempt_id: str,
         initiator: str,
     ) -> dict[str, Any] | None:
-        """End the reviewer before a replacement head opens. Returns the tick's outcome on refusal."""
+        """End the reviewer before a replacement head opens, or answer with the refusal."""
         try:
             _end_review_pane(self.host, record, initiator)
         except HostError as exc:
@@ -472,8 +467,8 @@ class DispatcherRuntime:
             if record.handle or record.worker_leaf or record.worker_pid_file:
                 self.host.stop_head(record, "worker", STOPPED_BY_REPLACEMENT)
             else:
-                # A preempted head can lose its own identity with a dispatcher crash while the
-                # workspace is still known. An unnamed writer is ambiguity, never evidence.
+                # A crash can lose the head's own identity while the workspace is still known. An
+                # unnamed writer is ambiguity, never evidence.
                 self.host.stop_workspace(record)
         except HostError as exc:
             return _head_stop_unconfirmed(
@@ -484,7 +479,7 @@ class DispatcherRuntime:
                 reason=scrub_host_output(str(exc)),
             )
         _forget_role_head(record, WORKER_ROLE)
-        # The session is gone; a red transition already opened over it is not, and is not dropped.
+        # The session is gone; a red transition already opened over it is kept.
         record.worker_continuation.drop_session()
         return None
 
@@ -504,9 +499,8 @@ class DispatcherRuntime:
                 return self._block_unresumable(task, records, payload, attempt_id, "advance", exc)
             records[ref] = record
             if record.worker_head_run:
-                # A lost record can recover the live worker only from that worker's own launch
-                # identity, already bound and re-checked by `_adopt`: this is a continuation of its
-                # HeadRun, so a report written before the record was lost still advances the card here.
+                # `_adopt` bound and re-checked the live worker's own launch identity, so this continues
+                # its HeadRun and a report written before the record was lost still advances the card.
                 record.state = "claimed"
             else:
                 current_claim = _attempt_request_id(attempt_id, "claim", ref)
@@ -518,8 +512,8 @@ class DispatcherRuntime:
                         with tick_stage("launch"):
                             return _launch_worker_after_claim(self, task, record, records, payload)
         if record.worker_continuation.red_transition_pending:
-            # An open red transition outranks everything else. The board move may or may not have
-            # committed before its tick died, so it is finished against the board as it is now.
+            # Outranks everything else: its board move may or may not have committed before the tick
+            # died, so it is finished against the board as it is now.
             return _complete_red_transition(self, task, record, records, payload, attempt_id, ref=ref)
         if record.state == "claim_verified":
             with tick_stage("launch"):
@@ -536,13 +530,12 @@ class DispatcherRuntime:
             reported = _handle_worker_report(self, task, record, records, payload, attempt_id, marker=marker)
         if reported is not None:
             return reported
-        # Before any wait: a card cannot wait for a report from a worker no record can name. The
-        # watchdog below observes a head; this decides whether there is one to observe at all.
+        # Before any wait: the watchdog below observes a head, this decides whether one exists.
         with tick_stage("headless"):
             headless = _resolve_headless_worker(self, task, record, records, payload, attempt_id)
         if headless is not None:
             return headless
-        # A comment that landed mid-round reaches the live worker now, not at the next round.
+        # A comment that landed mid-round reaches the live worker in this round.
         with tick_stage("comments"):
             commented = _deliver_worker_comments(self, task, record, records, payload, attempt_id)
         if commented is not None:
@@ -574,8 +567,8 @@ class DispatcherRuntime:
                 return self._block_unresumable(task, records, payload, attempt_id, "review", exc)
             records[ref] = record
         if has_candidate(task) and record.state != "reviewing":
-            # Before the verdict, the gate and the review launch, whatever brought the card to
-            # Validate. A review in flight was launched past this check.
+            # Before the verdict, the gate and the review launch, whatever brought the card here. A
+            # review in flight was launched past this check.
             sha = self.host.head_commit(record)
             rejection = rejected_candidate(self.audit, ref, sha)
             if rejection is not None:
@@ -600,9 +593,8 @@ class DispatcherRuntime:
             verdict = _advance_review_verdict(self, task, record, records, payload, attempt_id)
         if verdict is not None:
             return verdict
-        # Mechanical gate: a fresh report clears the cheap CI/local gate before the expensive
-        # reviewer is spawned. A review already in flight cleared the gate when it launched.
-        # A research/infra card has no candidate, so it has no mechanical gate at all.
+        # A fresh report clears the cheap mechanical gate before the expensive reviewer. A review in
+        # flight cleared it at launch, and a card without a candidate has no gate.
         if (
             has_candidate(task)
             and record.state not in ("review_starting", "reviewing")
@@ -625,8 +617,8 @@ class DispatcherRuntime:
             )
             task = self.reader.show(ref)
         if not review_required(task) and record.state not in ("review_starting", "reviewing"):
-            # `review: skipped`: no reviewer for any kind. The accepted report takes the path a green
-            # verdict takes, which for a code card still re-reads the gate and merges on release.
+            # `review: skipped`: the accepted report takes the path of a green verdict, which for a code
+            # card still re-reads the gate and merges on release.
             with tick_stage("lifecycle"):
                 return _park_green_verdict(self, task, record, records, payload, attempt_id, reviewed=False)
         if record.state == "review_starting":
@@ -634,9 +626,8 @@ class DispatcherRuntime:
                 return _recover_review_launch(self, task, records, record, attempt_id, payload=payload)
         if record.state != "reviewing":
             if record.worker_continuation.retained and not self.host.worker_retained_alive(record):
-                # The record remembers a suspended worker the host cannot confirm is frozen.
-                # Ambiguous liveness is never permission to leave it beside the reviewer, so the
-                # confirmed stop runs before the reviewer launch intent is written.
+                # Ambiguous liveness never permits leaving the suspended worker beside the reviewer, so
+                # it is confirmed stopped before the reviewer launch intent is written.
                 unconfirmed = self._stop_worker_confirmed(record, ref, step="review", attempt_id=attempt_id)
                 if unconfirmed is not None:
                     return unconfirmed
@@ -680,7 +671,7 @@ class DispatcherRuntime:
         step: str,
         error: Exception,
     ) -> dict[str, Any]:
-        """A claimed card the dispatcher cannot pick back up on the head it was claimed with."""
+        """Block a claimed card that cannot be picked back up on the head it was claimed with."""
         ref = task["ref"]
         record = records.get(ref)
         if record is not None and record.attempt_id == attempt_id:
@@ -696,8 +687,8 @@ class DispatcherRuntime:
                 blocked_reason="other",
             )
         else:
-            # A lost record that cannot be adopted has no durable round context.
-            # The lifecycle effect still wins, but v1 cannot manufacture its key.
+            # Without a recoverable record there is no durable round context, so the transition carries
+            # an empty one.
             attempt_accounting.terminal_effect(
                 self,
                 task,
@@ -793,13 +784,12 @@ class DispatcherRuntime:
             return HeadRun(role=role, head=str(head), adapter="unknown", model_source=MODEL_UNKNOWN)
 
     def _journal_round(self, ref: str) -> int:
-        """The last worker round the journal holds for this card. Survives a lost dispatcher record,
-        a restore, and a card that went back to Ready and was claimed again."""
+        """The last worker round the journal holds for this card, surviving a lost record and a re-claim."""
         history = _routing_attempts(self.audit.events(ref, kind="routing"))
         return history[-1].attempt if history else 0
 
     def open_worker_round(self, record: DispatcherRecord, *, round_number: int = 0) -> None:
-        """Start the card's next worker round: stamp its number and drop the previous round's heads."""
+        """Start the card's next worker round, dropping the previous round's heads."""
         record.attempt_round = round_number or (record.attempt_round + 1)
         record.outcome_terminal_path = OutcomeTerminalPath.NO_ACCEPTED_REPORT
         record.worker_run = cast(PersistedRoutingHeadSnapshot, {})
@@ -811,7 +801,7 @@ class DispatcherRuntime:
         record: DispatcherRecord,
         run: HeadRun | dict[str, Any] | None = None,
     ) -> None:
-        """Record the worker head this bring-up just put up, as launched."""
+        """Record the worker head this bring-up put up, as launched."""
         ref = task["ref"]
         if not record.attempt_round:
             record.attempt_round = self._journal_round(ref) + 1
@@ -835,7 +825,7 @@ class DispatcherRuntime:
         record: DispatcherRecord,
         run: HeadRun | dict[str, Any] | None = None,
     ) -> None:
-        """Record the reviewer head this bring-up just put up, as launched."""
+        """Record the reviewer head this bring-up put up, as launched."""
         ref = task["ref"]
         if not record.attempt_round:
             record.attempt_round = self._journal_round(ref) + 1
@@ -865,17 +855,16 @@ class DispatcherRuntime:
         heads = [head for head in heads if head]
         if not heads or not record.attempt_round:
             return
-        # The request id carries the launched configurations, not just the round: the same head writes
-        # the same id and commits once, a different configuration appends. Same for a verdict's pair.
+        # The id carries the launched configurations: the same head commits once, a different
+        # configuration appends. Same for a verdict's pair.
         parts = [str(record.attempt_round)]
         if outcome:
             parts.append(outcome)
         parts.extend(_run_key(head) for head in heads)
         request_id = _attempt_request_id(record.attempt_id, f"routing-{phase}", ref, "-".join(parts))
-        # A tick can die after the journal commit but before its launch snapshot reaches dispatcher
-        # state. Recovery cannot rediscover that provider conversation from a live workspace, so it
-        # must reuse the committed event's exact dynamic facts rather than retry the same request id
-        # with a newly-derived null session or a rewritten prompt digest.
+        # A tick can die after the journal commit but before its snapshot reaches dispatcher state. The
+        # committed event's facts are reused, because recovery cannot rediscover that provider
+        # conversation and would retry the same id with a null session or a rewritten prompt digest.
         existing = self.audit.committed_event(request_id)
         if existing is not None:
             payload = existing.get("payload") if isinstance(existing, dict) else None
@@ -909,8 +898,8 @@ class DispatcherRuntime:
         )
 
     def _record_verdict_routing(self, ref: str, record: DispatcherRecord, outcome: str) -> None:
-        """Tie the round's outcome to the heads that earned it, carrying both so worker-reviewer
-        pairs group by outcome without a join against the launch records."""
+        """Tie the round's outcome to both heads that earned it, so worker-reviewer pairs group by
+        outcome without a join against the launch records."""
         self._record_routing(
             ref,
             record,
@@ -926,8 +915,7 @@ class DispatcherRuntime:
             if isinstance(self.host, CommandHostRuntime) and self.host.mode == "real":
                 for ref, record in records.items():
                     if record.workspace:
-                        # The card is read only when the journal is: an unchanged cleanup projection
-                        # needs neither the board nor the journal.
+                        # Reads the card lazily: an unchanged cleanup projection needs no board read.
                         self.cleanup.remember_record(
                             ref, record, functools.partial(_flush_card_read, self.reader, ref)
                         )
@@ -942,26 +930,23 @@ class DispatcherRuntime:
         launched = self._review_launch_recorded(task, review_baseline)
         state = "review_starting" if launched else "adopted"
         if task.get("state") == "assessment":
-            # A parked card has no head to recover: the reviewer was stopped when it parked, and a
-            # worker still suspended in the checkout is not something this record can prove.
+            # A parked card has no head to recover, and this record cannot prove a suspended worker.
             state = "assessment"
-        # The routing round of a lost record comes back from the journal, heads included:
-        # re-reading the registry would report today's `heads.toml` for a head launched hours ago.
+        # The lost round comes back from the journal, heads included: the registry would report the
+        # current `heads.toml` for a head launched under an older one.
         resumed = _routing_attempts(self.audit.events(task["ref"], kind="routing"))
         round_record = resumed[-1] if resumed else None
         workspace = self.host.restore_workspace(task, worker)
-        # The report generation is dispatcher state, lost on this path. The TASK.md names the round
-        # the live worker is in; the board's reports are the floor with no readable document. Both
-        # are lower bounds, so the larger one is taken: a generation may skip, never repeat.
+        # TASK.md names the live worker's round; board reports are the floor without a readable one. Both
+        # are lower bounds, so take the larger: a generation may skip, never repeat.
         report_generation = max(_task_doc_report_generation(workspace), _spent_report_generations(task) + 1)
-        # And the decision that round was opened on, from the same document. The card's newest
-        # decision comment answers "what was decided since", which must not reach a running round.
+        # The decision that round was opened on. A later decision comment on the card must not reach a
+        # running round.
         report_decision = _task_doc_decision(workspace)
         report_protocol_prerequisites = _task_doc_protocol_prerequisites(workspace)
-        # The lost state file took the round's terminal path with it. The card's own lifecycle
-        # state is the same dispatcher-owned fact and outlives that file: a card cannot stand in
-        # Validate or Assessment without an accepted report. The reconstructed record state is
-        # read the same way, and neither reads back a handoff or a marker.
+        # The round's terminal path is lost too, but the card's lifecycle state is the same
+        # dispatcher-owned fact: Validate and Assessment require an accepted report. The reconstructed
+        # record state is read the same way.
         adopted_path = _outcome_terminal_path(None, state=str(task.get("state") or ""))
         if adopted_path is OutcomeTerminalPath.NO_ACCEPTED_REPORT:
             adopted_path = _outcome_terminal_path(None, state=state)
@@ -993,9 +978,9 @@ class DispatcherRuntime:
             ),
             outcome_terminal_path=adopted_path,
         )
-        # A lost record may be recovered from the worker's own heartbeat, but only after its
-        # self-described run, role and card binding are promoted into a HeadRun and checked again.
-        # A legacy pid or another card's process stays unbound and is never signalled.
+        # A lost record may be recovered from the worker's heartbeat only after its run, role and card
+        # binding are promoted into a HeadRun and rechecked. A legacy pid or another card's process
+        # stays unbound and is never signalled.
         pid_file = _launch_pid_file(WORKER_ROLE, task["ref"])
         heartbeat = _head_process_status(pid_file) if task.get("state") == "in_progress" else {}
         raw = cast(

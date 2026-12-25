@@ -1,14 +1,9 @@
-"""A stdlib-only fence before the production ``ummanu`` entry point.
+"""A stdlib-only fence that systemd runs by pathname (``-I``) before the ``ummanu`` entry point.
 
-This file is deliberately executable by pathname.  The production systemd unit starts the
-configured virtualenv's interpreter with ``-I`` and this file, before the console entry point has
-an opportunity to import ``ummanu``.  Keep imports in this module in the standard library: an
-editable installation can point at a vanished workspace, so importing the package to diagnose
-that fact is already too late.
+Import only the standard library here: an editable install can point at a vanished workspace, so
+importing the package to diagnose it is already too late.
 
-``ProductionRuntime`` imports the data contract after the fence has admitted the interpreter, and
-Doctor invokes this file in a child interpreter.  That makes the classification and JSON shape one
-contract, instead of three similar-looking path checks.
+``ProductionRuntime`` and Doctor share this file's classification and JSON shape as one contract.
 """
 
 from __future__ import annotations
@@ -58,7 +53,7 @@ def _counter(value: Any) -> int:
 
 @dataclass(frozen=True)
 class RuntimeProvenance:
-    """The stable, secret-free result of an editable-install provenance observation."""
+    """The stable, secret-free result of one provenance observation."""
 
     classification: str
     interpreter: str
@@ -122,7 +117,7 @@ class RuntimeProvenance:
 
 
 def _distribution_name(path: Path) -> str:
-    """Return a dist-info's normalized Name without importing its package."""
+    """The dist-info's normalized Name, read without importing its package."""
     metadata = path / "METADATA"
     try:
         for line in metadata.read_text(encoding="utf-8").splitlines():
@@ -136,9 +131,8 @@ def _distribution_name(path: Path) -> str:
 def _named_for_package(path: Path, package: str) -> bool:
     """Whether a setuptools editable metadata filename belongs to ``package``.
 
-    A vanished target cannot be examined, so the metadata file name is intentionally part of the
-    evidence.  Existing unusual files get a second chance through their target containing the
-    requested package below, but a random editable project never becomes Ummanu evidence.
+    The name itself is evidence because a vanished target cannot be examined. Unusually named files
+    are matched by their target instead.
     """
     normalized = re.sub(r"[-_.]+", "_", path.stem.lower())
     return package.lower().replace("-", "_") in normalized
@@ -290,10 +284,9 @@ def _installed_package_origin(package: str) -> str:
 
 
 def _site_roots(site_module: Any) -> list[Path]:
-    """Site directories available in CPython's production interpreter.
+    """Site directories of CPython's production interpreter.
 
-    The packaged runtime requires CPython's :mod:`site` API. Treating an unavailable API as an
-    empty site would turn an uninspectable installation into a misleading provenance verdict.
+    A missing :mod:`site` API raises: reading it as an empty site would yield a misleading verdict.
     """
     roots = [Path(raw) for raw in site_module.getsitepackages()]
     user = site_module.getusersitepackages()
@@ -310,15 +303,11 @@ def observe(
     workspaces_root: str | Path = "",
     git_workspaces_root: str | Path = "",
 ) -> RuntimeProvenance:
-    """Classify the current interpreter's static package provenance.
+    """Classify the current interpreter's static package provenance without importing the package.
 
-    The supplied interpreter is an identity to report.  Callers run this source file under that
-    interpreter, so the observation never starts a candidate package import merely to discover it
-    was foreign.
-
-    An editable target inside either workspaces root is workspace-targeted: the Orca root
-    (`workspaces_root`) and `<data_dir>/workspaces` (`git_workspaces_root`), where git-managed card
-    and observer worktrees live. Both are card checkouts that are removed when their card ends.
+    ``interpreter`` is only an identity to report; callers run this file under it. A target inside
+    either workspaces root (Orca's `workspaces_root`, or `<data_dir>/workspaces` as
+    `git_workspaces_root`) is workspace-targeted: those checkouts are removed when their card ends.
     """
     workspace_roots = [str(candidate) for candidate in (workspaces_root, git_workspaces_root) if candidate]
     expected_python = Path(interpreter).expanduser().absolute()
@@ -398,16 +387,10 @@ def _write_json_atomic(path: Path, payload: Mapping[str, Any]) -> None:
 
 
 def record_incident(telemetry: dict[str, Any], entry: dict[str, Any]) -> None:
-    """Fold one tick into the open incident, closing it when the tick is healthy again.
+    """Fold one tick into the open incident, closing it into `recovery` when the tick is healthy.
 
-    An incident is one continuous run of unhealthy ticks: the tick that finds none open opens one and
-    bumps `incident_total`, every unhealthy tick after it extends that record, and the first healthy
-    tick closes it into `recovery` and bumps `recovery_total`. Both counters are monotonic within a
-    generation, because a reader dedupes on them and a counter that can go down would let a later
-    event consume an earlier one the reader has not seen.
-
-    The tick that opened the incident is kept whole under `opened`, so its cause survives into the
-    recovery record.
+    An incident is one continuous run of unhealthy ticks and keeps its opening tick whole under
+    `opened`. Both totals are monotonic within a generation because readers dedupe on them.
     """
     incident = telemetry.get("incident")
     incident = dict(incident) if isinstance(incident, dict) else None
@@ -443,7 +426,7 @@ def record_incident(telemetry: dict[str, Any], entry: dict[str, Any]) -> None:
 
 
 def _record_refusal_telemetry(payload: dict[str, Any], provenance: RuntimeProvenance) -> None:
-    """Write the existing terminal-tick shape so health and steward stay the only readers."""
+    """Write the terminal-tick shape that health and steward already read."""
     telemetry = payload.get("tick_telemetry")
     telemetry = dict(telemetry) if isinstance(telemetry, dict) else {}
     telemetry.setdefault("generation", uuid.uuid4().hex)
@@ -483,8 +466,8 @@ def record_diagnostic(state_path: str | Path, provenance: RuntimeProvenance) -> 
     payload = _load_state(path)
     previous = payload.get("runtime_provenance")
     if provenance.valid:
-        # A successful preflight is not yet a successful tick.  It only supersedes an earlier
-        # refusal; the command that follows records the healthy tick and closes its incident.
+        # A valid preflight is not yet a successful tick: it only supersedes an earlier refusal, and
+        # the command that follows records the healthy tick and closes its incident.
         if not isinstance(previous, Mapping) or previous.get("status") != "refused":
             return
         payload["runtime_provenance"] = {"status": "valid", "at": _now(), "observation": provenance.as_dict()}
@@ -524,9 +507,8 @@ def _parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
-    # The dispatcher itself gives an explicit runtime.env override priority over the configured
-    # data directory. Follow that same address rule or the health reader would watch one file
-    # while the pre-import fence writes another, and the fence would guard another workspaces root.
+    # The dispatcher gives an explicit runtime.env override priority over the configured data directory.
+    # Follow the same rule, or health would watch another file and the fence another workspaces root.
     data_dir = Path(os.environ.get("UMMANU_DATA_DIR") or args.data_dir) if args.data_dir else None
     git_workspaces_root = args.git_workspaces_root or (str(data_dir / "workspaces") if data_dir else "")
     provenance = observe(
