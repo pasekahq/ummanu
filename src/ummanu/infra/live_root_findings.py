@@ -1,15 +1,10 @@
 """Doctor's red findings for a live root still in its pre-cutover shape.
 
-The live root is a plain directory (`runtime.paths.default_instance_path`), not a Git work tree,
-and nothing that starts the installation names the path it had before: the instance repository's
-checkout in the runtime home (`old_name_guard.INSTANCE_PROJECT`, the one spelling of that name).
+- ``live_root.git_work_tree``: the live root holds ``.git``; it must be a plain directory.
+- ``live_root.old_path``: an installed ``ummanu-*`` unit file, the runtime env file or the role env of
+  a process bound to this installation names the live root's old path in the runtime home.
 
-- ``live_root.git_work_tree``: the configured live root holds ``.git``.
-- ``live_root.old_path``: an installed ``ummanu-*`` unit file, the installation's runtime env file,
-  or the role env of a process bound to this installation names the old path.
-
-Both are red. An installation that has not been cut over yet has both, by design: they name what
-the cutover changes (docs/RECOVERY.md, "Names on the host").
+An installation before its cutover has both by design (docs/RECOVERY.md, "Names on the host").
 """
 
 from __future__ import annotations
@@ -22,20 +17,20 @@ from pathlib import Path
 from ummanu.infra.old_name_guard import INSTANCE_PROJECT
 from ummanu.runtime.paths import INSTANCE_ENV
 
-#: Current product units inspected by this policy; foreign unit prefixes are outside its scope.
+#: Units with a foreign prefix are out of scope.
 UNIT_PREFIX = "ummanu-"
 
 GIT_WORK_TREE = "live_root.git_work_tree"
 OLD_PATH = "live_root.old_path"
 
-#: The installation's runtime env file, inside its live root; the units load it, the roles read it.
+#: The installation's runtime env file, inside its live root.
 RUNTIME_ENV_NAME = "runtime.env"
 #: The role env names that bind a launched process to an installation (`runtime.role_env`).
 BINDING_ENV = (INSTANCE_ENV, "UMMANU_RUNTIME_ENV_FILE", "TA_RUNTIME_ENV_FILE")
 
 
 def old_path_pattern(home: Path | None = None) -> re.Pattern[str]:
-    """The old live root as a path: ``<a home>/<old name>``, not the name in a remote or a card ref."""
+    """The old live root as a path, ``<a home>/<old name>``, not the name in a remote or a card ref."""
     homes = [r"~", r"\$HOME", r"\$\{HOME\}", r"%h", r"/home/[^/\s\"'=:]+", r"/root"]
     if home is not None:
         homes.append(re.escape(str(home)))
@@ -95,7 +90,7 @@ def unit_file_findings(unit_dir: Path, pattern: re.Pattern[str]) -> list[dict[st
 
 
 def runtime_env_findings(live_root: Path, pattern: re.Pattern[str]) -> list[dict[str, object]]:
-    """The installation's runtime env file, by its lines' values; comments are not configuration."""
+    """The first runtime env line naming the old path, if any; comments are not configuration."""
     path = live_root / RUNTIME_ENV_NAME
     try:
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -114,10 +109,9 @@ def runtime_env_findings(live_root: Path, pattern: re.Pattern[str]) -> list[dict
 def role_env_findings(
     live_root: Path, pattern: re.Pattern[str], environ: Mapping[str, str]
 ) -> list[dict[str, object]]:
-    """The binding names of a process bound to this live root.
+    """One finding per binding variable that names the old path.
 
-    Only a process whose ``UMMANU_INSTANCE`` is this live root carries its role env; one bound to
-    another installation (a test, a candidate checkout) says nothing about this one.
+    A process bound to another installation (a test, a candidate checkout) says nothing about this one.
     """
     bound = environ.get(INSTANCE_ENV)
     if not bound or not _same_path(Path(bound).expanduser(), live_root):
@@ -146,7 +140,7 @@ def live_root_findings(
     environ: Mapping[str, str] | None = None,
     home: Path | None = None,
 ) -> list[dict[str, object]]:
-    """Every red live-root finding, the work tree first; ``unit_dirs`` empty reads no host."""
+    """Every red live-root finding, the work tree first; no ``unit_dirs`` means no host unit is read."""
     pattern = old_path_pattern(home)
     findings: list[dict[str, object]] = []
     work_tree = git_work_tree_finding(live_root)

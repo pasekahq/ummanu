@@ -62,7 +62,7 @@ def step_memory_clients(context: UpgradeContext) -> StepResult:
         return StepResult("memory-clients", "failed", str(exc))
     if not context.dry_run:
         data_homes = reconciled_codex_homes(data_dir)
-        # A data-dir home may have been seeded here; the home itself and its login are left as found.
+        # The home itself and its login are left as found; only seeded files are handed over.
         seeded = (home / name for home in data_homes for name in CODEX_HOME_SEEDED_FILES)
         user_codex = context.runtime_home / ".codex" / "config.toml"
         claude = context.runtime_home / ".claude.json"
@@ -79,8 +79,8 @@ def step_memory_clients(context: UpgradeContext) -> StepResult:
 
 
 def step_codex_home(context: UpgradeContext) -> StepResult:
-    """Seed the non-secret Codex runtime files into `<data_dir>/codex-home`, the one CODEX_HOME the
-    installation manages; the PO's `codex login` there is the only other step it needs."""
+    """Seed the non-secret Codex runtime files into `<data_dir>/codex-home`, the installation's one
+    CODEX_HOME; the PO's `codex login` there is the only other step it needs."""
     if not (context.product_root / "packaging" / "codex-home").is_dir():
         return StepResult("codex-home", "skipped", "no packaging/codex-home in the product checkout")
     data_dir = _data_dir(context)
@@ -88,7 +88,7 @@ def step_codex_home(context: UpgradeContext) -> StepResult:
         return StepResult("codex-home", "failed", "instance data directory is unresolved")
     if context.dry_run:
         return StepResult("codex-home", "skipped", "--dry-run does not seed CODEX_HOME")
-    # installation imports this module; the seeding lives there with install's own call of it.
+    # Deferred: `installation` imports this module.
     from ummanu.installation.models import InstallError
     from ummanu.installation.provision import provision_codex_home
 
@@ -153,8 +153,8 @@ def step_po_workspace(context: UpgradeContext) -> StepResult:
 def step_po_workspace_owner(context: UpgradeContext) -> StepResult:
     """Hand the whole PO workspace to the runtime user once role-skills has delivered into it.
 
-    Runs on every upgrade rather than on change: a root invoker creates the skill roots and their
-    copies after `po-workspace`, and a tree left root-owned by an earlier run is repaired here.
+    Runs on every upgrade: a root invoker creates the skill roots after `po-workspace`, and a tree an
+    earlier run left root-owned is repaired here.
     """
     data_dir = _data_dir(context)
     if data_dir is None:
@@ -176,8 +176,8 @@ def step_po_workspace_owner(context: UpgradeContext) -> StepResult:
 def step_interactive_workspace(context: UpgradeContext) -> StepResult:
     """Materialize the interactive head's working directory and hand it to the runtime user.
 
-    `AGENTS.md` is the product's shared part followed by the live root's `persona/AGENTS.md`; recover
-    runs this same step against the live root it extracted. Nothing else receives the persona.
+    `AGENTS.md` is the product's shared part followed by the live root's `persona/AGENTS.md`, which
+    nothing else receives. Recover runs this same step against the live root it extracted.
     """
     source = interactive_workspace.shared_source(context.product_root)
     if not source.exists() and not source.is_symlink():
@@ -219,12 +219,9 @@ def _role_skills_manifest(context: UpgradeContext) -> Path:
 def step_registries(context: UpgradeContext) -> StepResult:
     """Read every registry this upgrade materializes from, before anything is written.
 
-    The steps that follow write in order — head snapshot, role worktrees, skills and entry points,
-    host — and each reads operator-written configuration that can be malformed, so finding that out
-    at the third write leaves a host half-moved. Parsing is not enough for the skill registry: a
-    manifest whose declared ``SKILL.md`` is absent, whose target roots overlap, or whose entry point
-    collides parses cleanly and is refused by `sync` after the head snapshot has been written, so the
-    whole plan is decided here against the same manifests and home the later steps use.
+    A malformed one found by a later step would leave the host half-moved. Parsing is not enough for the
+    skill registry: an absent ``SKILL.md``, overlapping target roots or colliding entry points parse
+    cleanly and are refused by `sync`, so its whole plan is decided here on the inputs later steps use.
     """
     manifest = _role_skills_manifest(context)
     try:
@@ -333,9 +330,8 @@ def step_role_skills(context: UpgradeContext) -> StepResult:
 def _hand_role_skill_dirs_to_runtime_user(context: UpgradeContext, manifest: Path) -> None:
     """Give the runtime user every skill root, and the directories above it a root sync created.
 
-    Under sudo, `sync` creates `~/.claude/skills`, `~/.hermes/skills`, the Codex runtime home and the
-    entry points' directory as root. Each root is handed over whole; its ancestors one by one, up to
-    the home or data directory that contains them and never that directory itself.
+    Each root is handed over whole; its ancestors one by one, up to the home or data directory that
+    contains them and never that directory itself.
     """
     if not context.runtime_user or os.geteuid() != 0:
         return
@@ -371,10 +367,9 @@ def _set_runtime_ancestors_owner(path: Path, bounds: tuple[Path, ...], runtime_u
 def step_head_registry(context: UpgradeContext) -> StepResult:
     """Keep the installation snapshot derived from whichever registry is this host's canon.
 
-    The installation's own ``heads/heads.toml`` when it owns one, else the product's portable
-    default. The pin next to the snapshot records which of the two won, plus the checkout and
-    revision, and the live tick validates the pin against the snapshot. Both are generated state in
-    ``<data>/heads/``: written here, never committed or pushed (docs/RECOVERY.md).
+    That is the installation's ``heads/heads.toml`` when it owns one, else the product's default. The
+    pin next to the snapshot records which won, with checkout and revision, and the live tick validates
+    it. Both are generated state in ``<data>/heads/``, never committed or pushed (docs/RECOVERY.md).
     """
     try:
         pair = generated_pair(context.instance_path, _data_dir(context))
@@ -397,8 +392,7 @@ def step_head_registry(context: UpgradeContext) -> StepResult:
     except (HeadRegistryConfigError, GitError) as exc:
         return StepResult("head-registry", "failed", str(exc))
     target = pair.snapshot
-    # The snapshot, not the pin: the pin records which canon won and where the checkout is, while
-    # `heads.yaml` is the file a running process actually read and cached.
+    # The snapshot, not the pin: `heads.yaml` is the file a running process read and cached.
     context.head_registry_changed = bool(changed)
     if not changed and not repinned:
         return StepResult("head-registry", "unchanged", f"{target} matches {canonical}")
@@ -434,18 +428,16 @@ class AgentSpecsError(RuntimeError):
     """The product's declaration of its background agents' specs is broken."""
 
 
-# The product declares where its background agents' specs live in its own `pyproject.toml`:
-# the agents are a package on top of `ummanu`, so `ummanu` reads their location from the
-# product's manifest instead of naming the package (sprint:1455, secretary-1689).
+# The background agents are a package on top of `ummanu`, so their location is read from the product's
+# `pyproject.toml` instead of naming the package.
 AGENT_SPECS_KEY = "agent-specs"
 
 
 def agents_root(product_root: Path) -> Path | None:
     """The directory of ``<agent>/automation.toml`` specs this product declares, or None.
 
-    A product tree without a manifest, or whose manifest declares no specs, ships no agents —
-    as a tree without the directory always did. A manifest that cannot be parsed, or declares a
-    path outside the product, is a broken product rather than an empty one.
+    No manifest or no declaration means the product ships no agents. An unparsable manifest or a path
+    outside the product is a broken product and raises.
     """
     manifest = product_root / "pyproject.toml"
     try:
@@ -472,9 +464,8 @@ def agents_root(product_root: Path) -> Path | None:
 def workspaces_root(home: Path | str | None = None) -> Path:
     """Where role workspaces live: the configured root, else under the named home.
 
-    ``home`` is the installation owner's, which is not the invoking process's when a repair runs
-    as root or against another account's installation. Materializing root's workspace paths for
-    units the owner then runs is how a workspace ends up somewhere nothing materialized.
+    ``home`` must be the installation owner's when a repair runs as root or for another account;
+    otherwise the units would run in a workspace nothing materialized.
     """
     configured = env_value("UMMANU_WORKSPACES_ROOT", nonempty=True)
     if configured:

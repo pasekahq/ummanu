@@ -1,18 +1,9 @@
 """The sprint side of the PO service's resolver (`PoService.sprint_session`).
 
-A sprint records the PO session that opened it (`sprint create --po-session`, revision 0016). When
-that session no longer exists, is closed, or crosses its declared byte budget at idle, the resolver
-opens a fresh one and seeds it from durable standing decisions, structured observer resume, the
-why-document and a predecessor answer excerpt, with an instruction to read the workspace's actual
-`NOTES.md`. This module is what the resolver needs of the sprint and nothing else: read its recorded
-session, find its why-document, record the fresh session, and say so in the sprint's comments.
-
-The same port serves the production rule of a dispatcher's submit (secretary-1764): the sprint's
-`allowed_productions`, read and never written here. The rule refuses nothing and hands nothing over
-(secretary-1769): the PO records an allowance itself (`sprint allow-production --role po`).
-
-The service holds a :class:`SprintSessions`; :class:`BoardSprintSessions` is the installation's
-board, and a unit test gives the service a fake one.
+What the service needs of a sprint and nothing else: read its record and why-documents, build the
+bounded seed of a successor session, and write the comment and the session record. A submit's
+production rule reads `allowed_productions` through the same port and never writes it.
+:class:`BoardSprintSessions` is the installation's board behind :class:`SprintSessions`.
 """
 
 from __future__ import annotations
@@ -61,9 +52,9 @@ class SprintSessions(Protocol):
 
 
 def find_why_documents(instance_dir: Path | str, sprint_ref: str) -> list[WhyDocument]:
-    """Every `state/knowledge/decisions/*.md` that names `sprint_ref` as a whole reference, by path.
+    """Every `state/knowledge/decisions/*.md` that names `sprint_ref`, by path.
 
-    `sprint:14` does not name `sprint:1465`: the reference has to end where a word would.
+    Only as a whole reference, never as the prefix of a longer one.
     """
     root = Path(instance_dir).expanduser()
     directory = root / WHY_DOCUMENTS_RELATIVE
@@ -109,7 +100,11 @@ def seed_message(
     latest_answer: Any = None,
     notes: Path,
 ) -> tuple[str, dict[str, Any]]:
-    """Bound durable native sources; no authority or summary is inferred from prose."""
+    """The seed text within half the threshold and at most 16 KiB, and the sources it cites.
+
+    Standing owner decisions are never cut; the other sections share what is left as excerpts. Raises
+    ValueError when the budget cannot carry them.
+    """
     from ummanu.po.context_budget import CONTEXT_METRIC, byte_excerpt
 
     limit = min(16384, threshold // 2)
@@ -194,7 +189,7 @@ def seed_message(
         )
     header = "\n\n".join(lines) + "\n\n"
     available = limit - len(header.encode("utf-8")) - 16
-    # Refuse a budget that cannot carry even source labels and an honest excerpt.
+    # Refuse a budget that cannot carry even the source labels and an honest excerpt.
     if available < 2048:
         raise ValueError("po.context_budget_bytes is too small for a durable session seed")
     decisions = sections[0]

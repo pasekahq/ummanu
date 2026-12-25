@@ -43,14 +43,12 @@ ROLE_SKILLS = Path(__file__).resolve().parents[5] / "scripts" / "role_skills.py"
 
 
 def _scan(reader: signals.StewardSignalReader | None) -> dict:
-    """Preserve the legacy zero-argument signal path unless a port is supplied."""
+    """Scan with the supplied reader; without one, `signals` refuses the missing port."""
     return signals.scan() if reader is None else signals.scan(reader)
 
 
 def _deep_sweep_file():
-    """Recomputed on every call (not a module-level constant) so a test that patches `STATE`
-    (or a variant timer resolving a different agent's state dir) sees it follow, same reasoning
-    as production_telemetry.state_path()."""
+    """Resolved per call so it follows the current `STATE`."""
     return STATE.dir / "deep_sweep_watermark.json"
 
 
@@ -59,7 +57,7 @@ def cmd_scan(as_json: bool, reader: signals.StewardSignalReader | None = None) -
         batch = _scan(reader)
         STATE.ensure_dir()
         STATE.pending_file.write_text(json.dumps(batch["pending"], ensure_ascii=False), encoding="utf-8")
-    signals.ensure_pipeline_baseline(batch)  # outside the lock above — it takes the lock itself
+    signals.ensure_pipeline_baseline(batch)  # outside the lock above: it takes the lock itself
     if as_json:
         print(json.dumps(batch, ensure_ascii=False, indent=2))
     else:
@@ -73,8 +71,8 @@ def cmd_advance(reader: signals.StewardSignalReader | None = None) -> int:
         return 1
     pending = json.loads(STATE.pending_file.read_text(encoding="utf-8"))
     with STATE.lock():
-        # A card this run escalated to Blocked after its scan is not news to the next one. A card
-        # anyone else blocked meanwhile is: this run never saw it.
+        # A card this run Blocked after its scan is not news to the next one; a card anyone else
+        # Blocked meanwhile is.
         board = signals.resolve_reader(reader)
         notified = set(pending["notified_blocked"])
         since_scan = {
@@ -91,14 +89,12 @@ def cmd_advance(reader: signals.StewardSignalReader | None = None) -> int:
 
 
 def cmd_precheck(reader: signals.StewardSignalReader | None = None) -> int:
-    """Exit 0 if any anomaly signal is present, PRECHECK_SKIP (100) to skip a clean run,
-    PRECHECK_BOARD_UNREACHABLE (101) when the board store is not reachable yet, 2 when precheck
-    itself broke (bad env, any other exception). Both the caught error (2) and any uncaught crash
-    (Python exits 1) fall in the gate's error branch, so a dead precheck fails the unit instead of
-    reading as a quiet hour. This removes the old 1-means-skip masking. 101 is
-    its own branch because a board that is not listening yet says nothing about this agent's health:
-    the tick is deferred, not answered and not broken (secretary-964). See ummanu/runtime/state.py
-    PRECHECK_SKIP and scripts/ummanu-agent-gate.sh."""
+    """Exit 0 for a signal, PRECHECK_SKIP for none, PRECHECK_BOARD_UNREACHABLE when the board is down.
+
+    A broken precheck exits 2, or 1 on an uncaught crash. Both are the gate's error branch
+    (scripts/ummanu-agent-gate.sh) and fail the unit instead of reading as a quiet tick. An unreachable
+    board says nothing about this agent's health, so that tick is deferred.
+    """
     try:
         batch = _scan(reader)
     except BoardUnavailable as e:
@@ -106,13 +102,12 @@ def cmd_precheck(reader: signals.StewardSignalReader | None = None) -> int:
         STATE.log_run("precheck", result="board-unreachable", error=scrubbed)
         print(f"steward: board unreachable, tick deferred: {scrubbed}", file=sys.stderr)
         return PRECHECK_BOARD_UNREACHABLE
-    except Exception as e:  # noqa: BLE001 — any precheck failure must be logged, not just BoardUnavailable
+    except Exception as e:  # noqa: BLE001 - any precheck failure must be logged
         scrubbed = scrub_secrets(str(e))
         STATE.log_run("precheck", result="error", error_class=type(e).__name__, error=scrubbed)
         print(f"steward: precheck failed ({type(e).__name__}): {scrubbed}", file=sys.stderr)
         return 2
-    # A skipped hour writes nothing else, so the pipeline baseline this scan took would be lost
-    # and re-taken on every later failure, suppressing it (see signals.ensure_pipeline_baseline).
+    # A skipped tick writes nothing else, so the baseline this scan took would be lost.
     signals.ensure_pipeline_baseline(batch)
     if signals.has_signal(batch):
         counts = {k: (len(v) if isinstance(v, (list, dict)) else v) for k, v in batch["signals"].items()}
@@ -130,10 +125,11 @@ def cmd_status() -> int:
 
 
 def cmd_deep_sweep_since() -> int:
-    """Print the last unconditional-sweep timestamp (or null on a first-ever run) as JSON — the
-    window the deep-sweep skill section should look back over. A malformed file (never expected,
-    but the signal watermark has the same defensive read) is treated as null rather than raised,
-    so a corrupt file degrades to "look back further", not a crashed run."""
+    """Print the last deep-sweep timestamp as JSON, the window the next sweep looks back over.
+
+    Null on a first run or for a file with broken JSON, so corruption means "look back further", not a
+    crashed run.
+    """
     path = _deep_sweep_file()
     last = None
     if path.is_file():
@@ -163,8 +159,10 @@ def _render_role_skills_markdown(result: dict) -> str:
 
 
 def cmd_role_skills(as_json: bool) -> int:
-    """Deep-sweep-only helper: role-owned skills from control-panel vs. shell-owned copies.
-    Always exits 0 like drift(): `ok: false` is a signal for the skill, not a crashed steward."""
+    """Audit the installed role skills for the deep sweep.
+
+    Always exits 0: drift or a failed audit is data for the skill, not a crashed steward.
+    """
     try:
         proc = subprocess.run(
             [sys.executable, str(ROLE_SKILLS), "audit", "--json"],
@@ -192,8 +190,7 @@ def cmd_role_skills(as_json: bool) -> int:
 
 
 def cmd_deep_sweep_advance() -> int:
-    """Stamp now() as the last unconditional sweep. Independent of `advance` above (signals.py's
-    per-kind watermark) on purpose — see module docstring."""
+    """Stamp the last deep sweep, independent of `advance` so neither mode can hide an anomaly."""
     now = datetime.now(UTC).isoformat()
     with STATE.lock():
         STATE.ensure_dir()

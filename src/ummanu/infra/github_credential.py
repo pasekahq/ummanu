@@ -24,10 +24,10 @@ CHECKPOINT_CREDENTIAL_ID = "github.checkpoint-token"
 CHECKPOINT_CREDENTIAL_PURPOSE = "GitHub credential for checkpoint remote"
 GITHUB_HOST = "github.com"
 # The dispatcher's registered-project Git operations: gate fetch, remote-ref read, leased publish,
-# release push and post-merge refresh.  They consume the same encrypted checkpoint token.
+# release push and post-merge refresh. They consume the encrypted checkpoint token.
 PROJECT_GIT_PHASE = "project-git"
-# Named, secret-free refusals of a registered project's Git access.  Anything else a remote Git
-# child fails with (a timeout, a process that could not start, silence) is not one of these.
+# Named, secret-free refusals of a registered project's Git access. Any other failure of a remote Git
+# child (a timeout, a process that could not start) is not a refusal.
 PROJECT_ACCESS_REFUSALS = frozenset(
     {
         "credential-missing",
@@ -53,7 +53,7 @@ class CredentialError(RuntimeError):
 
 
 def _remote_transport(remote: str) -> str:
-    """Classify every transport before a remote Git child is started."""
+    """Classify the transport of one URL; no remote is contacted."""
     try:
         parsed = urlsplit(remote)
     except ValueError:
@@ -76,10 +76,9 @@ def _combined_transport(remotes: tuple[str, ...]) -> str:
 class ProjectGitAccess:
     """A registered project's Git access, decided before a worker is given its card.
 
-    `ready` proceeds; `refused` is a named credential/access refusal (`code` is one of
-    PROJECT_ACCESS_REFUSALS); `unreachable` means the bounded probe got no answer and says nothing
-    about the credential; `not-applicable` means there is no checkout to ask about yet.  `reason`
-    is fixed vocabulary, never remote output.
+    `refused` carries a `code` of PROJECT_ACCESS_REFUSALS. `unreachable` means the bounded probe got no
+    answer, which says nothing about the credential. `not-applicable` means there is no checkout yet.
+    `reason` is fixed vocabulary, never remote output.
     """
 
     state: str
@@ -104,7 +103,7 @@ class ProjectGitAccess:
 
 @dataclass(frozen=True)
 class RemoteAuthSelection:
-    """Non-secret Git configuration selected before a private remote child starts."""
+    """Non-secret helper environment selected before a private remote child starts."""
 
     source: str
     environment: dict[str, str]
@@ -125,10 +124,8 @@ def validate_checkpoint_credential(value: bytes) -> str:
         token = value.decode("utf-8")
     except UnicodeDecodeError:
         raise CredentialError("managed GitHub credential is not UTF-8") from None
-    # Shell pipelines and editors normally finish one input line with LF (or
-    # CRLF).  It is transport syntax, not token padding.  Normalize only that
-    # one terminator: a second terminator remains an embedded line and is
-    # refused below, as are all other leading or trailing whitespace changes.
+    # One trailing LF or CRLF is input syntax, not token padding. A second terminator and all other
+    # surrounding whitespace are refused below.
     if token.endswith("\r\n"):
         token = token[:-2]
     elif token.endswith("\n"):
@@ -139,7 +136,7 @@ def validate_checkpoint_credential(value: bytes) -> str:
 
 
 def checkpoint_credential_readiness(instance_dir: Path) -> CredentialReadiness:
-    """Check the encrypted value without exposing it to a caller."""
+    """Check the encrypted value without exposing it to the caller."""
     try:
         validate_checkpoint_credential(read_secret(Path(instance_dir), CHECKPOINT_CREDENTIAL_ID))
     except SecretStoreStateError as exc:
@@ -156,7 +153,7 @@ def checkpoint_credential_readiness(instance_dir: Path) -> CredentialReadiness:
 def checkpoint_credential_readiness_for_child(
     instance_dir: Path, child: GitChildIdentity
 ) -> CredentialReadiness:
-    """Read managed state only as the Git child that would consume it."""
+    """Read the managed state as the Git child that would consume it."""
     instance_dir = Path(instance_dir).expanduser().resolve()
     if child.uid == os.geteuid():
         return checkpoint_credential_readiness(instance_dir)
@@ -200,8 +197,7 @@ def _helper_argv(mode: str) -> list[str]:
 def _helper_runtime_environment(instance_dir: Path | None = None) -> dict[str, str]:
     environment = helper_environment(instance_dir)
     source_root = Path(__file__).resolve().parents[2]
-    # In a source checkout the import root is literally named `src`. Installed
-    # modules live below site-packages and require no PYTHONPATH override.
+    # Only a source checkout has an import root named `src`; installed modules need no PYTHONPATH.
     if source_root.name == "src" and (source_root / "ummanu").is_dir():
         environment["PYTHONPATH"] = str(source_root)
     return environment
@@ -219,19 +215,17 @@ def helper_environment(
 
 
 def _helper_config_args() -> list[str]:
-    """Clear every ambient helper then select this helper for one Git process."""
+    """Clear every ambient helper, then select this one for a single Git process."""
     return ["-c", "credential.helper=", "-c", f"credential.helper={helper_command()}"]
 
 
 @dataclass
 class RemoteExecution:
-    """The sole remote-Git trust boundary for the private instance repository.
+    """The sole trust boundary for remote Git of the instance repository and registered projects.
 
-    It classifies the transport, resolves the Git child's real identity, selects
-    a permitted source for the phase, creates an operation-scoped capability,
-    starts Git with ambient HTTPS helpers disabled, then removes that capability
-    before returning.  Callers supply a remote operation, never helper options
-    or a credential path for a child they have not resolved.
+    It classifies the transport, resolves the Git child's identity, selects the credential source its
+    phase permits, runs Git with ambient HTTPS helpers disabled, and removes the operation-scoped
+    capability before returning. Callers name a remote operation, never helper options.
     """
 
     remote: str
@@ -239,9 +233,8 @@ class RemoteExecution:
     instance_dir: Path | None = None
     bootstrap_file: Path | None = None
     source: str = ""
-    # Every URL Git will actually contact for this remote after `url.*.insteadOf` and
-    # `pushInsteadOf` rewriting (see `project_remote_execution`).  Empty for callers that classify
-    # the declared URL only.
+    # The URLs Git contacts after `url.*.insteadOf` and `pushInsteadOf` rewriting
+    # (`project_remote_execution`). Empty for callers that classify the declared URL only.
     effective_urls: tuple[str, ...] = ()
 
     @property
@@ -260,7 +253,7 @@ class RemoteExecution:
 
     @property
     def managed_credential_state(self) -> CredentialReadiness:
-        """Inspect the store as its Git child, independently of remote transport."""
+        """Inspect the store as its Git child, whatever the remote transport is."""
         if self.instance_dir is None:
             return CredentialReadiness("missing/unavailable", "managed credential has no instance context")
         try:
@@ -278,7 +271,7 @@ class RemoteExecution:
         clone_args: list[str] | None = None,
         child_target: Path | None = None,
     ) -> str:
-        """Clone through this boundary, optionally as an existing checkout's owner."""
+        """Clone through this boundary, as `child_target`'s owner when it is given."""
         try:
             child = (
                 self._child_identity(child_target)
@@ -326,7 +319,7 @@ class RemoteExecution:
         timeout: float = 120,
         input: str | None = None,
     ):
-        """Run one existing-checkout remote operation through the boundary."""
+        """Run one remote operation of an existing instance checkout through the boundary."""
         try:
             child = self._child_identity(target)
         except StateRepoError as exc:
@@ -355,12 +348,11 @@ class RemoteExecution:
         timeout: float = 900,
         extra_env: dict[str, str] | None = None,
     ) -> subprocess.CompletedProcess[str]:
-        """Run one registered-project remote Git operation as the checkout's resolved Git child.
+        """Run one registered-project remote Git operation as the checkout's Git child.
 
-        A non-zero Git exit is returned for the caller to classify (a lease refusal is an answer,
-        not an error).  A refusal decided before Git starts raises CredentialError with a code in
-        PROJECT_ACCESS_REFUSALS; a child that timed out or could not run raises code `timeout` or
-        `process`, which says nothing about the credential.
+        A nonzero Git exit is returned for the caller to classify, since a lease refusal is an answer.
+        A refusal decided before Git starts raises CredentialError with a code of
+        PROJECT_ACCESS_REFUSALS; code `timeout` or `process` says nothing about the credential.
         """
         checkout = Path(checkout)
         try:
@@ -388,10 +380,9 @@ class RemoteExecution:
     def preflight_project(self, checkout: Path, *, timeout: float = 60) -> ProjectGitAccess:
         """Bounded, non-mutating proof that the dispatcher can reach this project's origin.
 
-        Local/file, SSH and other non-HTTPS network transports keep their explicit non-managed
-        semantics and are not probed.  GitHub HTTPS asks the remote for one ref through exactly the
-        boundary later gate and release operations use, so a missing, locked or rejected credential
-        is named here; any other HTTPS host is refused by name.
+        Local, SSH and other non-HTTPS transports are ready without a probe. GitHub HTTPS asks for one
+        ref through the boundary later gate and release operations use, so a missing, locked or
+        rejected credential is named here. Any other HTTPS host is refused.
         """
         transport = self.transport
         if transport == "local":
@@ -467,9 +458,9 @@ class RemoteExecution:
                     )
                 raise CredentialError(f"managed GitHub credential {readiness.state}{detail}", code=code)
         with _operation_capability(selection, child) as environment:
-            # A helper list reset cannot stop Git from asking an ambient askpass program once the
-            # managed helper declines; an empty GIT_ASKPASS ends that lookup before core.askPass
-            # and SSH_ASKPASS are consulted.
+            # Resetting the helper list does not stop Git from asking an ambient askpass program once
+            # the managed helper declines. An empty GIT_ASKPASS ends that lookup before core.askPass
+            # and SSH_ASKPASS.
             yield _helper_config_args(), {**environment, "GIT_ASKPASS": ""}, selection.source
 
     @staticmethod
@@ -481,7 +472,7 @@ class RemoteExecution:
 def _operation_capability(
     selection: RemoteAuthSelection, child: GitChildIdentity
 ) -> Iterator[dict[str, str]]:
-    """Give one resolved Git child a bootstrap file only for this operation."""
+    """Give one resolved Git child a bootstrap file for this operation only."""
     if selection.source != "bootstrap":
         yield selection.environment
         return
@@ -489,8 +480,8 @@ def _operation_capability(
     if not raw_path:
         raise CredentialError("bootstrap credential is unavailable")
     token = _bootstrap_token(Path(raw_path))
-    # `/tmp` is intentionally chosen over caller-controlled TMPDIR: the child
-    # must be able to traverse the capability's parent after a root handoff.
+    # `/tmp`, not a caller-controlled TMPDIR: after a root handoff the child must be able to traverse
+    # the parent directory.
     directory = Path(tempfile.mkdtemp(prefix="ummanu-github-bootstrap-", dir="/tmp"))
     capability = directory / "credential"
     try:
@@ -523,12 +514,11 @@ def select_private_remote_auth(
     instance_dir: Path | None = None,
     bootstrap_file: Path | None = None,
 ) -> RemoteAuthSelection:
-    """Select the only allowed credential source before a private Git child starts.
+    """Select the only credential source a phase allows, before a private Git child starts.
 
-    The three phases are deliberately explicit: the private checkout cannot
-    read its own store before clone; recovery reuse may use supplied bootstrap
-    material or an unlocked managed envelope; checkpoint operations never use
-    bootstrap material.  RemoteExecution owns the helper arguments and launch.
+    An initial clone needs bootstrap material, since the store is in the checkout it creates. Recovery
+    reuse and project provisioning prefer supplied bootstrap material to the managed store. Checkpoint
+    and project Git operations never use bootstrap material.
     """
     if phase == "initial-clone":
         if bootstrap_file is None:
@@ -550,7 +540,7 @@ def select_private_remote_auth(
 
 
 def bootstrap_file_owner_is_allowed(info: os.stat_result) -> bool:
-    """Allow the current identity or sudo's original caller to own a 0600 file."""
+    """Allow the current identity, or sudo's original caller, to own a bootstrap file."""
     if info.st_uid == os.geteuid():
         return True
     original = os.environ.get("SUDO_UID", "")
@@ -562,7 +552,7 @@ def _safe_reason(message: str) -> str:
 
 
 def _git_failure_code(detail: str) -> str:
-    """Classify Git output without returning any remote or credential-bearing text."""
+    """Classify Git output without returning remote or credential-bearing text."""
     lowered = detail.lower()
     if any(
         marker in lowered
@@ -587,9 +577,8 @@ def _git_failure_reason(code: str) -> str:
     }.get(code, "Git operation failed")
 
 
-# What GitHub and Git print when a managed HTTPS request was not authorized: the shared
-# authentication vocabulary above, HTTP 401/403, a private repository hidden from the token, and
-# this helper's own decline.
+# GitHub and Git output for an unauthorized managed HTTPS request beyond the authentication markers
+# above: HTTP 401/403, a private repository hidden from the token, this helper's own decline.
 _PROJECT_ACCESS_REFUSED_RE = re.compile(
     r"(?i)returned error:\s*40[13]\b|invalid username or password|could not read password"
     r"|repository not found|permission to \S+ denied|ummanu managed github credential unavailable"
@@ -608,9 +597,8 @@ def _unconfigured_remote(
 ) -> tuple[str, ...] | None:
     """What Git would contact when `remote_name` is not a configured remote; None when it is.
 
-    A directory that is not a Git checkout cannot start a remote operation at all, so it is
-    classified as local. Git reads an unconfigured remote name as a URL or path after URL
-    rewriting, so `ls-remote --get-url` (which contacts nothing) names what it would reach.
+    Git reads an unconfigured name as a URL or path after rewriting, and `ls-remote --get-url` names it
+    without contacting it. A directory that is no Git checkout is classified as local.
     """
     probe = state_repo.run_git(
         checkout, ["rev-parse", "--git-dir"], label="resolve project checkout", timeout=timeout, child=child
@@ -643,11 +631,10 @@ def _unconfigured_remote(
 def project_remote_execution(
     checkout: Path, *, instance_dir: Path | None, remote_name: str = "origin", timeout: float = 30
 ) -> RemoteExecution:
-    """Resolve the URLs Git will really use for a project checkout's remote, as its Git child.
+    """Resolve the URLs Git will use for a project checkout's remote, as its Git child.
 
-    `git remote get-url` applies `url.*.insteadOf` (and `--push` also `pushInsteadOf` and
-    `pushurl`), so a shorthand or SSH-looking declaration rewritten to GitHub HTTPS is classified
-    as GitHub HTTPS.  Reading configuration contacts no remote.
+    `git remote get-url` applies `insteadOf`, `pushInsteadOf` and `pushurl`, so a declaration rewritten
+    to GitHub HTTPS is classified as GitHub HTTPS. No remote is contacted.
     """
     checkout = Path(checkout).expanduser()
     urls: list[str] = []

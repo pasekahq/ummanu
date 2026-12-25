@@ -1,19 +1,13 @@
 """The PO service's durable input queue: messages not yet taken as turns, under ``<data_dir>/po-queue/``.
 
-One file per input, ``<time_ns>-<counter>.json`` holding ``{session_id, text, request_id, source,
-queued_at}`` and, for a dispatcher input, the ``card`` facts it carries beside its text (and, for an
-operation card, the service's production rights ``note`` its prompt ends with), written to a temporary
-name, fsynced, renamed into place and the directory fsynced, all before the submitter hears an
-acknowledgement. The names sort in submission order, so FIFO per session
-is "the oldest file naming that session".
+One file per input, written durably before the submitter is acknowledged. Names start with the
+submission time, so FIFO per session is the oldest file naming that session.
 
-The queue holds only what no turn row stands for yet. An input leaves it only after its turn exists in
-the board store (`PoStore.claim_turn` under the input's request id), so a crash between the claim and
-the removal leaves an input whose claim answers the same turn again, and the second hand-over removes it
-without creating anything. An input that can never become a turn (its session is gone or closed, its
-request id belongs to something else) is moved to ``refused/`` with the reason, never silently dropped.
-Every write takes the installation's PO recovery target lock, the boundary a checkpoint capture holds
-while it reads the PO SQL cut and this directory.
+An input leaves the queue only after its turn exists in the board store (`PoStore.claim_turn` under the
+input's request id), so a crash in between repeats the claim, which answers the same turn. An input that
+can never become a turn is moved to ``refused/`` with the reason, never dropped. Every write takes the
+installation's PO recovery target lock, which a checkpoint capture holds while it reads the PO SQL cut
+and this directory.
 """
 
 from __future__ import annotations
@@ -38,10 +32,10 @@ QUEUE_DIR_NAME = "po-queue"
 REFUSED_DIR_NAME = "refused"
 SUFFIX = ".json"
 # Who may submit an input (`PoService.submit`): the owner through the web, and the dispatcher handing
-# a sprint's PO session a decision or operation card (`ummanu.dispatch.po_cards`).
+# over cards (`ummanu.dispatch.po_cards`).
 SOURCES = ("web", "dispatcher")
 DISPATCHER_SOURCE = "dispatcher"
-# The service itself: the seeding message of a session its resolver opened (`PoService.sprint_session`).
+# The service itself: the seed of a session its resolver opened (`PoService.sprint_session`).
 SERVICE_SOURCE = "po-service"
 PENDING = "pending"
 REFUSED = "refused"
@@ -58,7 +52,7 @@ def queue_dir(data_dir: Path | str) -> Path:
 
 
 def is_input_name(name: object) -> bool:
-    """A name `pending` and `find_refused` read as an input; dot names are in-flight temporaries."""
+    """Whether the queue reads this name as an input; dot names are in-flight temporaries."""
     return (
         type(name) is str
         and name.endswith(SUFFIX)
@@ -69,7 +63,7 @@ def is_input_name(name: object) -> bool:
 
 
 def validate_input_document(document: object, section: str) -> None:
-    """Exactly the fields `put` writes, plus the `reason` `refuse` adds; metadata and card stay opaque."""
+    """Refuse fields other than `put`'s, plus `refuse`'s `reason`; metadata and card stay opaque."""
     refused = section == REFUSED
     if section not in (PENDING, REFUSED) or type(document) is not dict:
         raise QueueError("PO input is not a JSON object of a known section")
@@ -113,12 +107,12 @@ class QueuedInput:
     request_id: str
     source: str
     queued_at: str
-    # The card facts of a dispatcher input (`PoService.submit`); part of what its request id binds.
+    # The card facts of a dispatcher input; the request id binds them.
     card: dict[str, Any] | None = None
-    # Frozen service additions: selected new sprint comments and production rights.
-    # The service's own, so not part of what the request id binds.
+    # The service's own additions, sprint comments and production rights, which the request id does not
+    # bind.
     note: str | None = None
-    # Native display source/summary and accepted sprint comment position, transferred at claim.
+    # Display source and summary plus the accepted sprint comment position, moved into the feed at claim.
     metadata: dict[str, Any] | None = None
 
     def document(self) -> dict[str, Any]:
@@ -139,7 +133,7 @@ class QueuedInput:
 
 
 def write_durably(path: Path, payload: str, *, mode: int = 0o600) -> None:
-    """tmp + fsync + rename + directory fsync: after return the file survives a crash of this host."""
+    """Temporary file, fsync, rename, directory fsync: after return the file survives a host crash."""
     fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
@@ -222,7 +216,7 @@ class PoQueue:
         return queued
 
     def pending(self, session_id: str | None = None) -> list[QueuedInput]:
-        """Every queued input (of one session), oldest first. A file that cannot be read is skipped."""
+        """Every queued input (of one session), oldest first; an unreadable file is skipped."""
         try:
             names = sorted(
                 entry.name
@@ -269,7 +263,7 @@ class PoQueue:
         return None
 
     def remove(self, item: QueuedInput) -> None:
-        """Drop an input whose turn exists in the store. Removing one already gone is not an error."""
+        """Drop an input whose turn exists in the store; one already gone is not an error."""
         with self.mutation():
             try:
                 (self.directory / item.name).unlink()
@@ -291,11 +285,10 @@ class PoQueue:
             self.remove(item)
 
     def capture(self) -> QueueCapture:
-        """Every pending and refused input, strictly, inside `mutation`; for a backup, not for display.
+        """Every pending and refused input, read strictly inside `mutation`, for a backup.
 
-        Entries are opened beneath trusted descriptors without following links. A regular file that
-        is not an input name is not an input; any other entry, or an input that does not parse as
-        the queue's own document, refuses the whole capture without quoting content.
+        Links are never followed. A regular file that is not an input name is skipped; any other entry, or
+        an input that is not the queue's own document, refuses the whole capture without quoting content.
         """
         with self.mutation():
             try:

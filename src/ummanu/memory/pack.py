@@ -1,8 +1,7 @@
 """Validated materialization of shipped memory packs into the instance canon.
 
-The pack is an input to the one existing memory journal.  Its ownership record
-lives beside the facts it owns, so a future manifest can remove only its own
-facts without learning anything about locally curated facts.
+A pack's ledger lives beside the facts it owns, so a later manifest removes only its own facts and
+never a locally curated one.
 """
 
 from __future__ import annotations
@@ -155,10 +154,10 @@ def materialize_product_pack(
     runtime_handoff: Callable[[Path], None] | None = None,
     runtime_export_check: Callable[[Path], None] | None = None,
 ) -> MaterializedPack:
-    """Reconcile one validated pack, its ledger, and the derived export.
+    """Reconcile one validated pack, its ledger and the derived export.
 
-    Validation is deliberately separate from this function.  Callers can parse
-    the product input before an upgrade performs any instance mutation.
+    Validation is separate (`load_product_pack`), so an upgrade can parse the pack before it changes the
+    instance.
     """
     instance_dir = Path(instance_dir).expanduser().resolve()
     data_dir = Path(data_dir).expanduser().resolve()
@@ -199,9 +198,8 @@ def materialize_product_pack(
                     target = _fact_path(facts_dir, fact_id)
                     if target.exists() or target.is_symlink():
                         transaction.remove(target)
-                # A pending ledger is durable recovery state, not an installed-digest
-                # claim.  It lets the next --no-pull run recognise the facts as ours
-                # and retry publication if the handoff below fails.
+                # A pending ledger is durable recovery state, not an installed-digest claim: the next
+                # run recognises the facts as ours and retries publication if the handoff below fails.
                 if ledger_on_disk != pending_ledger:
                     transaction.write(ledger_path, _ledger_text(pending_ledger))
                 _handoff_runtime_path(memory_root, runtime_handoff)
@@ -232,7 +230,7 @@ def materialize_product_pack(
             revision = canon_revision(facts_dir)
         except Exception as exc:  # noqa: BLE001 - every failed canon write is reported as a pack error
             _raise_reconciled_failure(exc)
-        # Targets now exist, so derive this from the old ownership rather than the filesystem.
+        # The targets exist by this point, so ownership, not the filesystem, tells added from updated.
         added = sum(fact_id not in prior["facts"] for fact_id in write_ids)
         updated = len(write_ids) - added
         return MaterializedPack(

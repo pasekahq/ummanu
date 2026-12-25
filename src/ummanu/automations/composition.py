@@ -1,10 +1,9 @@
-"""Composition root of the three background agents: ``python3 -P -m ummanu automations``.
+"""Composition root of the background agents: ``python3 -P -m ummanu automations``.
 
-Every entry — the systemd gate, an Orca precheck, a manual run — comes through here. Curator
-needs no board port and is passed straight on; steward and retro get Ummanu's canonical
-task adapters injected, so every board read/write goes through ``ummanu.tasks``.  The
-generic triggered-agent runtime stays independent: it receives only its narrow structural
-ports.  The dependency runs one way: this package imports ``ummanu``, never the reverse.
+Every entry, the systemd gate or a manual run, comes through here. Steward and retro get Ummanu's
+canonical task adapters injected, so their board access goes through ``ummanu.tasks``; curator needs no
+board port. The agent runtime sees only its narrow structural ports, and outside this package only the
+CLI entry imports it.
 """
 
 from __future__ import annotations
@@ -33,30 +32,28 @@ _SIGNAL_COMMANDS = frozenset({"scan", "precheck", "advance"})
 
 
 def _instance_path() -> Path:
-    """Resolve the same instance route as the public task commands."""
+    """Resolve the same instance as the public task commands."""
     return Path(os.environ.get("UMMANU_INSTANCE") or default_instance_path()).expanduser()
 
 
 def _data_dir(instance: Path) -> Path:
-    """Use an explicit process override or the instance-owned canonical path."""
+    """The `UMMANU_DATA_DIR` override, else the instance's own data dir."""
     configured = os.environ.get("UMMANU_DATA_DIR")
     return Path(configured).expanduser() if configured else instance_data_dir(instance)
 
 
 def _canonical_reader() -> TaskReader:
-    """Build a reader only when a signal command actually reads the board."""
+    """Build the reader; a board that is down raises the precheck's `BoardUnavailable`."""
     try:
         return TaskReader(card_client(_instance_path()))
     except TaskError as exc:
         if exc.code == "backend_unavailable":
-            # Precheck already distinguishes this historical "board is not
-            # available yet" result from a broken deterministic helper.
             raise BoardUnavailable(exc.message) from None
         raise
 
 
 def _map_signal_error(error: TaskError) -> None:
-    """Keep the steward precheck's historical deferred-board classification."""
+    """Re-raise an unavailable board as `BoardUnavailable`, which the precheck defers on."""
     if error.code == "backend_unavailable":
         raise BoardUnavailable(error.message) from None
 
@@ -75,7 +72,7 @@ def _report_board() -> StewardReportBoard:
 
 
 def _done_retention_board() -> DoneRetentionBoard:
-    """Construct no config/client/audit state until retro actually cleans Done."""
+    """Construct no config, client or audit state until retro actually cleans Done."""
 
     def build() -> tuple[TaskReader, TaskWriter]:
         instance = _instance_path()
@@ -88,14 +85,13 @@ def _done_retention_board() -> DoneRetentionBoard:
 def _steward(argv: list[str]) -> int:
     command = argv[0] if argv else "help"
     if command != "dispatch":
-        # The board adapter answers with the board's card dicts; they carry the StewardSignalCard
-        # keys, which `ummanu` cannot name without importing this package back.
+        # The board adapter's card dicts carry the StewardSignalCard keys, but the adapter cannot name
+        # that type without importing this package back.
         reader = cast(StewardSignalReader, _signal_board()) if command in _SIGNAL_COMMANDS else None
         return steward_cli.main(argv, reader=reader)
 
     parsed = triggered_main.parse_dispatch_arguments(argv[1:])
-    # A precheck skip's `--cleanup-only` must stay free of config, board and audit construction:
-    # it is a zero-side-effect early return in dispatch.run.
+    # A precheck skip must construct no config, board or audit state.
     if parsed.cleanup_only:
         return dispatch.run("steward", parsed.variant, cleanup_only=True)
     return dispatch.run("steward", parsed.variant, report_board=_report_board())

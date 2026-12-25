@@ -21,8 +21,7 @@ def context_budget_bytes(config: Mapping[str, Any] | None) -> int:
 
 
 def conversation_bytes(feed: Iterable[Any]) -> int:
-    # Native committed rows, including historical rows without metadata. Never count
-    # billing, pending requests, or a replay of the same entry a second time.
+    # Committed rows only, with or without metadata: never billing, pending requests or replays.
     return sum(len(entry.text.encode("utf-8")) for entry in feed)
 
 

@@ -1,9 +1,8 @@
 """Materialize the operator/automation split for Memory MCP clients.
 
-User sessions start the installation-owned stdio PO bridge.  Dispatcher-launched
-roles override that entry point at launch and connect to the HTTP daemon with a
-runtime-issued bearer.  These writers own only the named Ummanu MCP entries;
-all unrelated user configuration is preserved.
+User sessions start the installation-owned stdio PO bridge. Dispatcher-launched roles override that
+entry at launch and connect to the HTTP daemon with a runtime-issued bearer. These writers own only
+the named Ummanu MCP entries and preserve all other user configuration.
 """
 
 from __future__ import annotations
@@ -97,11 +96,7 @@ def _owned_codex_sections(payload: dict[str, Any]) -> set[str]:
 
 
 def reconcile_codex(path: Path, command: Path, data_dir: Path, *, dry_run: bool = False) -> bool:
-    """Replace only Ummanu's legacy/direct entry with the operator bridge.
-
-    The parsed entry decides: one that already equals the bridge entry is left where it is, whatever
-    tables follow it.
-    """
+    """Replace Ummanu's own entries with the operator bridge; an equal parsed entry stays where it is."""
     _reject_symlink(path, "Codex")
     try:
         current = path.read_text(encoding="utf-8") if path.exists() else ""
@@ -184,13 +179,11 @@ def packaged_codex_home(product_root: Path) -> Path:
 def seed_codex_home(
     home: Path, source: Path, bridge: tuple[Path, Path] | None, *, dry_run: bool = False
 ) -> tuple[str, ...]:
-    """Copy-once the packaged files `home` lacks; a `config.toml` seeded here gets the bridge entry.
+    """Copy-once the packaged files `home` lacks; returns the names written, or due under `dry_run`.
 
-    The one way a managed CODEX_HOME gets its files, whichever of install, the upgrade's `codex-home`
-    step or `reconcile_clients` reaches it first: the packaged defaults are never skipped, and with
-    `bridge` (the PO-bridge executable and data dir) a seeded config is never left without the
-    `po_memory` entry the head's `-c mcp_servers.po_memory.enabled=false` needs. An existing file
-    is left as it is. Returns the names written, or that would be under `dry_run`.
+    Install and upgrade both seed a managed CODEX_HOME only through this. With `bridge` (the PO-bridge
+    executable and data dir) a seeded `config.toml` gets the `po_memory` entry that the head's
+    `-c mcp_servers.po_memory.enabled=false` needs. An existing file is left as it is.
     """
     seeded: list[str] = []
     for name in CODEX_HOME_SEEDED_FILES:
@@ -202,7 +195,7 @@ def seed_codex_home(
             continue
         try:
             contents = (source / name).read_text(encoding="utf-8")
-            # The home will hold a login once the PO runs `codex login` into it.
+            # Private, since the home holds a login once the PO runs `codex login`.
             home.mkdir(mode=0o700, parents=True, exist_ok=True)
             write_text_atomic(destination, contents)
         except (OSError, RuntimeError) as exc:
@@ -213,12 +206,9 @@ def seed_codex_home(
 
 
 def reconciled_codex_homes(data_dir: Path) -> tuple[Path, ...]:
-    """The managed CODEX_HOMEs `reconcile_clients` writes the bridge entry into: every one the
-    resolver (`codex_preflight.resolve_codex_home`) can select.
+    """The managed CODEX_HOMEs that exist, so each one `codex_preflight.resolve_codex_home` can select.
 
-    `<data_dir>/codex-home` whenever it exists, whatever it holds: a login alone is enough for the
-    resolver to pick it. One that does not exist yet can not be selected, and seeding creates it
-    with the entry already in place. The legacy Orca home is no longer one (A20 step 7).
+    What a home holds does not matter: a login alone lets the resolver pick it.
     """
     return tuple(home for home in managed_codex_homes(data_dir) if home.exists())
 

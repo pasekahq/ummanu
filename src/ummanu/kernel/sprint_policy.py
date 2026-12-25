@@ -14,7 +14,7 @@ MAX_OPEN_SPRINT_LIMIT = 3
 
 
 def budget_thresholds(config: Mapping[str, Any] | None = None) -> dict[str, int]:
-    """Resolve effective Sprint budget thresholds without depending on the legacy façade."""
+    """The effective sprint budget thresholds; an absent or invalid one takes its default."""
     raw = config.get("sprint_budget") if isinstance(config, Mapping) else {}
     raw = raw if isinstance(raw, Mapping) else {}
     signal = positive_int(raw.get("signal")) or DEFAULT_BUDGET_SIGNAL
@@ -25,9 +25,7 @@ def budget_thresholds(config: Mapping[str, Any] | None = None) -> dict[str, int]
 
 
 def open_sprint_limit(config: dict[str, Any] | None = None) -> int:
-    """How many sprints this installation may hold open, refusing to widen on bad
-    input. An absent, unreadable or malformed setting all answer one.
-    """
+    """How many sprints this installation may hold open; any absent or invalid setting answers one."""
     raw = config.get("open_sprint_limit") if isinstance(config, dict) else None
     if raw is None or isinstance(raw, bool) or not isinstance(raw, int):
         return DEFAULT_OPEN_SPRINT_LIMIT
@@ -41,8 +39,7 @@ def open_sprint_limit_invalid(config: dict[str, Any] | None = None) -> bool:
     if not isinstance(config, dict) or "open_sprint_limit" not in config:
         return False
     raw = config["open_sprint_limit"]
-    # `True` is an int to Python and would compare equal to the limit it falls back to,
-    # so the type is judged before the value.
+    # `True` is an int equal to the fallback limit, so the type is judged before the value.
     if isinstance(raw, bool) or not isinstance(raw, int):
         return True
     return not DEFAULT_OPEN_SPRINT_LIMIT <= raw <= MAX_OPEN_SPRINT_LIMIT

@@ -1,13 +1,11 @@
-"""An exporter snapshot read back out of its bare repository: the manifest check and the live root.
+"""An exporter snapshot read back from its bare repository: the manifest check and the live root.
 
-Contract: docs/RECOVERY.md, "Fresh install and recovery" and "Snapshot repository". Recovery reads
-the tip's tree with Git plumbing against the bare repository only. Every blob is written into a
-private extraction directory and hashed on the way, and the result is checked against
-`snapshot-manifest.json` before anything outside that directory is written. The board and runs are
-read from the extraction, never from the live root.
+Contract: docs/RECOVERY.md, "Fresh install and recovery" and "Snapshot repository". The tip's tree is
+extracted into a private directory and checked against `snapshot-manifest.json` before anything outside
+that directory is written. The board and runs are read from the extraction, never from the live root.
 
-The live root is the inverse of the exporter's allowlist copy: exactly the tree's paths
-`is_exported` matches, with their bytes and executable bit. No second list of paths exists here.
+The live root is the inverse of the exporter's copy: exactly the tree's `is_exported` paths, with
+their bytes and executable bit. No second list of paths exists here.
 """
 
 from __future__ import annotations
@@ -28,7 +26,7 @@ from ummanu.infra.export_allowlist import is_exported
 _REGULAR_MODE = "100644"
 _EXECUTABLE_MODE = "100755"
 _DIGEST = re.compile(r"[0-9a-f]{64}")
-# Blobs read per `cat-file --batch`, so a large tree is never held in memory at once.
+# Blobs per `cat-file --batch`, so a large tree is never held in memory at once.
 _BATCH = 256
 # How many paths a refusal names before it counts the rest.
 _NAMED = 3
@@ -44,13 +42,13 @@ class SnapshotTree:
 
     tip: str
     root: Path
-    # path -> Git file mode of every file of the tree, the manifest included.
+    # path -> Git file mode of every file, the manifest included.
     modes: dict[str, str]
     manifest: dict[str, Any]
 
     @property
     def live_paths(self) -> list[str]:
-        """The paths the live root holds: the ones the exporter's allowlist copy would take."""
+        """The paths the live root holds."""
         return sorted(path for path in self.modes if is_exported(path))
 
 
@@ -67,7 +65,7 @@ def manifest_payload(repo: Path, tip: str) -> bytes | None:
 
 
 def parse_manifest(payload: bytes) -> dict[str, Any]:
-    """The manifest, refused by name when it is not one this product reads."""
+    """The manifest, refused by name when this product cannot read it."""
     try:
         manifest = json.loads(payload.decode("utf-8"))
     except (UnicodeError, ValueError):
@@ -140,9 +138,8 @@ def require_known_schema(manifest: dict[str, Any], lineage: tuple[str, ...]) -> 
 def live_root_state(live_root: Path, tree: SnapshotTree) -> str:
     """`absent`, `empty` or `same` (a materialisation of this tip); a divergent live root is refused.
 
-    A file the allowlist does not match (`secrets/installation.key`, `runtime.env`, a bootstrap stamp)
-    is the host's own and never a divergence; every exported path must be the tree's, byte for byte,
-    and no exported path may be extra.
+    Every exported path must be the tree's, byte for byte, with none extra. A file the allowlist does
+    not match (`secrets/installation.key`, `runtime.env`) is the host's own and never a divergence.
     """
     if not live_root.exists() and not live_root.is_symlink():
         return "absent"
@@ -162,7 +159,7 @@ def live_root_state(live_root: Path, tree: SnapshotTree) -> str:
 
 
 def stage_live_root(tree: SnapshotTree, staging: Path) -> None:
-    """Lay the live root out in `staging` (which must not exist): the tree's exported files only."""
+    """Lay the live root out in `staging` (which must not exist): the exported files only."""
     staging.mkdir()
     for path in tree.live_paths:
         _write_file(
@@ -196,7 +193,7 @@ def _differences(live_root: Path, tree: SnapshotTree) -> list[str]:
 
 
 def _regular_beneath(root: Path, relative: str) -> os.stat_result | None:
-    """The status of `root/relative` when every parent is a real directory and it is a regular file."""
+    """The status of a regular file at `root/relative` below real directories only, else None."""
     current = root
     parts = relative.split("/")
     try:
@@ -239,7 +236,7 @@ def _write_file(path: Path, payload: bytes, *, executable: bool) -> None:
 
 
 def _git(repo: Path, args: list[str], label: str) -> str:
-    # `--git-dir` names the bare repository outright, so Git never discovers another one.
+    # `--git-dir` names the bare repository, so Git never discovers another one.
     return state_repo.git(repo, ["--git-dir", str(repo), *args], label=label, error=SnapshotTreeError)
 
 

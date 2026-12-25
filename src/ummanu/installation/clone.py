@@ -51,9 +51,8 @@ def _clone_or_reuse(
             f"target {target} is not a valid instance checkout; remove a failed partial target "
             "or choose a fresh --instance-dir, no files were overwritten"
         )
-    # This checkout belongs to the runtime user.  Do not make a root Git process trust it: Git
-    # loads repository configuration before every command, including executable fsmonitor hooks.
-    # state_repo crosses to the owner before Git starts.
+    # The checkout belongs to the runtime user, and Git runs hooks its configuration names, so a root
+    # Git process must not trust it. state_repo crosses to the owner before Git starts.
     try:
         origin = state_repo.git(
             target, ["remote", "get-url", "origin"], label="inspect instance remote"
@@ -65,8 +64,8 @@ def _clone_or_reuse(
         ) from None
     if origin != remote:
         raise InstallError("existing target belongs to a different instance remote")
-    # Only a checkout explicitly prepared by `bootstrap` may continue into its
-    # first install. runtime.env alone is normal state of every live installation.
+    # Only a checkout `bootstrap` prepared may continue into its first install; runtime.env alone is
+    # normal state of a live installation.
     if not recovery and not (target / ".ummanu-bootstrap").is_file():
         raise InstallError(
             f"target {target} already contains an installation; choose --recover or use the "
@@ -106,10 +105,8 @@ def _clone_or_reuse(
 def _checkout_changes(target: Path, *, label: str) -> str:
     """The instance checkout's local changes, one porcelain entry per line; empty when clean.
 
-    An untracked file the export allowlist does not match (`secrets/installation.key`,
-    `runtime.env`, `board-store.env`) is the host's own and never a checkpoint change, so it is not
-    one here: no product code keeps a `.gitignore` entry for it any more (docs/RECOVERY.md,
-    "Local-file exclusion"). Every other change, tracked or untracked, still counts.
+    An untracked file the export allowlist does not match (`secrets/installation.key`, `runtime.env`)
+    is the host's own and not a change (docs/RECOVERY.md, "Local-file exclusion").
     """
     output = state_repo.git(target, ["status", "--porcelain", "-z", "--untracked-files=all"], label=label)
     return "\n".join(
@@ -165,7 +162,7 @@ def _clone_instance(
 
 
 def _validate_initial_clone(staging: Path, remote: str) -> None:
-    """Prove the bounded clone is the remote's checked-out branch tip before adoption."""
+    """Prove the bounded clone is the remote's default-branch tip before adoption."""
 
     def inspect(args: list[str], label: str) -> str:
         return _run(["git", "-C", str(staging), *args], label=label)
@@ -200,9 +197,9 @@ class SnapshotCheckout:
 
     tip: str
     repository: Path
-    # The extracted tree: `state/board` and `state/runs` are read here, never from the live root.
+    # The extracted tree; `state/board` and `state/runs` are read here, never from the live root.
     checkpoint_root: Path
-    # Private staging beside the live root that holds `checkpoint_root`; the caller removes it.
+    # Private staging beside the live root holding `checkpoint_root`; the caller removes it.
     scratch: Path
     changed: bool
     detail: str
@@ -210,13 +207,12 @@ class SnapshotCheckout:
 
 
 def _reads_remote_shape(target: Path, *, recovery: bool, dry_run: bool) -> bool:
-    """The one shape decision (docs/RECOVERY.md, "Two remote shapes"): whether the clone step reads
-    the remote tip before it decides how to clone, for `install`, `recover` and `bootstrap` alike.
+    """Whether the clone step reads the remote tip before it decides how to clone.
 
-    A recovery into an absent or empty target reads it; a dry run there stays offline. A live root an
-    earlier snapshot recovery or bootstrap laid out (an `instance.yaml` and no `.git`) is read by a
-    recovery and by the first install of a bootstrapped target. A work-tree target, any other
-    non-empty target and a fresh install never read it.
+    The one shape decision of `install`, `recover` and `bootstrap` (docs/RECOVERY.md, "Two remote
+    shapes"). A recovery reads it for an absent or empty target, except in a dry run, which stays
+    offline. A live root laid out from a snapshot (`instance.yaml`, no `.git`) is read by a recovery and
+    by the first install after a bootstrap. No other target reads it.
     """
     if not target.exists() or (target.is_dir() and not any(target.iterdir())):
         return recovery and not dry_run
@@ -234,12 +230,11 @@ def _snapshot_checkout(
 ) -> SnapshotCheckout | None:
     """The clone step for a snapshot remote, or None when the remote tip is a legacy checkpoint.
 
-    The shape decision reads the remote tip from a depth-1 bare clone in private staging: a tree
-    with `snapshot-manifest.json` at its root is an exporter snapshot. Its tree is extracted and
-    checked against the manifest, and the live root is checked against the tree, before anything
-    outside the staging is written. Then the bare clone becomes the snapshot repository (or an
-    existing one there is fast-forwarded to the tip), the takeover marker names the tip, and the
-    live root is laid out in staging and moved into place. A dry run writes none of that.
+    A depth-1 bare clone in private staging shows the shape: a snapshot has `snapshot-manifest.json` at
+    its root. The tree is checked against the manifest, and the live root against the tree, before
+    anything outside the staging is written. Then the clone becomes the snapshot repository (an existing
+    one is fast-forwarded), the takeover marker names the tip and the live root is moved into place. A
+    dry run stops before those writes.
     """
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -273,7 +268,7 @@ def _snapshot_checkout(
             raise InstallError(f"snapshot instance.yaml: {exc}") from None
         live_root_in_data = _snapshot_layout(target, data_dir, repository)
         live = snapshot_tree.live_root_state(target, tree)
-        # Shape (b): the live root `<data>/<name>` and this staging beside it, exactly, are not data.
+        # The live root `<data>/<name>` and this staging beside it, exactly, are not data.
         not_data = (target, scratch) if live_root_in_data else ()
         bootstrap_evidence = _checked_data_target(data_dir, ignore=not_data)
         existing = _existing_snapshot_tip(repository)
@@ -291,8 +286,8 @@ def _snapshot_checkout(
         changed = live != "same" or existing != tip
         inside_data = repository.is_relative_to(data_dir) or live_root_in_data
         if inside_data and (not _data_target_entries(data_dir, not_data) or bootstrap_evidence):
-            # The checkpoint step accepts a data root only empty or laid out by ummanu, so lay it out
-            # before the snapshot repository or the live root becomes one of its entries.
+            # The checkpoint step accepts only an empty or laid-out data root, so lay it out before the
+            # snapshot repository or the live root becomes one of its entries.
             init_layout(data_dir)
         if not existing:
             _adopt_snapshot_repository(staging, repository, installation_user)
@@ -327,14 +322,12 @@ def _snapshot_checkout(
 
 
 def _snapshot_layout(target: Path, data_dir: Path, repository: Path) -> bool:
-    """The one layout check of a snapshot recovery; True for shape (b), False for (a), else refused.
+    """Whether the live root is a direct child of the data directory; unsupported layouts are refused.
 
-    Accepted (docs/RECOVERY.md, "Snapshot recovery"):
-    (a) the live root and the data directory are disjoint, neither containing the other;
-    (b) the live root is a direct child of the data directory, `<data>/<name>` (`data_dir: ..`).
-    In both the snapshot repository lies outside the live root. Anything inside the live root
-    would be written before the live root is laid out, which then could no longer be absent or
-    empty; a live root deeper in the data directory would make its parents look like data.
+    Accepted (docs/RECOVERY.md, "Snapshot recovery"): a live root outside the data directory, or
+    `<data>/<name>`. The data directory and the snapshot repository must lie outside the live root:
+    written first, they would leave it neither absent nor empty. A deeper live root would make its
+    parents look like data.
     """
     for location, label in ((data_dir, "data directory"), (repository, "snapshot repository")):
         if location == target or location.is_relative_to(target):
@@ -398,7 +391,7 @@ def _snapshot_git(repository: Path, args: list[str], label: str, *, input: str |
 
 
 def _existing_snapshot_tip(repository: Path) -> str:
-    """The snapshot branch tip of a repository already at the location; "" when there is none yet."""
+    """The snapshot branch tip of an existing repository; "" when there is none yet."""
     if repository.is_symlink() or (repository.exists() and not repository.is_dir()):
         raise InstallError(f"snapshot repository {repository} is not a directory; no files were overwritten")
     if not repository.exists() or not any(repository.iterdir()):
@@ -425,7 +418,7 @@ def _adopt_snapshot_repository(staging: Path, repository: Path, installation_use
     while not parent.exists():
         first_created, parent = parent, parent.parent
     repository.parent.mkdir(parents=True, exist_ok=True)
-    # The exporter stages its cuts beside the repository, so a parent recovery created is the user's too.
+    # The exporter stages its cuts beside the repository, so the user must own a created parent too.
     if first_created is not None:
         _set_installation_owner(first_created, installation_user)
     _set_installation_owner(staging, installation_user)
@@ -483,7 +476,7 @@ def _fast_forward_snapshot_repository(
     if ancestry.returncode == 1:
         advice = "preserve and inspect it"
         if _snapshot_extends(repository, tip, existing):
-            # The host lost its board after a cut and before that cut's push window.
+            # The local repository holds a cut the host never pushed.
             advice = (
                 "it only adds snapshots the remote lacks; publish them as the installation user with "
                 f"`git --git-dir {repository} push REMOTE {SNAPSHOT_REF}` and rerun the same command"
@@ -530,7 +523,7 @@ def _mark_recovered_tip(repository: Path, tip: str) -> None:
 def _materialize_live_root(
     tree: snapshot_tree.SnapshotTree, target: Path, staging: Path, installation_user: str | None
 ) -> None:
-    """Lay the live root out in staging and move it into place; an absent or empty target only."""
+    """Lay the live root out in staging and move it into an absent or empty target."""
     snapshot_tree.stage_live_root(tree, staging)
     _set_installation_owner(staging, installation_user)
     claimed_target = False

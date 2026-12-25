@@ -1,22 +1,13 @@
-"""Read the production dispatcher's durable tick telemetry.
+"""Read the production dispatcher's durable tick telemetry and resource-probe cache.
 
-The dispatcher that actually moves cards on this host is `ummanu dispatcher production-tick`.
-It records how each terminal tick ended under `tick_telemetry` in its own state file — see
-`ummanu.dispatch.production.record_tick_telemetry` for the writer and the field meanings.
+`ummanu.dispatch.production.record_tick_telemetry` writes the record under `tick_telemetry` in the
+dispatcher's state file and defines its fields. `runtime/health.py` and the steward's `signals.py`
+share this reader, so one place knows where the file is and what a missing one means.
 
-Both readers of that record live outside the dispatcher's process: `runtime/health.py` and the
-steward's `signals.py`. They share this module so there is one place that knows where the file is
-and what a missing or unusable one means. The dispatcher's resource-probe cache is resolved here
-too (`resource_health_path`).
-
-Read through the file, never by importing the dispatcher: an agent's unit runs in its own
-worktree with its own environment, and the state file is the durable boundary between the two.
-
-Path resolution follows the dispatcher's own, so the reader lands on the file the writer writes on
-any installation: `--data-dir`/`UMMANU_DATA_DIR` first, then `data_dir` out of the instance the
-dispatcher unit is started with. A reader's own unit gets that instance from `UMMANU_INSTANCE`,
-falling back to the directory of its rendered `UMMANU_RUNTIME_ENV_FILE`. `UMMANU_PRODUCTION_STATE`
-overrides the whole file.
+An agent's unit has its own worktree and environment, so the file is the boundary and the dispatcher is
+never imported. The path resolves as the dispatcher's own does: `UMMANU_DATA_DIR`, then `data_dir` of
+the instance in `UMMANU_INSTANCE`, else beside `UMMANU_RUNTIME_ENV_FILE`, else the default one.
+`UMMANU_PRODUCTION_STATE` overrides the whole file.
 """
 
 from __future__ import annotations
@@ -40,11 +31,10 @@ DEFAULT_INSTANCE = default_instance_path()
 
 
 def _instance_from_runtime_env() -> Path | None:
-    """The instance dir implied by the role unit's own env-file path, or None if it has none.
+    """The directory of the unit's `UMMANU_RUNTIME_ENV_FILE`, or None when it is unset.
 
-    Every packaged agent unit is rendered with `UMMANU_RUNTIME_ENV_FILE=<instance>/runtime.env`, so on an
-    installation whose instance is not the default one, a role that was never handed
-    UMMANU_INSTANCE still resolves the instance the dispatcher runs against.
+    Packaged agent units render that file in the instance directory, so a role without
+    `UMMANU_INSTANCE` still finds a non-default instance.
     """
     configured = env_value("UMMANU_RUNTIME_ENV_FILE", nonempty=True)
     return Path(configured).expanduser().parent if configured else None
@@ -57,11 +47,9 @@ def instance_file() -> Path:
 
 
 def instance_host_configuration() -> tuple[dict | None, str | None]:
-    """The validated host section of this process's instance, or a safe diagnostic.
+    """The validated host section of this process's instance, or None and a diagnostic.
 
-    The only permitted ``ummanu.automations`` edge into the rest of Ummanu is this runtime boundary.  The
-    dispatcher-state reader and health command both need the same installation identity, so keep
-    configuration parsing here rather than letting a role reach into the importing checkout.
+    Read here so no role takes its configuration from the checkout it was imported from.
     """
     path = instance_file()
     try:
@@ -71,9 +59,7 @@ def instance_host_configuration() -> tuple[dict | None, str | None]:
     errors = validate(instance, "instance", path.name)
     if errors:
         return None, f"invalid {path}: {'; '.join(str(error) for error in errors)}"
-    if not isinstance(
-        instance, dict
-    ):  # The schema currently guarantees this; do not fail open if it changes.
+    if not isinstance(instance, dict):  # The schema guarantees this; do not fail open if it changes.
         return None, f"invalid {path}: instance root is not an object"
     host = instance.get("host", {})
     if not isinstance(host, dict):
@@ -84,8 +70,7 @@ def instance_host_configuration() -> tuple[dict | None, str | None]:
 def instance_data_dir() -> Path | None:
     """The installation's `data_dir` as the dispatcher resolves it, or None if it cannot be read.
 
-    None is not an error: the caller falls back to the home default and reports the path it looked
-    at. An instance that cannot be parsed must not take down the health command.
+    The caller falls back to the home default, so an unparseable instance cannot take down health.
     """
     try:
         return _configured_data_dir(instance_file())
@@ -101,30 +86,25 @@ def data_dir() -> Path:
 
 
 def state_path() -> Path:
-    """Recomputed per call, not frozen at import, so a test (or a unit with its own env) sees the
-    override it just set — an import-time constant would freeze the wrong data plane for any
-    process that resolves its environment after import."""
+    """The dispatcher's state file, resolved per call so it follows the current environment."""
     configured = env_value("UMMANU_PRODUCTION_STATE", nonempty=True)
     return Path(configured) if configured else data_dir() / "dispatcher" / "production-state.json"
 
 
 def resource_health_path() -> Path:
-    """The resource-probe cache the production dispatcher keeps, resolved like `state_path()`.
+    """The resource-probe cache the dispatcher keeps beside its state (writer: `HeadHealth`).
 
-    Writer: `ummanu.head_health.HeadHealth`, next to the dispatcher's own state under
-    `<data_dir>/dispatcher/`. The steward reads it to see the verdict the dispatcher actually acted
-    on instead of running its own paid probes. `UMMANU_PRODUCTION_RESOURCE_HEALTH` overrides the file.
+    `UMMANU_PRODUCTION_RESOURCE_HEALTH` overrides the file.
     """
     configured = env_value("UMMANU_PRODUCTION_RESOURCE_HEALTH", nonempty=True)
     return Path(configured) if configured else _resource_health_path(data_dir())
 
 
 def read_resource_health() -> dict[str, dict] | None:
-    """{resource: {status, last_transition}} from the dispatcher's cache, or None when it cannot be read.
+    """{resource: {status, last_transition}} from the dispatcher's cache, or None when unreadable.
 
-    None is "nothing was measured", distinct from an empty cache: the caller keeps its previous
-    baseline rather than resetting it, so a transient unreadable file cannot erase a flip.
-    `last_transition` is the entry's own (`head_health._cache_entry`), {} when it has none yet.
+    None means nothing was measured, unlike an empty cache: the caller keeps its previous baseline, so
+    a transient read failure cannot erase a flip. `last_transition` is {} until one is recorded.
     """
     try:
         cache = json.loads(resource_health_path().read_text(encoding="utf-8"))
@@ -148,8 +128,7 @@ def read_resource_health() -> dict[str, dict] | None:
 class TickTelemetry:
     """What the dispatcher durably recorded about its ticks, or why nothing could be read.
 
-    `unavailable` carries the reason as a short slug and is never silently the same as "the
-    dispatcher is fine and quiet".
+    `unavailable` is the reason as a short slug; it never means "healthy and quiet".
     """
 
     path: Path
@@ -159,17 +138,15 @@ class TickTelemetry:
     unhealthy: tuple[dict, ...] = ()
     unhealthy_total: int = 0
     tick_seq: int = 0
-    # The open incident (one continuous run of unhealthy ticks) or {} when the pipeline is not in
-    # one, and the last closed one with the healthy tick that ended it. The counters next to them
-    # are monotonic within a generation, so a reader can dedupe on them the way it dedupes on
-    # `unhealthy_total` — see `ummanu.dispatch.production._record_incident`.
+    # `incident` is the open run of unhealthy ticks, or {}; `recovery` is the last closed one with the
+    # healthy tick that ended it. The totals are monotonic within a generation, so readers dedupe on
+    # them.
     incident: dict = field(default_factory=dict)
     incident_total: int = 0
     recovery: dict = field(default_factory=dict)
     recovery_total: int = 0
-    # Which telemetry history the counters above belong to. Empty means the writer never stamped
-    # one (a host still on an older product); a reader that dedupes on the counters must treat
-    # that as "cannot tell" rather than as a change.
+    # The telemetry history the counters belong to. Empty means the writer stamped none, which a reader
+    # must treat as "cannot tell", not as a change.
     generation: str = ""
 
     @property
@@ -187,8 +164,7 @@ def read() -> TickTelemetry:
         return TickTelemetry(path, unavailable="production-state-unreadable")
     telemetry = payload.get("tick_telemetry") if isinstance(payload, dict) else None
     if not isinstance(telemetry, dict):
-        # The state file exists but carries no tick telemetry: a dispatcher that has not ticked
-        # since this record was introduced, or a host still running an older product.
+        # The dispatcher has not recorded a tick in this state file.
         return TickTelemetry(path, unavailable="tick-telemetry-missing")
     last = telemetry.get("last")
     unhealthy = telemetry.get("unhealthy")
@@ -219,11 +195,9 @@ def _counter(value) -> int:
 
 
 def describe(entry: dict) -> str:
-    """One-line diagnostic for a recorded tick: its status, and what actually went wrong.
+    """One-line diagnostic for a recorded tick: its status, caught errors and degraded actions.
 
-    Both kinds of failure are named: the errors the tick caught, and the action outcomes that
-    reported a failed operation without raising. A tick red only because of the latter would
-    otherwise print its status and nothing an operator can act on.
+    A tick can be red only because an action reported failure without raising, so both are named.
     """
     parts = [str(entry.get("status") or "unknown")]
     reason = str(entry.get("reason") or "")
@@ -252,8 +226,7 @@ def describe(entry: dict) -> str:
 def describe_incident(incident: dict) -> str:
     """One-line diagnostic for an incident: when it started, how long it ran, what caused it.
 
-    The cause is the tick that opened it, not the newest failing one: every tick of a board outage
-    says the same thing, and what an operator needs is where it began.
+    The cause is the tick that opened it: later ticks of one outage repeat it.
     """
     if not incident:
         return ""

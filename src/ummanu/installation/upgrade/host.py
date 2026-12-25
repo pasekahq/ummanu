@@ -60,12 +60,11 @@ from ummanu.webfront.commands import (
 def step_pipeline_state(context: UpgradeContext) -> StepResult:
     """Put the dispatcher's untracked run journals back from the instance checkpoint.
 
-    `state/pipeline/` lives in the pipeline worktree but is not tracked, so a worktree the previous
-    step recreated comes back without the journals every checkpoint exports (ummanu-1). The restore
-    is install's own and keeps its refusal: a live journal that does not extend the checkpoint fails
-    the step and is never overwritten.
+    `state/pipeline/` is not tracked, so a pipeline worktree the previous step recreated comes back
+    without it. As in install, a live journal that does not extend the checkpoint fails the step and is
+    never overwritten.
     """
-    # installation imports this module; the restore lives there with install's own call of it.
+    # Deferred: `installation` imports this module.
     from ummanu.installation.materialize import materialize_pipeline_state, pipeline_state_path
     from ummanu.installation.models import InstallError
 
@@ -115,20 +114,14 @@ def step_pipeline_state(context: UpgradeContext) -> StepResult:
 def step_web_front_config(context: UpgradeContext) -> StepResult:
     """Render `<data>/webfront/Caddyfile` from `host.web_front.sites`, before `step_host` starts the front.
 
-    The file is data-directory state (it carries the bcrypt hash) and is not in any checkpoint or
-    snapshot, so a recovered host had nothing for `caddy validate` to read (ummanu-53 P12). The sites
-    are instance config, which recovery brings back; the hash and session secret are in the store.
-    The render is `ummanu web-front render` itself, run as the installation key's owner the way
-    `state_repo.run_as_git_child` crosses identity: root never reads that user's key, and the file is
-    written by the account whose Caddy reads it.
+    The file carries the bcrypt hash and is in no checkpoint or snapshot, so a recovered host has none
+    until this step renders it from instance config and the secret store. It runs `ummanu web-front
+    render` as the installation key's owner: root never reads that key, and the account whose Caddy
+    reads the file writes it.
 
-    An installation that has not moved its sites into instance config yet keeps the file it has,
-    byte for byte: nothing is rendered, removed or rewritten. Install and recover refuse that state
-    up front (`installation.check_prerequisites`); an upgrade over a host with no file and no sites
-    only says so, and leaves the front to `step_host` as before.
-
-    The upstream port is the one the installed web unit serves, drop-ins included, so the front
-    proxies to the port the transport listens on; without an installed web unit the default stays.
+    Without configured sites nothing is rendered, removed or rewritten; install and recover refuse that
+    state up front (`installation.materialize.check_prerequisites`). The upstream port is the one the
+    installed web unit serves, drop-ins included.
     """
     name = "web-front-config"
     report = context.report
@@ -181,7 +174,7 @@ def step_web_front_config(context: UpgradeContext) -> StepResult:
     for site in sites:
         argv += ["--site", site]
     try:
-        # The product this process runs, whoever the child runs as.
+        # The child must run this process's product, whoever it runs as.
         completed = state_repo.run_as_git_child(
             context.instance_path,
             argv,
@@ -204,7 +197,7 @@ def step_web_front_config(context: UpgradeContext) -> StepResult:
 
 
 def _render_failure(completed: subprocess.CompletedProcess[str]) -> str:
-    """The verb's own message from its JSON error line, else its exit status."""
+    """The verb's own message from its JSON error line, else the exit status."""
     for line in reversed((completed.stderr or "").strip().splitlines()):
         try:
             message = json.loads(line).get("message")
@@ -237,8 +230,8 @@ def step_host(context: UpgradeContext) -> StepResult:
         data_dir=report.data_dir,
         instance_dir=context.instance_path,
     )
-    # Upgrade retains its project availability policy; unit requirements come from the same
-    # canonical desired state doctor assesses, using this upgrade's explicit target catalogue.
+    # Upgrade keeps its project availability policy; unit requirements come from the canonical desired
+    # state doctor assesses.
     projects = build_expectations(
         report.bindings,
         report.host,
@@ -287,8 +280,8 @@ def step_host(context: UpgradeContext) -> StepResult:
         change.kind == "unit" and change.name.startswith(_component_unit_prefix(report, MEMORY_COMPONENT))
         for change in pending
     )
-    # Both web units count: the front is `PartOf=` the transport, so a change to either is a change
-    # the pair has to be restarted for, and restarting the transport is what restarts the pair.
+    # Both web units count: the front is `PartOf=` the transport, so restarting the transport restarts
+    # the pair.
     context.web_unit_changed = any(
         change.kind == "unit" and change.name.startswith(_component_unit_prefix(report, WEB_COMPONENT))
         for change in pending
@@ -315,8 +308,7 @@ def step_host(context: UpgradeContext) -> StepResult:
 def step_runtime_owner(context: UpgradeContext) -> StepResult:
     """Give the runtime user back `runtime.env`, `.gitignore` and `.git` after a root-run upgrade.
 
-    A no-op for absent paths and for a non-root run.  `runtime.env` is read first so a malformed
-    file fails here, before any later step relies on it.
+    `runtime.env` is read first, so a malformed file fails here before a later step relies on it.
     """
     try:
         read_runtime_env(context.instance_path, require_ignored=False)
@@ -337,24 +329,12 @@ def step_runtime_owner(context: UpgradeContext) -> StepResult:
 
 
 def step_board_store(context: UpgradeContext) -> StepResult:
-    """Bring a configured board store to the schema this build ships (§7.4).
+    """Bring a configured board store to the schema this build ships.
 
-    Three outcomes, and the first of them is the one that matters today. An installation with no
-    `board-store.env` has no store to migrate — that is every installation until the card that
-    provisions one lands — so the step is an explicit no-op and the upgrade proceeds exactly as it
-    did before this step existed. It is not a warning and it never stops the run.
-
-    With a complete file it reconciles the file's git exclusion, connects as `ummanu_owner` and
-    applies what Alembic owes, naming both. With a file that is present but partial, unreadable,
-    unreachable or **tracked by the instance repository** it fails with that reason: a store that
-    is configured and broken is not something an upgrade may walk past, because the next step it
-    would walk to is a service restart.
-
-    The exclusion is reconciled here and enforced in `board_store.resolve`, so this step is where
-    an operator *sees* it and not the only place it happens.
-
-    It runs after `step_dependencies` because SQLAlchemy, Alembic and the driver have to be
-    installed before it can connect, which is exactly where §7.4 places it.
+    No `board-store.env` means no store to migrate, and the step is skipped. A file that is
+    partial, unreadable, not private or on the snapshot export's path, or a store that does not answer,
+    fails the step: later steps restart services on that store.
+    Runs after `step_dependencies`, which installs the driver and Alembic.
     """
     path = store_path(context.instance_path)
     if not path.exists() and not path.is_symlink():

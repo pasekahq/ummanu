@@ -1,16 +1,15 @@
-"""Supported fresh-install and recovery flow, from a legacy Git checkpoint or an exporter snapshot.
+"""Fresh-install and recovery flow, from a legacy Git checkpoint or an exporter snapshot.
 
-The private instance repository is the only portable input. This module turns its normalized
-checkpoint into a new local data plane and then calls the same materializer ``ummanu upgrade``
-uses.
+The private instance repository is the only portable input: its checkpoint becomes a new local data
+plane, and then the materializer ``ummanu upgrade`` uses runs.
 
-The secret store opens before anything reads ``runtime.env``, because on a clean host that file
-does not exist yet: it is what the store writes once the recovery phrase rebuilds the
-installation key. Without the phrase the recovery still brings back everything that needs no
-credentials and reports which secrets stayed locked or went missing.
+The secret store opens before anything reads ``runtime.env``, which on a clean host is the store's
+output. Without the recovery phrase, everything that needs no credentials still comes back, and the
+locked or missing secrets are reported.
 
-It deliberately does not install the board store (`bootstrap` does): its supported version is a
-product decision gate, so a missing store is reported before any live state is written."""
+The board store is installed by `bootstrap`, not here; a missing one is reported before any live state
+is written.
+"""
 
 from __future__ import annotations
 
@@ -96,10 +95,10 @@ PRODUCT_MARKERS = (Path("packaging") / "codex-home", Path("skills") / "manifest.
 
 
 def _product_root(args: argparse.Namespace) -> Path:
-    """The checkout this install materializes from, refused here if it is not one.
+    """The checkout this install materializes from: named, configured or the home default.
 
-    Named, else configured, else the home default — never the checkout running this module. A path
-    that holds no product would otherwise surface as an ENOENT from whichever step read it first.
+    Never the checkout running this module. A path without a product is refused here, before a later
+    step fails on it with an ENOENT.
     """
     if args.product_root:
         root = Path(args.product_root).expanduser().resolve()
@@ -120,7 +119,7 @@ def _product_root(args: argparse.Namespace) -> Path:
 def _checkpoint_held(data_dir: Path) -> Iterator[None]:
     """Keep a running installation's checkpoint timer from exporting its empty board over the checkpoint.
 
-    A target without `dispatcher/` never ran a checkpoint, so nothing is created there.
+    A target without `dispatcher/` never ran a checkpoint and gets no lock.
     """
     if not (data_dir / "dispatcher").is_dir():
         yield
@@ -153,7 +152,7 @@ def _restore_board_and_po(
     )
 
     def restore_board() -> None:
-        # The progress file outlives the store: a volume lost again after recovering this tip is empty.
+        # The progress file outlives the store: a volume lost again after this recovery is empty.
         if (progress.get("board") == "complete" or recovered_board_completion) and not (
             cards and board_is_empty(target)
         ):
@@ -161,8 +160,8 @@ def _restore_board_and_po(
             if recovered_board_completion:
                 _write_recovery_progress(progress_path, identity, board="complete")
             return
-        # `<data>/board` is also the checkpoint timer's export: a run since the materialization above, or
-        # since an interrupted attempt, left the empty board there. Lay the checkpoint out again.
+        # A checkpoint run since the first materialization may have exported the empty board into
+        # `<data>/board`. Lay the checkpoint out again.
         materialize_checkpoint(checkpoint_root, data_dir)
         for component in ("board", "runs"):
             _set_installation_owner(data_dir / component, args.installation_user)
@@ -171,8 +170,8 @@ def _restore_board_and_po(
         result.add("board", "changed", f"{restored} card(s) at parity")
         _write_recovery_progress(progress_path, identity, board="complete")
 
-    # Board progress never skips the PO phase: admission authority decides. The source is the
-    # selected checkpoint, not `<data>/board`, which a running installation's export rewrites.
+    # Board progress never skips the PO phase: admission authority decides. The source is the selected
+    # checkpoint, because a running installation's export rewrites `<data>/board`.
     with _checkpoint_held(data_dir):
         changed = restore_po(
             data_dir,
@@ -196,11 +195,10 @@ def _restore_without_credentials(
     checkpoint_root: Path | None = None,
     written: tuple[Path, ...] = (),
 ) -> None:
-    """Recover everything that does not go through the board.
+    """Recover everything that needs no runtime secret; a locked store costs credentials, not the rest.
 
-    A locked store costs the operator their credentials, not their installation. What is left undone
-    is named as skipped rather than quietly attempted with half a configuration, and the caller then
-    fails with the secret report.
+    Host activation is reported as skipped, never attempted with half a configuration, and the caller
+    then fails with the secret report.
     """
     report = _validated_instance(target)
     assert report.data_dir is not None
@@ -283,9 +281,8 @@ def install(args: argparse.Namespace) -> InstallResult:
         result.add("mode", "failed", "full live-host adoption is not supported by this flow")
         return result
     try:
-        # bootstrap creates this user before the first install. Its stamp is also
-        # checked by _clone_or_reuse, so it is the narrow exception to the usual
-        # refusal to touch an existing installation user.
+        # `bootstrap` creates this user before the first install, so its stamp is the one exception to
+        # refusing an existing installation user.
         bootstrap_checkout = (target / ".ummanu-bootstrap").is_file()
         _ensure_installation_user(
             args.installation_user,
@@ -299,10 +296,9 @@ def install(args: argparse.Namespace) -> InstallResult:
             else ("would-change" if args.dry_run else "changed"),
             args.installation_user,
         )
-        # A retry may need its already-restored managed credential to update the
-        # checkpoint checkout. Repair the previous partial run before that first
-        # user-owned consumer; the post-secret call below closes the same barrier
-        # for files materialized by this invocation.
+        # A retry may need its restored credential to update the checkout, so hand over what the
+        # previous partial run left before that first user-owned consumer. The call after the secret
+        # store covers the files this invocation writes.
         if recovery and not args.dry_run and key_path(target).exists():
             ownership_report = _validated_instance(target)
             assert ownership_report.data_dir is not None
@@ -312,9 +308,8 @@ def install(args: argparse.Namespace) -> InstallResult:
                 recovery_data_dir,
                 args.installation_user,
             )
-        # A supplied bootstrap capability can authenticate a reused recovery
-        # checkout too, so consume it only when this non-dry-run invocation
-        # will execute one of those remote paths.
+        # Bootstrap material can also authenticate a reused recovery checkout. It is consumed only when
+        # this run executes one of those remote paths.
         needs_clone = not target.exists() or (target.is_dir() and not any(target.iterdir()))
         if not args.dry_run and (
             needs_clone
@@ -322,9 +317,8 @@ def install(args: argparse.Namespace) -> InstallResult:
             or getattr(args, "bootstrap_credential_stdin", False)
         ):
             bootstrap, disposable_bootstrap = _bootstrap_credential(args, target)
-        # The one shape decision (docs/RECOVERY.md, "Two remote shapes"). An exporter snapshot takes
-        # the snapshot path; a legacy checkpoint and every target that does not read the shape take
-        # the clone step below unchanged.
+        # A snapshot takes its own path; a legacy checkpoint, and every target that does not read the
+        # shape, takes the clone step.
         if _reads_remote_shape(target, recovery=recovery, dry_run=args.dry_run):
             snapshot = _snapshot_checkout(
                 args.instance_remote,
@@ -357,16 +351,14 @@ def install(args: argparse.Namespace) -> InstallResult:
                 else ("would-change" if args.dry_run else "changed"),
                 detail,
             )
-        # Board and runs: the checkout of a legacy checkpoint, or the snapshot's extracted tree.
+        # The checkout of a legacy checkpoint, or the snapshot's extracted tree.
         checkpoint_root = snapshot.checkpoint_root if snapshot is not None else target
         if args.dry_run and not target.exists():
             result.add("secret-store", "skipped", "available only after clone")
             result.add("runtime-env", "skipped", "available only after clone")
             return result
-        # The store opens before anything reads runtime.env, because on a clean
-        # host that file is the store's output and does not exist yet.
         runtime_env = _runtime_env_file(target, args.runtime_env)
-        # Before the store writes: which of its file targets in the data directory are new.
+        # Which file targets in the data directory are new, asked before the store writes.
         created = _checked_file_targets(target)
         secrets = _open_secret_store(
             target,
@@ -376,11 +368,10 @@ def install(args: argparse.Namespace) -> InstallResult:
         )
         result.add("secret-store", *_secret_store_step(secrets))
         _add_secret_steps(result, secrets)
-        # This run's own files in the data directory: the file targets it created there.
         written = tuple(item.path for item in secrets.materialized if _named_path(item.path) in created)
 
-        # Secret recovery can create a root-owned 0600 installation key. Cross
-        # ownership once, before any runtime-user Git or remote consumer starts.
+        # Secret recovery can create a root-owned 0600 installation key. Cross ownership before any
+        # runtime-user Git or remote consumer starts.
         if recovery and not args.dry_run:
             ownership_report = _validated_instance(target)
             assert ownership_report.data_dir is not None
@@ -400,8 +391,7 @@ def install(args: argparse.Namespace) -> InstallResult:
         try:
             values = read_runtime_env(target, args.runtime_env)
         except RuntimeEnvMissing as exc:
-            # A legacy board-only catalog is inert after this migration. It
-            # must not force a recovery phrase merely to recreate transport.
+            # A catalog without a runtime-env secret must not force a recovery phrase.
             runtime_loaded = False
             runtime_required = any(
                 entry.get("target") == "runtime-env" for entry in (*secrets.locked, *secrets.missing)
@@ -418,8 +408,8 @@ def install(args: argparse.Namespace) -> InstallResult:
         except OSError:
             canonical_runtime_env = False
         if bootstrap_checkout and runtime_loaded:
-            # A bootstrap checkout may hold a runtime.env that carries none of the store's
-            # variables, so on it the file being there does not say they arrived.
+            # A bootstrap checkout's runtime.env may carry none of the store's variables, so its
+            # presence does not prove they arrived.
             unavailable = sorted(
                 {
                     str(entry["environment"])
@@ -574,8 +564,8 @@ def install(args: argparse.Namespace) -> InstallResult:
                     _write_recovery_progress(progress_path, identity, memory="complete")
             else:
                 _write_recovery_progress(progress_path, identity, memory="started")
-                # In a child process: the host step starts `ummanu-memory-mcp`, and this process must
-                # not still hold its own copy of the embedding model beside it (ummanu-53 P14).
+                # In a child process: the host step starts `ummanu-memory-mcp`, and this process must not
+                # hold its own copy of the embedding model beside it.
                 count = rebuild_memory_index(
                     data_dir,
                     target,

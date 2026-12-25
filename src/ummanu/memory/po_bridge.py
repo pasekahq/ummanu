@@ -1,10 +1,9 @@
 """Per-client stdio bridge from an ordinary operator session to Memory HTTP MCP.
 
-Claude and Codex start this process from their user-level MCP configuration.  The
-bridge, rather than either provider process, owns the interactive PO ``HeadRun``:
-its PID is the liveness boundary and its opaque bearer never appears in client
-configuration or the model context.  Pipeline roles never start this command;
-their launchers continue to issue card- and sprint-bound grants directly.
+Claude and Codex start this process from their user-level MCP configuration. The bridge, not the
+provider process, owns the interactive PO ``HeadRun``: its PID is the liveness boundary, and its bearer
+never appears in client configuration or the model context. Pipeline roles never start it; their
+launchers issue card- and sprint-bound grants directly.
 """
 
 from __future__ import annotations
@@ -61,8 +60,8 @@ def bind_operator(data_dir: str | Path | None = None) -> BridgeBinding:
     pid_path = bindings / "po-bridges" / f"{run_id}.pid"
     run = HeadRun(
         run_id=run_id,
-        # Named, not defaulted: a hand-built spec carries the record rule and would mark this live
-        # bridge as a legacy Orca record. Its liveness is its own heartbeat, as a local-pty head's is.
+        # Named, because a hand-built spec defaults to the legacy runtime. The bridge's liveness is its
+        # own heartbeat, as a local-pty head's is.
         spec=HeadSpec(profile_id="memory-po-bridge", adapter="mcp-stdio", runtime=LOCAL_PTY_RUNTIME),
         workspace=os.getcwd(),
         task_ref=TaskRef.standing("interactive"),
@@ -91,8 +90,8 @@ async def _call(binding: BridgeBinding, url: str, name: str, arguments: dict[str
         ):
             await session.initialize()
             result = await session.call_tool(name, arguments)
-    # The SDK deliberately exposes transport failures as an ExceptionGroup whose
-    # leaves vary by HTTP backend; none of those details belong on the MCP wire.
+    # The SDK raises transport failures as an ExceptionGroup whose leaves vary by HTTP backend; none of
+    # those details belong on the MCP wire.
     except Exception as exc:  # noqa: BLE001
         raise BridgeError(f"Memory MCP request failed: {type(exc).__name__}") from None
     if result.isError:

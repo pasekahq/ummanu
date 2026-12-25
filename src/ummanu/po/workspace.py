@@ -1,10 +1,8 @@
 """The product owner's permanent workspace in the installation's data directory.
 
-A PO head, Claude or Codex, runs with this directory as its working directory. Install and upgrade
-materialize it: the instructions shipped with the product, a one-line ``CLAUDE.md`` pointing at them,
-the ``po_memory`` MCP entry for both CLIs, and a notes file that belongs to the PO, created once and
-never rewritten. Skills reach it through the ``@po/`` roots of the skill manifest
-(``ummanu role-skills sync``).
+A PO head runs with this directory as its working directory. Install and upgrade materialize the shipped
+instructions, a ``CLAUDE.md`` pointing at them, the ``po_memory`` MCP entry for both CLIs and a notes
+file, created once and never rewritten. Skills reach it through the ``@po/`` roots of the skill manifest.
 """
 
 from __future__ import annotations
@@ -58,7 +56,7 @@ def agents_source(product_root: Path) -> Path:
 
 
 def _replace_owned(path: Path, text: str, *, dry_run: bool) -> bool:
-    """Write a product-owned file unless it already says exactly this."""
+    """Write a product-owned file unless it already holds exactly `text`."""
     try:
         if path.is_file() and not path.is_symlink() and path.read_text(encoding="utf-8") == text:
             return False

@@ -25,8 +25,7 @@ def _run(
     cwd: Path | None = None,
     environment: dict[str, str] | None = None,
 ) -> str:
-    # Installation clones before there is an instance checkout to cross into, so it
-    # takes the environment half of the instance-repository boundary on its own.
+    # No instance checkout exists yet to cross into, so only the Git environment is scrubbed.
     child_environment = state_repo.git_env()
     if environment:
         child_environment.update(environment)
@@ -64,7 +63,7 @@ def _ensure_installation_user(name: str | None, *, recovery: bool, dry_run: bool
 
 
 def _set_installation_owner(path: Path, name: str | None, *, preserve: tuple[Path, ...] = ()) -> None:
-    """Give root-created installation files safe ownership for the runtime user."""
+    """Hand root-created installation files to the runtime user."""
     try:
         _set_runtime_owner(path, name, preserve=preserve)
     except GitError as exc:
@@ -78,10 +77,10 @@ def _establish_recovery_ownership_barrier(
     *,
     additional_paths: tuple[Path, ...] = (),
 ) -> None:
-    """Hand every restored root-owned path to its declared runtime account.
+    """Hand every restored root-owned path to the runtime account and verify the installation key.
 
-    This is the single recovery boundary before user-owned Git, remote execution
-    or host materialization may consume restored secrets.
+    The one recovery boundary before user-owned Git, remote execution or host materialization may
+    consume restored secrets.
     """
     ownership_roots = (
         instance_dir,
@@ -126,8 +125,7 @@ def _valid_existing_layout(data_dir: Path) -> bool:
 def _data_target_entries(
     data_dir: Path, ignore: tuple[Path, ...] = (), own: tuple[Path, ...] = ()
 ) -> set[str]:
-    """The data target's entries, less the ones that are exactly a path of `ignore` and the ones
-    that hold nothing but files of `own`."""
+    """The data target's entries, less exact paths of `ignore` and entries holding only files of `own`."""
     if not data_dir.exists():
         return set()
     written = frozenset(_named_path(path) for path in own)
@@ -139,13 +137,13 @@ def _data_target_entries(
 
 
 def _named_path(path: Path) -> Path:
-    """`path` with its directories resolved and its own name kept, so a link is still seen as one."""
+    """`path` with its directories resolved and its own name kept, so a link still shows as one."""
     path = Path(path).expanduser()
     return path.parent.resolve() / path.name
 
 
 def _holds_only(path: Path, written: frozenset[Path]) -> bool:
-    """Whether `path` is one of `written`, a regular file, or a directory holding only such files."""
+    """Whether `path` is one of `written`, a regular file, or a directory of only such files."""
     if path.is_symlink():
         return False
     if path in written:
@@ -161,19 +159,15 @@ def _checked_data_target(
 ) -> bool:
     """Refuse a non-empty data target ummanu did not create; True when it holds bootstrap evidence only.
 
-    `ignore` names direct entries of the data target that are not its contents: a snapshot
-    recovery's live root `<data>/<name>` and the staging it created beside it. `own` names the files
-    this recovery's own secret store step has just created there, at paths that did not exist before
-    it ran (`_checked_file_targets`; a file target such as `<data>/webfront/owner-password.env`, which
-    a legacy recovery materializes before this check runs): an entry holding only those is this
-    run's, not a foreign installation's. Nothing else is
-    left out, siblings and deeper paths included, and a foreign file beside an own one is refused.
+    `ignore` names direct entries that are not contents: a snapshot recovery's live root `<data>/<name>`
+    and its staging. `own` names the files this recovery's secret store step created there
+    (`_checked_file_targets`); an entry holding only those is this run's. A foreign file beside one is
+    still refused.
     """
     entries = _data_target_entries(data_dir, ignore, own)
     if not entries:
         return False
-    # An older bootstrap recorded its host unit in `host-managed.json` before checkpoint
-    # materialization so the first full reconcile could prove ownership. That one evidence
+    # An older bootstrap recorded its host unit in `host-managed.json` before the checkpoint, so that one
     # file is compatible with an otherwise empty data root.
     bootstrap_evidence = entries == {"host-managed.json"}
     if not bootstrap_evidence and not _valid_existing_layout(data_dir):

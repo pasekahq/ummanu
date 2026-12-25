@@ -12,14 +12,10 @@ from ummanu.config import SchemaError
 def fallback_errors(instance_dir: Path, instance: Any) -> list[SchemaError]:
     """Every head and PO session must be able to fall over to the other subscription family.
 
-    Read by `ummanu config check` and `ummanu doctor`, which fail on it naming the profile; not by
-    `validate_instance`, so an installation with a gap still upgrades and runs (and is told).
-
-    ummanu-108: a role's default profile is only the first one to try. The installation's own head
-    registry (`heads/heads.toml`, when it has one; the product default otherwise, which passes) has
-    to give every `claude`/`codex` profile a cross-family fallback at the same effort, and
-    `po.models` has to offer a model on both CLIs, or on neither, so a PO session opened on one can
-    continue on the other. A registry that cannot be parsed is reported by the reader that loads it.
+    The installation's own `heads/heads.toml`, when present, has to give each `claude` and `codex`
+    profile a cross-family fallback at the same effort, and an unreadable one is an error. `po.models`
+    has to offer a model on both CLIs or on neither. `ummanu config check` and `ummanu doctor` fail on
+    these errors; `validate_instance` does not, so an installation with a gap still upgrades and runs.
     """
     from ummanu.head_registry import INSTANCE_HEADS_RELATIVE
     from ummanu.po.models import models_from_instance

@@ -1,11 +1,9 @@
 """Drive one supervised local-PTY head per triggered agent under its run lock.
 
-Resolve one registry snapshot before rendering a command/report. Unusable profiles fail
-closed: record the reason, exit 1, preserve existing heads/reports. Pause exits 0. Persist
-head_run for later ticks; working heads refuse duplicate bring-up. Retire only positively
-quiescent idle heads through guarded stop. Any terminal_handle.json fences launch until
-operator removal, regardless of content. _TickReports owns created/inherited obligations
-on every exit; refused ticks hold existing state still. See docs/OPERATIONS.md.
+An unusable profile fails closed: the reason is recorded, the tick exits 1 and existing heads and
+reports are kept. A paused pipeline exits 0. `head_run.json` carries the head to later ticks: a
+working head refuses a second bring-up, and only a positively quiescent idle head or one its provider
+refused is retired. Any `terminal_handle.json` fences the launch until an operator removes it.
 """
 
 from __future__ import annotations
@@ -60,11 +58,11 @@ from .production_telemetry import data_dir as _installation_data_dir
 _REPO_ROOT = Path(__file__).resolve().parents[4]
 CLAUDE_JSON = Path(env_value("UMMANU_CLAUDE_JSON", str(Path.home() / ".claude.json")))
 
-#: The `runs.jsonl` action of a tick that failed closed because it had no supervised head to raise.
+#: The `runs.jsonl` action of a tick that failed closed with no supervised head to raise.
 NO_SUPERVISED_HEAD = "no-supervised-head"
 #: The `runs.jsonl` action of a tick refused because a pane is still recorded as this role's head.
 SUPERVISED_OWNER_CONFLICT = "supervised-owner-conflict"
-#: The exit status of a tick that refused to raise a head. Nonzero, so the unit records a failure.
+#: Nonzero, so the unit of a tick that refused to raise a head records a failure.
 REFUSED_EXIT = 1
 
 
@@ -79,7 +77,7 @@ class DispatchCommand:
 
 
 class StewardReportBoard(Protocol):
-    """The narrow report-card port required by the triggered-agent head driver."""
+    """The report-card port of the triggered-agent head driver."""
 
     def create_report(self, *, project: str, title: str, slug: str) -> str: ...
 
@@ -87,10 +85,7 @@ class StewardReportBoard(Protocol):
 
 
 class NoSupervisedHead(Exception):
-    """Resolution/render refusal before launch, naming the missing usable local-PTY head.
-
-    _tick catches it and delegates to _fail_closed; it never escapes a tick.
-    """
+    """No usable local-PTY head to launch; `_tick` turns it into `_fail_closed`."""
 
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
@@ -108,10 +103,10 @@ def _load_spec(agent: str) -> dict:
 
 
 def _pipeline_paused() -> bool:
-    """Read pipeline pause before the registry; any read failure also pauses dispatch.
+    """Whether either pause mode is set. A pause state that raises on read also counts as paused.
 
-    Both pause modes defer standing agents. Warn on unreadable ticks; import lazily to avoid
-    a process-start cycle with the pipeline package.
+    A flag file with broken JSON does not raise: `pause.load` reads it as not paused. The lazy import
+    avoids a process-start cycle with the pipeline package.
     """
     try:
         from ..agents.pipeline import pause as pipeline_pause
@@ -127,9 +122,9 @@ def _pipeline_paused() -> bool:
 
 @dataclass(frozen=True)
 class RegistrySnapshot:
-    """One registry reading for routing, health fallback and runtime resolution in a tick.
+    """The one registry reading a tick uses for routing, health fallback and resolution.
 
-    Unreadable registry is None with its error and requires fail-closed dispatch.
+    An unreadable registry is None with its error, and the dispatch fails closed on it.
     """
 
     registry: Any | None
@@ -137,11 +132,7 @@ class RegistrySnapshot:
 
 
 def _registry_snapshot() -> RegistrySnapshot:
-    """This tick's one reading of the head registry.
-
-    Cheap by construction: parsing the registry file probes no resource. A caller outside a tick
-    (a test, a one-shot helper) passes no snapshot and gets one of its own.
-    """
+    """Read the head registry file; probes no resource and never raises."""
     try:
         from ummanu.runtime import heads as pipeline_heads
 
@@ -151,9 +142,9 @@ def _registry_snapshot() -> RegistrySnapshot:
 
 
 def _preferred_head(agent: str, spec: dict, snapshot: RegistrySnapshot | None = None) -> str | None:
-    """Resolve the role default from the tick snapshot, with spec.head as last resort.
+    """The role default from the tick snapshot, with the spec's `head` as last resort.
 
-    Propagate undefined-profile refusal; routing and launch share the same snapshot.
+    A route to an undefined profile raises.
     """
     registry = (_registry_snapshot() if snapshot is None else snapshot).registry
     if registry is None:
@@ -166,7 +157,7 @@ def _preferred_head(agent: str, spec: dict, snapshot: RegistrySnapshot | None = 
 
 
 class _RegistryCatalog:
-    """The two questions `HeadHealth` asks of a head catalog, answered from a loaded registry."""
+    """The head catalog `HeadHealth` asks, answered from a loaded registry."""
 
     def __init__(self, registry: Any) -> None:
         self.registry = registry
@@ -179,10 +170,7 @@ class _RegistryCatalog:
 
 
 def _head_health(registry: Any) -> HeadHealth:
-    """Use the shared resource-health TTL cache and launch_allowed vocabulary.
-
-    Standing/card heads share probes.
-    """
+    """Resource health over the same on-disk probe cache the card heads use."""
     return HeadHealth(_RegistryCatalog(registry), _installation_data_dir())
 
 
@@ -198,11 +186,11 @@ def _head_fallback(registry: Any, head: str) -> list[str] | None:
 
 @dataclass(frozen=True)
 class LaunchResolution:
-    """The usable supervised head selected before rendering creates any report card."""
+    """The usable supervised head, selected before any report card is created."""
 
-    #: The role's skill text as its spec has it, with no `--card` argument yet.
+    #: The role's skill text from its spec, without a `--card` argument.
     skill: str
-    #: The profile this launch resolved onto, and its data as the registry gave it.
+    #: The resolved profile name and its registry data.
     profile: str
     head_profile: dict
 
@@ -210,10 +198,10 @@ class LaunchResolution:
 def _resolve_launch(
     agent: str, variant: str | None = None, snapshot: RegistrySnapshot | None = None
 ) -> LaunchResolution:
-    """Resolve a local-PTY profile against live health using the tick snapshot.
+    """Resolve a local-PTY profile against live health, using the tick snapshot.
 
-    Raise NoSupervisedHead on resolution/render failure; no bare-CLI fallback. variant selects
-    spec["variants"][variant].skill instead of the top-level skill.
+    Raises `NoSupervisedHead` when nothing resolves or renders; there is no bare-CLI fallback.
+    `variant` selects the skill of `spec["variants"][variant]`.
     """
     snapshot = _registry_snapshot() if snapshot is None else snapshot
     spec = _load_spec(agent)
@@ -235,13 +223,13 @@ def _resolve_launch(
     except Exception as exc:  # noqa: BLE001 - any profile failure is no supervised head
         raise NoSupervisedHead(f"head {head!r} could not be resolved to a profile ({exc})") from None
     try:
-        # `from_profile` refuses every runtime but `local-pty`, so a spec is a supervised head.
+        # `from_profile` refuses every runtime but `local-pty`.
         HeadSpec.from_profile(resolved, profile)
     except Exception as exc:  # noqa: BLE001 - any spec failure is no supervised head
         raise NoSupervisedHead(f"head profile {resolved!r} will not make a head spec ({exc})") from None
     resolution = LaunchResolution(skill, resolved, profile)
-    # Rendered once here, without a card, so a profile whose command will not render is refused
-    # before `_TickReports.command` creates a report card for it.
+    # Rendered here without a card, so a profile whose command will not render is refused before
+    # `_TickReports.command` creates a report card for it.
     _render_launch(agent, resolution)
     return resolution
 
@@ -251,9 +239,9 @@ def _render_launch(
     resolution: LaunchResolution,
     card_ref: str | None = None,
 ) -> tuple[str, str, bool]:
-    """Return skill, launch command and prompt-after-start, or NoSupervisedHead.
+    """Return the skill with its `--card` argument, the launch command and prompt-after-start.
 
-    Append card_ref to the skill before quoting/sending the prompt, after head resolution.
+    Raises `NoSupervisedHead` when the command will not render.
     """
     skill = f"{resolution.skill} --card {card_ref}" if card_ref else resolution.skill
     try:
@@ -277,10 +265,7 @@ def _launch_cmd(
     card_ref: str | None = None,
     snapshot: RegistrySnapshot | None = None,
 ) -> tuple[str, str, str, bool, dict]:
-    """Resolve then render: skill, command, profile name, prompt-after-start and profile data.
-
-    Propagate NoSupervisedHead from either step.
-    """
+    """Resolve then render: skill, command, profile name, prompt-after-start and profile data."""
     resolution = _resolve_launch(agent, variant, snapshot)
     skill, launch, after_start = _render_launch(agent, resolution, card_ref)
     return skill, launch, resolution.profile, after_start, resolution.head_profile
@@ -289,10 +274,7 @@ def _launch_cmd(
 def _steward_report_card(
     agent: str, variant: str | None, *, report_board: StewardReportBoard | None = None
 ) -> str | None:
-    """Create a claimed, non-code ummanu steward report in In progress through the report-board port.
-
-    Only steward creates one, immediately before dispatch reaches the head; others return None.
-    """
+    """Create the steward's claimed report card in In progress; other agents get None."""
     if agent != "steward":
         return None
     if report_board is None:
@@ -308,9 +290,9 @@ def _steward_report_card(
 
 
 def _ensure_head_ready(ws: str, cmd: DispatchCommand, *, role: str = "service") -> None:
-    """Prepare the workspace with its head adapter before supervisor start.
+    """Prepare the workspace for its head adapter before the launch.
 
-    Claude preparation is best-effort; Codex trust preflight is mandatory and raises before launch.
+    Claude preparation is best-effort; the trust preflight of a prompt-after-start Codex head raises.
     """
     if cmd.prompt_after_start and str((cmd.head_profile or {}).get("adapter") or "") == "codex":
         spec = HeadSpec.from_profile(str(cmd.profile or role), cmd.head_profile)
@@ -330,10 +312,9 @@ def _ensure_head_ready(ws: str, cmd: DispatchCommand, *, role: str = "service") 
 
 
 def _ensure_claude_ready(ws: str) -> None:
-    """Pre-answer folder trust + the onboarding theme picker before a fresh `claude` starts.
+    """Pre-answer folder trust and the theme picker, which would leave a fresh `claude` waiting forever.
 
-    Without this a head can land on an interactive prompt and wait forever for input nobody sends.
-    Best-effort.
+    Best-effort: a config error is printed.
     """
     try:
         claude_env.ensure_trust(CLAUDE_JSON, ws)
@@ -343,7 +324,7 @@ def _ensure_claude_ready(ws: str) -> None:
 
 
 def _standing_memory_run(agent: str, spec: HeadSpec, workspace: str, run_id: str) -> HeadRun:
-    """The heartbeat path of a scheduled head: its run, and where its pid heartbeat is written."""
+    """The run of a scheduled head, with its pid heartbeat path under the installation data dir."""
     return HeadRun(
         run_id=run_id,
         spec=spec,
@@ -368,9 +349,8 @@ def _memory_bound_launch(agent: str, run: HeadRun, command: str) -> str:
             f"--data-dir {shlex.quote(str(_installation_data_dir()))}",
         )
     )
-    # `exec env`, not bare `exec`: the rendered head command leads with installation assignments
-    # (`UMMANU_RUNTIME_ENV_FILE=… UMMANU_INSTANCE=… python3 …`) and POSIX `exec` takes them as the program
-    # name, so the head exits 127 before its prompt is delivered.
+    # `exec env`, not bare `exec`: the rendered command leads with environment assignments, and POSIX
+    # `exec` would take the first one as the program name and exit 127.
     launch = f'grant="$({grant})"; export "$grant"; exec env {command}'
     return f"/bin/sh -c {shlex.quote(launch)}"
 
@@ -396,9 +376,8 @@ def _move_report(
 ) -> None:
     """Settle one steward report card no head will write: forget it, move it, log the outcome.
 
-    A failed move is logged, never raised, so the caller's own outcome stands. `cause` is the
-    failure the move answers when the log names it (a preflight escalation); without it the reason
-    alone carries the story. A reference of None or "" means there is no card to settle.
+    A failed move is logged, never raised, so the caller's own outcome stands. `cause` is the failure
+    the move answers, when the log should name it. Without a reference there is nothing to settle.
     """
     if not reference:
         return
@@ -415,16 +394,15 @@ def _move_report(
 
 
 def _active_reference(state: AgentState) -> str | None:
-    """The standing steward report this role recorded; other roles have no reporting contract."""
+    """The recorded steward report's reference; other roles have none."""
     return (state.load_active_report() or {}).get("reference")
 
 
 class _TickReports:
-    """Own the rendered report and any standing report inherited by stopping its head.
+    """Own the report card this tick creates and any report inherited from a head it stops.
 
-    run enters once around the tick; every exit discharges outstanding obligations. At most one
-    command/report is created. taken, undispatched, failed and preflight_failed settle it; close
-    anything unsettled at exit, preserving hold_still for refused ticks.
+    Every exit from the scope settles what is outstanding, so no report is left without a writer,
+    except on a refused tick (`hold_still`). One tick creates at most one report card.
     """
 
     NOTHING_DISPATCHED = (
@@ -438,8 +416,7 @@ class _TickReports:
         self.state = state
         self.event = event
         self.report_board = report_board
-        #: This tick's own card, and whether it has been discharged. Nothing is outstanding until
-        #: a command carrying one exists.
+        #: This tick's command, and whether its report card is discharged.
         self.cmd: DispatchCommand | None = None
         self.settled = True
         #: Set by a refused tick: it leaves every standing record and report as it found them.
@@ -460,10 +437,10 @@ class _TickReports:
         return False
 
     def command(self, variant: str | None, resolution: LaunchResolution) -> DispatchCommand:
-        """Render the command and record its steward report as outstanding.
+        """Render the command with its new steward report and record that report as outstanding.
 
-        Create only after usable local-PTY resolution; re-render with its card in the skill. If that
-        render refuses, close the unwritten card before propagating to _fail_closed.
+        Called only after a usable resolution. If the render with the card refuses, the unwritten card
+        is closed before the refusal propagates.
         """
         card_ref = _steward_report_card(self.agent, variant, report_board=self.report_board)
         self.cmd = DispatchCommand(resolution.skill, "", resolution.profile, card_ref)
@@ -484,7 +461,7 @@ class _TickReports:
         return self.cmd
 
     def taken(self, cmd: DispatchCommand, handle: str | None) -> None:
-        """A head has this card now: it is that head's to write, and the record says whose."""
+        """A head has this card now; the record names whose it is to write."""
         self.state.save_active_report(cmd.card_ref, handle)
         self.settled = True
 
@@ -544,10 +521,9 @@ class _TickReports:
         self.settled = True
 
     def _close_an_orphan(self) -> None:
-        """Close an active report only with neither head_run nor terminal_handle recording its writer.
+        """Close an active report only when neither `head_run` nor `terminal_handle` records a writer.
 
-        Any terminal_handle.json existence counts as ownership. A refused hold_still tick preserves
-        standing reports; other roles have no report contract.
+        The existence of `terminal_handle.json` counts as ownership whatever it holds.
         """
         if self.hold_still:
             return
@@ -573,25 +549,21 @@ class _TickReports:
 
 
 def _codex_skill_prompt(skill: str) -> str:
-    """Render the portable slash-named automation skill for Codex's composer."""
+    """Render the slash-named automation skill for Codex's composer."""
     if not skill.startswith("/"):
         return skill
     name, separator, arguments = skill[1:].partition(" ")
-    # A bare `$name` opens Codex's skill picker and consumes Enter by selecting the match instead
-    # of submitting a turn.  The trailing space accepts the exact mention before the delivery
-    # path's one Enter; an invocation with arguments already has that separator.
+    # A bare `$name` opens Codex's skill picker, which consumes Enter. The trailing space accepts the
+    # mention, so the delivery path's one Enter submits the turn.
     return f"${name} {arguments}" if separator else f"${name} "
 
 
 class LocalPtyDispatchError(RuntimeError):
-    """A head this driver holds itself could not be brought up, as its own receipt said so."""
+    """A supervised head could not be brought up."""
 
 
 def _local_pty_runtime() -> Any:
-    """Build the supervised backend through the shared product mapping.
-
-    Use the installation heads/ root and canonical launch-identity reader, shared with dispatch.
-    """
+    """The supervised backend over the installation's `heads/` root, as the dispatcher builds it."""
     return build_head_runtime(
         LOCAL_PTY_RUNTIME,
         local_pty_root=lambda: _installation_data_dir() / "heads",
@@ -599,8 +571,7 @@ def _local_pty_runtime() -> Any:
     )
 
 
-#: Who ended a head this driver was holding. A stop names its initiator, and this is the one this
-#: driver makes.
+#: The initiator every stop by this driver names.
 HANDOVER_INITIATOR = "triggered-agent-dispatch"
 FAILED_BRING_UP_REASON = "this tick's bring-up failed, so the head it raised is nobody's"
 IDLE_HEAD_REASON = "its turn ended and it sat idle, so this tick retires it and raises a fresh head"
@@ -610,33 +581,29 @@ PROVIDER_FAILURE_REASON = (
 )
 #: The `runs.jsonl` action of a tick that retired the previous tick's finished, idle head.
 SUPERVISED_IDLE_STOP = "supervised-idle-stop"
-#: The `runs.jsonl` action of a tick that retired a head its provider refused (ummanu-108).
+#: The `runs.jsonl` action of a tick that retired a head its provider refused.
 SUPERVISED_PROVIDER_FAILURE = "supervised-provider-failure"
-#: How long a standing head's turn must have been over before a tick may retire it. A head whose
-#: adapter never exits on its own (Codex's TUI) otherwise holds its role off duty for good: every
-#: later tick is a busy-skip over a head that has nothing left to do. The grace keeps a head that
-#: only paused inside its turn from being taken for finished.
+#: How long a standing head's turn must have been over before a tick may retire it. An adapter that
+#: never exits on its own (Codex's TUI) would otherwise make every later tick a busy-skip; the grace
+#: keeps a head that only paused inside its turn from being taken for finished.
 IDLE_HEAD_GRACE_SECONDS = 600.0
-#: How long after its launch a head may keep refusing ticks as busy before the tick's report card
-#: goes Blocked instead of Done: two periods of the steward's three-hourly sweep. An idle head is
-#: retired after IDLE_HEAD_GRACE_SECONDS, so a head this old is stuck inside its turn.
+#: How long after its launch a head may refuse ticks as busy before the tick's report card goes
+#: Blocked instead of Done: two periods of the steward's three-hourly sweep. An idle head is retired
+#: long before, so a head this old is stuck inside its turn.
 STALE_BUSY_HEAD_SECONDS = 6 * 3600
 #: How long a tick watches a head launched with its prompt for an exit before reporting it raised.
 LAUNCH_CONFIRM_SECONDS = 10.0
 LAUNCH_CONFIRM_POLL_SECONDS = 0.2
 #: How long the tick waits for a retired head's supervisor to release its socket.
 IDLE_STOP_SUPERVISOR_EXIT_SECONDS = 10.0
-#: The launch identity a supervised head writes beside its socket in its run directory (the
-#: substrate's `PID_FILE_NAME`, which this driver may not import).
+#: The launch identity a supervised head writes beside its socket: the substrate's `PID_FILE_NAME`,
+#: which this driver may not import.
 HEAD_PID_FILE_NAME = "head.pid"
 
 
 @dataclass(frozen=True)
 class _StandingPromptTransport:
-    """Deliver a standing skill through the supervised backend without a before_send hook.
-
-    The backend owns settling, typing, submitting and turn confirmation.
-    """
+    """Deliver a standing skill through the supervised backend, without a `before_send` hook."""
 
     before_send: Callable[[], Any] | None = None
 
@@ -647,10 +614,7 @@ _STANDING_PROMPT_TRANSPORT = _StandingPromptTransport()
 def _fail_closed(
     agent: str, state: AgentState, event: str, reports: _TickReports, refusal: NoSupervisedHead
 ) -> int:
-    """Record no-supervised-head/error with cause, print stderr and return nonzero.
-
-    Raise/stop no head, create/close no report, and preserve head_run.json and active_report.json.
-    """
+    """Record the refusal and return nonzero, leaving every head, report and standing record as found."""
     reports.hold_still = True
     state.log_run(event, action=NO_SUPERVISED_HEAD, result="error", error=refusal.reason)
     print(f"dispatch[{agent}]: no supervised head to raise — {refusal.reason}", file=sys.stderr)
@@ -660,10 +624,10 @@ def _fail_closed(
 def _retire_idle_head(
     agent: str, runtime: Any, prior: dict | None, state: AgentState, event: str, reports: _TickReports
 ) -> None:
-    """Retire only a positively quiescent live head idle for IDLE_HEAD_GRACE_SECONDS.
+    """Retire the recorded head only when it is positively idle for `IDLE_HEAD_GRACE_SECONDS`.
 
-    Require no open turn/delivery or new journal activity. stop_if_quiescent guards concurrent
-    turns; unreadable/busy/refused stops change nothing. Close a retired steward report.
+    `stop_if_quiescent` guards against a turn that starts meanwhile. An unreadable, busy or refused
+    head is left alone; a retired head's steward report is closed.
     """
     if not prior:
         return
@@ -705,19 +669,17 @@ def _retire_idle_head(
 
 
 def _forget_stopped_head(runtime: Any, run: HeadRun) -> None:
-    """Clear what a confirmed-stopped head leaves, so the bring-up can reuse its run id."""
-    # The stop left this runtime holding the head's admission closed; the bring-up that follows
-    # reuses the run id, exactly as it does over a head that ended on its own.
+    """Clear what a confirmed-stopped head leaves, so the bring-up can reuse its run id and directory."""
+    # The stop left this runtime holding the head's admission closed.
     runtime.forget_head(run.run_id)
-    # The stop confirms the head's exit; its supervisor unlinks the socket a moment later. The
-    # bring-up reuses the run directory, so it waits for that rather than probing the old socket.
+    # The supervisor unlinks its socket only after the head's exit; the bring-up must not probe the
+    # old one.
     socket = Path(run.handle) if run.handle else None
     deadline = time.monotonic() + IDLE_STOP_SUPERVISOR_EXIT_SECONDS
     while socket is not None and socket.exists() and time.monotonic() < deadline:
         time.sleep(0.1)
-    # The bring-up reuses this run id and directory, and its launch is confirmed by a launch identity
-    # naming that run id: the dead head's record would confirm it before the new head wrote its own.
-    # The stop has confirmed that process gone, so its identity records are debris.
+    # A launch is confirmed by an identity record naming the run id, so the dead head's record would
+    # confirm the new head before it wrote its own.
     for record in (
         socket.parent / HEAD_PID_FILE_NAME if socket is not None else None,
         Path(run.pid_file) if run.pid_file else None,
@@ -730,11 +692,10 @@ def _forget_stopped_head(runtime: Any, run: HeadRun) -> None:
 def _retire_refused_head(
     agent: str, registry: Any, state: AgentState, event: str, reports: _TickReports
 ) -> None:
-    """Retire a provider-refused head and mark its resource red before resolving a replacement.
+    """Retire a provider-refused head and mark its resource red before a replacement is resolved.
 
-    Use its reset or bounded backoff; a refusal whose reset has come since records nothing and the
-    resource's own probe decides. The next head resumes durable state. Unreadable evidence changes
-    nothing.
+    Red lasts until the provider's reset or a bounded backoff. A refusal whose reset has passed
+    records nothing, and the resource's own probe decides. Unreadable evidence changes nothing.
     """
     from ummanu.dispatch.provider_failure import provider_failure_for_persisted_run
 
@@ -800,9 +761,9 @@ def _retire_refused_head(
 
 
 def _launch_death(runtime: Any, run: HeadRun) -> str | None:
-    """Why a head given its prompt on its command line is not alive LAUNCH_CONFIRM_SECONDS after launch.
+    """Why a head launched with its prompt is not alive after `LAUNCH_CONFIRM_SECONDS`, or None.
 
-    Output does not end the wait: a launch that fails prints its own error before it exits.
+    Output does not end the wait: a failing launch prints its error before it exits.
     """
     deadline = time.monotonic() + LAUNCH_CONFIRM_SECONDS
     while True:
@@ -819,7 +780,7 @@ def _launch_death(runtime: Any, run: HeadRun) -> str | None:
 
 
 def _head_launched_at(state: AgentState) -> float | None:
-    """When this role's recorded head was launched (its head_run record's write), or None without one."""
+    """When this role's `head_run` record was written, or None without one."""
     try:
         return state.head_run_file.stat().st_mtime
     except FileNotFoundError:
@@ -835,10 +796,10 @@ def _supervised_bring_up(
     *,
     reports: _TickReports | None = None,
 ) -> int:
-    """Launch the supervised head with its skill and read the typed backend receipt.
+    """Launch the supervised head with its skill and act on the backend's typed receipt.
 
-    Persist run id/workspace/spec for later ticks. Passing that owner to start refuses an already
-    working head with HEAD_BUSY before spawning another.
+    The start reuses the recorded run id, so a still working head answers `HEAD_BUSY` before a second
+    one is spawned.
     """
     reports = _TickReports(agent, state, event) if reports is None else reports
     try:
@@ -850,18 +811,14 @@ def _supervised_bring_up(
     prior = state.load_head_run()
     _retire_idle_head(agent, runtime, prior, state, event, reports)
     spec = HeadSpec.from_profile(str(cmd.profile or agent), dict(cmd.head_profile or {}))
-    # A standing duty, not a card. The run id and the task binding have to be the same facts every
-    # tick, because they are what the head's own launch-identity record is compared against when a
-    # later tick asks whether it is still up. The steward's report card is an argument of the
-    # skill and travels in the prompt.
+    # Run id and task binding must be the same every tick: the head's launch-identity record is
+    # compared against them. The steward's report card therefore travels in the prompt.
     task_ref = TaskRef.standing(agent)
     run_id = str((prior or {}).get("run_id") or "") or new_run_id()
     run = _standing_memory_run(agent, spec, ws, run_id)
-    # An adapter that takes its prompt on its command line is launched with it; one that starts
-    # with an empty composer is pointed at its skill across the same boundary that raised it. The
-    # transport is what makes that pointer an agent's prompt rather than a bare line: settled,
-    # typed, submitted on its own and confirmed by a turn starting, exactly as a card head's launch
-    # prompt is (secretary-1717).
+    # An adapter that takes its prompt on the command line is launched with it. One that starts with an
+    # empty composer gets it as a pointer, and the transport makes that pointer a submitted prompt
+    # confirmed by a turn starting.
     pointer = NudgePointer.line(_codex_skill_prompt(cmd.skill)) if cmd.prompt_after_start else None
     receipt = runtime.start(
         spec,
@@ -877,11 +834,8 @@ def _supervised_bring_up(
         subject=f"{agent}-dispatch",
     )
     if receipt.status == HEAD_BUSY:
-        # A head this role already has is still working. For a mechanical role a missed tick is the
-        # normal answer to that — it has a watermark and a precheck — and the refusal is made
-        # before anything is spawned, so no second head exists and no second skill was sent. The
-        # report card this tick made is closed, because no head will ever write it; the report the
-        # working head is writing is untouched, because that head is untouched.
+        # The refusal comes before anything is spawned or sent. This tick's own report card is closed,
+        # because no head will write it; the working head and its report stay untouched.
         refusal = str((receipt.evidence or {}).get("refusal") or "busy")
         launched = _head_launched_at(state)
         stale = launched is None or time.time() - launched > STALE_BUSY_HEAD_SECONDS
@@ -908,12 +862,10 @@ def _supervised_bring_up(
         print(f"dispatch[{agent}]: head {run_id} is still up ({refusal}) — no dispatch")
         return 0
     if not receipt.ok:
-        # A failed bring-up is recorded as this role's head only while it may still be alive. A
-        # prompt that was typed and never started a turn has already been stopped by `start`; a
-        # head its stop would not confirm is asked once more here. If that stop is not confirmed
-        # either, the run is kept as this role's head marked `stop_unconfirmed`, so the next tick
-        # reuses its run id and is refused busy instead of raising a second head beside it.
-        # Either way the tick fails, and the unit records it.
+        # `start` has already stopped a head whose prompt started no turn; one it could not confirm is
+        # stopped once more here. If that is not confirmed either, the run stays recorded as
+        # `stop_unconfirmed`, so the next tick reuses its run id and is refused busy instead of raising
+        # a second head beside it.
         if receipt.status == HEAD_ALIVE and receipt.run is not None:
             stopped = runtime.stop(
                 receipt.run,
@@ -960,10 +912,10 @@ def run(
     *,
     report_board: StewardReportBoard | None = None,
 ) -> int:
-    """Run one locked tick with report obligations settled by _TickReports on every exit.
+    """Run one tick under the run lock, with every report settled on exit by `_TickReports`.
 
-    variant selects prompt/telemetry. cleanup_only returns 0 before state/lock creation: the
-    supervisor reaps heads, while systemd callers retain the accepted option.
+    `variant` selects the prompt and the telemetry event. `cleanup_only` is accepted for systemd
+    callers and returns 0 before any state exists: the supervisor reaps heads.
     """
     if cleanup_only:
         return 0
@@ -984,10 +936,10 @@ def _tick(
     event: str,
     reports: _TickReports,
 ) -> int:
-    """Dispatch under the run lock and reports scope in contract order.
+    """Dispatch in contract order, under the run lock and the `reports` scope.
 
-    Read registry once, resolve or fail closed, fence any recorded pane owner, then render the
-    command/report. A tick refused before rendering creates no report.
+    Read the registry once, retire a provider-refused head, resolve or fail closed, fence on a recorded
+    pane owner, and only then render the command, which creates the report card.
     """
     if _pipeline_paused():
         state.log_run(event, action="paused")
@@ -1001,11 +953,9 @@ def _tick(
     except NoSupervisedHead as refusal:
         return _fail_closed(agent, state, event, reports, refusal)
     if state.terminal_handle_file.exists():
-        # `terminal_handle.json` is the retired pane backend's record of this role's head. This
-        # driver cannot reach a pane to confirm it is gone and never deletes the record, so it
-        # raises nothing beside it: two live heads for one role is the one outcome it may not
-        # produce. Existence is the fence: an empty, unreadable or handle-less record still says
-        # a pane may be up. An operator removes the file once that pane is confirmed gone.
+        # The retired pane backend's record of this role's head. This driver can neither confirm that
+        # pane gone nor delete the record, and must never leave a role with two live heads. Even an
+        # empty or unreadable record fences.
         reports.hold_still = True
         reason = (
             "a pane is still recorded as this role's head (terminal_handle.json); "

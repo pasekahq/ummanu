@@ -35,7 +35,7 @@ from ummanu.state_repo import StateRepoError
 
 
 def _bootstrap_credential(args: argparse.Namespace, target: Path) -> tuple[Path | None, Path | None]:
-    """Return external bootstrap material and a disposable file to remove afterwards."""
+    """Return the external bootstrap material and the disposable file to remove afterwards, if any."""
     source = getattr(args, "bootstrap_credential_file", None)
     from_stdin = bool(getattr(args, "bootstrap_credential_stdin", False))
     if not source and not from_stdin:
@@ -80,11 +80,10 @@ def _runtime_env_file(instance_dir: Path, override: str | None) -> Path:
 
 
 def _recovery_phrase(args: argparse.Namespace, instance_dir: Path) -> str | None:
-    """Read the phrase the same way a secret value is read: never from argv.
+    """Read the phrase from a file, standard input or a non-echoing prompt; None without any of them.
 
-    A phrase on the command line lands in the process table and the shell history, and one in the
-    environment is inherited by everything this command starts, so the only inputs are a file,
-    standard input and a non-echoing terminal prompt. No flag and no terminal means no phrase.
+    Never from argv or the environment: those leak into the process table, the shell history and every
+    child process.
     """
     path = getattr(args, "recovery_phrase_file", None)
     if path:
@@ -115,9 +114,8 @@ def _open_secret_store(
 ) -> SecretRecovery:
     """Open the store before anything asks for credentials.
 
-    Which file `runtime-env` materializes into belongs to the installation being recovered, not to
-    the host default, so the resolution override is pinned to this target for the duration of the
-    write. That is also what keeps a recovery drill off a live installation's env file.
+    The `runtime-env` target is pinned to the installation being recovered for the duration of the
+    write, which keeps a recovery drill off a live installation's env file.
     """
     try:
         with _runtime_environment({"UMMANU_RUNTIME_ENV_FILE": str(runtime_env)}):
@@ -127,20 +125,17 @@ def _open_secret_store(
 
 
 def _checked_file_targets(instance_dir: Path) -> frozenset[Path]:
-    """Refuse a catalog file target already in a data directory ummanu has not laid out, before the
-    store writes anything; return the targets in the data directory this run may create.
+    """The catalog file targets in the data directory this run may create, asked before the store writes.
 
-    The store replaces a regular file at a target path, so once it has run nothing tells an operator's
-    file there from the one it wrote. A target that is already there while the data directory holds
-    no ummanu layout is therefore foreign and is refused by path, with no secret written. Only the
-    targets returned here, absent before the store ran, count as this run's own afterwards
-    (`_checked_data_target`). A laid-out data directory has its targets refreshed as before.
+    The store replaces a file at a target path, and afterwards nothing tells an operator's file from its
+    own. A target already present in a data directory ummanu has not laid out is therefore refused. Only
+    the returned targets count as this run's own (`_checked_data_target`).
     """
     if not is_initialized(instance_dir):
         return frozenset()
     report = validate_instance(instance_dir)
     if not report.ok or report.data_dir is None:
-        # The instance is refused right after the store step; there is no data directory to guard.
+        # The caller refuses the instance after the store step; there is no data directory to guard.
         return frozenset()
     data_dir = Path(report.data_dir).expanduser().resolve()
     try:
@@ -181,7 +176,7 @@ def _add_secret_steps(result: InstallResult, recovery: SecretRecovery) -> None:
 
 
 def _blocked_by_secrets(cause: InstallError, recovery: SecretRecovery, runtime_env: Path) -> InstallError:
-    """Say what is still closed instead of asking for a hand-written file."""
+    """Name what is still locked or missing instead of asking for a hand-written file."""
     reason = (
         str(cause) if runtime_env.exists() else f"{runtime_env} is not there, and the store is what writes it"
     )
@@ -205,7 +200,7 @@ def _runtime_environment(values: dict[str, str]) -> Iterator[None]:
 
 
 def add_bootstrap_credential_arguments(parser) -> None:
-    """The one declaration of the external clone credential, shared by `install`, `recover` and `bootstrap`."""
+    """The external clone credential's options, shared by `install`, `recover` and `bootstrap`."""
     bootstrap = parser.add_mutually_exclusive_group()
     bootstrap.add_argument(
         "--bootstrap-credential-file",

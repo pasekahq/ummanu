@@ -11,8 +11,8 @@ from typing import Any
 def binding_disabled(binding: dict[str, Any]) -> bool:
     """A retired or not-yet-onboarded binding (`enabled: false`): nothing runs against it.
 
-    Recovery does not clone its checkout, and the host expectations neither require its checkout
-    nor call one that is there unmanaged. One predicate, so the two cannot disagree (ummanu-53 P13).
+    Recovery and the host expectations share this one predicate, so they cannot disagree: no checkout is
+    cloned or required, and one that is there is not called unmanaged.
     """
     return isinstance(binding, dict) and binding.get("enabled") is False
 

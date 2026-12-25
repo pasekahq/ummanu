@@ -1,9 +1,7 @@
 """Doctor findings read from a standing agent's own `runs.jsonl`.
 
-Busy-without-advance: a supervised head that keeps a role's ticks answered `supervised-busy-skip`
-past the role's threshold while nothing advances is stuck, and doctor names it instead of waiting.
-Lock-refused: ticks that keep losing the run lock with no record from any tick between them mean
-the lock's holder is stuck.
+Busy-without-advance: a supervised head answers its role's ticks with busy skips past the threshold
+while nothing advances. Lock-refused: ticks in a row lose the run lock, so its holder is stuck.
 """
 
 from __future__ import annotations
@@ -28,7 +26,7 @@ _PROGRESS = {"dispatch": "advance", "deep-sweep": "deep-sweep-advance"}
 LOCK_REFUSED_STREAK = 3
 BUSY_SKIP = "supervised-busy-skip"
 _BUSY = frozenset({BUSY_SKIP, "busy-skip"})
-# A fresh head starts the clock again: its predecessor's stall is no longer what blocks ticks.
+# A fresh head restarts the clock: its predecessor's stall no longer blocks ticks.
 _STARTED = frozenset({"supervised-started", "created", "ephemeral-restart", "watchdog-restart"})
 
 

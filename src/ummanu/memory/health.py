@@ -176,10 +176,8 @@ def _probe_read(
                 return
             raise MemoryProbeError("Memory MCP returned no expected steward-scoped entry")
         except MemoryProbeError as exc:
-            # A service may still be binding or rebuilding its derived index after
-            # systemd restarts it. A response from Memory that denies this identity,
-            # however, is decisive: retrying a denial turns a typed authorization
-            # failure into an opaque timeout and does not make a stale identity live.
+            # A restarted service may still be binding or rebuilding its index. A denial is decisive:
+            # retrying it would turn a typed authorization failure into an opaque timeout.
             if str(exc) not in {
                 "Memory MCP is unavailable",
                 "Memory MCP returned no expected steward-scoped entry",
@@ -203,18 +201,16 @@ def probe_memory(
 ) -> None:
     """Prove one real MCP read with a temporary steward launch identity.
 
-    The process making the request owns the heartbeat for its short lifetime.
-    During a root upgrade that process is a narrowly dropped-privilege child of
-    the configured runtime user, not root.  The service therefore verifies both
-    the opaque bearer and the existing HeadRun reader; no caller, requested
-    scope, ambient PO authority, or health bypass exists.
+    The requesting process owns the heartbeat; during a root upgrade it is a child dropped to
+    `runtime_user`, not root. The service checks the bearer and the heartbeat as for any head: there is
+    no health bypass.
     """
     run_id = new_run_id()
     bindings = access.bindings_dir(data_dir)
     pid_file = bindings / "health-probes" / f"{run_id}.pid"
     run = HeadRun(
         run_id=run_id,
-        # Named, not defaulted: see `po_bridge.bind_operator`.
+        # Named, because a hand-built spec defaults to the legacy runtime.
         spec=HeadSpec(profile_id="memory-health", adapter="probe", runtime=LOCAL_PTY_RUNTIME),
         workspace="",
         task_ref=TaskRef.standing("steward"),
@@ -225,9 +221,8 @@ def probe_memory(
     grant_path = bindings / f"{grant.grant_id}.json"
     try:
         if runtime_handoff is not None:
-            # The grant directory itself can be root-created during recovery.
-            # Handoff the whole tree before the daemon resolves it, not merely
-            # the leaf files a root process happened to write.
+            # Recovery may create the grant directory as root, so hand over the whole tree before the
+            # daemon resolves it, not only the files written here.
             runtime_handoff(bindings)
         try:
             run_as_user(

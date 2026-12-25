@@ -1,16 +1,9 @@
 """`ummanu config check`: the live root's own check, with no Git.
 
-It replaces the instance repository's test suite (docs/OPERATIONS.md, "Changing installation
-config"). Two checks run over the live root:
-
-- schema validation, `config.validate_instance`, the same read the dispatcher makes every tick,
-  and the cross-family fallback rule (`infra.fallback.fallback_errors`, ummanu-108): every head profile
-  and PO session can fall over to the other subscription family;
-- the old-name guard (`infra.old_name_guard`, docs/RENAME.md, Guard) over the files the next exporter
-  cut copies. A file outside the export allowlist (`runtime.env`, `board-store.env`,
-  `secrets/installation.key`, generated or local state) is never opened.
-
-Each finding is one line; any finding fails the check.
+It runs schema validation (`config.validate_instance`), the cross-family fallback rule
+(`infra.fallback.fallback_errors`) and the old-name guard (`infra.old_name_guard`) over the files the
+next exporter cut copies. A file outside the export allowlist, such as `runtime.env` or
+`secrets/installation.key`, is never opened. Any finding fails the check.
 """
 
 from __future__ import annotations
@@ -38,7 +31,7 @@ class ConfigCheck:
 
 
 def check_live_root(instance: Path) -> ConfigCheck:
-    """Both checks over the live root `instance` (a directory or its `instance.yaml`)."""
+    """Every check over the live root `instance` (a directory or its `instance.yaml`)."""
     report = validate_instance(instance)
     result = ConfigCheck(report.instance_path.parent)
     result.findings += [_one_line(f"schema: {error}") for error in report.errors]

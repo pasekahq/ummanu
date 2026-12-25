@@ -1,16 +1,11 @@
-"""Second source for retro: the memory-mcp search log.
+"""The memory service's search log as retro's second source.
 
-The audit stream contains several memory actions. This reader accepts only records whose
-`action` is `memory_search`, and pairs them with the transcript batch so the judge can tell whether a
-search actually fired near an answer (the "answered from memory without memory_search" failure).
+Paired with the transcript batch, it tells the judge whether a search fired near an answer. Only
+`memory_search` records count; the audit stream holds other actions too.
 
-Path is overridable via UMMANU_SEARCH_LOG; by default it is the memory service's own
-(`ummanu.memory.search_log.search_log_path`). The file may not exist yet, which means an empty tail.
-Only the log's bounded tail is read.
-
-Timestamps: Claude transcript ts are UTC (trailing Z); the search log writes naive UTC
-(memory-mcp uses datetime.utcnow().isoformat()). Both normalize to naive UTC for comparison;
-the window slack absorbs minor skew.
+`UMMANU_SEARCH_LOG` overrides the service's own path. A missing file is an empty tail, and only the
+bounded tail of the log is read. Transcripts carry UTC with an offset and the log naive UTC, so both
+normalize to naive UTC.
 """
 
 from __future__ import annotations
@@ -39,10 +34,10 @@ def _parse(ts):
 
 
 def tail(since=None, until=None, slack_s: int = 120) -> list[dict]:
-    """search-log entries whose ts falls in [since, until] (ISO strings), widened by slack_s.
+    """Entries whose ts falls in [since, until] (ISO strings), widened by `slack_s` for clock skew.
 
-    Missing file -> []. Entries with an unparseable ts are dropped from a bounded window. Only the
-    log's bounded tail is read, so a window older than it yields nothing.
+    Entries with an unparseable ts are dropped from a bounded window. A window older than the log's
+    bounded tail yields nothing.
     """
     lo, hi = _parse(since), _parse(until)
     if lo:
@@ -67,7 +62,7 @@ def tail(since=None, until=None, slack_s: int = 120) -> list[dict]:
 
 
 def render_markdown(entries) -> str:
-    """Compact tail for the judge: one line per search with hit count."""
+    """Compact tail for the judge: one line per search with its hit count."""
     if not entries:
         return "# search log: no records in the batch window.\n"
     lines = ["# Search-log tail for the batch window", ""]

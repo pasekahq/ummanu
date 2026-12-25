@@ -56,15 +56,15 @@ _BASELINE_ACTOR = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}\Z")
 
 
 class SettlementDeferred(RuntimeError):
-    """Another process owns the short curator cursor-settlement transaction."""
+    """Another process holds the cursor-settlement lock."""
 
 
 @contextmanager
 def cursor_settlement_transaction(*, nonblocking: bool = False):
-    """Serialize curator watermark/pending read-validate-write without owning a run lifecycle.
+    """Serialize a read-validate-write of the curator watermark and pending record.
 
-    flock ownership is released by Linux when the owning process exits, including a killed curator
-    head.  The file is intentionally persistent: it names the transaction boundary, not its owner.
+    The flock ends with its owning process, even a killed one. The file is persistent on purpose: it
+    names the transaction boundary, not its owner.
     """
     STATE.ensure_dir()
     lock_path = STATE.dir / "cursor-settlement.lock"
@@ -85,7 +85,7 @@ def cursor_settlement_transaction(*, nonblocking: bool = False):
 
 
 def _write_pending(record: dict) -> None:
-    """Atomically publish the fact-bearing batch that a later advance consumes."""
+    """Atomically publish the fact-bearing batch a later advance consumes."""
     harvest.write_pending(STATE, record)
 
 
@@ -96,8 +96,8 @@ def _baseline_audit_file() -> Path:
 def _baseline_audit_settles(project: str, evidence: dict) -> bool:
     """Whether the journal already holds a record for this exact settlement evidence.
 
-    Lines that do not parse are skipped: `append_line_durable` seals a torn tail by starting the
-    next record on a new line, so a torn line stays in the journal and only it is lost.
+    Unparseable lines are skipped: `append_line_durable` seals a torn tail by starting a new line, so
+    only the torn record is lost.
     """
     path = _baseline_audit_file()
     try:
@@ -151,7 +151,7 @@ def _baseline_inputs(
 
 
 def _baseline_cursor_ids(pending: dict) -> list[str]:
-    """Stable cursor identities for audit, without retaining paths or cursor values."""
+    """Stable cursor identities for the audit, without source paths or cursor values."""
     import hashlib
 
     return [
@@ -172,9 +172,8 @@ def baseline_settlement(
 ) -> dict:
     """Settle one operator-approved project cutoff or pending batch under the cursor lock.
 
-    This API never harvests, invokes a curator head, or writes memory facts.  Callers must
-    present exactly one opaque identity produced by `backlog --json` (cutoff) or `harvest --json`
-    (batch).  The returned record is the redacted audit event that was durably published.
+    Takes exactly one opaque identity, from `backlog --json` (cutoff) or `harvest --json` (batch), and
+    returns the published audit event. Never harvests or writes memory facts.
     """
     project, actor, reason, evidence_kind, evidence_id = _baseline_inputs(
         project, actor, reason, cutoff_id=cutoff_id, batch_id=batch_id
@@ -185,8 +184,8 @@ def baseline_settlement(
             remove_pending = True
         else:
             if STATE.pending_file.exists():
-                # Validate, rather than skipping over, a stale, foreign, or malformed pending
-                # record.  A cutoff must never leapfrog replayable curator input.
+                # A cutoff must never leapfrog replayable input, so even a stale, foreign or malformed
+                # pending record is read and refused rather than skipped.
                 harvest.read_pending(STATE, harvest.current_identity(), project)
                 raise harvest.PendingError("curator baseline requires the existing pending batch evidence")
             cutoff = harvest.baseline_cutoff(STATE, project)
@@ -213,16 +212,15 @@ def baseline_settlement(
             "outcome": "settled",
         }
         mark = harvest._baseline_watermark(STATE)
-        # The batch path already compared every starting cursor.  This shared guard keeps the
-        # cutoff path fail-closed if state changed between proof construction and publication.
+        # Fails closed if a cursor moved between proof construction and publication; the batch path
+        # has already compared every starting cursor.
         if any(mark.get(source) != expected for source, expected in plan["base"].items()):
             raise harvest.PendingError("curator baseline cursor state is stale")
         next_mark = {**mark, **plan["pending"]}
-        # Write-ahead audit: the record is appended, never rewritten, before the watermark moves, so
-        # no settled cursor lacks an audit record.  If the process dies or the publication fails in
-        # between, the cursors are unchanged and the same evidence is still valid; its retry finds
-        # the earlier record and publishes without appending a duplicate.  The same retry finishes a
-        # settlement killed between the watermark and the pending record (`harvest.pending_settled`).
+        # Write-ahead audit: appended before the watermark moves, so no settled cursor lacks a record.
+        # After a crash in between the same evidence is still valid, and its retry finds the record and
+        # appends no duplicate. The same retry finishes a settlement killed between the watermark and
+        # the pending record (`harvest.pending_settled`).
         if not _baseline_audit_settles(project, audit["evidence"]):
             append_line_durable(_baseline_audit_file(), ndjson_line(audit).removesuffix("\n"))
         publish_state_atomic(
@@ -249,8 +247,7 @@ def cmd_baseline(
             batch_id=batch_id,
         )
     except (harvest.PendingError, OSError, RuntimeError):
-        # Inputs can contain source paths, transcript snippets, and credentials.  This command
-        # intentionally reports only the refusal, leaving precise evidence in no output channel.
+        # The refusal's detail may carry source paths, transcript text or credentials, so none is shown.
         print("curator: baseline refused; cursor state unchanged", file=sys.stderr)
         return 1
     print(f"curator: baseline settled {audit['project']} ({audit['affected_cursor_count']} cursor(s))")
@@ -258,11 +255,10 @@ def cmd_baseline(
 
 
 def _prepare_batch(*, nonblocking: bool = False, project: str | None = None) -> dict:
-    """Replay fact work or atomically settle a fresh bounded scan in one transaction.
+    """Replay the pending batch, or settle a fresh bounded scan, in one transaction.
 
-    Every complete source record the scan classified leaves this function either in an
-    identity-bound fact batch or in the watermark.  A cursor-only pending record is not
-    a supported batch because no curator step can consume it, so it fails closed.
+    Every complete source record the scan classified ends up in an identity-bound fact batch or in the
+    watermark. A cursor-only scan never becomes a pending record, because no curator step consumes one.
     """
     with cursor_settlement_transaction(nonblocking=nonblocking):
         project = harvest.validate_project(project)
@@ -272,8 +268,7 @@ def _prepare_batch(*, nonblocking: bool = False, project: str | None = None) -> 
             if harvest.pending_settled(STATE.load_watermark(), record):
                 STATE.pending_file.unlink()
             else:
-                # A stale record must win over new discovery, but cannot be replayed or
-                # advanced as though it belonged to the current watermark.
+                # A stale record blocks new discovery but is neither replayed nor advanced.
                 for source, expected in record["base"].items():
                     if STATE.load_watermark().get(source) != expected:
                         raise harvest.PendingError(f"curator pending record is stale for {source}")
@@ -284,8 +279,7 @@ def _prepare_batch(*, nonblocking: bool = False, project: str | None = None) -> 
             base = {key: STATE.load_watermark().get(key) for key in batch["pending"]}
             _write_pending(harvest.pending_record(batch, identity, base, project))
         elif batch["pending"]:
-            # These are complete non-emitting records.  Persist their precise scan
-            # cursor now, not as a pending batch that the zero-input skill will exit
+            # Only non-emitting records: settle their cursors here, since the skill exits on zero input
             # without advancing.
             base = {key: STATE.load_watermark().get(key) for key in batch["pending"]}
             harvest.advance(STATE, harvest.pending_record(batch, identity, base, project), identity, project)
@@ -325,7 +319,7 @@ def cmd_advance(project: str | None = None) -> int:
 
 
 def cmd_precheck() -> int:
-    """Return work, clean-skip, or an unclaimed settlement defer for the systemd gate."""
+    """Exit 0 for work, PRECHECK_SKIP for none, PRECHECK_DEFERRED when the settlement lock is busy."""
     try:
         batch = _prepare_batch(nonblocking=True)
     except SettlementDeferred:
@@ -347,11 +341,11 @@ def cmd_precheck() -> int:
 
 
 def cmd_rebind(dry_run: bool) -> int:
-    """Rebind the pending identity and carry moved transcript cursors; audited, idempotent.
+    """Rebind the pending identity and carry moved transcript cursors; audited and idempotent.
 
-    `runs.jsonl` is append-only here: the `rebind` line is appended durably *before* the state
-    changes and carries the digest of the state it is about to publish.  A failed publication is
-    rolled back and followed by a best-effort `rebind-failed` line with the same digest.
+    The `rebind` line is appended durably before the state changes and carries the digest of the state
+    about to be published. A failed publication is rolled back and followed by a best-effort
+    `rebind-failed` line with the same digest.
     """
 
     def plan() -> rebind.RebindPlan:
@@ -426,8 +420,7 @@ def cmd_backlog(as_json: bool, project: str | None = None) -> int:
         try:
             cutoff = harvest.baseline_cutoff(STATE, project)
         except harvest.PendingError:
-            # Backlog remains the released read-only diagnostic on legacy or partial state;
-            # only the opt-in settlement proof is unavailable until that state is resolved.
+            # Backlog stays readable on legacy or partial state; only the settlement proof is missing.
             pass
         else:
             summary["cutoff"] = {"id": cutoff["cutoff_id"], "cursor_count": len(cutoff["pending"])}

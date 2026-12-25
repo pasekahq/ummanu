@@ -1,13 +1,8 @@
-"""Discovery — where each head writes its raw session files and personal-memory facts.
+"""Where each head writes its session files and personal-memory facts, and which project they route to.
 
-Paths mirror Orca's ai-vault session-scanner (src/main/ai-vault/session-scanner-*),
-which we reuse as reference rather than runtime (it only keeps 5-message previews and is
-reachable only in-process). We read the raw files ourselves. Claude, Hermes and Codex
-sessions on this host are wired; add a parser + path as new heads produce sessions.
-
-Self-exclusion: the curator excludes only its own exact workspace and, where the
-launcher provides one, its exact session id. It deliberately does not exclude the
-Ummanu base checkout, sibling worker worktrees, or observer workspaces.
+Claude, Hermes and Codex sources are wired. The curator excludes only its own exact workspace and,
+where the launcher provides one, its own session id; the Ummanu base checkout, sibling worker worktrees
+and observer workspaces are deliberately kept.
 """
 
 from __future__ import annotations
@@ -24,24 +19,16 @@ from ummanu.runtime.codex_home import session_roots
 from ummanu.runtime.paths import default_instance_path, env_value, instance_dir
 from ummanu.sprints import SPRINT_REFERENCE_PREFIX, SprintReader, sprint_client
 
-# Claude project-dir naming: every non-alphanumeric cwd character becomes "-".
-# Overridable via UMMANU_CLAUDE_PROJECTS_DIR so a run (e.g. an e2e on fixtures) can point the
-# scan at a synthetic tree instead of the live ~/.claude/projects.
+# Each non-alphanumeric cwd character becomes "-" in a project dir name. The override points a scan at a
+# synthetic tree instead of the live one.
 CLAUDE_PROJECTS = Path(env_value("UMMANU_CLAUDE_PROJECTS_DIR", str(Path.home() / ".claude" / "projects")))
 
-# Hermes home. Overridable via UMMANU_HERMES_HOME_DIR for the same reason as
-# UMMANU_CLAUDE_PROJECTS_DIR above. On this host Hermes 0.17.0 stores sessions in a shared
-# SQLite DB (hermes_state.py: "replacing the per-session JSONL file approach") rather than
-# the per-session `session_*.json` files under a `sessions/` dir that the Orca ai-vault
-# scanner (our format reference) still expects -- that dir exists but is always empty here.
-# We read the live schema instead of the stale file-based reference.
+# Hermes keeps its sessions in one SQLite database; its `sessions/` dir is not a source.
 HERMES_HOME = Path(env_value("UMMANU_HERMES_HOME_DIR", str(Path.home() / ".hermes")))
 HERMES_STATE_DB = HERMES_HOME / "state.db"
 HERMES_MEMORY_DIR = HERMES_HOME / "memories"
 
-# Sessions of the CODEX_HOMEs pipeline Codex heads run with. Overridable in tests for the same
-# reason as CLAUDE_PROJECTS/HERMES_HOME; unset, every home a head may be writing into is scanned
-# (`codex_home.session_roots`), so the move to `<data_dir>/codex-home` loses no live head's sessions.
+# None scans every CODEX_HOME a pipeline head may be writing into (`codex_home.session_roots`).
 _CODEX_SESSIONS_OVERRIDE = env_value("UMMANU_CODEX_SESSIONS_DIR", nonempty=True)
 CODEX_SESSIONS: Path | None = Path(_CODEX_SESSIONS_OVERRIDE) if _CODEX_SESSIONS_OVERRIDE else None
 
@@ -56,7 +43,7 @@ def selected_instance() -> Path:
 
 
 def _normalized_directory(value: str | Path, *, strict: bool) -> Path | None:
-    """Return a resolved directory, never treating a missing or unreadable path as a route."""
+    """Return a resolved directory, or None for a missing or unreadable path."""
     try:
         path = Path(value).expanduser().resolve(strict=strict)
         return path if path.is_dir() else None
@@ -65,12 +52,10 @@ def _normalized_directory(value: str | Path, *, strict: bool) -> Path | None:
 
 
 def _normalized_absolute_path(value: str | Path) -> Path | None:
-    """Normalize an absolute recorded cwd without requiring its leaf to survive.
+    """Normalize an absolute recorded cwd, or None for a relative or malformed one.
 
-    Curator input is historical.  Dispatcher worktrees are deliberately removed after a
-    card completes, so requiring the recorded cwd to remain a directory would erase the
-    otherwise unambiguous project boundary from old sessions.  The path is data used for
-    routing, not filesystem authority: relative and malformed values remain unknown.
+    The path need not exist: worktrees of finished cards are removed, and their old sessions still
+    route by the recorded cwd. It is routing data, not filesystem authority.
     """
     try:
         path = Path(value).expanduser()
@@ -82,11 +67,10 @@ def _normalized_absolute_path(value: str | Path) -> Path | None:
 
 
 def project_bindings(instance: Path | None = None) -> list[dict]:
-    """Read usable canonical bindings from the selected instance registry.
+    """Read the usable project bindings of the instance registry, skipping malformed entries whole.
 
-    A malformed or unreadable entry is deliberately not a partial route.  A canonical binding
-    needs only its `id` and absolute `repo`; an optional safe `orca_binding` adds its Orca
-    workspace tree as another route boundary.
+    A binding needs its `id` and absolute `repo`. A safe `orca_binding` and absolute `curator_roots`
+    add further route boundaries.
     """
     root = instance_dir(instance or selected_instance())
     directory = root / "projects"
@@ -132,7 +116,7 @@ def project_bindings(instance: Path | None = None) -> list[dict]:
 
 
 def registered_project_ids(instance: Path | None = None) -> set[str]:
-    """Canonical ids which a curator selector may name, without deriving ids from paths."""
+    """The canonical ids a curator selector may name."""
     return {binding["id"] for binding in project_bindings(instance)}
 
 
@@ -149,7 +133,7 @@ def _workspace_root() -> Path:
 
 
 def _observer_reference(cwd: Path) -> str | None:
-    """Extract an observer's sprint reference only from its canonical workspace shape."""
+    """The sprint reference of an observer workspace path, or None for any other shape."""
     root = _normalized_absolute_path(_workspace_root() / "observers")
     if root is None or not _within(cwd, root):
         return None
@@ -163,13 +147,12 @@ def _observer_reference(cwd: Path) -> str | None:
 
 
 def _observer_route(reference: str, instance: Path, known_ids: set[str]) -> str:
-    """Resolve an observer from its sprint's complete structured reservation set."""
+    """Route an observer by its sprint's reservations: one project, PO review for several, else unknown."""
     try:
         sprint = SprintReader(sprint_client(instance)).show(
             reference, include_cards=False, include_resume_freshness=False
         )
-    # Board reachability is not curator work.  A failure to read the structured record is
-    # deliberately an unknown route, never an exception that suppresses other discovery.
+    # An unreadable sprint must not suppress the rest of discovery.
     except Exception:  # noqa: BLE001 - every board transport/schema failure is an unknown route
         return ROUTE_UNKNOWN
     reservations = sprint.get("reservations") if isinstance(sprint, dict) else None
@@ -184,13 +167,10 @@ def _observer_route(reference: str, instance: Path, known_ids: set[str]) -> str:
 
 
 class RouteResolver:
-    """One immutable routing snapshot shared by a complete source scan.
+    """One routing snapshot shared by a complete source scan.
 
-    Discovery used to reload and normalize every project binding for every session file.  A host
-    with a few thousand sessions therefore performed tens of thousands of YAML reads and path
-    resolutions before the project selector could discard unrelated sources.  The registry and
-    path boundaries cannot legitimately change halfway through one scan, so compile them once and
-    cache observer sprint lookups for the lifetime of that scan.
+    Bindings and boundaries are compiled once and observer lookups are cached: a scan covers thousands
+    of session files, and re-reading the registry for each would dominate it.
     """
 
     def __init__(self, instance: Path | None = None):
@@ -238,7 +218,7 @@ class RouteResolver:
 
 
 def resolve_route(cwd: str, *, instance: Path | None = None, global_source: bool = False) -> str:
-    """Return a canonical project id, or an explicit review/global/unknown route."""
+    """Return a canonical project id, or a review, global or unknown route."""
     return RouteResolver(instance).resolve(cwd, global_source=global_source)
 
 
@@ -247,7 +227,7 @@ def _with_route(source: dict, *, resolver: RouteResolver, global_source: bool = 
 
 
 def curator_workspace() -> Path:
-    """The one workspace this curator run must not feed back into itself."""
+    """The one workspace whose sessions this curator run must not harvest."""
     return Path(env_value("UMMANU_CURATOR_WORKSPACE", nonempty=True) or Path.cwd()).resolve(strict=False)
 
 
@@ -256,13 +236,12 @@ def curator_session_id() -> str:
 
 
 def _cwd_from_claude_dir(dirname: str) -> str:
-    # "-home-dev-ummanu" -> "/home/dev/ummanu". Lossy (dirs with real
-    # dashes collide); only a fallback when the file carries no cwd field.
+    # Lossy, since real dashes collide with separators: only a fallback for files with no cwd field.
     return "/" + dirname.lstrip("-").replace("-", "/")
 
 
 def _cwd_from_file(path: Path, fallback: str) -> str:
-    # Claude JSONL lines carry the real `cwd`; read the first that has it (dashes intact).
+    # The first of the leading JSONL lines with a `cwd` holds the real path, dashes intact.
     try:
         with path.open(encoding="utf-8", errors="replace") as fh:
             for _ in range(10):
@@ -322,13 +301,12 @@ def claude_sessions() -> list[dict]:
 
 
 def _hermes_query(sql: str, params: tuple = ()) -> list[tuple] | None:
-    """Run one read-only query against state.db. Returns None (not []) on any sqlite
-    failure -- a corrupted or transiently write-locked DB must degrade Hermes discovery
-    to empty, not raise and take down the whole harvest tick, including the unrelated
-    Claude side."""
+    """Run one read-only query against state.db; None (not []) on any sqlite failure.
+
+    A corrupted or locked database empties Hermes discovery without failing the whole harvest.
+    """
     try:
-        # Read-only: state.db is live-written by real Hermes sessions (WAL mode per its
-        # own docstring, concurrent readers are safe) -- the curator only ever reads it.
+        # state.db is live-written by Hermes in WAL mode, which allows concurrent readers.
         con = sqlite3.connect(f"file:{HERMES_STATE_DB}?mode=ro", uri=True)
     except sqlite3.Error:
         return None
@@ -341,10 +319,10 @@ def _hermes_query(sql: str, params: tuple = ()) -> list[tuple] | None:
 
 
 def hermes_sessions() -> list[dict]:
-    """List Hermes sessions from ~/.hermes/state.db as {head, path, session_id, cwd},
-    self-excluded by cwd like claude_sessions(). `path` is the shared state.db for every
-    row -- unlike Claude's one-file-per-session layout, harvest.py watermarks Hermes by
-    session_id, not by this path."""
+    """List Hermes sessions as {head, path, session_id, cwd}, self-excluded.
+
+    `path` is the shared state.db in every row, so harvest watermarks Hermes by session_id.
+    """
     out = []
     if not HERMES_STATE_DB.is_file():
         return out
@@ -366,7 +344,7 @@ def hermes_sessions() -> list[dict]:
 
 
 def _codex_meta_from_file(path: Path) -> dict:
-    """Read Codex's session_meta line. Returns session_id/cwd fallbacks on bad files."""
+    """Read the session_meta line; without one, the file stem and an empty cwd."""
     meta = {"session_id": path.stem, "cwd": ""}
     try:
         with path.open(encoding="utf-8", errors="replace") as fh:
@@ -425,9 +403,8 @@ def hermes_messages(
 ) -> list[dict]:
     """Return {id, role, content, timestamp} rows for one Hermes session, id > since_id.
 
-    `active = 1` matches hermes_state.py's own default message-load filter: a /rollback
-    (checkpoint restore) soft-deletes superseded messages by flipping active to 0 rather
-    than removing the row, and those never became conversation the user acted on.
+    `active = 1` matches Hermes's own message-load filter: a /rollback soft-deletes superseded messages
+    by clearing it.
     """
     if not HERMES_STATE_DB.is_file():
         return []
@@ -453,9 +430,7 @@ def all_sessions() -> list[dict]:
 def claude_memory_files() -> list[dict]:
     """List personal-memory markdown files as {head, path, cwd}, self-excluded.
 
-    One file per durable memory a head chose to keep, under
-    `~/.claude/projects/<project>/memory/*.md`. `MEMORY.md` is the index for that
-    memory, not a fact — skipped everywhere, not just for excluded projects.
+    `MEMORY.md` is the index of a project's memory, not a fact, and is skipped everywhere.
     """
     out = []
     if not CLAUDE_PROJECTS.is_dir():
@@ -483,14 +458,9 @@ def claude_memory_files() -> list[dict]:
 
 
 def hermes_memory_files() -> list[dict]:
-    """List Hermes's built-in personal-memory files (MEMORY.md, USER.md) as {head, path, cwd}.
+    """List Hermes's personal-memory files (MEMORY.md, USER.md) as {head, path, cwd}.
 
-    Unlike Claude, Hermes keeps ONE global pair of files for the whole install (see
-    tools/memory_tool.py in hermes-agent: MemoryStore reads/writes `<hermes home>/memories/
-    {MEMORY,USER}.md`, entries delimited by a "section sign" separator line) -- not scoped
-    per-project, so there is no cwd to self-exclude on here. cwd is reported as "" (global);
-    the curator applies its usual durable-fact bar to judge relevance instead of a
-    project-path filter.
+    The pair is global to the Hermes install, so cwd is "" and nothing is self-excluded.
     """
     out = []
     if not HERMES_MEMORY_DIR.is_dir():
