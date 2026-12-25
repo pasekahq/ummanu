@@ -657,6 +657,10 @@ def set_secret(
     environment = _clean_environment(environment)
     materialize = _clean_materialize(materialize)
     _check_value(value)
+    if materialize is not None:
+        # Refused here, before anything is stored: a value a later `materialize` or `recover` would
+        # reject would fail the whole env file, not only this secret.
+        _validate_env_text(value, secret_id, newline_hint=_STDIN_NEWLINE_HINT)
 
     instance_dir = _live_root(instance_dir)
     with _locked_store(instance_dir):
@@ -1189,21 +1193,38 @@ def _env_value(entry: dict[str, Any], value: bytes) -> str:
 
     Values keep their serialized EnvironmentFile syntax, validated here; runtime consumers decode it.
     """
+    return _validate_env_text(value, entry["id"])
+
+
+# `echo "$TOKEN" | ummanu secret set --stdin` stores the newline echo appends; the refusal names the
+# likely cause at `set` time instead of failing a later `materialize` or `recover` for the whole file.
+_STDIN_NEWLINE_HINT = (
+    "; a value piped in from echo ends in a newline — "
+    "use printf '%s' \"$VALUE\" | ummanu secret set --stdin instead"
+)
+
+
+def _validate_env_text(value: bytes, secret_id: str, *, newline_hint: str = "") -> str:
+    """One value as an env-file right-hand side, or a refusal.
+
+    Shared by the materialization write and the `set`/`import` pre-store check, so a value that
+    could never be materialized is refused before anything is stored.
+    """
     try:
         text = value.decode("utf-8")
     except UnicodeError:
         raise SecretStoreValidationError(
-            f"secret {entry['id']!r} is not text and cannot go into an env file"
+            f"secret {secret_id!r} is not text and cannot go into an env file"
         ) from None
     if any(char in text for char in "\n\r\x00"):
         raise SecretStoreValidationError(
-            f"secret {entry['id']!r} contains a newline and cannot go into an env file"
+            f"secret {secret_id!r} contains a newline and cannot go into an env file{newline_hint}"
         )
     try:
         parse_env_value(text)
     except RuntimeEnvError as exc:
         raise SecretStoreValidationError(
-            f"secret {entry['id']!r} cannot go into an env file: {exc}"
+            f"secret {secret_id!r} cannot go into an env file: {exc}"
         ) from None
     return text
 
