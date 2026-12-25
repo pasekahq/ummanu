@@ -1,4 +1,4 @@
-"""Independent periodic checkpoint owner and upgrade-compatible durable records."""
+"""The periodic checkpoint run and its durable state."""
 
 from __future__ import annotations
 
@@ -14,10 +14,10 @@ CHECKPOINT_INTERVAL_SECONDS = 5 * 60
 
 
 def load_checkpoint_state(data_dir: Path) -> dict[str, Any]:
-    """Use legacy records only until the independent state file exists.
+    """The recorded checkpoint and push outcomes, from the legacy file only while the new one is absent.
 
-    An unreadable or malformed new file is authoritative empty state, so stale legacy success
-    cannot hide a broken new producer. Missing cadence metadata forces a fresh first cut.
+    An unreadable new file is authoritative empty state, so a stale legacy success cannot hide a broken
+    producer. Missing cadence metadata makes the first cut due.
     """
     root = Path(data_dir) / "dispatcher"
     try:
@@ -37,7 +37,7 @@ def load_checkpoint_state(data_dir: Path) -> dict[str, Any]:
 
 
 def run_checkpoint(runtime: Any) -> dict[str, Any]:
-    """Run regardless of pause mode, without the tick or cleanup lock; refuse while space is short."""
+    """Run in any pause mode, without the tick or cleanup lock; refuse while space is short."""
     if refusal := workspaces_admission_refusal(runtime.data_dir):
         return {"status": "refused", "step": "checkpoint-run", "reason": refusal}
     root = Path(runtime.data_dir) / "dispatcher"
@@ -64,12 +64,10 @@ def run_checkpoint(runtime: Any) -> dict[str, Any]:
 def _coordinate_checkpoint(
     runtime: Any, payload: dict[str, Any]
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
-    """Prepare one current recovery snapshot when its local or remote window is due.
+    """Prepare one recovery snapshot when its local or remote window is due, then push if that is due.
 
-    This is the only periodic caller of ``CheckpointWriter``.  It uses the
-    pusher's clock and due semantics so the five-minute preparation and the
-    thirty-minute remote window do not stack.  A due push receives a snapshot
-    prepared in this invocation or is explicitly withheld.
+    Both windows use the pusher's clock, so they do not stack. A due push gets a snapshot prepared in
+    this invocation or is explicitly withheld, except when it only rechecks a diverged remote.
     """
     writer = getattr(runtime, "checkpoint", None)
     pusher = getattr(runtime, "checkpoint_push", None)
@@ -81,9 +79,7 @@ def _coordinate_checkpoint(
     push_due = _checkpoint_push_due(pusher, push_state, now)
     checkpoint_due = _checkpoint_due(write_state, now)
 
-    # A few constrained runtime tests deliberately have no checkpoint writer.
-    # Preserve their former benign push-only behavior rather than fabricating a
-    # blocked periodic checkpoint. Production constructs both dependencies.
+    # Only tests build a runtime without a checkpoint writer; they keep push-only behavior.
     if writer is None:
         if pusher is None or not push_due:
             return None, None
@@ -95,10 +91,8 @@ def _coordinate_checkpoint(
         payload["checkpoint"] = checkpoint
         return checkpoint, None
 
-    # A regular remote deadline needs a current preparation before delivery.
-    # A remote already known to have diverged is deliberately rechecked by its
-    # pusher on every tick, but cannot make the expensive board/run projection
-    # run more often than its own five-minute deadline.
+    # A regular remote deadline needs a current preparation before delivery. A diverged remote is
+    # rechecked on every run, but must not make the expensive export run off its own deadline.
     preparation_due = checkpoint_due or _push_forces_preparation(push_due, push_state)
     if not preparation_due:
         checkpoint = _checkpoint_skipped(write_state, now)
@@ -121,10 +115,8 @@ def _coordinate_checkpoint(
     if pusher is None:
         return checkpoint, None
     push = _push_checkpoint(runtime, push_state, now)
-    # This one-shot pusher retry means only "the next delivery needs a fresh
-    # preparation". The preparation above satisfied that condition even when
-    # the remote still fails or remains diverged, so it cannot pin the pusher
-    # and this coordinator into a per-minute retry loop.
+    # `retry_pending` asks for one fresh preparation, which this run made. Left set after another
+    # failed push, it would pin every run into a retry.
     if push_state.get("retry_pending"):
         push.pop("retry_pending", None)
     payload["checkpoint_push"] = push
@@ -132,7 +124,7 @@ def _coordinate_checkpoint(
 
 
 def _checkpoint_now(pusher: Any) -> float:
-    """Use the pusher's established controllable clock for both windows."""
+    """The pusher's controllable clock, used for both windows."""
     clock = getattr(pusher, "_clock", None)
     if callable(clock):
         try:
@@ -143,16 +135,13 @@ def _checkpoint_now(pusher: Any) -> float:
 
 
 def _checkpoint_due(state: dict[str, Any], now: float) -> bool:
-    """Whether a fresh board/run preparation is due, fail-closed on old state."""
+    """Whether a fresh preparation is due; state without a recorded success always is."""
     if state.get("retry_pending"):
         return True
     successful = _checkpoint_success_epoch(state)
-    # Existing payloads did not carry cadence metadata.  Their first upgraded
-    # tick must make one fresh cut, rather than treating an old result as one.
     if successful is None:
         return True
-    # A rollback is due now.  Otherwise clamp is not enough: a future marker
-    # would park recovery forever.
+    # A success in the future is due at once: waiting for the clock would park recovery.
     return now < successful or now - successful >= CHECKPOINT_INTERVAL_SECONDS
 
 
@@ -165,19 +154,18 @@ def _checkpoint_push_due(pusher: Any, state: dict[str, Any], now: float) -> bool
     try:
         return bool(due(state, now=now))
     except Exception:  # noqa: BLE001 - one step's failure is recorded, never ends the tick
-        # A pusher that cannot answer its own public window contract gets a
-        # fresh preparation and then records its own delivery failure. It must
-        # not turn a failed preflight into permission to send an old snapshot.
+        # Due, so a pusher that cannot answer gets a fresh preparation and records its own delivery
+        # failure instead of sending an old snapshot.
         return True
 
 
 def _push_forces_preparation(push_due: bool, state: dict[str, Any]) -> bool:
-    """Whether this due push is an ordinary deadline, not a sticky recheck."""
+    """Whether this due push is an ordinary deadline, not the recheck of a diverged remote."""
     return push_due and not bool(state.get("remote_diverged"))
 
 
 def _checkpoint_skipped(state: dict[str, Any], now: float) -> dict[str, Any]:
-    """Record an inexpensive not-yet-due decision without reclassifying success."""
+    """Record a not-yet-due decision, keeping the last run's history fields."""
     started = time.perf_counter()
     result = dict(state)
     successful = _checkpoint_success_epoch(result)
@@ -185,9 +173,7 @@ def _checkpoint_skipped(state: dict[str, Any], now: float) -> dict[str, Any]:
         {
             "status": "skipped",
             "reason": "not due",
-            # This outcome inherits the previous run's fields, so its duration is restated rather
-            # than left behind: a skip that reported the last committed run's milliseconds would
-            # read as an expensive checkpoint nobody ran.
+            # Restated, or the skip would report the last committed run's duration as its own.
             "duration_ms": round((time.perf_counter() - started) * 1000.0, 3),
             "at": _checkpoint_rfc3339(now),
             "skip_epoch": now,
@@ -202,7 +188,7 @@ def _checkpoint_skipped(state: dict[str, Any], now: float) -> dict[str, Any]:
 
 
 def _write_checkpoint(runtime: Any, state: dict[str, Any], now: float) -> dict[str, Any]:
-    """Prepare a fresh checkpoint and retain success/failure history separately."""
+    """Prepare a fresh checkpoint, keeping success and failure history separate."""
     started = time.perf_counter()
     writer = getattr(runtime, "checkpoint", None)
     if writer is None:
@@ -220,9 +206,7 @@ def _write_checkpoint(runtime: Any, state: dict[str, Any], now: float) -> dict[s
         {
             "status": status,
             "reason": reason,
-            # The writer times its own run and reports it in `raw`; a run that never reached the
-            # writer, or one that died before it could return a result, is timed from out here so
-            # that every outcome this coordinator records carries a duration of its own.
+            # The writer times its own run; one that never ran or died without a result is timed here.
             "duration_ms": _number(raw.get("duration_ms"))
             or round((time.perf_counter() - started) * 1000.0, 3),
             "at": _checkpoint_rfc3339(now),
@@ -248,8 +232,8 @@ def _write_checkpoint(runtime: Any, state: dict[str, Any], now: float) -> dict[s
         result.pop("failing_since_epoch", None)
         result.pop("failing_since_at", None)
     else:
-        # `last_failure_*` moves with every failed run; `failing_since_*` keeps the first failure
-        # after the last success, so doctor can say since when the checkpoint has not published.
+        # `last_failure_*` moves with every failed run. `failing_since_*` keeps the first failure after
+        # the last success, so doctor can say since when no checkpoint was published.
         since = _number(state.get("failing_since_epoch")) if state.get("last_failure_reason") else 0.0
         since = since or now
         result.update(
@@ -293,7 +277,7 @@ def _number(value: Any) -> float:
 
 
 def _checkpoint_success_epoch(state: dict[str, Any]) -> float | None:
-    """A valid zero timestamp is a real successful preparation, not old state."""
+    """The last successful preparation; a recorded zero is a success, not missing state."""
     value = state.get("last_success_epoch")
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
@@ -301,7 +285,7 @@ def _checkpoint_success_epoch(state: dict[str, Any]) -> float | None:
 
 
 def _push_checkpoint(runtime: Any, state: dict[str, Any], now: float) -> dict[str, Any]:
-    """Run a due remote window only after this tick's preparation succeeded."""
+    """Run a due push; an exception becomes a recorded failure."""
     pusher = getattr(runtime, "checkpoint_push", None)
     assert pusher is not None
     try:
@@ -309,9 +293,7 @@ def _push_checkpoint(runtime: Any, state: dict[str, Any], now: float) -> dict[st
     except Exception as exc:  # noqa: BLE001 - one step's failure is recorded, never ends the tick
         return _failed_push(state, exc, now)
     result = dict(result)
-    # ``CheckpointPusher`` records this itself. Keep a pre-cadence compatible
-    # pusher from being retried every minute merely because it omitted the
-    # durable window marker from an otherwise successful result.
+    # Without the window marker the pusher would be due again on every run.
     if _number(result.get("attempted_epoch")) <= 0:
         result["attempted_epoch"] = now
         result["attempted_at"] = _checkpoint_rfc3339(now)

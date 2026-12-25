@@ -31,12 +31,10 @@ RUFF_VERSION_RE = re.compile(r"^ruff==([^;\s]+)$")
 
 
 def _snapshot_install(venv_python: Path) -> bool:
-    """Is the product installed into this venv as a copy rather than as the checkout itself?
+    """Whether the product is installed into this venv as a copy rather than as the checkout itself.
 
-    A snapshot install is a silent liability: nothing that follows moves it, so the venv keeps
-    answering with whatever the code looked like when it was taken. An editable install cannot drift
-    that way, so finding a snapshot is itself a reason to reinstall, whether or not a dependency
-    manifest moved.
+    Nothing moves a copy, so the venv keeps running old code. Finding one is a reason to reinstall even
+    when no dependency manifest moved.
     """
     for dist_info in (venv_python.parent.parent / "lib").glob("python*/site-packages/ummanu-*.dist-info"):
         try:
@@ -48,7 +46,7 @@ def _snapshot_install(venv_python: Path) -> bool:
 
 
 def _declared_ruff_version(product_root: Path) -> str:
-    """Read the exact Ruff version the product's ``dev`` extra promises."""
+    """The exact Ruff version the product's ``dev`` extra pins."""
     try:
         pyproject = tomllib.loads((product_root / "pyproject.toml").read_text(encoding="utf-8"))
         dependencies = pyproject["project"]["optional-dependencies"]["dev"]
@@ -63,7 +61,7 @@ def _declared_ruff_version(product_root: Path) -> str:
 
 
 def _ruff_runtime_problem(product_root: Path, venv_python: Path) -> str:
-    """Why this venv cannot run the Ruff version its checkout declares, if any."""
+    """Why this venv cannot run the Ruff version its checkout declares, or ""."""
     try:
         expected = _declared_ruff_version(product_root)
     except (TypeError, ValueError) as exc:
@@ -120,7 +118,7 @@ def _declared_extras(product_root: Path) -> dict[str, frozenset[str]]:
 
 
 def _venv_distributions(venv: Path) -> frozenset[str]:
-    """The distribution names installed into ``venv``, read from its ``*.dist-info`` directories."""
+    """The distribution names installed into ``venv``, by its ``*.dist-info`` directories."""
     return frozenset(
         _normalized_name(dist_info.name.split("-", 1)[0])
         for dist_info in (venv / "lib").glob("python*/site-packages/*.dist-info")
@@ -128,13 +126,11 @@ def _venv_distributions(venv: Path) -> frozenset[str]:
 
 
 def required_extras(context: UpgradeContext, venv: Path) -> tuple[str, ...]:
-    """The extras `dependencies` installs: ``dev`` plus every extra this installation uses.
+    """The extras `dependencies` installs: ``dev`` plus every declared extra this installation uses.
 
-    Which extras an installation uses is a property of the installation, not of the manifest, and
-    this is the one place that rule lives. ``memory`` is used when the memory unit is installed or
-    active, because `ummanu-memory-mcp` runs from this venv and its pins are that extra's. Any
-    declared extra is used when the venv already carries all of its distributions, so a reinstall
-    never drops what an operator added. An extra the checkout does not declare is never asked for.
+    ``memory`` is used when the memory unit is installed or active, because `ummanu-memory-mcp` runs from
+    this venv. Any extra whose distributions the venv already carries is used too, so a reinstall never
+    drops what an operator added.
     """
     declared = _declared_extras(context.product_root)
     extras = {"dev"}
@@ -200,11 +196,9 @@ def _write_dependency_receipt(
 def step_dependencies(context: UpgradeContext) -> StepResult:
     """Install the product into its venv when the venv does not match the checkout.
 
-    The question is the venv's state, not this run's pull delta: a checkout moved by hand, by the
-    dispatcher or by `--no-pull` has an empty delta and a stale venv all the same. So the step
-    compares the dependency receipt the last successful install wrote — the tracked dependency
-    manifests' digest, the extras and the venv — with the checkout and this installation's extras.
-    A missing or unreadable receipt is a reason to install, never `unchanged`.
+    A checkout moved by hand, by the dispatcher or by `--no-pull` leaves no pull delta, so the step
+    compares the receipt of the last successful install (tracked manifests' digest, extras, venv) with
+    the checkout and this installation's extras. A missing or unreadable receipt is a reason to install.
     """
     venv = context.product_root / ".venv"
     venv_python = venv / "bin" / "python"
@@ -228,8 +222,7 @@ def step_dependencies(context: UpgradeContext) -> StepResult:
             reasons.append(f"extras {','.join(receipt['extras']) or 'none'} -> {listed}")
     if _snapshot_install(venv_python):
         reasons.append("the venv holds a snapshot install")
-    # Under `--dry-run` the checkout has not moved yet, so the digest cannot see a pending manifest
-    # change; the plan can.
+    # Under `--dry-run` the checkout has not moved, so only the plan sees a pending manifest change.
     if _touches(context.changed_paths, DEPENDENCY_PATHS):
         reasons.append("a dependency manifest moved")
     ruff_problem = _ruff_runtime_problem(context.product_root, venv_python)
@@ -273,7 +266,7 @@ def step_dependencies(context: UpgradeContext) -> StepResult:
 
 
 def step_dependency_provenance(context: UpgradeContext) -> StepResult:
-    """Prove core imports come from the selected production installation environment."""
+    """Prove that core imports come from the selected checkout and its venv."""
     venv = context.product_root / ".venv"
     python = venv / "bin" / "python"
     if not python.is_file():

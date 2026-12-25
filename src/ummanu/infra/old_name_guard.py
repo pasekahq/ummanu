@@ -1,7 +1,7 @@
-"""The live root's old product name guard, run by `ummanu config check`.
+"""The live root's guard against the old product name, run by `ummanu config check`.
 
-docs/RENAME.md, "Live-root scope". A path or a line naming `secretary` in any case passes only when
-a row of `LIVE_ROOT_ALLOWLIST` covers the match. This module names the old name on purpose.
+A path or line naming `secretary` in any case passes only when a row of `LIVE_ROOT_ALLOWLIST` covers
+the match (docs/RENAME.md, "Live-root scope"). This module names the old name on purpose.
 """
 
 from __future__ import annotations
@@ -15,49 +15,38 @@ INSTANCE_PROJECT = "secretary-instance"
 OLD_NAME = re.compile(r"(?i)secretary")
 
 #: (class, what the old name may appear in, the paths where it may). A pattern of `None` allows the
-#: whole file, content and path alike. `fnmatch` patterns, so `*` crosses `/`.
+#: whole file and its path. The paths are `fnmatch` patterns, so `*` crosses `/`.
 Row = tuple[str, re.Pattern[str] | None, tuple[str, ...]]
 
-#: Any path.
 ANYWHERE = ("*",)
 
-#: Undated runbooks and the current plans: live instructions agents follow today, so the whole-file
-#: history row below does not cover them even though they sit under `state/knowledge/`.
+#: Live instructions agents follow, so the whole-file history row does not cover them.
 LIVE_KNOWLEDGE = ("state/knowledge/runbooks/[!0-9]*", "state/knowledge/plans/current-*")
 
 #: The live root's allowlist.
 LIVE_ROOT_ALLOWLIST: tuple[Row, ...] = (
-    # The Hermes Telegram agent `secretary` keeps its name. Today it is named only inside the R paths
-    # below (board cards, audit, knowledge reports); the row admits its own spellings and no others.
+    # The Hermes Telegram agent `secretary` keeps its name, in these spellings only.
     ("H", re.compile(r"\bhermes-secretary(?:-roles)?\b|~/\.hermes/skills/secretary(?:-roles)?\b"), ANYWHERE),
-    # The repository name, its project id and its cards (`old_name_guard.INSTANCE_PROJECT`, the one
-    # spelling). The same name with `-maintenance` was a product unit, not this repository.
+    # The repository name, its project id and its cards. With `-maintenance` it was a product unit.
     ("I", re.compile(rf"\b{re.escape(INSTANCE_PROJECT)}\b(?!-maintenance)"), ANYWHERE),
     # A card ref of the old product, e.g. `secretary-1566` or `pipeline/secretary-1932`.
     ("R", re.compile(r"\bsecretary-\d+\b(?!\.\d)"), ANYWHERE),
-    # A knowledge directory named after the old product (`projects/secretary/`, kept by D9): a path
-    # reference to a record, not a live name.
+    # A path reference to a record in a knowledge directory that keeps its old name.
     ("R", re.compile(r"\bprojects/secretary/"), ("state/knowledge/*",)),
     (
         "R",
         None,
         (
-            # Card and sprint checkpoints, the board audit and event journal: written by the
-            # dispatcher's checkpoint, append-only history.
+            # Append-only history written by the checkpoint: cards, sprints, audit and events.
             "state/board/*",
-            # Brainstorms, decisions, closeouts, reports and dated runbooks: records of what was
-            # decided and done at the time, under the names of that time. `LIVE_KNOWLEDGE` is not.
+            # Records written under the names of their time; `LIVE_KNOWLEDGE` is excepted.
             "state/knowledge/*",
             # Run records and claims, appended by the checkpoint.
             "state/runs/*",
-            # Curated memory facts: the curator writes them outside any gate, and a fact quotes the
-            # cards, logs and paths it was learned from under the names they had.
+            # Curated memory facts quote cards, logs and paths under the names they had.
             "state/memory/facts/*",
         ),
     ),
-    # The instance guard's rows for gate and provision receipts at the root are not ported: the
-    # receipts live in the data directory (`onboarding.OnboardingStorage`, their one home), the
-    # export allowlist never carries them, and this guard reads only what it carries.
 )
 
 
@@ -68,7 +57,7 @@ def applies(globs: tuple[str, ...], path: str) -> bool:
 def rows(
     allowlist: tuple[Row, ...], path: str, *, live: tuple[str, ...] = ()
 ) -> list[tuple[str, re.Pattern[str] | None]]:
-    """The allowlist rows that apply to `path`; a path matching `live` gets no whole-file row."""
+    """The allowlist rows for `path`; a path matching `live` gets no whole-file row."""
     is_live = applies(live, path)
     return [
         (cls, pattern)
@@ -80,8 +69,10 @@ def rows(
 def violations(
     path: str, text: str | None, allowlist: tuple[Row, ...], *, live: tuple[str, ...] = ()
 ) -> list[str]:
-    """Every match of the old name in `path` and in its `text` (None for a binary file) that no
-    allowlist row covers, as `path:line: match in context`."""
+    """Every match of the old name in `path` and `text` that no allowlist row covers.
+
+    `text` is None for a binary file, whose path is still checked.
+    """
     applying = rows(allowlist, path, live=live)
     if any(pattern is None for _, pattern in applying):
         return []
@@ -97,7 +88,7 @@ def violations(
 
 
 def live_root_violations(path: str, text: str | None) -> list[str]:
-    """`violations` under the live root's allowlist, with live knowledge refused its history row."""
+    """`violations` under the live root's allowlist, where live knowledge gets no history row."""
     return violations(path, text, LIVE_ROOT_ALLOWLIST, live=LIVE_KNOWLEDGE)
 
 

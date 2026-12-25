@@ -1,21 +1,17 @@
-"""Rebind curator state after a known move of Claude project directories (issue:db32299c8).
+"""Rebind curator state after the known move of Claude project directories in `move_paths`.
 
-The transition of sprint:1475 moved a fixed set of cwds (`curator.move_paths.claude_move_paths`):
-the curator's role workspace among them, and with them the Claude project directories whose
-transcript paths key the watermark.  A pending record bound to the retired workspace refuses every
-tick, and a cursor left under the old key would let harvest read the moved transcript from zero.
+The move took the curator's role workspace and the transcript paths that key the watermark. A pending
+record bound to the retired workspace refuses every tick, and a cursor left under its old key would let
+harvest read the moved transcript from zero.
 
-`plan_rebind` reads state and decides; it writes nothing.  The CLI applies the plan under the
-cursor-settlement lock.  Rules:
+`plan_rebind` writes nothing; the CLI applies the plan under the cursor-settlement lock. The plan is
+refused whole, with a named reason, rather than half applied.
 
-* identity: rebound only when the record's workspace is a known old path that no longer exists, and
-  the rebound identity is this run's.  The batch's facts are kept; only its cursor keys follow the
-  same move as the watermark, and its batch id is re-signed.
-* cursors: a key under a moved directory goes to its new key when the old file is absent, the new
-  file exists, and the new key holds no cursor or one equal to or behind the old.  A new key already
-  ahead wins and the old key is dropped.  Everything else is left as it is.
-
-The whole plan is refused, with a named reason, rather than half applied.
+* Identity: rebound only when the record's workspace is a known old path that no longer exists and the
+  new identity is this run's. The batch keeps its facts; its cursor keys follow the move and its id is
+  re-signed.
+* Cursors: a key moves when the old file is absent and the new one exists. If the new key already holds
+  a cursor, the one further ahead wins; cursors of different kinds are left alone.
 """
 
 from __future__ import annotations
@@ -31,7 +27,7 @@ from ummanu.automations.agents.curator import move_paths
 
 from . import harvest
 
-#: The transition whose moves this rebind follows (`curator.move_paths.claude_move_paths`).
+#: Selects the observer sprint in `move_paths.claude_move_paths`.
 MOVE_SPRINT = "sprint:1475"
 SKIP_REASONS = ("outside_moves", "old_exists", "new_missing", "incomparable")
 
@@ -55,7 +51,7 @@ class RebindPlan:
     pending_text: str | None = None
 
     def digest(self, st) -> str:
-        """`state_digest` of the files after this plan: planned text, or the current bytes it keeps."""
+        """`state_digest` of the files after this plan: planned text, else the current bytes."""
 
         def after(text: str | None, path: Path) -> bytes | None:
             if text is not None:
@@ -81,8 +77,10 @@ class RebindPlan:
 
 
 def state_digest(pending: bytes | None, watermark: bytes | None) -> str:
-    """The digest a `rebind` audit line carries: the bytes of `pending.json` and `watermark.json` as
-    the rebind publishes them (None for an absent file), so a reader can match it to the state."""
+    """The digest a `rebind` audit line carries, so a reader can match it to the published state.
+
+    It covers the bytes of `pending.json` and `watermark.json`; None stands for an absent file.
+    """
     digest = hashlib.sha256()
     for name, data in (("pending.json", pending), ("watermark.json", watermark)):
         digest.update(name.encode() + b"\0")
@@ -91,7 +89,7 @@ def state_digest(pending: bytes | None, watermark: bytes | None) -> str:
 
 
 def _position(cursor: object) -> tuple[str, float] | None:
-    """How far a cursor is, comparable only with a cursor of the same kind."""
+    """How far a cursor is; positions compare only within one kind."""
     if not isinstance(cursor, dict):
         return None
     for kind in ("offset", "lines", "last_id"):
@@ -142,7 +140,7 @@ def _project(record: dict) -> str | None:
 
 
 def plan_rebind(st, *, home: Path, projects: Path, current: dict[str, str]) -> RebindPlan:
-    """What a rebind of `st` would change, with the Claude projects root `projects` under `home`."""
+    """What a rebind of `st` would change, for the Claude projects root `projects` under `home`."""
     moves = move_paths.claude_move_paths(home, MOVE_SPRINT)
     prefixes = [
         (str(projects / move_paths.claude_key(old)), str(projects / move_paths.claude_key(new)))

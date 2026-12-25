@@ -1,8 +1,8 @@
-"""Frozen cwd mapping consumed by curator rebind after the released sprint:1475 move.
+"""Frozen cwd mapping the curator rebind follows after the released product and data directory move.
 
-Persisted pending identities, watermark paths and Claude transcript keys may still name these
-cwds. Keep pair order and key encoding: rebind uses the first whole-component match. This data
-is historical recovery policy, not an installation mover or a general rename table.
+Persisted pending identities, watermark paths and Claude transcript keys may still name the old cwds.
+Keep pair order and key encoding: rebind takes the first whole-component match. This is recovery data,
+not an installation mover or a general rename table.
 """
 
 from __future__ import annotations
@@ -19,13 +19,15 @@ _ROLES = ("curator", "pipeline", "retro", "steward")
 
 
 def claude_key(path: Path) -> str:
-    """The `~/.claude/projects` directory name Claude Code gives a cwd (every non-alphanumeric -> '-')."""
+    """The `~/.claude/projects` directory name Claude Code gives a cwd."""
     return re.sub(r"[^A-Za-z0-9]", "-", str(path))
 
 
 def swap_prefix(value: str, prefixes: Prefixes) -> str:
-    """`value` with the first matching path prefix replaced; a prefix matches whole components only,
-    so a product cwd never matches an instance-repository cwd."""
+    """`value` with the first matching path prefix replaced, matching whole components only.
+
+    A product cwd therefore never matches an instance-repository cwd.
+    """
     for old, new in prefixes:
         if value == old or value.startswith(old + "/"):
             return new + value[len(old) :]
@@ -33,7 +35,7 @@ def swap_prefix(value: str, prefixes: Prefixes) -> str:
 
 
 def claude_move_paths(home: Path, sprint: str) -> list[tuple[Path, Path]]:
-    """The released cwd pairs, including the caller-selected observer sprint when nonempty."""
+    """The released cwd pairs, with the observer workspace of `sprint` when it is nonempty."""
     data_old, data_new = home / _OLD_DATA, home / "ummanu-data"
     pairs = [
         (data_old / "po", data_new / "po"),

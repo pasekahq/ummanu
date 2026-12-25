@@ -40,16 +40,16 @@ _FOREIGN_IDENTITY = (
 
 
 class LegacyPendingError(PendingError):
-    """The pending file is not a versioned record at all (a pre-version-3 or foreign format)."""
+    """The pending file has no supported version: an older or foreign format."""
 
 
 def selector(project: str | None) -> str:
-    """Normalize the explicit all-backlog selector used in signed pending records."""
+    """The selector stored in pending records; no project means the whole backlog."""
     return project or "all"
 
 
 def validate_project(project: str | None) -> str | None:
-    """Accept a canonical project id or a reserved non-project route selector."""
+    """Accept a registered project id, or the unknown or PO-review route."""
     if project is None:
         return None
     if project in {discover.ROUTE_PO_REVIEW, discover.ROUTE_UNKNOWN}:
@@ -60,7 +60,7 @@ def validate_project(project: str | None) -> str | None:
 
 
 def _selected(sources: list[dict], project: str | None) -> list[dict]:
-    """Filter before ordering and budget selection; all-backlog retains unknown and global."""
+    """Filter before ordering and budget; the whole backlog keeps unknown and global sources."""
     return [
         source
         for source in sources
@@ -211,8 +211,7 @@ def _legacy_start(path, previous, stat, limits):
     count = previous.get("lines")
     if not isinstance(count, int) or count <= 0:
         return 0
-    # Legacy line-watermarks are the supported disabled-installation input. Do not
-    # discard them or treat them as a new baseline.
+    # Line-count watermarks are a supported input: never discard them or start over as a new baseline.
     if previous.get("mtime") == stat.st_mtime and previous.get("size") == stat.st_size:
         return None
     with path.open("rb") as fh:
@@ -228,9 +227,8 @@ def _read_record(fh, limits):
     if not data:
         return fh.tell(), None, False, False
     if not data.endswith(b"\n"):
-        # Discard a complete oversized record without materializing it.  An EOF
-        # before its newline is a live incomplete record, which must remain for
-        # the next harvest rather than becoming part of the cursor.
+        # An oversized record is drained without materializing it. EOF before the newline is a live
+        # incomplete record, which stays out of the cursor for the next harvest.
         while data and not data.endswith(b"\n"):
             data = fh.readline(limits.max_record_bytes + 1)
         return fh.tell(), None, bool(data), not bool(data)
@@ -261,14 +259,12 @@ def _jsonl_source(sess, mark, parser: Callable[[list[str]], list[dict]], budget)
                     return ({**sess, "turns": turns} if turns else None), cursor, False, True
                 if not oversized:
                     break
-                # This complete record is deliberately rejected for size, so it
-                # is safe to scan through even when no turn is emitted.
+                # A complete record rejected for size is safe to scan past.
                 last = end
                 continue
             parsed = parser([data.decode("utf-8", errors="replace")])
             if not parsed:
-                # Parsed noise has no curator signal.  Persist the scan cursor
-                # so a row-limited run cannot stall before a later real turn.
+                # Advance over noise, so a row-limited run cannot stall before a later real turn.
                 last = end
                 continue
             size = len(data)
@@ -297,8 +293,7 @@ def _jsonl_sessions(mark, sessions, parser, budget):
         if cursor:
             pending[sess["path"]] = cursor
         if incomplete:
-            # An EOF tail belongs only to this source.  Its cursor remains at the
-            # last complete record while later sessions may still safely settle.
+            # The cursor stays at this source's last complete record; later sources still settle.
             partial_sources.append(
                 {"head": sess["head"], "path": sess["path"], "session_id": sess["session_id"]}
             )
@@ -324,8 +319,7 @@ def _hermes_sessions(mark, budget, sessions=None):
         for row in rows:
             parsed = parse_hermes_rows([row])
             if not parsed:
-                # Tool, empty, and byte-capped rows are complete database rows
-                # with no signal, so scanning through them cannot drop a turn.
+                # Tool, empty and byte-capped rows carry no signal, so passing them drops no turn.
                 last = row["id"]
                 continue
             size = row.get("content_bytes", len((row.get("content") or "").encode()))
@@ -397,7 +391,7 @@ def pending_record(batch, identity, base, project=None):
 
 
 def write_pending(st, record) -> None:
-    """Atomically publish the fact-bearing record that a later `advance` consumes."""
+    """Atomically publish the fact-bearing record a later `advance` consumes."""
     st.ensure_dir()
     tmp = st.pending_file.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
@@ -405,7 +399,7 @@ def write_pending(st, record) -> None:
 
 
 def _well_formed_batch(batch) -> bool:
-    """The whole batch shape every pending consumer reads, so a replayed record is never half-trusted."""
+    """Whether the batch has the shape every pending consumer reads."""
     if not isinstance(batch, dict):
         return False
     sessions, memory, pending = batch.get("sessions"), batch.get("memory"), batch.get("pending")
@@ -478,8 +472,7 @@ def harvest(st, identity=None, limits=None, project=None):
         "memory": memory,
         "pending": pending,
         "rejected": rejected,
-        # This is observability only.  It does not invalidate safe records or
-        # cursors from this or later sources.
+        # Observability only: it invalidates no record or cursor.
         "partial_sources": cpartial + xpartial,
         "project": selector(project),
     }
@@ -490,8 +483,8 @@ def harvest(st, identity=None, limits=None, project=None):
 def pending_settled(mark: dict, record: dict) -> bool:
     """Whether the watermark already holds every cursor of `record`.
 
-    A settlement moves the watermark, one file, and then removes the pending record; this is what a
-    kill in between leaves. Nothing of the batch is owed any more, only the removal.
+    A settlement moves the watermark and then removes the pending record. A kill in between leaves this
+    state, in which only the removal is owed.
     """
     pending = record["batch"]["pending"]
     return pending != record["base"] and all(mark.get(source) == cursor for source, cursor in pending.items())
@@ -525,11 +518,9 @@ def advance(st, record, identity=None, project=None):
 
 
 def _baseline_watermark(st) -> dict:
-    """Read the watermark without treating damaged state as an empty first run.
+    """Read the watermark, failing closed on damaged state instead of taking it for a first run.
 
-    Ordinary harvesting retains its released compatibility behaviour for old line
-    cursors.  A baseline may migrate a structurally valid legacy JSONL cursor while
-    constructing its source-bound cutoff, but malformed state still fails closed.
+    A well-formed line-count cursor is accepted: the cutoff migrates it to an offset.
     """
     if not st.watermark_file.exists():
         return {}
@@ -588,7 +579,7 @@ def _baseline_number(value) -> bool:
 
 
 def _baseline_sources(project: str) -> dict[str, dict]:
-    """Return selected current source identities from the canonical routing surface."""
+    """The current sources routed to `project`, by watermark key."""
     selected = []
     for source in _selected(discover.claude_sessions(), project):
         selected.append((source, "jsonl"))
@@ -644,7 +635,10 @@ def _baseline_cursor(cursor, kind: str) -> bool:
 
 
 def _baseline_jsonl_cursor(source: dict, previous: dict | None, limits: Limits) -> dict | None:
-    """Find a complete terminal JSONL cursor without parsing or retaining source text."""
+    """The cursor after the last complete JSONL record, or None when nothing is unadvanced.
+
+    Source text is neither parsed nor retained. An incomplete tail is refused.
+    """
     path = Path(source["path"])
     try:
         stat = path.stat()
@@ -725,11 +719,10 @@ def _cutoff_id(project: str, base: dict, pending: dict) -> str:
 
 
 def baseline_cutoff(st, project: str, limits: Limits | None = None) -> dict:
-    """Build the internal, selector-bound cutoff plan for manual settlement.
+    """Build the internal cutoff plan for a manual settlement of one project.
 
-    The caller exposes only ``cutoff_id`` and the cursor count.  This internal plan
-    binds current starting cursors and exact complete terminal cursors without parsing
-    or retaining transcript or personal-memory text.
+    `cutoff_id` binds the current starting cursors and the exact complete terminal ones, without
+    transcript or memory text. Callers expose only the id and the cursor count.
     """
     project = validate_project(project)
     if project is None:
@@ -758,7 +751,7 @@ def baseline_cutoff(st, project: str, limits: Limits | None = None) -> dict:
 
 
 def baseline_pending(st, identity: dict, project: str, batch_id: str) -> dict:
-    """Validate an existing matching pending batch as a selector-only settlement plan."""
+    """Validate the matching pending batch as a settlement plan for one project."""
     project = validate_project(project)
     if project is None:
         raise PendingError("curator baseline requires one project, unknown, or review:po selector")
@@ -799,7 +792,7 @@ def _stat_timestamp(stat) -> str:
 
 
 def _jsonl_backlog(path: Path, previous: dict, parser, limits: Limits) -> tuple[bool, int, list[str]]:
-    """Metadata about complete unadvanced JSONL records, without returning their text."""
+    """Whether unadvanced complete JSONL records exist, their signal turns and timestamps."""
     try:
         stat = path.stat()
         start = _legacy_start(path, previous, stat, limits)
@@ -816,7 +809,7 @@ def _jsonl_backlog(path: Path, previous: dict, parser, limits: Limits) -> tuple[
                 if data is None:
                     if incomplete:
                         break
-                    # At EOF, `_read_record` has no data and is not an oversized record.
+                    # No data and not oversized: EOF.
                     if not _oversized:
                         break
                     records = True
@@ -850,11 +843,7 @@ def _add_backlog_group(groups: dict, route: str, head: str, *, sessions=0, turns
 
 
 def backlog(st, project: str | None = None, limits: Limits | None = None) -> dict:
-    """Summarize unadvanced sources without creating pending work or changing state.
-
-    This intentionally returns only aggregate metadata.  It reads enough source structure to count
-    signal turns, but neither renders nor retains transcript or personal-memory text.
-    """
+    """Aggregate metadata about unadvanced sources; changes no state and returns no source text."""
     project = validate_project(project)
     mark, limits, groups = st.load_watermark(), limits or Limits.from_env(), {}
     for sess, parser in (

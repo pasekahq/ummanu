@@ -42,8 +42,8 @@ def collect_recovery_inventory(
 ) -> dict[str, Any]:
     """Collect metadata and bounded probes without mutating any installation state.
 
-    `compare_values` lets the materialization rows compare stored and live values with the
-    installation key; without it they match variables by name only.
+    `compare_values` compares stored and live values with the installation key; without it variables
+    are matched by name only.
     """
     stamp = time.time() if now is None else float(now)
     instance_dir = report.instance_path.parent
@@ -127,8 +127,8 @@ def _resource_rows(report, *, inspect_live: bool, now: float) -> tuple[list[dict
                 "freshness": freshness,
                 "observed_at": _rfc3339(readiness.checked_at),
                 "age_seconds": age_seconds,
-                # When a red verdict a head's own turn recorded expires (ummanu-108): the reset the
-                # provider named, else the end of the backoff. None for a verdict with no expiry.
+                # When a recorded red verdict expires: the provider's named reset, else the end of the
+                # backoff. None without an expiry.
                 "until": _rfc3339(readiness.until) if readiness.until else None,
             }
         )
@@ -136,7 +136,7 @@ def _resource_rows(report, *, inspect_live: bool, now: float) -> tuple[list[dict
 
 
 def _runs_openrouter_probe(probe: str) -> bool:
-    """Whether a probe command runs the builtin OpenRouter probe, the reader of the OpenRouter env file."""
+    """Whether a probe command runs the builtin OpenRouter probe, which reads the OpenRouter env file."""
     try:
         words = shlex.split(probe)
     except ValueError:
@@ -158,8 +158,8 @@ def _resource_readiness(
 ) -> tuple[HeadReadiness, str, str, str | None]:
     entry = recorded.get(resource)
     cached = _recorded(entry, resource)
-    # A verdict held to an expiry answers until then, and no probe is run over it: a cheap probe
-    # is no proof there is quota for real work (ummanu-108).
+    # A verdict with an expiry answers until then and is not probed over: a cheap probe does not prove
+    # quota for real work.
     if cached is not None and (
         now < cached.until if cached.until else now - cached.checked_at < PROBE_TTL_SECONDS
     ):
@@ -215,11 +215,10 @@ _UNMANAGED_HTTP_TRANSPORTS = frozenset({"https-unsupported", "unmanaged"})
 
 
 def _project_git_consumers(report, instance_dir: Path) -> list[dict[str, Any]]:
-    """One dispatcher Git consumer per registered project, from its checkout's effective origin.
+    """One dispatcher Git consumer per registered project with a checkout, from its effective origin.
 
-    The transport is classified after URL rewriting, exactly as the dispatcher's boundary will
-    classify it; reading remote configuration contacts no remote. Managed-store readiness is
-    inspected once, as the Git child, and reported on every row independently of its transport.
+    The transport is classified after URL rewriting, as the dispatcher's boundary classifies it, and no
+    remote is contacted. Managed-store readiness is reported on every row whatever its transport.
     """
     bindings = sorted(
         (
@@ -231,8 +230,8 @@ def _project_git_consumers(report, instance_dir: Path) -> list[dict[str, Any]]:
     )
     if not bindings:
         return []
-    # Readiness is per Git child: a project checkout may belong to a different user than the
-    # instance checkout, and the dispatcher's preflight reads the store as that project's child.
+    # Readiness is per Git child: a project checkout may belong to another user than the instance
+    # checkout, and the dispatcher reads the store as that project's child.
     readiness_by_child: dict[tuple[int, int], CredentialReadiness] = {}
     rows: list[dict[str, Any]] = []
     for binding in bindings:
@@ -240,8 +239,7 @@ def _project_git_consumers(report, instance_dir: Path) -> list[dict[str, Any]]:
         transport = "unknown"
         checkout = Path(repo).expanduser() if isinstance(repo, str) and repo else None
         if checkout is None or not checkout.exists():
-            # An unprovisioned project has no Git consumer on this host yet; the dispatcher answers
-            # `not-applicable` for it and project availability names the missing checkout.
+            # No Git consumer on this host yet; project availability names the missing checkout.
             continue
         if (checkout / ".git").exists():
             try:
@@ -510,7 +508,7 @@ def _path_row(
 
 
 def _ambient_credential_action(projects: list[dict[str, Any]], subject: str) -> str:
-    """Advice about an ambient credential, conditional on the consumers actually inventoried."""
+    """Advice about an ambient credential, given the inventoried consumers."""
     dependents = sorted(
         str(row.get("project")) for row in projects if row.get("transport") in _UNMANAGED_HTTP_TRANSPORTS
     )
@@ -565,11 +563,10 @@ def _git_bypasses(instance_dir: Path, projects: list[dict[str, Any]] | None = No
         transport = RemoteExecution(remote, "checkpoint", instance_dir=instance_dir).transport
     except state_repo.StateRepoError:
         return rows
-    # Ambient helpers and credential files matter as soon as any inventoried consumer authenticates.
+    # Ambient helpers and files matter once any inventoried consumer authenticates.
     authenticated = transport != "local" or any(row.get("transport") != "local" for row in projects)
-    # A local/file remote is the supported hermetic checkpoint transport. It needs no
-    # authentication and therefore adds no transport row. Applicable rewrites and ambient Git
-    # configuration are still inventoried below because Git can apply them before transport.
+    # A local remote needs no authentication and adds no transport row. URL rewrites are still
+    # inventoried below, because Git applies them before choosing the transport.
     if transport in {"ssh", "unmanaged", "https-unsupported"}:
         rows.append(
             {
@@ -625,8 +622,7 @@ def _git_bypasses(instance_dir: Path, projects: list[dict[str, Any]] | None = No
             }
         )
     if not authenticated:
-        # Credential helpers and files cannot authenticate a local transport. URL rewriting was
-        # still inspected above because an applicable rule can change which transport Git uses.
+        # Credential files cannot authenticate a local transport.
         return rows
     candidates = [Path.home() / ".git-credentials"]
     xdg = os.environ.get("XDG_CONFIG_HOME")

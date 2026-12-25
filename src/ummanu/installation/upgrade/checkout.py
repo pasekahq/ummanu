@@ -44,17 +44,14 @@ def _git(root: Path, args: list[str], timeout: int = 120) -> str:
 
 
 def _git_failure_reason(output: str) -> str:
-    """Git's `fatal:` line, else its last line: the first is often progress (`Preparing worktree`)."""
+    """Git's `fatal:` line, else its last line, since the first is often progress."""
     lines = [line.strip() for line in (output or "").splitlines() if line.strip()]
     fatal = next((line for line in lines if line.startswith("fatal:")), None)
     return fatal or (lines[-1] if lines else "failed")
 
 
 def require_entrypoint(root: Path, target: str) -> None:
-    """Raise `EntrypointRefused` when moving `root` to `target` would remove the running entrypoint.
-
-    The same check the release path runs (`dispatch.entrypoint_guard`), through this module's Git.
-    """
+    """Raise `EntrypointRefused` when moving `root` to `target` would remove the running entrypoint."""
 
     def probe(args: list[str]) -> str | None:
         try:
@@ -69,7 +66,7 @@ def require_entrypoint(root: Path, target: str) -> None:
 
 
 def upstream_target(root: Path, base_branch: str) -> tuple[str, str]:
-    """Fetch `base_branch` and pin it. Returns ``(head, target)``; refuses a target that moved the entrypoint."""
+    """Fetch and pin `base_branch` as ``(head, target)``, refusing a target that moved the entrypoint."""
     head = _git(root, ["rev-parse", "HEAD"])
     _git(root, ["fetch", "--quiet", "origin", base_branch])
     target = _git(root, ["rev-parse", "--verify", f"origin/{base_branch}^{{commit}}"])
@@ -81,10 +78,9 @@ def upstream_target(root: Path, base_branch: str) -> tuple[str, str]:
 def fast_forward(root: Path, base_branch: str) -> tuple[str, str]:
     """Fetch and fast-forward one checkout. Returns ``(before, after)``.
 
-    Strictly ``--ff-only``: a checkout with local commits or a diverged history is left exactly as
-    found and the caller hears why. Nothing in an upgrade may discard work that is only on this host.
-    The upstream commit is pinned and checked first: a target without the entrypoint the live units
-    execute raises `EntrypointRefused` before anything moves (`docs/OPERATIONS.md` §Entrypoint activation).
+    Strictly ``--ff-only``: an upgrade never discards work that is only on this host. A target without
+    the entrypoint the live units execute raises `EntrypointRefused` before anything moves
+    (docs/OPERATIONS.md, "Entrypoint activation").
     """
     before, target = upstream_target(root, base_branch)
     _git(root, ["merge", "--ff-only", target])
@@ -104,10 +100,8 @@ def _touches(changed: tuple[str, ...], prefixes: tuple[str, ...]) -> bool:
 def planned_unit_names(changed: tuple[str, ...], name_prefix: str) -> tuple[str, ...]:
     """The shipped units under ``name_prefix`` a revision move edits, by unit file name.
 
-    `step_host` answers the same question from the live host, and on the apply path the two agree,
-    because by then the checkout has moved and reconcile has seen the new bytes. Under `--dry-run`
-    only this one can answer it: the files are still the old ones on disk, and the change exists
-    only in the diff against the target revision.
+    `step_host` answers this from the live host once the checkout has moved. Under `--dry-run` the
+    change exists only in the diff, so only this function sees it.
     """
     return tuple(
         name
@@ -119,14 +113,10 @@ def planned_unit_names(changed: tuple[str, ...], name_prefix: str) -> tuple[str,
 
 
 def record_change_plan(context: UpgradeContext, changed: tuple[str, ...]) -> None:
-    """Turn one revision move into the facts every later step reads. The only place that happens.
+    """Turn one revision move into the facts every later step reads; the only place that does.
 
-    Three entry points reach the same schedule — a fresh `pull`, the re-executed pulled schedule
-    arriving through its handoff marker, and `--dry-run` planning against the upstream target — and
-    each of them used to derive its own subset of these facts. `--dry-run` derived none at all, so
-    it returned before it knew anything and no later step could name a pending action; the handoff
-    derived `code_changed` and silently left `schemas_changed` false. Both were one defect with
-    three spellings, so there is now one recorder and the entry points only supply the path set.
+    The pull, the re-executed pulled schedule and `--dry-run` each supply only the path set, so none of
+    them can leave a fact unset.
     """
     context.changed_paths = changed
     context.code_changed = _touches(changed, MEMORY_CODE_PATHS)
@@ -162,10 +152,8 @@ def step_pull(context: UpgradeContext) -> StepResult:
                 "pull", "failed", f"product checkout has uncommitted changes: {_dirty_paths(dirty)}"
             )
         if context.dry_run:
-            # Plan against the target revision and write nothing: `fetch` and `diff` read, and the
-            # checkout is left exactly where it was. This is what makes every later step's
-            # `would-change` line about the revision an operator is about to apply rather than
-            # about the one already installed.
+            # Plan against the target revision and leave the checkout where it was, so every later
+            # step's `would-change` describes the revision about to be applied.
             head, target = upstream_target(context.product_root, context.base_branch)
             record_change_plan(context, _changed_paths(context.product_root, head, target))
             if head == target:
@@ -186,9 +174,8 @@ def step_pull(context: UpgradeContext) -> StepResult:
 def _git_tracked_digest(product_root: Path, paths: tuple[str, ...]) -> str:
     """Hash selected tracked product inputs, including their checkout-relative names.
 
-    A working process may create bytecode below ``src/``.  Git's tracked list intentionally leaves
-    that runtime by-product out while still including local edits to a tracked input.  The revision
-    is recorded separately, so a moved checkout and a dirty tracked file are both visible evidence.
+    Git's tracked list leaves out runtime by-products such as bytecode and keeps local edits to tracked
+    files. The revision is recorded separately.
     """
     try:
         listed = _git(product_root, ["ls-files", "--", *paths])

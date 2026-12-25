@@ -1,10 +1,8 @@
 """Cut and take back a plain `git worktree`, for every workspace this product owns without Orca.
 
-Two callers share it: a product run's detached workspace (`webproto.workspaces`) and a card's
-branch workspace (`dispatch.git_workspace`). What differs between them is how a git call is run and
-what a refusal is called, so the caller hands both in: `git(argv, cwd)` runs `git <argv>` in `cwd`
-and returns the completed process without raising on a non-zero exit. `git` is the only executable
-this module names, and it is never run through a shell.
+Callers differ in how a git call runs and what a refusal is called, so each passes its own runner:
+`git(argv, cwd)` runs `git <argv>` in `cwd`, never through a shell, and returns the completed process
+without raising on a nonzero exit.
 """
 
 from __future__ import annotations
@@ -20,9 +18,7 @@ GitRunner = Callable[[list[str], Path], "subprocess.CompletedProcess[str]"]
 def parse_list(listing: str) -> list[dict[str, str]]:
     """One `{attribute: value}` per worktree of a `git worktree list --porcelain [-z]` listing.
 
-    Each record's lines (`worktree <path>`, `HEAD <sha>`, `branch <ref>`, `detached`, `bare`,
-    `locked [<reason>]`, `prunable [<reason>]`) become keys; a bare label maps to its empty value.
-    With `-z` lines end in NUL and records in an empty line; without it, newlines do the same.
+    A bare label such as `detached` maps to an empty value.
     """
     rows: list[dict[str, str]] = []
     row: dict[str, str] = {}
@@ -44,8 +40,7 @@ def add(
 ) -> subprocess.CompletedProcess[str]:
     """Cut a worktree of `repo` at `start` into `target`: on a new `branch`, or detached without one.
 
-    A new branch is created with `-b`, never `-B`: a name some other checkout already owns is a
-    refusal git reports, not a reference to move out from under it.
+    Uses `-b`, never `-B`: a branch another checkout owns is refused, not moved.
     """
     Path(target).parent.mkdir(parents=True, exist_ok=True)
     placement = ["-b", branch] if branch else ["--detach"]
@@ -63,10 +58,9 @@ def remove(
 ) -> bool:
     """Remove an exact registered, clean linked worktree and prove both effects.
 
-    Callers own admission and identity proof. This shared primitive never forces
-    removal, recursively deletes a refused directory or prunes other registrations.
-    Only an owner's durable admission and current exact registration proof can
-    authorize finishing an interrupted removal whose directory is already gone.
+    Callers own admission and identity proof. Removal is never forced, a refused directory never
+    deleted and no other registration pruned. A worktree whose directory is already gone is finished
+    only when `admitted_missing` confirms the owner's durable admission.
     """
     target = Path(target)
     if target.absolute() != target.resolve() or target.resolve() == Path(repo).resolve():
@@ -82,7 +76,7 @@ def remove(
     if registered is None:
         return False
     if not target.exists() and not target.is_symlink() and admitted_missing is not None:
-        admitted_missing()  # Revalidate at the native effect, under the owner's lock.
+        admitted_missing()  # Revalidated here, under the owner's lock.
         if not registered:
             return False
         result = git(["worktree", "remove", str(target)], Path(repo))
@@ -107,8 +101,8 @@ def remove(
         or top.stdout.strip() != str(target.absolute())
     ):
         return False
-    # Git permits ignored files during ordinary removal. They are author work
-    # until a caller has removed its exactly owned generated files itself.
+    # Ordinary removal would drop ignored files. They are author work until the caller has removed the
+    # generated files it owns.
     dirt = git(["status", "--porcelain=v1", "--ignored", "--untracked-files=all"], target)
     if dirt.returncode or (dirt.stdout or "").strip():
         return False

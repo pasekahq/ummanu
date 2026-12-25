@@ -47,13 +47,13 @@ STATE = AgentState("retro")
 
 
 class DoneRetention(Protocol):
-    """The one destructive board operation retro may request during cleanup."""
+    """The one destructive board operation retro may request."""
 
     def close_old_done(self) -> dict[str, Any]: ...
 
 
 def _batch_window(batch: dict):
-    """(min_ts, max_ts) across the batch's turns, for scoping the search-log tail."""
+    """(min_ts, max_ts) across the batch's turns, to scope the search-log tail."""
     ts = [t["ts"] for s in batch["sessions"] for t in s["turns"] if t.get("ts")]
     return (min(ts), max(ts)) if ts else (None, None)
 
@@ -73,11 +73,10 @@ def _cleanup_done(retention: DoneRetention | None = None) -> dict:
 
 
 def _load_pending(identity: dict) -> tuple[dict, dict]:
-    """The one place retro loads its pending record and interprets it, as (record, replay batch).
+    """Load the pending record as (record, replay batch), refusing anything the commands cannot use.
 
-    The shared reader validates the batch shape; this is the backstop behind it. Any failure while
-    reading the record or deriving what the commands use from it (the batch window, the rendered
-    markdown) is a PendingError, so nothing in pending.json can escape a command as a traceback.
+    Any failure to read it or to derive the window or the markdown from it is a `PendingError`, so no
+    pending.json escapes a command as a traceback.
     """
     try:
         record = harvest.read_pending(STATE, identity)
@@ -92,7 +91,7 @@ def _load_pending(identity: dict) -> tuple[dict, dict]:
 
 
 def _legacy_pending(identity: dict) -> bool:
-    """Whether the pending file is there and refused only for not being a versioned record."""
+    """Whether the pending file is refused only for not being a versioned record."""
     if not STATE.pending_file.is_file():
         return False
     try:
@@ -100,16 +99,16 @@ def _legacy_pending(identity: dict) -> bool:
     except harvest.LegacyPendingError:
         return True
     except harvest.PendingError:
-        # Unreadable, foreign identity, invalid batch: the caller's own read fails closed on it.
+        # Unreadable, foreign or invalid: the caller's own read fails closed on it.
         return False
     return False
 
 
 def _set_aside_legacy_pending(identity: dict) -> None:
-    """Rename a legacy flat pending file aside, never delete it, and harvest its sources again.
+    """Rename a legacy flat pending file aside, never delete it, so its sources are harvested again.
 
-    Its sources were never advanced past, so re-reading them loses nothing; the retro skill checks
-    existing Issues before it proposes, so a re-reviewed turn does not breed a duplicate card.
+    They were never advanced past, and the retro skill checks existing Issues before it proposes, so a
+    re-reviewed turn makes no duplicate card.
     """
     if not _legacy_pending(identity):
         return
@@ -143,8 +142,8 @@ def _harvest_batch(identity: dict) -> dict:
     if batch["sessions"] or batch["memory"]:
         harvest.write_pending(STATE, record)
     elif batch["pending"]:
-        # Nothing to judge, only scan cursors: settle them now. A record with no fact-bearing
-        # input is refused by read_pending, so publishing one would wedge the next tick.
+        # Only scan cursors: settle them here. `read_pending` refuses a record with no fact-bearing
+        # input, so publishing one would wedge the next tick.
         harvest.advance(STATE, record, identity)
     return batch
 
@@ -186,7 +185,7 @@ def cmd_advance() -> int:
         _set_aside_legacy_pending(identity)
         with STATE.lock():
             if not STATE.pending_file.is_file():
-                # A harvest with no turns to judge already settled its cursors.
+                # A harvest with nothing to judge has already settled its cursors.
                 print("retro: nothing pending to advance", file=sys.stderr)
                 return 0
             record, _ = _load_pending(identity)
@@ -202,11 +201,11 @@ def cmd_advance() -> int:
 
 
 def cmd_precheck(retention: DoneRetention | None = None) -> int:
-    """Exit 0 if there are new turns to review, PRECHECK_SKIP (100) to skip a clean run when nothing
-    is new, PRECHECK_BOARD_UNREACHABLE (101) when the board never answered, so the gate re-attempts
-    the run instead of spending it. Any other code means precheck crashed. An uncaught exception
-    exits 1, which the systemd gate treats as an error, not a skip. See ummanu/runtime/state.py
-    PRECHECK_SKIP and scripts/ummanu-agent-gate.sh."""
+    """Exit 0 for new turns, PRECHECK_SKIP for none, PRECHECK_BOARD_UNREACHABLE when the board is down.
+
+    The gate (scripts/ummanu-agent-gate.sh) retries the last one instead of spending the day's run, and
+    treats any other code, a refused pending record or a crash, as an error rather than a skip.
+    """
     try:
         identity = harvest.current_identity()
         _set_aside_legacy_pending(identity)
@@ -215,14 +214,13 @@ def cmd_precheck(retention: DoneRetention | None = None) -> int:
             _load_pending(identity)[1] if STATE.pending_file.is_file() else harvest.harvest(STATE, identity)
         )
     except BoardUnavailable as e:
-        # Not retro's failure and not a clean tick: the day's run has not happened yet. Logged so
-        # the loss is visible in runs.jsonl instead of only as a stale "last healthy tick".
+        # Not retro's failure, but the day's run has not happened: logged so the loss is visible in
+        # runs.jsonl.
         STATE.log_run("precheck", result="board-unreachable", error=str(e))
         print(f"retro: board unreachable, run deferred: {e}", file=sys.stderr)
         return PRECHECK_BOARD_UNREACHABLE
     except harvest.PendingError as e:
-        # A pending record refused for any reason but being legacy stays for the operator; exit 1
-        # is the gate's error branch, not a skip.
+        # The refused record stays for the operator; exit 1 is the gate's error branch.
         STATE.log_run("precheck", result="pending-refused", error=str(e))
         print(f"retro: {e}", file=sys.stderr)
         return 1
@@ -235,7 +233,7 @@ def cmd_precheck(retention: DoneRetention | None = None) -> int:
 
 
 def cmd_log_proposal(refs: list[str]) -> int:
-    """Record that this run filed proposal card(s) (board references) in runs.jsonl."""
+    """Record the board references of the proposal cards this run filed."""
     STATE.log_run("proposal", refs=",".join(refs))
     print(f"retro: proposal logged ({', '.join(refs)})")
     return 0

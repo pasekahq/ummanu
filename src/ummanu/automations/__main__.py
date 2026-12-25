@@ -18,15 +18,14 @@ from dataclasses import dataclass
 from importlib import import_module
 
 AGENTS = ("curator", "retro", "steward")
-# Pipeline is a scheduled production-dispatcher component, rather than an
-# agent command.  It remains in the cross-component health output even though
-# its retired board CLI is no longer a dispatchable/public agent.
+# The pipeline is a scheduled production-dispatcher component, not a dispatchable agent; only health
+# lists it.
 HEALTH_COMPONENTS = ("curator", "retro", "pipeline", "steward")
 
 
 @dataclass(frozen=True)
 class DispatchArguments:
-    """The dispatch flags interpreted by both this runner and the composition root.
+    """The dispatch flags both this runner and the composition root read.
 
     The variant is the first argument that is not a flag.
     """
@@ -36,7 +35,7 @@ class DispatchArguments:
 
 
 def parse_dispatch_arguments(argv: list[str]) -> DispatchArguments:
-    """Return the legacy dispatch interpretation without performing dispatch."""
+    """Parse the dispatch flags without dispatching."""
     return DispatchArguments(
         cleanup_only="--cleanup-only" in argv,
         variant=next((arg for arg in argv if not arg.startswith("--")), None),
@@ -58,16 +57,13 @@ def main(argv=None) -> int:
         print(f"ummanu automations: unknown agent {agent!r} (known: {', '.join(AGENTS)})", file=sys.stderr)
         return 2
     if rest and rest[0] == "dispatch":
-        # Every dispatchable agent here is an LLM head driven by the generic singleton head
-        # driver, which raises one supervised head per tick. Task dispatch itself is not one of
-        # them: it lives in `ummanu/dispatch/production.py`, on its own timer.
+        # Every agent here is an LLM head raised by the generic driver. Task dispatch is separate
+        # (`ummanu/dispatch/production.py`), on its own timer.
         parsed = parse_dispatch_arguments(rest[1:])
         from .runtime import dispatch
 
-        # An optional variant name (e.g. the steward's "deep-sweep", triggered-agents-254)
-        # selects a second, differently-scheduled mode of the same agent — see automation.toml's
-        # [variants.<name>] table and dispatch.run's docstring. `--cleanup-only` is the gate's call
-        # on a precheck skip, and a no-op exit 0 (see dispatch.run).
+        # A variant (the steward's "deep-sweep") selects a second schedule and skill of the same agent,
+        # from automation.toml's [variants.<name>] table.
         return dispatch.run(agent, parsed.variant, cleanup_only=parsed.cleanup_only)
     cli = import_module(f"ummanu.automations.agents.{agent}.cli")
     return cli.main(rest)

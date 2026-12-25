@@ -1,15 +1,10 @@
-"""Persistent pipeline-wide pause flag: `state/pipeline/pause.json`.
+"""The pipeline-wide pause flag the background roles shed on: `state/pipeline/pause.json`.
 
-Absent (no file) = running. Present = paused, with internal `mode` stored as `"soft"` or `"hard"`.
-
-This is the flag the background roles shed on, not the pause the task dispatcher itself obeys.
-`ummanu pause` writes the production flag and mirrors it here
-(`ummanu/dispatch/pause.write_legacy_mirror`); `ummanu resume` removes the mirror it
-wrote. Nothing here writes the file: the mirror is the only writer, and the only live reader is
-runtime/dispatch.py (steward/curator/retro dispatch), through is_paused(). Kept in its own tiny
-module (state.py primitives only, no ops import) so runtime/dispatch.py can read it without
-pulling in the board machinery — the same reason it lazy-imports agents.pipeline.health rather
-than importing more of this package.
+No file means running; a present file holds the internal `mode`, `"soft"` or `"hard"`. The task
+dispatcher obeys its own flag instead: `ummanu pause` writes that one and mirrors it here
+(`ummanu.dispatch.pause.write_legacy_mirror`), and `ummanu resume` removes the mirror. Nothing here
+writes the file. The module imports only the agent's state, so `runtime/dispatch.py` can read the flag
+without the board machinery.
 """
 
 from __future__ import annotations
@@ -24,11 +19,11 @@ PUBLIC_MODES = ("drain", "freeze")
 
 
 def load() -> dict:
-    """{} (not paused) when the file is absent or unreadable. A corrupt file fails toward "not
-    paused" rather than wedging every caller (dispatch.run reads it on every single tick) — but
-    that fail-open is exactly backwards from the pause flag's own purpose, so it's not silent:
-    logged as a warn every time it's hit, same discipline as any other recurring-until-fixed
-    condition here."""
+    """The flag document, or {} (not paused) when the file is absent or holds broken JSON.
+
+    A corrupt flag fails open rather than wedging every caller, so each hit is logged as a warning. A
+    file that cannot be read raises.
+    """
     if not PAUSE_FILE.is_file():
         return {}
     try:

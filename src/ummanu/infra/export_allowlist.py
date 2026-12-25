@@ -1,13 +1,9 @@
 """The snapshot export allowlist, and the one answer to "is this live-root path exported?".
 
-Contract: docs/RECOVERY.md, "Snapshot repository" and "Writers". The snapshot exporter copies exactly
-the live-root paths `SNAPSHOT_ALLOWLIST` names, so a local file that must never leave the host
-(`secrets/installation.key`, `runtime.env`, `board-store.env`) is excluded by not matching it.
-Every writer that used to ask Git whether such a file was ignored or tracked asks
-:func:`is_exported` instead; it reads no file and starts no process.
-
-It lives apart from `checkpoint`, which re-exports the allowlist, so the readers of `runtime.env`
-and `board-store.env` can ask without importing the checkpoint writer.
+Contract: docs/RECOVERY.md, "Snapshot repository" and "Writers". The exporter copies exactly the paths
+`SNAPSHOT_ALLOWLIST` names, so a file that must never leave the host is excluded by not matching.
+:func:`is_exported` reads no file and starts no process. It lives apart from `checkpoint`, so readers
+of `runtime.env` and `board-store.env` can ask without importing the checkpoint writer.
 """
 
 from __future__ import annotations
@@ -15,11 +11,9 @@ from __future__ import annotations
 from fnmatch import fnmatchcase
 from pathlib import PurePosixPath
 
-# The closed set of live-root paths a cut copies, byte for byte and at the same relative path. `*`
-# matches within one path segment, a trailing `**` everything below a directory. Everything else in
-# the live root stays out of the snapshot: generated heads files, onboarding and gate drafts, locks,
-# `state/board` and `state/runs` (a cut takes those from the export), and above all
-# `secrets/installation.key`, `runtime.env` and `board-store.env`.
+# The closed set of live-root paths a cut copies. `*` matches within one path segment, a trailing `**`
+# everything below a directory. `state/board` and `state/runs` are absent because a cut takes them from
+# the export. `secrets/installation.key`, `runtime.env` and `board-store.env` must never match.
 SNAPSHOT_ALLOWLIST = (
     "instance.yaml",
     "projects/*.yaml",
@@ -36,7 +30,7 @@ SNAPSHOT_ALLOWLIST = (
 
 
 def matches(pattern: str, relative: str | PurePosixPath) -> bool:
-    """Whether the live-root relative path `relative` is matched by one allowlist pattern."""
+    """Whether one allowlist pattern matches the live-root relative path `relative`."""
     parts = _parts(relative)
     if parts is None:
         return False
@@ -49,8 +43,8 @@ def matches(pattern: str, relative: str | PurePosixPath) -> bool:
 def is_exported(relative: str | PurePosixPath) -> bool:
     """Whether the snapshot export would copy the live-root path `relative`.
 
-    `relative` is relative to the live root (a leading `/` is the root itself). A path that leaves
-    the live root (`..`) or names nothing is never exported.
+    A leading `/` is the live root itself. A path that leaves it (`..`) or names nothing is never
+    exported.
     """
     return any(matches(pattern, relative) for pattern in SNAPSHOT_ALLOWLIST)
 

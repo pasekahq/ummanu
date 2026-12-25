@@ -1,20 +1,11 @@
-"""Codex session rollout lookup: the TUI liveness signal for the watchdog.
+"""Codex session rollout lookup: a head's liveness signal while its terminal output stays stale.
 
-Codex TUI paints in an alternate screen, so Orca's terminal lastOutputAt can stay stale
-while the head is reasoning and writing rollout JSONL. These helpers map session files
-back to a workspace and give the dispatcher's terminal-status check a supplemental activity
-signal (ummanu/dispatch/runtime.py, through latest_activity_for).
+Codex TUI paints in an alternate screen, so the terminal can look idle while the head reasons and
+writes rollout JSONL. These helpers map recent rollouts back to a workspace.
 
-Two hard rules, both from review 373:
-
-- A malformed session file (broken UTF-8, JSON that is not an object, non-dict payload)
-  is skipped, never raised: this code runs inside every dispatcher tick, and one bad
-  .jsonl must not abort the tick for every card. Same tolerant posture as the curator's
-  session_meta reader (agents/curator/discover.py), kept separate because liveness and
-  transcript harvesting have different filtering and failure semantics.
-- The scan only visits the freshest dated day dirs (sessions/YYYY/MM/DD/...): a watchdog
-  poll cares about heads alive right now, and a long-lived CODEX_HOME accumulates years
-  of rollouts that a per-tick rglob would keep re-reading.
+A malformed session file is skipped, never raised, so one bad file cannot fail a caller that asks about
+every card. The scan visits only the freshest day dirs: a long-lived CODEX_HOME holds years of
+rollouts.
 """
 
 from __future__ import annotations
@@ -28,12 +19,12 @@ from ummanu.runtime.paths import env_value
 
 def sessions_roots() -> list[Path]:
     """Where Codex heads write their rollouts: `UMMANU_CODEX_SESSIONS` alone when set, else every home
-    a live head may be writing into (`codex_home.session_roots`), not only the current one."""
+    a live head may be writing into (`codex_home.session_roots`)."""
     configured = env_value("UMMANU_CODEX_SESSIONS", nonempty=True)
     return [Path(configured)] if configured else session_roots()
 
 
-# A TUI head alive right now wrote its rollout today, or yesterday across midnight.
+# A live TUI head wrote its rollout today, or yesterday across midnight.
 SCAN_DAY_DIRS = 2
 
 
@@ -63,8 +54,8 @@ def session_cwd(path: Path) -> str | None:
 def _recent_day_dirs(root: Path, limit: int = SCAN_DAY_DIRS) -> list[Path]:
     """Newest date-leaf dirs under sessions/YYYY/MM/DD, newest first, at most `limit`.
 
-    An unexpected layout (flat dir, no digit-named years) degrades to scanning `root`
-    itself: a full scan is slower but correct, a skipped tree would be a blind spot."""
+    An unexpected layout falls back to `root` itself, so no tree is silently skipped.
+    """
     try:
         years = sorted(
             (d for d in root.iterdir() if d.is_dir() and d.name.isdigit()), key=lambda d: d.name, reverse=True

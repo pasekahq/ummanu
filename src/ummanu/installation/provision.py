@@ -77,8 +77,7 @@ def _provision_project_checkout(
         else f"binding-{index + 1}"
     )
     if binding_disabled(binding):
-        # A retired or not-yet-onboarded project: nothing runs against it, so nothing is cloned for
-        # it, and its absence is not an unavailable checkout.
+        # Nothing runs against a disabled project, so its absence is not an unavailable checkout.
         return ProjectProvisionResult(
             display_id, "not-inspected", "not-contacted", "disabled", "disabled", "binding is disabled", False
         )
@@ -121,7 +120,7 @@ def _provision_project_checkout(
         created = [parent for parent in (target.parent, *target.parent.parents) if not parent.exists()]
         target.parent.mkdir(parents=True, exist_ok=True)
         if created:
-            # Root creates `~/projects` on a fresh host; the installation user clones into it later.
+            # The installation user clones into a root-created `~/projects` later.
             _set_installation_owner(created[-1], installation_user)
         temporary = Path(tempfile.mkdtemp(prefix=f".{target.name}.clone-", dir=target.parent))
         _set_installation_owner(temporary, installation_user)
@@ -134,8 +133,8 @@ def _provision_project_checkout(
             child_target=instance_dir,
         )
         _set_installation_owner(staging, installation_user)
-        # Claim the final name without overwriting a path created since the
-        # initial inspection. Replacing our own empty directory is atomic.
+        # Claim the final name without overwriting a path created since the first inspection. Replacing
+        # our own empty directory is atomic.
         target.mkdir()
         claimed_target = True
         os.replace(staging, target)
@@ -199,18 +198,14 @@ def provision_codex_home(
     *,
     data_dir: Path | None = None,
 ) -> int:
-    """Seed non-secret Codex runtime files into `<data_dir>/codex-home`, preserving login state.
+    """Seed non-secret Codex runtime files into `<data_dir>/codex-home`, the one managed CODEX_HOME.
 
-    That is the one CODEX_HOME the installation manages (`codex_home.managed_codex_homes`); the
-    legacy Orca home is not seeded or reconciled since A20 step 7 (secretary-1723). `auth.json` is
-    never written: logging in is the PO's own step, `CODEX_HOME=<data_dir>/codex-home codex login`,
-    and without it `codex_preflight.resolve_codex_home` refuses to launch a Codex head.
+    `auth.json` is never written: the PO logs in with `CODEX_HOME=<data_dir>/codex-home codex login`, and
+    `codex_preflight.resolve_codex_home` refuses to launch a Codex head without it.
 
-    A `config.toml` seeded here gets the full PO-bridge entry in the same step
-    (`memory.client_config.seed_codex_home`, which `reconcile_clients` seeds through too), so the home
-    parses under the `-c mcp_servers.po_memory.enabled=false` every pipeline head is launched with.
-    That needs the data dir the bridge reads; without one the seed is the packaged file alone. An
-    existing config is the upgrade's `memory-clients` step to reconcile.
+    With a data dir, a fresh `config.toml` gets the full PO-bridge entry in the same step, so the home
+    parses under the `-c mcp_servers.po_memory.enabled=false` every pipeline head is launched with. For
+    an existing config that entry is left to the upgrade's `memory-clients` step.
     """
     if not installation_user:
         return 0
@@ -227,10 +222,10 @@ def provision_codex_home(
 
 
 def _seed_codex_home(target: Path, source: Path, *, bridge: tuple[Path, Path] | None = None) -> int:
-    """Copy-once `AGENTS.md` and `config.toml` into one CODEX_HOME, reconciling the memory entry.
+    """Copy `AGENTS.md` and `config.toml` into one CODEX_HOME once, reconciling the memory entry.
 
-    `bridge` is the PO-bridge executable and data dir a freshly seeded `config.toml` is reconciled
-    with (`memory.client_config.seed_codex_home`); the file still counts once.
+    `bridge` is the PO-bridge executable and data dir a freshly seeded `config.toml` gets; the file
+    still counts once.
     """
     changed = 0
     config = target / "config.toml"
@@ -244,12 +239,10 @@ def _seed_codex_home(target: Path, source: Path, *, bridge: tuple[Path, Path] | 
 
 
 def _reconcile_managed_memory_mcp(destination: Path, source: Path) -> bool:
-    """Add the bearer setting to the one Memory endpoint Ummanu owns.
+    """Insert a missing bearer setting into the one Memory endpoint Ummanu owns.
 
-    CODEX_HOME also holds user login and preferences, so provisioning remains copy-once.  The
-    exception is the managed loopback Memory entry: its URL must still exactly match the packaged
-    endpoint and only its missing bearer key is inserted.  Any malformed or user-repointed config
-    is left untouched.
+    CODEX_HOME also holds user login and preferences, so a malformed config or an entry whose URL is not
+    the packaged endpoint is left untouched.
     """
     try:
         current_text = destination.read_text(encoding="utf-8")

@@ -81,7 +81,7 @@ CADDY_BINARY = Path("/usr/bin/caddy")
 
 
 def _instance_host(instance_dir: Path) -> dict[str, Any] | None:
-    """The `host` block of `instance.yaml`; None when the file cannot be read or has none."""
+    """The `host` block of `instance.yaml`; None when it is unreadable or absent."""
     try:
         instance = load_config(Path(instance_dir) / "instance.yaml")
     except ConfigError:
@@ -91,11 +91,9 @@ def _instance_host(instance_dir: Path) -> dict[str, Any] | None:
 
 
 def web_front_wanted(instance_dir: Path) -> bool:
-    """Whether this installation's desired units include `<prefix>web-front.service`.
+    """Whether this installation's desired units include `<prefix>web-front.service`, as the host plan has it.
 
-    The same answer the host plan gives: units exist only under a unit prefix, for an enabled
-    component, and not when the installation declares the name foreign. An instance that cannot be
-    read wants nothing here; the install refuses it on its own terms.
+    An unreadable instance answers False; the install refuses it on its own terms.
     """
     host = _instance_host(instance_dir)
     if host is None:
@@ -122,19 +120,18 @@ def board_is_empty(instance_dir: Path) -> bool:
 
 
 def check_prerequisites(instance_dir: Path) -> None:
-    # The prerequisite is the board this installation serves cards from: the PostgreSQL store.
     try:
         TaskReader(board_client(instance_dir, serves=(CARD,))).list()
     except TaskError as exc:
         raise InstallError(f"PostgreSQL prerequisite failed: {exc.message}") from None
-    # Up front, not at materializer verify: without it the front crash-loops (203/EXEC).
+    # Checked up front: without caddy the front crash-loops (203/EXEC).
     if web_front_wanted(instance_dir) and not caddy_installed():
         raise InstallError(
             f"caddy prerequisite failed: the web-front component is enabled and {CADDY_BINARY} is "
             "absent; install the distribution's caddy (`ummanu bootstrap` does) or disable the component"
         )
-    # The rendered Caddyfile is data-dir state no checkpoint carries; the materializer renders it from
-    # instance config (`upgrade.step_web_front_config`), so without sites there the front cannot start.
+    # No checkpoint carries the rendered Caddyfile. The materializer renders it from instance config, so
+    # without sites there the front cannot start.
     if web_front_wanted(instance_dir) and not configured_sites(_instance_host(instance_dir)):
         raise InstallError(f"web-front prerequisite failed: {missing_sites_message(instance_dir)}")
 
@@ -146,11 +143,11 @@ def materialize_checkpoint(
     dry_run: bool = False,
     own: tuple[Path, ...] = (),
 ) -> tuple[int, int]:
-    """Validate the checkpoint and optionally publish it into the local layout.
+    """Validate the checkpoint and, unless `dry_run`, publish it into the local layout.
 
-    `instance_dir` is where `state/board` and `state/runs` are read: the checkout of a legacy
-    checkpoint, or the extracted tree of an exporter snapshot. `own` is what this recovery's secret
-    store step wrote into the data target before it (`_checked_data_target`).
+    `instance_dir` holds `state/board` and `state/runs`: a legacy checkout or a snapshot's extracted
+    tree. `own` is what this recovery's secret store step wrote into the data target
+    (`_checked_data_target`).
     """
     bootstrap_evidence = _checked_data_target(data_dir, own=own)
     from ummanu.board.origin_checkpoint import OriginCheckpointError, read_checkpoint_outbox
@@ -193,9 +190,7 @@ def materialize_checkpoint(
             for line in ndjson_lines((runs_source / "runs.ndjson").read_text(encoding="utf-8"))
             if line.strip()
         ]
-        # A checkpoint written before sprints joined the board export carries no
-        # sprints.ndjson; its export.json declares no sprint count either, and the
-        # next tick writes both.
+        # A checkpoint from before sprints were exported has neither sprints.ndjson nor a sprint count.
         sprint_lines = [
             line
             for line in ndjson_lines(board.read_text("sprints.ndjson") if board.has("sprints.ndjson") else "")
@@ -257,12 +252,11 @@ def materialize_checkpoint(
                 [
                     "cards.json",
                     "sprints.json",
-                    # Never staged, so a local one is removed: it belongs to another export (a checkpoint
-                    # run against the just-provisioned empty store leaves an empty one) and restore
+                    # Never staged, so a local one is removed: it belongs to another export, and restore
                     # reads the checkpoint's audit.ndjson without it.
                     "audit.json",
                     *[n for n in CHECKPOINT_BOARD if (staging / n).is_file()],
-                    # A selected point without images still replaces the payload an earlier point left.
+                    # A checkpoint without images still removes the payload an earlier one left.
                     *(
                         []
                         if (staging / ATTACHMENTS_CHECKPOINT_FILE).is_file()
@@ -287,7 +281,7 @@ def materialize_checkpoint(
 
 
 def _restored_run_journals(runs_source: Path) -> dict[Path, list[tuple[int, str]]]:
-    """Rebuild the JSONL files whose records the checkpoint normalizes."""
+    """Rebuild the JSONL files whose records the checkpoint normalizes, by relative path."""
     grouped: dict[Path, list[tuple[int, object]]] = {}
     try:
         lines = ndjson_lines((runs_source / "runs.ndjson").read_text(encoding="utf-8"))
@@ -324,7 +318,7 @@ def _restored_run_journals(runs_source: Path) -> dict[Path, list[tuple[int, str]
 
 
 def _render_restored_journal(records: list[tuple[int, str]]) -> str:
-    """Keep original physical line numbers; blank source lines are meaningful offsets."""
+    """Keep the original line numbers; blank source lines are meaningful offsets."""
     rendered: list[str] = []
     previous = 0
     for number, record in records:
@@ -335,7 +329,7 @@ def _render_restored_journal(records: list[tuple[int, str]]) -> str:
 
 
 def _live_run_journals(state_dir: Path) -> dict[Path, list[str]]:
-    """Parse the current journal into the same canonical record spelling as a checkpoint."""
+    """Parse the live journals into the record spelling of a checkpoint."""
     journals: dict[Path, list[str]] = {}
     try:
         if not state_dir.is_dir():
@@ -362,9 +356,8 @@ def materialize_pipeline_state(
 ) -> PipelineStateMaterialization:
     """Put canonical run journals back where the dispatcher checkpoint reads them.
 
-    Recovery restores ``state/runs`` into the data plane, but the dispatcher exports from its
-    pipeline worktree. This bridge is intentionally narrow: it restores only the JSONL content the
-    canonical checkpoint carries, and refuses to overwrite a different non-empty live journal.
+    The checkpoint exports from the pipeline worktree, not from the data plane recovery restores. Only
+    its JSONL content is restored, and a live journal that does not extend it is never overwritten.
     """
     try:
         runs_source = Path(instance_dir).expanduser().resolve() / "state" / "runs"
@@ -382,21 +375,20 @@ def materialize_pipeline_state(
             )
     records = sum(len(journal) for journal in journals.values())
     if dry_run:
-        # What a real run would change: a missing directory or an absent/empty journal.
+        # A missing directory or an absent or empty journal.
         pending = not state_dir.exists() or any(not existing.get(relative) for relative in journals)
         return PipelineStateMaterialization(records=records, changed=pending)
     try:
         created = not state_dir.exists()
         state_dir.mkdir(parents=True, exist_ok=True)
-        # A valid live extension is newer than the checkpoint and must survive a
-        # retry. Only absent/empty journals receive the reconstructed prefix.
+        # A live extension is newer than the checkpoint and must survive a retry.
         writes = [
             (state_dir / relative, _render_restored_journal(records))
             for relative, records in journals.items()
             if not existing.get(relative)
         ]
         if writes:
-            # Journals are independent of each other: a retry restores the ones that are missing.
+            # Journals are independent: a retry restores the missing ones.
             publish_state_atomic(writes)
     except (OSError, RuntimeError) as exc:
         raise InstallError(f"could not materialize live pipeline state: {exc}") from None
@@ -409,7 +401,7 @@ def pipeline_state_path(runtime_home: Path) -> Path:
 
 
 class MaterializeError(InstallError):
-    """The materializer stopped at a failed step; `steps` runs up to and including that step."""
+    """The materializer stopped at a failed step, the last of `steps`."""
 
     def __init__(self, steps: list[StepResult]) -> None:
         failed = steps[-1]
@@ -446,8 +438,7 @@ def materialize_host(
         runtime_home=runtime_home,
         project_availability=project_availability or ProjectAvailability(),
     )
-    # The steps resolve their own paths against `runtime_home`; HOME is exported for the
-    # subprocesses they start, which read the environment and not this context.
+    # The steps use `runtime_home`; HOME is exported for the subprocesses they start.
     with _runtime_environment({"HOME": str(runtime_home)}):
         if before_host is None:
             result = run_steps(context)
@@ -490,7 +481,7 @@ def check_product_runtime(product_root: Path) -> None:
     try:
         snapshot = _snapshot_install(Path(runtime.interpreter))
     except (AttributeError, TypeError):
-        # A partial pip write or malformed direct_url metadata cannot establish an editable install.
+        # Malformed direct_url metadata, such as after a partial pip write, proves no editable install.
         snapshot = True
     if snapshot:
         raise InstallError(f"product runtime is not an editable install; {remedy}")
@@ -501,11 +492,8 @@ def materialize_head_registry(
 ) -> tuple[str, str]:
     """Generate `<data>/heads/` before the board import, with upgrade's own head-registry step.
 
-    The import validates an open sprint's observer head against the installed pair, and on a clean
-    host nothing has written one yet: the pair is generated state, never recovery canon, and the
-    data directory it lives in (ummanu-26) is recovered empty. So recovery writes it here, from the
-    canon the recovered live root carries, as `ummanu upgrade` would; the host materializer later
-    runs the same step and finds it current. It is idempotent, so a retry passes through it again.
+    The import validates an open sprint's observer head against the installed pair, which is generated
+    state no checkpoint carries. Idempotent: the host materializer later finds it current.
     """
     context = UpgradeContext(
         instance_path=instance,
@@ -526,8 +514,7 @@ def materialize_head_registry(
 def _publish_recovered_memory_export(data_dir: Path, instance: Path, installation_user: str | None) -> None:
     """Publish `<data>/memory/export.ndjson` from the recovered facts and hand it to the user.
 
-    The index rebuild writes only the index, and the pack step skips a ledger the restore already
-    matches, so without this `memory verify` finds no export on a recovered host.
+    Neither the index rebuild nor the pack step writes it, and `memory verify` needs it.
     """
     try:
         export_memory_snapshot(data_dir, instance)
@@ -545,7 +532,7 @@ def _unchanged_memory_step(data_dir: Path, instance: Path, installation_user: st
 
 
 def _recovery_identity_entry(digest: Any, *, path: bytes, entry_type: bytes, content: bytes) -> None:
-    """Hash one typed recovery input without allowing adjacent components to alias."""
+    """Hash one typed recovery input, length-prefixed so adjacent components cannot alias."""
     for component in (path, entry_type, content):
         digest.update(len(component).to_bytes(8, "big"))
         digest.update(component)
@@ -556,13 +543,12 @@ def _recovery_identity(
 ) -> str:
     """The identity of one recovery's inputs: board, runs, memory facts and project bindings.
 
-    Board and runs are read below `checkpoint_root` (the extracted tree of an exporter snapshot),
-    by default the instance checkout; the facts always come from the live root.
+    Board and runs are read below `checkpoint_root`, by default the instance checkout; the facts always
+    come from the live root.
     """
     digest = hashlib.sha256()
     checkpoint_root = instance_dir if checkpoint_root is None else checkpoint_root
-    # The board is hashed by its logical files, read through the checkpoint reader, so the same
-    # board has the same identity whether a flat or a split checkpoint carries it.
+    # Hashed by logical file, so a flat and a split checkpoint of one board have the same identity.
     try:
         board: CheckpointBoard | None = open_checkpoint_board(checkpoint_root / "state" / "board")
         board_error = b""
