@@ -1,22 +1,13 @@
 """Reconcile core: bring the host to the instance's desired state.
 
-``plan`` renders the desired host surface and ``adopt`` records one already
-correct resource as ours. This module is the write half, and it is the only one:
-self-deploy, fresh install and recovery all reach the host through
-``apply_host`` so there is a single materializer to reason about.
+``apply_host`` is the only materializer: self-deploy, fresh install and recovery all go through it.
 
-Two rules make that safe to run unattended.
+Ownership: every write is authorised by ``plan_changes`` against the managed manifest. A name on the host
+without a matching record is a conflict, and any conflict aborts the run before the first write, so an
+unattended run never overwrites a unit it did not install.
 
-Ownership. Every write is authorised by ``plan_changes`` against the managed
-manifest, not by the desired plan alone. A name that exists on the host without
-a matching managed record is a ``conflict``, and a conflict anywhere aborts the
-whole run before the first write. Overwriting a unit we never installed is
-exactly the failure mode that makes an unattended reconcile unsafe, so it fails
-closed and asks the operator to adopt or declare the name instead.
-
-Atomicity of record. The manifest is rewritten after each resource settles, so
-an interrupted run leaves the manifest describing what is really installed. A
-resource that failed to install is never recorded as managed.
+Record: the manifest is rewritten after each resource settles, so an interrupted run leaves it describing
+what is installed. A resource that failed to install is never recorded.
 """
 
 from __future__ import annotations
@@ -84,8 +75,7 @@ class ApplyResult:
         return bool(self.applied)
 
     def render(self) -> list[str]:
-        # Only what moves: an apply run that lists every unchanged resource buries
-        # the two lines an operator actually has to read.
+        # Only what moves, so the lines an operator must read are not buried.
         lines = [
             f"{change.action} {change.logical_id} {change.kind} {change.name}"
             for change in [*self.changes, *self.runtime_changes]
@@ -250,12 +240,10 @@ class SystemdUnitInstaller(UnitInstaller):
         return result.stdout.strip() == "active"
 
     def process_identity(self, name: str) -> UnitProcessIdentity | None:
-        """Read systemd's current main PID and bind it to the kernel's start tick.
+        """systemd's current main PID bound to the kernel's start tick, or None when unknown.
 
-        ``MainPID`` alone is not a process identity: Linux may recycle it. The unit invocation
-        identifies systemd's generation and ``/proc/<pid>/stat`` identifies the kernel process that
-        generation currently points at. Read systemd on both sides of ``/proc`` so a replacement
-        while observing is unknown rather than accidentally attested.
+        Linux may recycle ``MainPID``. systemd is read on both sides of ``/proc``, so a process replaced
+        while observing is unknown rather than wrongly attested.
         """
         first = self._unit_process_properties(name)
         if first is None:
@@ -295,7 +283,7 @@ class SystemdUnitInstaller(UnitInstaller):
 
 
 def _process_start_ticks(pid: int) -> int | None:
-    """Return Linux ``/proc`` field 22 without confusing a process name's parentheses."""
+    """Linux ``/proc/<pid>/stat`` field 22, safe against parentheses in the process name."""
     try:
         text = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
     except OSError:
@@ -356,13 +344,10 @@ def resolve_installed_packaged(
     instance_path: Path,
     data_dir: Path | None = None,
 ) -> list[PackagedUnit]:
-    """Compile the units of the checkout this installation was installed from.
+    """Compile the units of the checkout this installation was installed from, for read-only views.
 
-    Every read-only view of a host — doctor, status, the production findings — describes an
-    installation, so the desired unit content has to come from the checkout the last upgrade
-    recorded rather than from whichever copy of the product is executing the command. Reading the
-    running module's `packaging/systemd` would report a portable installation as drifted against a
-    catalogue it was never installed with.
+    The running module's own `packaging/systemd` would report a portable installation as drifted against
+    a catalogue it was never installed with.
     """
     product_root = pinned_product_root(instance_path)
     return resolve_packaged(
@@ -377,12 +362,9 @@ def resolve_installed_packaged(
 def resolve_runtime_owner(instance_path: Path, runtime_user: str | None = None) -> tuple[str, Path]:
     """The account that owns an installation, and the home its paths hang off.
 
-    The instance checkout is durable installation state. When a command runs
-    as root after recovery, its owner identifies the runtime account. Failure
-    to resolve that owner is an error: falling back to the invoking account
-    would turn a read or repair command into a different desired state, and a
-    repair run as root would materialize skills, entry points and worktrees
-    under ``/root`` while rendering units that name the owner's home.
+    The live root's owner names the account. An unresolvable owner is an error: falling back to the
+    invoking account would let a repair run as root materialize files under ``/root`` while its units name
+    the owner's home.
     """
     target = instance_path.expanduser().resolve(strict=False)
     if runtime_user is None:
@@ -408,9 +390,7 @@ def resolve_systemd_layout(
 ) -> SystemdLayout:
     """Resolve the one systemd layout used for an installation command."""
     root = (packaging_root or default_packaging_root()).resolve(strict=False)
-    # Units run with the product checkout as their working directory. Keep every
-    # rendered filesystem value absolute so a caller's relative spelling cannot
-    # change the service's interpretation of its own layout.
+    # Units run with the product checkout as working directory, so every rendered path must be absolute.
     target = instance_path.expanduser().resolve(strict=False)
     user, home = resolve_runtime_owner(target, runtime_user)
     host = instance.get("host", {}) if isinstance(instance.get("host"), dict) else {}
@@ -474,9 +454,8 @@ def apply_host(
         result.preserved_runtime_scopes = sorted(inputs.inventory.runtime_scopes.scopes)
     result.conflicts = [change for change in changes if change.action == "conflict"]
     if result.conflicts:
-        # Nothing is written: a conflict means at least one name in our namespace
-        # is not provably ours, and a partial reconcile around it would leave the
-        # host in a state neither the plan nor the manifest describes.
+        # Nothing is written: a partial reconcile around a name not provably ours would leave a state
+        # neither the plan nor the manifest describes.
         return result
     if inputs.inventory.runtime_scopes is not None:
         deleting = {change.name for change in changes if change.kind == "unit" and change.action == "delete"}
@@ -491,9 +470,8 @@ def apply_host(
             return result
     desired_by_id = {resource.logical_id: resource for resource in desired}
     packaged_by_name = {unit.name: unit for unit in inputs.packaged}
-    # Check the whole batch before the first write. A unit the plan wants but the
-    # product does not ship would otherwise fail halfway through, leaving some
-    # units installed and the rest not.
+    # Check the whole batch before the first write: a unit the product does not ship would otherwise fail
+    # halfway through.
     unshipped = sorted(
         change.name
         for change in changes
@@ -506,8 +484,7 @@ def apply_host(
         return result
     runtime = unit_runtime_expectations(desired, inputs.packaged)
     findings = assess_unit_runtime(runtime, CollectResult(inputs.inventory))
-    # File creates/updates already settle installable units after daemon-reload. Existing owned
-    # units need runtime repair even when their manifest and template fingerprints are unchanged.
+    # Creates and updates settle their units below. An unchanged owned unit still needs runtime repair.
     unchanged = {
         change.name: change for change in changes if change.kind == "unit" and change.action == "unchanged"
     }
@@ -594,8 +571,7 @@ def _apply_change(
     """Materialize one change. Returns True when systemd needs a reload."""
     if change.kind == "unit":
         if change.action == "delete":
-            # Only a unit with [Install] was ever enabled; `disable` on one
-            # without it fails, which would turn a clean removal into an error.
+            # `disable` fails on a unit without [Install], which was never enabled.
             if _was_installable(owned):
                 units.disable(change.name)
             units.remove(change.name)
@@ -609,7 +585,7 @@ def _apply_change(
 
 
 def _was_installable(owned: PlannedResource | None) -> bool:
-    """Whether the record we are deleting says the unit had an [Install] section."""
+    """Whether the deleted record says the unit had an [Install] section."""
     if owned is None:
         return False
     try:
@@ -624,7 +600,7 @@ def _settle_units(
     packaged_by_name: dict[str, PackagedUnit],
     units: UnitInstaller,
 ) -> None:
-    """Enable what we just installed. Idempotent: enable --now is a no-op twice."""
+    """Enable what was just installed. Idempotent."""
     for change in changes:
         if change.kind != "unit" or change.action in {"delete", "unchanged"}:
             continue

@@ -1,15 +1,13 @@
 """Bootstrap the host-owned PostgreSQL board store and its Docker prerequisites.
 
-The checkpoint deliberately does not carry these services or their credentials. They are
-reproducible host state: this module installs Docker and Compose (and the distribution's Caddy when
-the installation enables the web-front component), provisions the
-PostgreSQL board store (`board/provision.py`), migrates it to this build's schema
-(`board/migrate.py`) and verifies its role contract. That empty, migrated store is the whole board a fresh installation starts from:
-cards come later from `task create` or from install recovery restoring a checkpoint into it.
+The checkpoint carries neither these services nor their credentials. This module installs Docker and
+Compose (and the distribution's Caddy for the web-front component), provisions the board store
+(`board/provision.py`), migrates it (`board/migrate.py`) and verifies its role contract. The store stays
+empty: cards come from `task create` or from recovery.
 
-The instance comes from the remote through recovery's own clone step (docs/RECOVERY.md, "Fresh
-install and recovery"): a legacy checkpoint is cloned as a Git checkout, an exporter snapshot is laid
-out as a plain live root and a snapshot repository, exactly as `recover` lays it out.
+The instance comes from the remote through recovery's own clone step (docs/RECOVERY.md, "Fresh install and
+recovery"): a legacy checkpoint becomes a Git checkout, an exporter snapshot a plain live root and a
+snapshot repository.
 """
 
 from __future__ import annotations
@@ -74,8 +72,8 @@ def _install_platform(*, dry_run: bool, runtime_user: str | None = None, web_fro
         if needs_compose:
             packages.append(_compose_package())
         if needs_caddy:
-            # Masked before the package exists, so its own `caddy.service` never starts an
-            # unconfigured public listener; `ummanu-web-front.service` is the only Caddy that runs.
+            # Masked before the package exists, so its own `caddy.service` never opens an unconfigured
+            # public listener; only `ummanu-web-front.service` runs Caddy.
             _run(["systemctl", "mask", "caddy.service"], label="mask the distribution's caddy.service")
             packages.append("caddy")
         _run(
@@ -127,8 +125,8 @@ def _ensure_docker_ready(*, timeout: int = 60) -> None:
 def _mark_bootstrap_checkout(target: Path, *, work_tree: bool = True) -> None:
     """Mark the one clean checkout that may proceed through its first install.
 
-    A snapshot live root (`work_tree=False`) has no Git to exclude the stamp from: the export
-    allowlist does not match it, so it is host-local there without any entry.
+    A snapshot live root (`work_tree=False`) needs no Git exclude: the export allowlist does not match the
+    stamp.
     """
     stamp = target / BOOTSTRAP_STAMP
     write_text_atomic(stamp, "created by ummanu bootstrap\n")
@@ -154,14 +152,13 @@ def bootstrap(args: argparse.Namespace) -> int:
             raise BootstrapError("host bootstrap must run as root")
         if not args.dry_run:
             _host_supported()
-            # The external credential for a private remote is read and checked exactly as `recover`
-            # reads it, before the host is changed; a preview clones nothing, so it consumes none.
+            # Read and checked as `recover` does, before the host changes. A preview clones nothing, so it
+            # consumes none.
             credential, disposable_credential = _bootstrap_credential(args, target)
         # Bootstrap may be safely rerun for an existing dedicated user.
         _ensure_installation_user(args.installation_user, recovery=True, dry_run=args.dry_run)
-        # The clone step makes recovery's one shape decision (docs/RECOVERY.md, "Two remote
-        # shapes"): an exporter snapshot is laid out exactly as `recover` lays it out, so the
-        # `recover` that follows finds the same tip and continues; a legacy checkpoint is cloned.
+        # The clone step makes recovery's one shape decision (docs/RECOVERY.md, "Two remote shapes") and
+        # lays a snapshot out exactly as `recover` does, so a later `recover` finds the same tip.
         if _reads_remote_shape(target, recovery=True, dry_run=args.dry_run):
             snapshot = _snapshot_checkout(
                 args.instance_remote,
@@ -187,9 +184,8 @@ def bootstrap(args: argparse.Namespace) -> int:
             provision_board_store(target, allow_create=True)
             migrate_instance(target)
             verify_board_store_roles(target)
-            # Last, so the handoff covers what provisioning created as root under the instance:
-            # `board-store.env` (0600, read by every role and instance-bound CLI). The Compose
-            # definition stays root's in /opt/ummanu. A snapshot also laid the data directory out.
+            # Last, so it covers what provisioning created as root under the instance: `board-store.env`
+            # (0600, read by every role). The Compose definition stays root's in /opt/ummanu.
             _set_installation_owner(target, args.installation_user)
             if snapshot is not None:
                 _set_installation_owner(snapshot.data_dir, args.installation_user)

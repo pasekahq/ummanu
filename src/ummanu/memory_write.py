@@ -65,8 +65,8 @@ class MemoryProposal:
 
 @dataclass(frozen=True)
 class MemoryWriteResult:
-    """One canon write. `commit` holds the content revision of the fact set after the write
-    (`memory.canon.content_revision`), not a Git commit: the writer makes none."""
+    """One canon write. `commit` holds the content revision of the fact set after the write, not a Git
+    commit."""
 
     op: str
     facts_dir: Path
@@ -288,10 +288,9 @@ def move_memory_scope(
 
 
 def _ensure_proposer_actor(actor: str) -> None:
-    """Authority to stage a proposal for the curator inbox.
+    """Authority to stage a proposal for the curator inbox, which publishes nothing.
 
-    A proposal is not canonical memory: it only asks the curator to publish one.
-    Roles in `MEMORY_PROPOSAL_ONLY_ROLES` stop here, at the proposal boundary.
+    Roles in `MEMORY_PROPOSAL_ONLY_ROLES` go no further than this.
     """
     if _actor_role(actor) not in MEMORY_PROPOSER_ROLES:
         raise MemoryPermissionError(f"actor is not allowed to write memory: {actor}")
@@ -609,9 +608,8 @@ def _apply_memory_write(
 ) -> MemoryWriteResult:
     """Write one fact into `state/memory/facts` of the live root, all or nothing.
 
-    Contract: docs/RECOVERY.md, "Writers". No Git: the write is guarded by the undo area of
-    `memory.canon` and taken under the live-root writer lock, so a tick cutting or committing
-    `state/memory` at the same moment never sees half of it.
+    Contract: docs/RECOVERY.md, "Writers". Guarded by the undo area of `memory.canon` and taken under the
+    live-root writer lock, so a tick never sees half of it.
     """
     reject_legacy_memory_journal(memory_dir)
     instance_dir = Path(instance_dir).expanduser().resolve()
@@ -628,7 +626,7 @@ def _write_locked(
     *,
     op: str,
 ) -> MemoryWriteResult:
-    # A crashed write is undone before this one looks at the canon it validates against.
+    # A crashed write is undone before this one validates against the canon.
     recover_canon_undo(memory_dir)
     scope_dir = _clean_path_part(str(proposal["scope_dir"]), "scope")
     slug = _clean_slug(str(proposal["slug"]))
@@ -647,8 +645,7 @@ def _write_locked(
         raise MemoryValidationError("new fact cannot supersede itself")
 
     fact_text = str(proposal["fact_text"])
-    # `state/memory` leaves the host with the next checkpoint or cut, so the fact passes the same
-    # secret gate the tick applies to everything else it ships.
+    # `state/memory` leaves the host with the next checkpoint, so the fact passes the same secret gate.
     if redact(fact_text) != fact_text:
         raise MemoryValidationError(f"secret detected in memory fact: {fact_id}")
 

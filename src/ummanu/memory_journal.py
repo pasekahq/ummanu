@@ -48,8 +48,8 @@ class MemoryExportSnapshot:
 class MemoryVerify:
     """What `memory verify` found.
 
-    `journal_commit` holds the content revision of the canon fact set (`memory.canon`), not a Git
-    commit; `dirty` says an unfinished write left its undo area behind.
+    `journal_commit` holds the content revision of the canon fact set, not a Git commit; `dirty` says an
+    unfinished write left its undo area behind.
     """
 
     facts_dir: Path
@@ -63,11 +63,9 @@ class MemoryVerify:
 
 
 def init_memory_journal(instance_dir: Path) -> tuple[Path, bool]:
-    """Resolve `state/memory/facts` in the live root.
+    """Create or resolve `state/memory/facts` in the live root, a Git work tree or not.
 
-    Contract: docs/RECOVERY.md, "Layout" and "Writers". Facts live flat in the live root, which may
-    or may not be a Git work tree; there is no nested journal to initialize and no repository to
-    require.
+    Contract: docs/RECOVERY.md, "Layout" and "Writers".
     """
     instance_dir = Path(instance_dir).expanduser().resolve()
     if not instance_dir.is_dir():
@@ -82,14 +80,10 @@ def init_memory_journal(instance_dir: Path) -> tuple[Path, bool]:
 
 
 def reject_legacy_memory_journal(memory_dir: Path) -> None:
-    """Refuse to write or publish while a pre-flatten journal sits in the data dir.
+    """Refuse to write or publish while a journal of an older release sits in the data dir.
 
-    Facts live in `state/memory/facts` of the instance repo and nowhere else, so
-    a `<data-dir>/memory/facts` left by an older release holds facts this
-    release cannot read. Carrying them over on the fly is the compatibility
-    promise this product dropped, so the boundary refuses instead: the operator
-    moves them, and until then nothing writes a canon that silently excludes
-    them.
+    This release reads facts only from `state/memory/facts`, so writing now would publish a canon that
+    silently excludes them. The operator moves them.
     """
     legacy = memory_dir / "facts"
     if not _legacy_journal_facts(legacy):
@@ -111,11 +105,10 @@ def _legacy_journal_facts(legacy: Path) -> bool:
 
 
 def export_memory_snapshot(data_dir: Path, instance_dir: Path) -> MemoryExportSnapshot:
-    """Refresh the derived export from the live facts of the live root.
+    """Refresh the derived export from the live root's facts, its only source.
 
-    The live root is the only source, so an export cannot carry facts that are not this
-    installation's canon. An unfinished write is restored first, under the same locks a writer
-    holds, so an export never publishes half of one.
+    An unfinished write is restored first, under the locks a writer holds, so an export never publishes
+    half of one.
     """
     data_dir = data_dir.expanduser().resolve()
     instance_dir = Path(instance_dir).expanduser().resolve()
@@ -155,9 +148,8 @@ def export_memory_snapshot(data_dir: Path, instance_dir: Path) -> MemoryExportSn
 def verify_memory_journal(data_dir: Path, instance_dir: Path) -> MemoryVerify:
     """Compare the canon, `export.ndjson` and `index.sqlite` by fact id and content, not by count.
 
-    Every divergence is a named finding: ids missing from or extra in the export or the index, a
-    fact whose export text or index row differs from the canon, an index that cannot be checked by
-    id, and an undo area an unfinished write left behind.
+    Every divergence is a named finding, an index that cannot be checked by id and a leftover undo area
+    included.
     """
     data_dir = data_dir.expanduser().resolve()
     instance_dir = Path(instance_dir).expanduser().resolve()
@@ -285,7 +277,7 @@ def _set_findings(label: str, canon: dict[str, Any], other: set[str]) -> list[st
 def _index_content_findings(
     canon_texts: dict[str, str], index_rows: list[tuple[str, dict[str, Any]]]
 ) -> list[str]:
-    """An index row matches its fact when both its stored hash and its stored fields hash to the canon."""
+    """Findings for rows whose stored hash or stored fields do not hash to the canon fact."""
     changed: set[str] = set()
     unparsed: set[str] = set()
     for fact_id, row in index_rows:
@@ -314,7 +306,7 @@ def _read_memory_facts(facts_dir: Path) -> list[dict[str, Any]]:
             continue
         relative = path.relative_to(facts_dir).as_posix()
         try:
-            # Bytes decoded as they are, so a fact's export text hashes to its file's bytes.
+            # No newline translation, so a fact's export text hashes to its file's bytes.
             text = path.read_bytes().decode("utf-8")
         except OSError as exc:
             raise RuntimeError(f"could not read memory fact {relative}: {exc}") from None
@@ -383,7 +375,7 @@ def _memory_fact_metadata(text: str) -> dict[str, Any]:
     try:
         loaded, _ = parse_frontmatter(text)
     except MemoryValidationError:
-        # A backup must retain a malformed fact's original text even when it cannot be indexed.
+        # The export keeps a malformed fact's text even when it cannot be indexed.
         return {}
     return {str(key): _jsonable_metadata(value) for key, value in sorted(loaded.items())}
 
@@ -480,8 +472,8 @@ def _publish_memory_export(
 ) -> None:
     """Publish `export.ndjson`, `export.json` and `manifest.json` for one read of the canon.
 
-    The manifest's `source.head` and `journal.commit` hold the content revision of exactly the
-    exported facts, computed here so the two can never disagree.
+    The manifest's `source.head` and `journal.commit` hold the content revision of exactly the exported
+    facts.
     """
     reject_legacy_memory_journal(memory_dir)
     revision = content_revision({str(fact["id"]): text_digest(str(fact["text"])) for fact in facts})

@@ -1,14 +1,11 @@
 """Desired host state and read-only host inventory.
 
-Compares what an instance config describes against what is on the host across two resource
-kinds: project repos and systemd units. Orca repo registrations are Orca's own state and no longer
-part of the host surface. Nothing here changes the host,
-and no source reads config values or secrets — only resource *names*.
+Compares two resource kinds, project repos and systemd units, with what is on the host. Nothing here
+changes the host, and only resource names are read, never config values or secrets.
 
-Desired state has two declarative inputs: the instance config says which components this
-installation runs and which foreign names under its unit prefix it does not own; the product's
-``packaging/systemd`` directory says what those components are. A unit file's content is part of
-the desired state, so its digest rides in the planned resource's spec.
+The instance config says which components run and which names under its unit prefix are foreign; the
+product's ``packaging/systemd`` says what the components are. A unit file's digest is part of the
+planned resource's spec.
 """
 
 from __future__ import annotations
@@ -37,9 +34,8 @@ from ummanu.runtime.paths import component_enabled, configured_product_root, def
 
 KINDS = ("projects", "units")
 UNIT_SUFFIXES = (".service", ".timer")
-# The units this checkout ships. Like the role-skill manifest constant, it is what tests about the
-# shipped canon read and never the fallback a host command lands on: the units an installation is
-# planned or doctored against belong to the product checkout it was installed from.
+# The units this checkout ships, for tests of the shipped canon. Host commands use
+# `default_packaging_root`, the product checkout the installation came from.
 SHIPPED_PACKAGING_ROOT = Path(__file__).resolve().parents[2] / "packaging" / "systemd"
 
 
@@ -87,16 +83,12 @@ def packaging_root(product_root: Path | str) -> Path:
 
 
 def default_packaging_root() -> Path:
-    """Where the product this host is configured with keeps its shipped units.
-
-    Not this checkout's own directory: a plan or a doctor run describes an installation, and the
-    units that installation runs come from the checkout it was installed from.
-    """
+    """Where the product this host is configured with, not this checkout, keeps its shipped units."""
     return packaging_root(configured_product_root())
 
 
-# The production dispatcher timer is a product constant: the shipped timer renders these values and
-# the desired-state spec that reconcile and doctor compare against reports the same ones.
+# The production timer's values: the shipped timer renders them, and the desired-state spec that reconcile
+# and doctor compare against reports them.
 DISPATCHER_ON_BOOT_SEC = "30s"
 DISPATCHER_ON_UNIT_ACTIVE_SEC = "60s"
 
@@ -116,7 +108,7 @@ class SystemdLayout:
 
 
 def default_systemd_layout() -> SystemdLayout:
-    """The layout of a host nobody named anything for: the configured product, the running home."""
+    """The layout of a host with nothing named: the configured product and the running user's home."""
     root = configured_product_root()
     home = Path.home()
     return SystemdLayout(
@@ -147,10 +139,9 @@ def render_systemd_unit(template: bytes, layout: SystemdLayout) -> bytes:
 
 
 def load_packaged_units(root: Path, prefix: str, layout: SystemdLayout | None = None) -> list[PackagedUnit]:
-    """Read the shipped unit catalogue. A unit outside the prefix is not ours.
+    """Read the shipped unit catalogue; a unit outside the prefix is not ours.
 
-    Returns an empty catalogue when the directory is absent or unreadable rather than raising, so a
-    read-only doctor run does not crash on a plan built without them.
+    An absent or unreadable directory is an empty catalogue, so a read-only doctor run does not crash.
     """
     if not prefix:
         return []
@@ -177,8 +168,7 @@ def load_packaged_units(root: Path, prefix: str, layout: SystemdLayout | None = 
                 path=entry,
                 content=payload,
                 digest=hashlib.sha256(payload).hexdigest(),
-                # Only a unit with [Install] can be enabled; the rest are pulled
-                # in by a timer's Unit= and enabling them would fail.
+                # Only a unit with [Install] can be enabled; a timer's Unit= starts the rest.
                 installable=b"[Install]" in payload,
                 oneshot=b"Type=oneshot" in payload,
             )
@@ -201,9 +191,8 @@ def build_plan(
 ) -> list[PlannedResource]:
     """Render the supported host surface without consulting the live host.
 
-    Legacy heads are ignored; profiles come from heads/heads.toml. Every enabled packaged component
-    produces its unit. Project bindings produce nothing here: a legacy ``orca_binding`` names an
-    Orca registration that reconcile neither creates, checks nor removes.
+    Every enabled packaged component produces its units; project bindings and legacy head entries
+    produce nothing.
     """
     host = instance.get("host", {}) if isinstance(instance, dict) else {}
     prefix = host.get("unit_prefix", "") if isinstance(host, dict) else ""
@@ -215,9 +204,8 @@ def build_plan(
         if component_enabled(host, "dispatcher-production"):
             result.extend(_production_dispatcher_units(prefix, digests))
         result.extend(_packaged_component_units(host, packaged))
-    # A declared foreign unit is outside this installation's ownership even
-    # when its name overlaps a product-shipped unit. Keep that boundary in the
-    # canonical desired state so reconcile and doctor cannot disagree about it.
+    # A declared foreign unit is not ours even when its name overlaps a shipped one. Dropping it here
+    # keeps reconcile and doctor in agreement.
     foreign = foreign_units(host)
     return sorted(
         (resource for resource in result if resource.kind != "unit" or resource.name not in foreign),
@@ -258,7 +246,7 @@ def _packaged_component_units(
     result: list[PlannedResource] = []
     for unit in packaged:
         if unit.component == "dispatcher-production":
-            continue  # owned by _production_dispatcher_units, which carries its digest
+            continue  # planned by _production_dispatcher_units
         if not component_enabled(host, unit.component):
             continue
         result.append(
@@ -302,11 +290,10 @@ def plan_input_errors(
 
 
 def load_managed_manifest(path: Path) -> tuple[list[PlannedResource], str]:
-    """Load applied state for a read-only view.
+    """Load applied state for a read-only view as ``(resources, error)``.
 
-    Missing or semantically invalid state proves no ownership. A manifest that
-    could not be read is different: callers must report that condition rather
-    than derive a plan from an empty ownership record.
+    Missing or invalid state proves no ownership and is no error. An unreadable manifest is an error the
+    caller must report instead of planning from an empty ownership record.
     """
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
@@ -335,10 +322,10 @@ def load_managed_manifest(path: Path) -> tuple[list[PlannedResource], str]:
 
 
 def strict_manifest(path: Path) -> tuple[list[PlannedResource], str]:
-    """Load state for a write path. Unlike plan, a writer must fail closed.
+    """Load state for a write path, fail closed.
 
-    Returns ``(resources, reason)``; a non-empty reason means the manifest could not be trusted, and
-    the caller must refuse to write rather than treat the unreadable state as "we own nothing".
+    A non-empty reason means the manifest cannot be trusted: the caller must refuse to write rather than
+    treat it as "we own nothing".
     """
     try:
         info = path.lstat()
@@ -372,8 +359,7 @@ def strict_manifest(path: Path) -> tuple[list[PlannedResource], str]:
     logical_ids: set[str] = set()
     names: set[tuple[str, str]] = set()
     for resource in resources:
-        # An "orca" record is a registration an older reconcile adopted or created. It stays
-        # valid state, left alone: reconcile no longer plans, checks or deletes Orca repos.
+        # An "orca" record from an older reconcile is valid state that reconcile leaves alone.
         if resource.kind not in {"unit", "orca"} or not resource.spec:
             return [], "managed manifest contains non-canonical resource records"
         value = json.dumps(
@@ -415,8 +401,8 @@ def plan_changes(
 ) -> list[PlanChange]:
     """Classify changes. A name match is a conflict unless exact state owns it.
 
-    Only units are planned. A legacy managed ``orca`` record has no host inventory to match, so it
-    is never deleted: the registration it names is Orca's own state.
+    Only units are planned. A managed ``orca`` record has no host inventory to match, so it is never
+    deleted.
     """
     declared_foreign = set(declared_foreign)
     desired, managed = list(desired), list(managed)
@@ -432,14 +418,12 @@ def plan_changes(
         )
     ]
     if scope_resources:
-        # A scope is never a packaged resource, even if an old manifest or
-        # explicit host configuration attempts to put it in that lifecycle.
+        # A scope is never a packaged resource, even if a manifest or host config says so.
         return [
             PlanChange(resource.logical_id, "unit", resource.name, "conflict") for resource in scope_resources
         ]
     actual_names = {"unit": actual.units}
-    # Do not let an older manifest record pull a now-declared foreign unit back
-    # under management through the deletion pass below.
+    # An older manifest record must not let the deletion pass below touch a unit now declared foreign.
     managed_by_id = {
         resource.logical_id: resource
         for resource in managed
@@ -460,8 +444,8 @@ def plan_changes(
         present = resource.name in actual_names[resource.kind]
         owned = managed_by_id.get(resource.logical_id)
         if resource.name in legacy_head_names and legacy_head_names[resource.name] != resource.logical_id:
-            # Ownership survives a missing file too. Creating a packaged unit here would take
-            # over a legacy name and leave two records for it in the next managed manifest.
+            # Ownership survives a missing file: creating a packaged unit here would take over a legacy
+            # name and leave two records for it in the next manifest.
             action = "conflict"
         elif not present:
             action = "create"
@@ -472,10 +456,8 @@ def plan_changes(
         changes.append(PlanChange(resource.logical_id, resource.kind, resource.name, action))
     for logical_id, resource in managed_by_id.items():
         if resource.kind == "unit" and logical_id.startswith("systemd:head:"):
-            # Older plans treated head profiles as units. Retain their ownership
-            # records and files; removing that obsolete input is not authority to
-            # stop a service. A collision with a current packaged resource is still
-            # a conflict in the desired-resource pass above.
+            # Head profiles were once planned as units. Their records and files stay: the dropped input
+            # is no authority to stop a service.
             continue
         desired_resource = desired_by_id.get(logical_id)
         renamed = desired_resource and (
@@ -485,10 +467,7 @@ def plan_changes(
             changes.append(PlanChange(logical_id, resource.kind, resource.name, "delete"))
     known_units = {resource.name for resource in desired_by_id.values() if resource.kind == "unit"}
     known_units.update(resource.name for resource in managed_by_id.values() if resource.kind == "unit")
-    # A name the instance declares foreign stays out of our namespace: it is not
-    # a conflict to resolve, it is somebody else's unit we have agreed to leave
-    # alone. Declaring it is the only way to say so, so silence here is still
-    # fail-closed.
+    # A name the instance declares foreign is not a conflict. An undeclared one still is.
     known_units.update(declared_foreign)
     if actual.runtime_scopes is not None and not actual.runtime_scopes.errors:
         known_units.update(actual.runtime_scopes.scopes)
@@ -507,8 +486,8 @@ class HostInventory:
     projects: set[str] = field(default_factory=set)
     units: set[str] = field(default_factory=set)
     unit_states: dict[str, tuple[str, str]] = field(default_factory=dict)
-    # systemd's LastTriggerUSec per probed timer ("n/a" when it never fired): the evidence that a
-    # schedule ran, which `enabled`/`active` of a waiting timer cannot give.
+    # systemd's LastTriggerUSec per probed timer ("n/a" when it never fired): evidence that a schedule
+    # ran, which a waiting timer's `enabled`/`active` cannot give.
     timer_triggers: dict[str, str] = field(default_factory=dict)
     runtime_scopes: Any = None
 
@@ -544,8 +523,7 @@ class KindDiff:
 class CollectResult:
     """What a source found on the host, plus why any kind could not be read.
 
-    An unreadable kind is never reported as an empty host: doctor marks it unavailable instead of
-    comparing against an empty set, so "could not inspect" never masquerades as "nothing there".
+    An unreadable kind is an error, never an empty set, so doctor reports it unavailable.
     """
 
     inventory: HostInventory
@@ -561,8 +539,7 @@ def _str_list(value: Any) -> list[str]:
 def _anchor(value: str, base: Path | None) -> str:
     """Root a configured relative path at ``base`` (the instance directory), never at the cwd.
 
-    Mirrors ``config._configured_data_dir``: an already-absolute value is left alone, and a missing
-    ``base`` leaves a relative value exactly as configured, for callers that have none to give.
+    Without a ``base`` a relative value stays as configured. Mirrors ``config._configured_data_dir``.
     """
     if not value or base is None:
         return value
@@ -669,8 +646,7 @@ def build_doctor_expectations(
             path = _normalized_repo_path(binding["repo"], instance_dir)
             (dormant if binding_disabled(binding) else projects).add(path)
         except (OSError, RuntimeError):
-            # A symlink loop or unreadable binding path is not evidence that the
-            # checkout is absent. Leave this kind unavailable for doctor.
+            # A symlink loop or unreadable path is not evidence of absence: the kind is unavailable.
             project_error = "expected project checkout path could not be normalized"
     prefix = host.get("unit_prefix", "") if isinstance(host.get("unit_prefix"), str) else ""
     packaged = (
@@ -707,7 +683,7 @@ class UnitRuntimeFinding:
 def assess_unit_runtime(
     runtime: dict[str, tuple[bool, bool]], collected: CollectResult
 ) -> list[UnitRuntimeFinding]:
-    """Assess observable, present units. File absence and kind unavailability belong to inventory."""
+    """Assess present units only. Missing files and unavailable kinds belong to inventory."""
     if "units" in collected.errors:
         return []
     findings = []
@@ -767,7 +743,7 @@ class HostSource(ABC):
 
 
 def _with_runtime_scopes(expected: Expectations, collected: CollectResult) -> CollectResult:
-    """Keep runtime preservation evidence separate from packaged desired state."""
+    """Attach the runtime scope projection, kept separate from packaged desired state."""
     from dataclasses import replace
 
     if expected.runtime_data_dir is None or "units" in collected.errors:
@@ -776,8 +752,7 @@ def _with_runtime_scopes(expected: Expectations, collected: CollectResult) -> Co
     errors = dict(collected.errors)
     if projected.errors:
         errors["units"] = "runtime ownership unavailable: " + "; ".join(projected.errors.values())
-    # Preserve the raw observation for refresh. Absence is a current projection,
-    # never a permanent removal from the authority's input names.
+    # `units` keeps the raw observation for refresh: absence is a projection, never a removal.
     actual = replace(collected.inventory, runtime_scopes=projected)
     return CollectResult(actual, errors)
 
@@ -793,17 +768,19 @@ FIXTURE_PRODUCT_REVISION = "product-revision.txt"
 
 
 class FixtureHostSource(HostSource):
-    """A host modelled by a fixture directory. Used by tests and offline checks.
+    """A host modelled by a fixture directory, for tests and offline checks. Reads only.
 
     Layout under ``root``::
 
+            projects.txt         one checkout path per line; wins over projects/ when not empty
             projects/<name>/     one directory per project repo on the fixture host
             units.txt            one systemd unit name per line
+            unit-states.txt      ``unit enabled active`` per line
+            timer-triggers.txt   ``timer LastTriggerUSec`` per line
             unit-files/          installed unit files, read by doctor's live-root findings
             product-revision.txt the production checkout's HEAD, read by status and doctor
 
-    Reads only. A missing root is an inspection failure, so every kind is marked unavailable; within
-    an existing root a missing per-kind file means an empty set.
+    A missing root makes every kind unavailable; a missing file under an existing root is an empty set.
     """
 
     def __init__(self, root: Path):
@@ -833,9 +810,7 @@ class FixtureHostSource(HostSource):
             projects_dir = self.root / "projects"
             if not projects_dir.is_dir():
                 return set(), ""
-            # Legacy fixtures model checkouts beneath their own root. Their
-            # directory names are observed host facts, not aliases for an
-            # expected binding with the same basename.
+            # Directory names are observed facts, not aliases for a binding with the same basename.
             return {
                 _normalized_repo_path(str(projects_dir / name)) for name in _names_from_dir(projects_dir)
             }, ""
@@ -844,9 +819,7 @@ class FixtureHostSource(HostSource):
 
     def collect(self, expected: Expectations) -> CollectResult:
         if not self.root.is_dir():
-            # The root was never read, so this is "could not inspect", not an
-            # empty host. Marking every kind unavailable stops doctor from
-            # reporting all expected resources as missing against a phantom host.
+            # The root was never read: an empty host here would make doctor report everything missing.
             reason = "fixture host directory not found"
             return CollectResult(
                 inventory=HostInventory(),
@@ -869,7 +842,7 @@ class FixtureHostSource(HostSource):
         )
 
     def _timer_triggers(self) -> tuple[dict[str, str], str]:
-        """Optional fixture last triggers: ``timer LastTriggerUSec`` per line (the value has spaces)."""
+        """Optional last triggers: ``timer LastTriggerUSec`` per line (the value has spaces)."""
         try:
             path = self.root / "timer-triggers.txt"
             if not path.is_file():
@@ -889,7 +862,7 @@ class FixtureHostSource(HostSource):
             return {}, "fixture timer triggers are unreadable"
 
     def _unit_states(self) -> tuple[dict[str, tuple[str, str]], str]:
-        """Optional fixture runtime states: ``unit enabled active`` per line."""
+        """Optional runtime states: ``unit enabled active`` per line."""
         try:
             path = self.root / "unit-states.txt"
             if not path.is_file():
@@ -910,10 +883,8 @@ class FixtureHostSource(HostSource):
 
 
 class LiveHostSource(HostSource):
-    """The real host: the projects directory and systemd, both read-only.
-
-    A failure to inspect a kind is recorded per kind in the CollectResult rather than silently
-    turning into an empty set, so doctor can say "could not inspect" instead of a false "nothing".
+    """The real host: the projects directory and systemd, both read-only. A failed inspection is recorded
+    per kind, never as an empty set.
     """
 
     # Cap each host probe so a hung systemctl cannot wedge doctor.
@@ -949,9 +920,8 @@ class LiveHostSource(HostSource):
         path = Path(root).expanduser() if root else None
         actual: set[str] = set()
         for project in expected.projects:
-            # A bare project name (the upgrade path's build_expectations) is anchored at
-            # projects_root instead of stat'd relative to the process cwd; an already
-            # absolute project path (doctor's) passes through the join unchanged.
+            # A bare name (from build_expectations) is anchored at projects_root, not at the cwd; the
+            # join leaves doctor's absolute paths unchanged.
             candidate = path / project if path is not None else Path(project)
             try:
                 mode = candidate.stat().st_mode
@@ -964,8 +934,7 @@ class LiveHostSource(HostSource):
         if path is None:
             return (actual, "host.projects_root not set") if expected.projects else (actual, "")
         if not path.is_dir():
-            # Never echo the configured value: it comes from private instance
-            # config and could carry a secret-like path. Name the field only.
+            # Never echo the configured value: private config could hold a secret-like path.
             return set(), "host.projects_root is not a directory"
         try:
             actual.update(str(entry.resolve(strict=False)) for entry in path.iterdir() if entry.is_dir())
@@ -978,10 +947,7 @@ class LiveHostSource(HostSource):
     ) -> tuple[set[str], dict[str, tuple[str, str]], dict[str, str], str]:
         prefix = expected.unit_prefix
         if not prefix:
-            # unmanaged-on-host can only be computed by enumerating a namespace.
-            # Declared units with no prefix would let us confirm the declared
-            # ones and silently miss every undescribed host unit, so we refuse
-            # to emit a diff that cannot include unmanaged-on-host.
+            # Without a namespace to enumerate, undescribed host units would be missed silently.
             if expected.units:
                 return set(), {}, {}, "host.unit_prefix is required to compute unmanaged-on-host"
             return set(), {}, {}, ""
@@ -995,8 +961,7 @@ class LiveHostSource(HostSource):
             token = fields[0] if fields else ""
             if token.startswith(prefix):
                 names.add(token)
-        # Transient scopes have no unit file. Enumerate loaded units as well so
-        # an unknown transient unit cannot disappear from ownership comparison.
+        # Transient scopes have no unit file, so loaded units are enumerated too.
         loaded = self._run(["systemctl", "list-units", "--all", "--plain", "--no-legend", f"{prefix}*"])
         reason = observation_error(loaded, allow_empty_match=True)
         if reason:

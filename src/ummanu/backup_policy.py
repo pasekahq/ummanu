@@ -15,13 +15,11 @@ POSTGRES_BACKUP_VERSION = 2
 BackupKind = Literal["core", "full"]
 RestoreAction = Literal["restore", "exclude"]
 MEMORY_MODEL_CACHE = ("memory", "fastembed-cache")
-# A process-bound applied-state receipt is recreated by ``ummanu upgrade`` after a live probe;
-# restoring it would let a historical process identity masquerade as the current generation.
+# `ummanu upgrade` recreates this process-bound receipt after a live probe; a restored one would let a
+# dead process identity pass as the current generation.
 WEB_PROCESS_RECEIPT = ("web", "process-receipt.json")
-# Optional debug material a full archive carried before A20 step 9 (secretary-1726): an inventory of
-# the host's Orca state. No backup writes it now and no policy requires it. An older full archive
-# that has it still verifies, since its checksum covers it, and restore never extracts it (only
-# `ummanu-data/` is restored). A core archive never carried it and still may not.
+# An inventory of the host's Orca state in older full archives. No backup writes it and no policy requires
+# it: such an archive still verifies, restore never extracts it, and a core archive may not hold it.
 LEGACY_DEBUG_ORCA_INVENTORY = "debug/orca-state/inventory.json"
 
 
@@ -68,8 +66,7 @@ RUNS_STATE = ComponentPolicy(
     required_fields=("cards", "claims"),
 )
 
-# Facts are canon in the private repo (docs/RECOVERY.md, "Layout"), so an
-# archive carries the derived export, not a nested journal.
+# Facts are canon in the private repo (docs/RECOVERY.md, "Layout"); an archive carries the derived export.
 MEMORY = ComponentPolicy(
     "memory",
     "memory/export.ndjson",
@@ -193,8 +190,7 @@ def build_components_manifest(
 
 
 #: The PO service's durable input queue (`ummanu.po.queue`): inputs not yet taken as turns, and the
-#: set-aside ones under `refused/`. Both archive kinds carry it (secretary-1770); its in-flight
-#: temporary files are dot files and stay out like every other.
+#: set-aside ones under `refused/`. Its in-flight temporary files are dot files and stay out.
 PO_QUEUE_ROOT = QUEUE_DIR_NAME
 
 
@@ -222,8 +218,7 @@ def should_skip_data_entry(relative: Path, *, policy: BackupPolicy) -> bool:
 def is_memory_model_cache_entry(relative: Path) -> bool:
     """The embedding model cache: a full archive leaves it out, the memory runtime downloads it again.
 
-    Full archives written before the exclusion still carry it, so verify accepts it and restore
-    drops it instead of calling such an archive unsafe.
+    Older full archives may carry it, so verify accepts it and restore drops it.
     """
     return relative.parts[:2] == MEMORY_MODEL_CACHE
 

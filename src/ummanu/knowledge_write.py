@@ -1,16 +1,11 @@
 """Writer for long recoverable documents in `state/knowledge`.
 
-Contract: docs/ARCHITECTURE.md, "Knowledge planes", and docs/RECOVERY.md, "Writers". Knowledge holds
-the long reasoning behind a decision: brainstorms, decision logs, incident write-ups. It is plain
-markdown in the live root, and `state/knowledge/**` is in the snapshot export allowlist, so a
-document written here leaves the host with the next checkpoint (the legacy tick commits it, the
-snapshot exporter copies it) and survives a move to another machine.
+Contract: docs/ARCHITECTURE.md, "Knowledge planes", and docs/RECOVERY.md, "Writers". A document is plain
+markdown and leaves the host with the next checkpoint, because `state/knowledge/**` is exported.
 
-The writer starts no Git child. It writes files only, under `state_repo_lock`, the live-root writer
-lock the tick holds while it commits or cuts, so neither ever sees half a write. A document is one
-atomic file replace; a directory is swapped in whole through `state/.knowledge-swap` and put back on
-failure. Where a commit id used to be, the result carries the content revision of what was written
-(`_fsutil.content_revision`): the same content gives the same revision.
+The writer starts no Git child and writes under `state_repo_lock`, which the checkpoint holds while it
+commits or cuts, so neither sees half a write. A document is one atomic replace; a directory is swapped
+in whole and put back on failure.
 """
 
 from __future__ import annotations
@@ -45,24 +40,20 @@ class KnowledgeValidationError(KnowledgeError):
         self.reason = reason
 
 
-# The whole of one directory write, in bytes. A report directory holds a write-up and the scripts and
-# data behind it, not a dataset; anything larger belongs outside the live root.
+# The whole of one directory write, in bytes: a write-up with its scripts and data, not a dataset.
 KNOWLEDGE_DIRECTORY_CAP_BYTES = 20 * 1024 * 1024
 
-# Where a directory write stages the new contents and parks the previous ones. It is beside
-# `state/knowledge`, on the same filesystem so the swap is a rename, and outside the export allowlist
-# and the legacy tick's pathspecs, so a crash mid-swap leaves nothing a checkpoint can pick up.
+# Where a directory write stages new contents and parks the previous ones: on the filesystem of
+# `state/knowledge`, so the swap is a rename, and outside the export allowlist and the legacy tick's
+# pathspecs, so a checkpoint cannot pick up a crashed swap.
 KNOWLEDGE_SWAP_RELATIVE = Path("state") / ".knowledge-swap"
 _SWAP_TARGET = "target"
 
 
 @dataclass(frozen=True)
 class KnowledgeDocument:
-    """One knowledge write that has passed every check this writer makes before it writes.
-
-    The product of :func:`check_knowledge_document`, and what :func:`write_knowledge_document`
-    writes: the cleaned actor, the path relative to `state/knowledge`, the body, and the live root
-    the write lands in.
+    """One write that :func:`check_knowledge_document` accepted: the cleaned actor, the path relative to
+    `state/knowledge`, the body and the live root.
     """
 
     actor: str
@@ -73,9 +64,9 @@ class KnowledgeDocument:
 
 @dataclass(frozen=True)
 class KnowledgeWriteResult:
-    """One knowledge write. `commit` holds the content revision of what was written (the document, or
-    every file of the directory, by its path below `state/knowledge`), not a Git commit: the writer
-    makes none. An unchanged write answers the same revision as the write that put the content there."""
+    """One knowledge write. `commit` is not a Git commit: it holds the content revision
+    (`_fsutil.content_revision`) of what was written or removed, by path below `state/knowledge`, so an
+    unchanged write answers the same revision as the one that put the content there."""
 
     document: str
     path: Path
@@ -94,17 +85,12 @@ def check_knowledge_document(
 ) -> KnowledgeDocument:
     """Everything :func:`write_knowledge_document` refuses, asked without writing anything.
 
-    The preflight half of the one writer, split out rather than restated: a caller that has to
-    know *before* it starts an operation whether the document at the end of it can be written --
-    a sprint close, which must refuse before its first board write rather than halfway through --
-    asks this, and the rules it is answered by are the write's own.
+    For a caller such as a sprint close that must refuse before its first board write.
     """
     actor = _clean_actor(actor)
     relative = _clean_document(document)
     body = _document_text(text=text, source_file=source_file)
-    # Knowledge leaves the host with the rest of the checkpoint, and a brainstorm
-    # describes infrastructure by its nature, so it passes the same secret gate
-    # the tick and memory writers apply.
+    # Knowledge leaves the host with the checkpoint, so it passes the same secret gate.
     if redact(body) != body:
         raise KnowledgeValidationError(f"secret detected in state/knowledge/{relative}")
     root = _live_root(instance_dir)
@@ -155,9 +141,8 @@ def write_knowledge_document(
 
 @dataclass(frozen=True)
 class KnowledgeDirectory:
-    """One directory write that has passed every check :func:`write_knowledge_directory` makes.
-
-    `files` holds each regular file of the source, by its path relative to the source, with its bytes.
+    """One write that :func:`check_knowledge_directory` accepted; `files` maps each source-relative path
+    to its bytes.
     """
 
     actor: str
@@ -175,10 +160,10 @@ def check_knowledge_directory(
 ) -> KnowledgeDirectory:
     """Everything :func:`write_knowledge_directory` refuses, asked without writing anything.
 
-    The source must be a real, non-empty directory of regular files and subdirectories: a symlink or a
-    special file anywhere in it is refused, as is a name Git reads (`_GIT_CONTROL_NAMES`), a total size
-    over `KNOWLEDGE_DIRECTORY_CAP_BYTES`, and a text file the secret gate would change. A binary file (one
-    that is not UTF-8 or holds a NUL byte) is copied unchanged and is not secret-scanned.
+    The source must be a real, non-empty directory of regular files and subdirectories. Refused anywhere
+    in it: a symlink, a special file, a name Git reads (`_GIT_CONTROL_NAMES`), a total size over
+    `KNOWLEDGE_DIRECTORY_CAP_BYTES`, a text file with a secret. A binary file (not UTF-8, or with a NUL
+    byte) is not secret-scanned.
     """
     actor = _clean_actor(actor)
     relative = _clean_directory(directory)
@@ -212,17 +197,14 @@ def write_knowledge_directory(
 ) -> KnowledgeWriteResult:
     """Replace one directory under `state/knowledge` with the source directory, all or nothing.
 
-    Under one `state_repo_lock` the target's whole contents become the source's (a file the source no
-    longer has disappears from the target). `changed=False` means the directory already held exactly
-    this content and nothing was written. A failure at any point leaves `state/knowledge`
-    byte-identical to before: the previous directory is put back and any parent the write created
-    is removed.
+    A file the source no longer has disappears from the target. `changed=False` means the directory
+    already held exactly this content. A failure leaves `state/knowledge` byte-identical: the previous
+    directory is put back and parents this write created are removed.
     """
     checked = check_knowledge_directory(instance_dir, directory=directory, actor=actor, source_dir=source_dir)
     instance_dir = checked.instance_dir
     target = state_repo.knowledge_dir(instance_dir) / checked.directory
-    # Named by the path below `state/knowledge`, as a document revision is: equal files written to
-    # two different directories are two different writes.
+    # Keyed by the path below `state/knowledge`, so equal files in two directories are two revisions.
     revision = content_revision(
         {
             (checked.directory / name).as_posix(): hashlib.sha256(data).hexdigest()
@@ -255,10 +237,9 @@ def write_knowledge_directory(
 
 
 def delete_knowledge_document(instance_dir: Path, *, document: str, actor: str) -> KnowledgeWriteResult:
-    """Remove one document from `state/knowledge` under the writer lock, with any parent it leaves empty.
+    """Remove one document from `state/knowledge`, with any parent it leaves empty.
 
-    `commit` is the content revision of the removed document. A document that is not there is refused
-    with reason `missing`.
+    `commit` is the content revision of the removed document. A missing one is refused as `missing`.
     """
     actor = _clean_actor(actor)
     relative = _clean_document(document)
@@ -405,8 +386,8 @@ def _clean_parts(value: str, what: str) -> PurePosixPath:
     return relative
 
 
-# Names Git itself reads: `.git` is a repository, and the other three change what a later commit of
-# the instance repository records. Any other dot name, `.github` included, is plain content.
+# Names Git itself reads: a repository, or files that change what a later instance commit records. Any
+# other dot name, `.github` included, is plain content.
 _GIT_CONTROL_NAMES = frozenset({".git", ".gitignore", ".gitattributes", ".gitmodules"})
 
 
@@ -478,12 +459,10 @@ def _text_or_none(data: bytes) -> str | None:
 def _replace_directory(
     instance_dir: Path, target: Path, files: tuple[tuple[PurePosixPath, bytes], ...]
 ) -> Path:
-    """Swap `target` for a directory holding `files`; the swap directory is returned, with the previous
-    `target` moved aside as its `old` when there was one.
+    """Swap `target` for a directory holding `files`; returns the swap directory.
 
-    Staging happens in one swap directory under `KNOWLEDGE_SWAP_RELATIVE`: `new` is written there, the
-    previous `target` is moved to `old` beside it, and `target` names the knowledge path both belong to,
-    written first so :func:`_recover_interrupted_swaps` can put `old` back after a crash.
+    Under `KNOWLEDGE_SWAP_RELATIVE` it holds `new` (staging), `old` (the previous target, if any) and
+    `target`, the knowledge path, written first so :func:`_recover_interrupted_swaps` can put `old` back.
     """
     swap_root = Path(instance_dir) / KNOWLEDGE_SWAP_RELATIVE
     created = _missing_parents(target, Path(instance_dir))
@@ -509,9 +488,8 @@ def _replace_directory(
             moved_aside = True
         os.replace(staging, target)
     except Exception as exc:
-        # A failure at any step leaves the knowledge tree as it was: the previous directory comes
-        # back and parents this write created are removed. A crash that kills the process instead
-        # is finished by the next writer (`_recover_interrupted_swaps`).
+        # Leaves the tree as it was. A killed process is finished by the next writer
+        # (`_recover_interrupted_swaps`).
         if moved_aside:
             with contextlib.suppress(OSError):
                 os.replace(previous, target)
@@ -527,9 +505,8 @@ def _replace_directory(
 def _recover_interrupted_swaps(instance_dir: Path) -> None:
     """Finish every swap a crashed directory write left behind, before anything else is written.
 
-    Called under `state_repo_lock`, so no swap is in flight. A swap whose previous directory was moved
-    aside and whose target is gone has that directory put back; everything else in the swap root is
-    staging nobody will use and is removed.
+    Call under `state_repo_lock`, so no swap is in flight. A parked directory whose target is gone is put
+    back; everything else in the swap root is removed.
     """
     swap_root = Path(instance_dir) / KNOWLEDGE_SWAP_RELATIVE
     if not swap_root.is_dir() or swap_root.is_symlink():

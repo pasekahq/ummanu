@@ -1,7 +1,6 @@
 """Load and validate instance config against the bundled JSON Schemas.
 
-The validation layer turns malformed config into readable messages with a path
-to the offending field, so ``doctor`` never shows a traceback for bad input.
+Malformed config becomes a readable message with a path to the field, never a traceback.
 """
 
 from __future__ import annotations
@@ -18,11 +17,8 @@ from jsonschema import Draft202012Validator
 from referencing import Registry
 from referencing.jsonschema import DRAFT202012
 
-#: The safe loader, on libyaml when the interpreter has it. Same YAML, same safe construction --
-#: only the parser is native. An installation is validated on every read of every web layer, and
-#: each validation parses every project, head and skill file of the instance: on the owner's
-#: installation that was 77 documents and three quarters of a second per read in pure Python,
-#: paid four times per dashboard.
+#: The safe loader, on libyaml when the interpreter has it: every read of every web layer parses each
+#: project, head and skill file of the instance, which is slow in pure Python.
 _YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 
 from ummanu.kernel.sprint_policy import MAX_OPEN_SPRINT_LIMIT, budget_thresholds, open_sprint_limit_invalid
@@ -88,13 +84,10 @@ def _read_schema(filename: str) -> dict[str, Any]:
 
 @cache
 def _schema_registry() -> Registry:
-    """Every bundled schema under its ``$id``, so one schema can ``$ref`` another by file name.
+    """Every bundled schema under its ``$id``, so a contract can ``$ref`` another schema by file name.
 
-    A contract that embeds another artifact names that artifact's schema instead of copying it:
-    the onboarding contract's drafted adapter is ``adapter.schema.json``, so the two cannot
-    disagree about what a canonical adapter is. Read from the package, not through
-    ``load_schema``, so a caller that patches one schema for a test does not leak it into the
-    cached registry.
+    Read from the package, not through ``load_schema``, so a test's patched schema does not leak into
+    this cache.
     """
     return Registry().with_resources(
         (schema["$id"], DRAFT202012.create_resource(schema))
@@ -111,7 +104,7 @@ def load_config(path: Path) -> Any:
     try:
         text = path.read_text(encoding="utf-8")
     except UnicodeError:
-        # str(exc) would carry offending bytes; keep the message content-free.
+        # str(exc) would carry the offending bytes.
         raise ConfigError("cannot decode config as UTF-8") from None
     except OSError as exc:
         # strerror is the OS reason (e.g. "Permission denied"), never file body.
@@ -124,11 +117,9 @@ def load_config(path: Path) -> Any:
 
 
 def _safe_yaml_error(exc: yaml.YAMLError) -> str:
-    """Describe a YAML parse failure with only a generic category and location.
+    """Describe a YAML parse failure by location only.
 
-    Neither ``str(exc)`` (which embeds the source snippet) nor ``exc.problem``
-    (which can embed an alias/token name) is safe to print, so we report just
-    "invalid YAML syntax" plus the line/column where the parser stopped.
+    ``str(exc)`` embeds the source snippet and ``exc.problem`` can embed an alias or token name.
     """
     mark = getattr(exc, "problem_mark", None)
     if mark is not None:
@@ -163,21 +154,19 @@ _LIMIT_KEYWORDS = {
 def _safe_message(error: Any) -> str:
     """Describe a violation from the schema keyword and path only.
 
-    jsonschema's own ``error.message`` embeds the offending instance value,
-    which can be a secret. We rebuild the message from schema-side data (the
-    keyword, its expected value, and property names) and never emit the value.
+    jsonschema's own ``error.message`` embeds the offending value, which can be a secret.
     """
     keyword = error.validator
     expected = error.validator_value
 
     if keyword == "required":
-        # Missing names come from the schema's own required list, not user input.
+        # Missing names come from the schema, not from user input.
         instance = error.instance if isinstance(error.instance, dict) else {}
         missing = [p for p in expected if p not in instance] or list(expected)
         noun = "property" if len(missing) == 1 else "properties"
         return f"missing required {noun}: {', '.join(missing)}"
     if keyword == "additionalProperties":
-        # Extra keys are user-controlled, so report the count only, never the name.
+        # Extra keys are user-controlled: report the count, never the names.
         allowed = set(error.schema.get("properties", {}))
         instance = error.instance if isinstance(error.instance, dict) else {}
         extra = [k for k in instance if k not in allowed]
@@ -257,13 +246,10 @@ def _configured_data_dir(instance_file: Path, instance: dict[str, Any]) -> Path:
 
 
 def instance_data_dir(path: Path) -> Path:
-    """Return the canonical data directory configured by an instance.
+    """The canonical data directory configured by an instance directory or its ``instance.yaml``.
 
-    ``path`` may name the instance directory or its ``instance.yaml``. The
-    configuration is schema-validated before its value is used, ``~`` is
-    expanded, and a relative value is rooted at the resolved instance file's
-    parent. This is the sole configuration boundary for configured data paths;
-    command-line and environment overrides remain caller-owned paths.
+    The config is schema-validated first and a relative value is rooted at the instance file's parent.
+    Command-line and environment overrides stay with the caller.
     """
     instance_file = _resolve_instance(path)
     return _configured_data_dir(instance_file, _validated_instance_config(instance_file))
@@ -272,10 +258,8 @@ def instance_data_dir(path: Path) -> Path:
 def generated_state_dir(path: Path) -> Path:
     """The data directory ``instance.yaml`` names, checked as that one field only.
 
-    Generated installation state (the head-registry pair, onboarding storage) is located through
-    this. An unrelated invalid setting is reported by `validate_instance` and failed closed by its own
-    reader (an unreadable ``open_sprint_limit`` keeps one sprint open); it must not also make that
-    state unreachable. ``data_dir`` itself is held to its schema: a non-empty string.
+    Generated installation state (the head-registry pair, onboarding storage) is located through this, so
+    an unrelated invalid setting, which `validate_instance` reports, must not make it unreachable.
     """
     instance_file = _resolve_instance(path)
     instance = _instance_config(instance_file)
@@ -293,9 +277,8 @@ DEFAULT_SNAPSHOT_REPO = Path("backup") / "instance.git"
 def instance_snapshot_repo(path: Path, data_dir: Path) -> Path:
     """Return the bare snapshot repository the exporter commits into.
 
-    ``offsite.snapshot_repo`` from the schema-validated ``instance.yaml``, ``~`` expanded, a relative
-    value rooted at ``data_dir``; without it, ``<data_dir>/backup/instance.git``. Only the exporter,
-    recovery and doctor read this setting.
+    ``offsite.snapshot_repo`` from the schema-validated ``instance.yaml``, a relative value rooted at
+    ``data_dir``; without it, ``<data_dir>/backup/instance.git``.
     """
     return _snapshot_repo_for(_validated_instance_config(_resolve_instance(path)), data_dir)
 
@@ -304,8 +287,7 @@ def recovered_instance_locations(instance_file: Path, live_root: Path) -> tuple[
     """``(data_dir, snapshot_repo)`` of an ``instance.yaml`` read out of a snapshot tree.
 
     Recovery reads the file before the live root exists, so a relative ``data_dir`` is rooted at the
-    live root it will be materialised into (``live_root/instance.yaml``), not where it was extracted;
-    the snapshot repository then follows `instance_snapshot_repo`'s rule.
+    ``live_root`` it will be materialised into, not where it was extracted.
     """
     instance = _validated_instance_config(Path(instance_file))
     data_dir = _configured_data_dir(Path(live_root).expanduser().resolve() / "instance.yaml", instance)
@@ -332,9 +314,8 @@ def _snapshot_repo_for(instance: dict[str, Any], data_dir: Path) -> Path:
 def instance_offsite_remote(path: Path) -> str:
     """``offsite.instance_remote`` of ``instance.yaml``, or "" when the file does not set one.
 
-    Read without the schema, whose ``required`` would turn an absent remote into an invalid file:
-    the snapshot pusher reports an absent remote as a skipped push, as the legacy pusher does a
-    repository with no remote.
+    Read without the schema, whose ``required`` would make an absent remote an invalid file: the snapshot
+    pusher reports it as a skipped push.
     """
     instance = _instance_config(_resolve_instance(path))
     offsite = instance.get("offsite") if isinstance(instance, dict) else None
@@ -345,8 +326,7 @@ def instance_offsite_remote(path: Path) -> str:
 def validate_instance(path: Path) -> InstanceReport:
     """Validate instance.yaml plus its bindings, adapters and data manifest.
 
-    Read/parse failures are surfaced as SchemaError entries rather than raised,
-    so callers can print one clean summary instead of a stack trace.
+    Read and parse failures become SchemaError entries, never exceptions.
     """
     instance_file = _resolve_instance(path)
     instance_dir = instance_file.parent
@@ -376,8 +356,8 @@ def validate_instance(path: Path) -> InstanceReport:
         _configured_data_dir(instance_file, instance) if isinstance(instance, dict) and not errors else None
     )
     if isinstance(instance, dict):
-        # Resolve omitted values before comparing the limits.  Runtime does the same,
-        # so a partial setting cannot pass validation then stop every dispatcher tick.
+        # Compare the limits after defaults, as the runtime does: a partial setting must not pass here
+        # and then stop every dispatcher tick.
         try:
             budget_thresholds(instance)
         except ValueError:
@@ -386,9 +366,8 @@ def validate_instance(path: Path) -> InstanceReport:
                     instance_file.name, "sprint_budget", "hard threshold must not be below signal threshold"
                 )
             )
-        # The schema says which values are accepted; this says what the installation
-        # does with one it refuses, because failing closed is silent otherwise: the
-        # limit stays at one open sprint and an operator who set 4 sees no effect.
+        # The schema says which values are accepted; this says that a refused one leaves the limit at one
+        # open sprint, which would otherwise be silent.
         if open_sprint_limit_invalid(instance):
             errors.append(
                 SchemaError(
@@ -405,8 +384,7 @@ def validate_instance(path: Path) -> InstanceReport:
 
     projects = _validate_dir(instance_dir / "projects", "project-binding", errors)
     adapters = _validate_dir(instance_dir / "adapters", "adapter", errors)
-    # Drafts are onboarding's generated state in the data directory; an instance that names no
-    # usable one already carries that error above.
+    # Drafts live in the data directory; an instance without a usable one already carries that error.
     adapter_drafts = 0
     if data_dir is not None:
         from ummanu.runtime.onboarding_storage import OnboardingStorage
@@ -463,10 +441,8 @@ def _find_manifest(instance_dir: Path, data_dir: Path | None) -> Path | None:
 
 
 def _load_bindings(directory: Path) -> list[dict[str, Any]]:
-    """Read project bindings for the host inventory, ignoring unreadable files.
-
-    Schema violations are reported separately by ``_validate_dir``; here we only
-    need the parsed mappings, so anything that will not parse is skipped.
+    """Read project bindings for the host inventory. Unreadable files are skipped: ``_validate_dir``
+    reports them.
     """
     if not directory.is_dir():
         return []

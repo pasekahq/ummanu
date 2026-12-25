@@ -140,7 +140,7 @@ def export_board(
     )
     from ummanu.po.attachments import AttachmentCaptureError
 
-    # The notes are the PO's file beside the PO SQL capture; they travel with it.
+    # The notes are the PO's file beside the PO SQL capture and travel with it.
     try:
         notes = capture_notes(data_dir) if po is not None else None
     except PoNotesError as exc:
@@ -199,7 +199,7 @@ def export_board(
             except AttachmentCaptureError as exc:
                 raise RuntimeError(f"board export is not restorable: {exc}") from None
         _write_json(staging / "export.json", summary)
-        # Validate the exact pair restore consumes before replacing the last good live export.
+        # Validate the exact files restore consumes before replacing the last good live export.
         from ummanu.board.close_checkpoint import CloseCheckpointError, read_checkpoint_close_facts
         from ummanu.board.normalized_checkpoint import NormalizedBoardError, validated_normalized_cards
         from ummanu.board.origin_checkpoint import OriginCheckpointError, read_checkpoint_outbox
@@ -240,7 +240,7 @@ def export_board(
                 "export.json",
                 *(["origin_returns.ndjson"] if outbox is not None else []),
                 *(["owner_events.ndjson"] if owner_events is not None else []),
-                # Listed for a captured absence too, so a payload from an earlier export leaves.
+                # Listed for a captured absence too, so an earlier export's payload is removed.
                 *(
                     [PO_FILE, NOTES_CHECKPOINT_FILE, QUEUE_CHECKPOINT_FILE, ATTACHMENTS_CHECKPOINT_FILE]
                     if po is not None
@@ -256,7 +256,7 @@ def export_board(
 
 
 def _refuse_staged_secrets(staging: Path, instance_dir: Path, *, notes: bool) -> None:
-    """Refuse staged PO notes, queue inputs or images holding a known secret before they replace the live export."""
+    """Refuse staged PO notes, queue inputs or images with a known secret before the live export changes."""
     from ummanu.board.po_attachments_checkpoint import (
         ATTACHMENTS_CHECKPOINT_FILE,
         PoAttachmentsCheckpointError,
@@ -350,11 +350,10 @@ def _read_board_cut(
 ]:
     """Read cards, audit, sprints, origin obligations, PO SQL, the PO queue and owner events as one cut.
 
-    The PO queue's mutation boundary, which image publication shares, is taken before the bulk lane
-    and the snapshot, held while the PO rows pin the snapshot, the queue is captured and the images of
-    the captured sessions are listed, and released before the remaining reads. The images' bytes are
-    read after the cut. The shared bulk lane covers reads only; publication and Git occur after
-    releasing it.
+    The PO queue's mutation boundary, which image publication shares, is taken before the bulk lane and
+    the snapshot, held while the PO rows, the queue and the captured sessions' image list are read, and
+    released before the other reads. Image bytes are read after the cut. The bulk lane covers reads only,
+    never publication or Git.
     """
     from ummanu.board.sql_cards import SqlCardClient
     from ummanu.dispatch.ownership import bulk_lane
@@ -380,8 +379,8 @@ def _read_board_cut(
         ):
             po = queue = attachments = None
             if isinstance(client, SqlCardClient):
-                # The first statement pins the snapshot, so a claim is in these rows exactly when
-                # its queue writes are in the capture.
+                # The first statement pins the snapshot, so a claim is in these rows exactly when its
+                # queue writes are in the capture.
                 po = export_po_records(client)
                 queue = PoQueue(data_dir).capture()
                 attachments = inventory_attachments(
@@ -455,10 +454,8 @@ def export_sprint_entities(instance_dir: Path, client: Any = None) -> list[dict[
 def normalize_sprint_entity(sprint: dict[str, Any]) -> dict[str, Any]:
     """Checkpoint record for one sprint entity.
 
-    The record describes the contract, not the board row it currently sits on:
-    a restored sprint gets a new task id, and comparing it back to the export has
-    to stay possible. Budget totals and thresholds are left out; they are derived
-    from `by_type` and from installation config.
+    The record describes the contract, not the board row: a restored sprint gets a new task id and must
+    still compare equal to the export. Budget totals and thresholds are derived, so they are left out.
     """
     audit = sprint.get("audit")
     audit = audit if isinstance(audit, dict) else {}
@@ -466,8 +463,8 @@ def normalize_sprint_entity(sprint: dict[str, Any]) -> dict[str, Any]:
     budget = budget if isinstance(budget, dict) else {}
     by_type = budget.get("by_type")
     by_type = by_type if isinstance(by_type, dict) else {}
-    # The uncharged counts are carried only where a sprint has any, so a record of a sprint that
-    # never had one stays byte-identical to the record this export always wrote.
+    # Here and below, an optional field is carried only where the sprint has it, so a record without it
+    # stays byte-identical to older exports.
     uncharged = budget.get("uncharged")
     uncharged = (
         {
@@ -492,8 +489,7 @@ def normalize_sprint_entity(sprint: dict[str, Any]) -> dict[str, Any]:
         "goal": str(sprint.get("goal") or ""),
         "definition_of_done": str(sprint.get("definition_of_done") or ""),
         "repositories": [str(repo) for repo in sprint.get("repositories") or []],
-        # A sprint that predates ownership has none of the three fields, and the record
-        # keeps them absent rather than storing an empty value it was never given.
+        # A sprint without ownership has none of these three; absent is not stored as empty.
         **({"product": str(sprint["product"])} if "product" in sprint else {}),
         **({"issues": [str(issue) for issue in sprint["issues"] or []]} if "issues" in sprint else {}),
         **(
@@ -501,14 +497,10 @@ def normalize_sprint_entity(sprint: dict[str, Any]) -> dict[str, Any]:
             if "reservations" in sprint
             else {}
         ),
-        # A key present and `None` is a value that is not one of the four tagged forms: restore
-        # refuses the whole set on it rather than guessing a repair.
+        # A key present and `None` is not one of the four tagged forms: restore refuses the whole set.
         **({"observer": sprint["observer"]} if "observer" in sprint else {}),
-        # The two optional executor pins, carried only where the row declares one, so a record of
-        # a sprint that pins nobody stays byte-identical to the record this export always wrote.
+        # The two optional executor pins.
         **_sprint_executors(sprint),
-        # Carried only where the sprint has them (0016), so a record of a sprint opened before
-        # them stays byte-identical to the record this export always wrote.
         **({"po_session": str(sprint["po_session"])} if sprint.get("po_session") else {}),
         **({"local_run_exceptions": local_run_exceptions} if local_run_exceptions else {}),
         **(
@@ -516,7 +508,7 @@ def normalize_sprint_entity(sprint: dict[str, Any]) -> dict[str, Any]:
             if sprint.get("owner_decisions")
             else {}
         ),
-        # Only for a sprint with addressable items; a free-text DoD exports as it always did.
+        # Only for a sprint with addressable items, not for a free-text DoD.
         **(
             {"dod_items": sprint_dod.items_of(sprint["dod"])}
             if (sprint.get("dod") or {}).get("structured")
@@ -539,8 +531,7 @@ def normalize_sprint_entity(sprint: dict[str, Any]) -> dict[str, Any]:
             **({"uncharged": uncharged} if uncharged else {}),
         },
         "current_task": str(sprint.get("current_task") or ""),
-        # The whole set only where it holds more than the one ref above: a sprint with one current
-        # card exports no `current_tasks` key.
+        # Only where the set holds more than the one ref above.
         **(
             {"current_tasks": list(sprint["current_tasks"])}
             if len(sprint.get("current_tasks") or []) > 1
@@ -564,13 +555,10 @@ def normalize_sprint_entity(sprint: dict[str, Any]) -> dict[str, Any]:
 
 
 def _sprint_executors(sprint: dict[str, Any]) -> dict[str, str | None]:
-    """The worker and reviewer pins a row declares, and nothing for a role it pins nobody on.
+    """The worker and reviewer pins a row declares, and no key for a role it pins nobody on.
 
-    Absence has to survive recovery as absence: a record that carried a value for every role would
-    restore a sprint the owner left free as one pinned to whatever the reader answered, which is the
-    substitution this field exists to prevent. A key present and `None` is a stored value that is
-    not a profile at all; restore refuses the set on it rather than recovering corruption as "the
-    owner pinned nobody".
+    A value for every role would restore a free sprint as a pinned one. A key present and `None` is a
+    stored value that is not a profile; restore refuses the set on it.
     """
     from ummanu.sprint_observer import EXECUTOR_FIELDS, EXECUTOR_PINNED, EXECUTOR_UNSET
 
@@ -634,7 +622,7 @@ def export_runs(
     watermarks: list[dict[str, Any]] = []
     cards: Any = {}
     claims: Any = {}
-    # The state dir lives in a gitignored worktree path that a fresh checkout does not carry.
+    # A fresh checkout does not carry the gitignored state dir.
     if state_dir.is_dir():
         try:
             snapshot = Path(tempfile.mkdtemp(prefix=".state-", suffix=".tmp", dir=runs_dir))
