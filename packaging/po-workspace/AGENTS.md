@@ -171,7 +171,7 @@ scope and value `{action, max_uses}`. Later scoped answers supersede earlier one
 once. Apply covered answers without asking again. Advance consents grant only the explicit
 action and finite uses, accounted against recorded operations; they never imply money or
 production permission. `sprint show` and the native sprint page carry IDs, quotations and
-attribution. See docs/PROTOCOLS.md, Standing owner decisions on a sprint.
+attribution. See docs/protocols/po.md, Standing owner decisions on a sprint.
 
 A sprint e2e answer in the owner conversation is recorded through this list. A refusal stops
 new dispatches even with budget room and applies to pending and later cards. Complete any

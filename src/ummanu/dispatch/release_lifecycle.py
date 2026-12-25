@@ -296,7 +296,7 @@ def _transfer_research_report(
             reason=(
                 f"research report transfer refused ({refusal}): {scrub_host_output(message)}. "
                 f"Nothing was linked and the card cannot be Done; the workspace and its "
-                f'`{RESEARCH_REPORT_DIR}/` are kept. See docs/PROTOCOLS.md, "Card kinds, live impact '
+                f'`{RESEARCH_REPORT_DIR}/` are kept. See docs/protocols/tasks.md, "Card kinds, live impact '
                 'and the review choice".'
             ),
             step=step,
@@ -915,7 +915,7 @@ def _require_completion_evidence(
         action="completion-evidence-missing",
         reason=(
             f"completion evidence missing: this {task.get('type')} card has no `[{missing}]` "
-            "record, so it cannot be Done. The workspace is kept; see docs/PROTOCOLS.md, "
+            "record, so it cannot be Done. The workspace is kept; see docs/protocols/tasks.md, "
             '"Card kinds, live impact and the review choice".'
         ),
         step=step,

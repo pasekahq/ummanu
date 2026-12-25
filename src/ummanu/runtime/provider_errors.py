@@ -4,7 +4,7 @@ Shared by the resource probe (`ummanu.head_health`, `resource_probe`), the dispa
 (`dispatch.provider_failure`) and the PO runner. In scope: a spent subscription (a usage/quota
 limit, with the reset time the provider names), a model the account's plan does not serve, HTTP
 401/403, 429, 5xx, and a connection the client gave up on after its own retries; anything else is not classified here. Readers are pure and return
-only bounded, secret-free summaries. See docs/PROTOCOLS.md "Provider failure of a head's turn".
+only bounded, secret-free summaries. See docs/protocols/delivery.md "Provider failure of a head's turn".
 """
 
 from __future__ import annotations

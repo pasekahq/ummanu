@@ -3,7 +3,7 @@
 No web framework is a dependency. Security: the service has no password, TLS or authorisation and
 its POST routes start real heads, so a non-loopback bind is refused in code. The guarded front
 (:mod:`ummanu.webfront`) terminates TLS, checks a password and proxies to loopback; this refusal is
-what makes it the only way in from off-host. Never relax it. See docs/PROTOCOLS.md, "Serving the
+what makes it the only way in from off-host. Never relax it. See docs/protocols/web.md, "Serving the
 pipeline locally" and "Publishing the pipeline: the guarded front".
 """
 
@@ -25,7 +25,7 @@ from ummanu.web.doctor import DoctorLayer
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8787
 
-#: Why a non-loopback bind is refused, quoted verbatim into the refusal and into OPERATIONS.md.
+#: Why a non-loopback bind is refused, quoted verbatim into the refusal and into docs/operations/web-transport.md.
 LOOPBACK_ONLY = (
     "this service has no password, no TLS and no authorisation, and its routes start real heads on "
     "this installation, so it binds a loopback address only. External access is published by the "

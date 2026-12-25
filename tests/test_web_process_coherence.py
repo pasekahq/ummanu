@@ -525,7 +525,7 @@ class LongLivedProcessDriftTests(unittest.TestCase):
         self.assertEqual(self._read()[0], 200)
 
     def test_a_head_registry_materialization_replaces_the_cached_web_process(self) -> None:
-        """The `--no-pull` sequence `docs/OPERATIONS.md` documents for `heads.toml`.
+        """The `--no-pull` sequence `docs/operations/upgrade.md` documents for `heads.toml`.
 
         `load_registry` caches per process, so a profile added to the canon is invisible to the
         running transport until it is replaced — the reason that procedure always carried a manual

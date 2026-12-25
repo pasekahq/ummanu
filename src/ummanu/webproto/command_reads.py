@@ -12,7 +12,7 @@ use), paging is the frozen-offset cursor of :mod:`ummanu.webproto.cursor`.
 
 An unreadable audit is an unavailable source, never an empty history and never `not_found`: it is
 `unknown`. An entity kind the record does not carry stays `null`. Neither read writes, locks, retries
-or repairs. See docs/PROTOCOLS.md, "What has been commanded, and what became of a request".
+or repairs. See docs/protocols/pipeline-reads.md, "What has been commanded, and what became of a request".
 """
 
 from __future__ import annotations
@@ -76,7 +76,7 @@ HISTORY_EXTENT = {
 
 #: The operation-identity contract: which operations take a `request_id`, what a repeat means, and
 #: what part-done failures promise. `tests/test_web_command_protocol.py` derives both sets from the
-#: operation layers' signatures and holds `docs/PROTOCOLS.md` to this table.
+#: operation layers' signatures and holds `docs/protocols/pipeline-reads.md` to this table.
 OPERATION_IDENTITY: dict[str, Any] = {
     "with_request_id": {
         "run_start": {
@@ -171,7 +171,7 @@ OPERATION_IDENTITY: dict[str, Any] = {
     },
 }
 
-#: The codes each read can refuse with, checked against `docs/PROTOCOLS.md` by a test. Its
+#: The codes each read can refuse with, checked against `docs/protocols/pipeline-reads.md` by a test. Its
 #: `backend_unavailable` is the unusable instance config (`InstallationUnavailable`, every layer's
 #: code for it); any other source failure is the layer-wide one from :mod:`ummanu.webproto.boundary`.
 COMMAND_ERRORS: dict[str, tuple[str, ...]] = {

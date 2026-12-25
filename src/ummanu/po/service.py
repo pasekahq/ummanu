@@ -3,7 +3,7 @@
 Claim before removing an input; recover before pumping. Sessions run in parallel with one
 turn each. Restart drains turns and holds queued inputs for the next process. Production
 rights annotate operation inputs; sprint-session resolution is serialized and replayable.
-See docs/OPERATIONS.md and the method contracts below.
+See docs/operations/po-head.md and the method contracts below.
 """
 
 from __future__ import annotations

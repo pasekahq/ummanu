@@ -3,7 +3,7 @@
 Stateless transport over :mod:`ummanu.webproto`: no session, cache or state between requests (watch
 cursors and form request ids live in the client). The only decision made here is who may make a
 mutation (:func:`ummanu.web.origin.cross_origin_reason`), once on the POST path. The surface is
-`ummanu.web.routes.ROUTES`: an unrouted path is 404 and an unrouted method 405. See docs/PROTOCOLS.md,
+`ummanu.web.routes.ROUTES`: an unrouted path is 404 and an unrouted method 405. See docs/protocols/web.md,
 "Serving the pipeline locally".
 """
 

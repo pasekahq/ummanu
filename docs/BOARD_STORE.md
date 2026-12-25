@@ -323,7 +323,7 @@ against the installation thresholds. Retry idempotency comes from the request cl
 `request_id` is not unique here: restore may replay several exported occurrences under one restore
 request. `task_ref` is nullable; a charge naming a card must name a card of that sprint.
 
-The e2e run budget (0023, `board/e2e_budget.py`, [Protocols](PROTOCOLS.md#the-e2e-run-budget)) is
+The e2e run budget (0023, `board/e2e_budget.py`, [Protocols](protocols/e2e.md#the-e2e-run-budget)) is
 `sprints.e2e_budget` and `sprints.e2e_used`, and one row per charged run:
 
 ```sql
@@ -858,7 +858,7 @@ advances the sequence past the backfill, runs `SET CONSTRAINTS ALL IMMEDIATE`, t
 non-null, unique and range-checked. Refs, numbers, relations, comments and audit rows are untouched.
 
 `0008` and `0009` only add tables, and `0010` two nullable columns and one `CHECK` that every existing
-(open) row satisfies; their use is in [Operations](OPERATIONS.md#po-head-sessions-and-turns).
+(open) row satisfies; their use is in [Operations](operations/po-head.md#po-head-sessions-and-turns).
 `0011` leaves every existing card with `review` NULL and `live_impact` false, which both constraints
 admit.
 
@@ -1306,7 +1306,7 @@ and restore reads stay outside latency-sensitive paths.
   revision the lineage does not contain is a later build's schema and is read as additive, not
   refused: the previous build's dispatcher finishes its release against it. Destructive migrations
   are not supported by this. `ummanu doctor` reports the same assessment
-  ([Protocols](PROTOCOLS.md#board-schema-gate)). Exempt, because they exist to inspect or apply an
+  ([Protocols](protocols/installation.md#board-schema-gate)). Exempt, because they exist to inspect or apply an
   owed schema: `migrate` (bootstrap and `step_board_store`), `provision` (container and role
   probes), `postgres_recovery` (dump preflight and restore target, which migrate first).
 - **Drift check:** `tests/test_board_store_schema.py` migrates a real `postgres:16`, checks the
@@ -1331,34 +1331,34 @@ derived from the product. A key on many rows indicates a missing column.
 
 Three typed keys live here on purpose, with no column: the owner-handover mark of a `decision` or
 `operation` card (`waiting_owner`, `waiting_owner_reason`, `waiting_owner_by`; `board/owner_handover.py`,
-[Protocols](PROTOCOLS.md#handover-to-the-owner)). Only `task handover` writes them, a card that leaves
+[Protocols](protocols/tasks.md#handover-to-the-owner)). Only `task handover` writes them, a card that leaves
 In progress or an atomically recorded owner answer drops them, and they are read only through `waiting_owner`, which treats a partial or
 malformed set as no mark. A store without them reads exactly as before.
 
 One more typed key, with no column either: `touches_production` of an `operation` card, a registered
-project id or `none` (`board/production_rights.py`, [Protocols](PROTOCOLS.md#production-rights)). Only
+project id or `none` (`board/production_rights.py`, [Protocols](protocols/tasks.md#production-rights)). Only
 `task create` writes it, and it is read only through `touches_production`, which treats a malformed value
 as none at all. No other kind carries it.
 
 `estimate_minutes` of a `code`, `research` or `infra` card, a positive integer as text
-(`board/estimate.py`, [Protocols](PROTOCOLS.md#card-kinds-live-impact-and-the-review-choice)). Only
+(`board/estimate.py`, [Protocols](protocols/tasks.md#card-kinds-live-impact-and-the-review-choice)). Only
 `task create` writes it, and it is read only through `estimate_view`, which treats a malformed value as
 absent.
 
 A `wait` card's three keys, with no column either (`board/wait_card.py`,
-[Protocols](PROTOCOLS.md#wait-cards)), each JSON text: `wait`, the spec, written once by `task create`;
+[Protocols](protocols/tasks.md#wait-cards)), each JSON text: `wait`, the spec, written once by `task create`;
 `wait_state`, the dispatcher's observation, frozen result and delivery records, written only by the
 dispatcher; and `wait_cancel`, written only by `task cancel`. Each is read through its own reader
 (`wait_spec`, `wait_state`, `wait_cancel`), which treats a field that does not parse as absent.
 
-A delegated card's two keys (`board/po_origin.py`, [Protocols](PROTOCOLS.md#po-delegation)), each JSON
+A delegated card's two keys (`board/po_origin.py`, [Protocols](protocols/po.md#po-delegation)), each JSON
 text: `po_origin`, `{session, request}` of the PO turn that created the card, written once by `task
 create --role po` inside a PO turn and never again; and `po_return`, the dispatcher's `executor`,
 and `successors`, written only by the dispatcher. Each is read through its own reader (`po_origin`,
 `return_state`), which treats a field that does not parse as absent. What the card owes its origin
 session is not a bag key: it is the card's rows of `origin_returns` (`0022`).
 
-A code card's e2e key, with no column either (`board/e2e_record.py`, [Protocols](PROTOCOLS.md#the-e2e-stage)),
+A code card's e2e key, with no column either (`board/e2e_record.py`, [Protocols](protocols/e2e.md#the-e2e-stage)),
 JSON text: `e2e`, the runs the dispatcher dispatched for the card (intent, run, wait card, frozen result,
 the Blocked move a run ended in), written only by the dispatcher (`TaskWriter.record_e2e_state`) and read
 through `e2e_state`, which treats a field that does not parse as no runs. It also carries

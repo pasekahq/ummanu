@@ -154,7 +154,7 @@ python3 -P -m ummanu sprint create --role po --actor <you> \
 - `--project` is repeated once per registered project the sprint reserves. While the sprint is open, no
   other sprint may reserve them. By default the installation holds only this one open sprint; a second
   one is a pilot that opens only when the `open_sprint_limit` instance setting is deliberately raised to
-  2, and what admission then checks is in "The open-sprint limit" in `docs/PROTOCOLS.md`.
+  2, and what admission then checks is in "The open-sprint limit" in `docs/protocols/sprints.md`.
 - `--repository` is repeated once per repository.
 - The sprint records the PO session that creates it. Inside a PO turn this is automatic: every turn
   carries `UMMANU_PO_SESSION`, which is the default of `--po-session`, so pass nothing. Outside a PO
@@ -241,7 +241,7 @@ a sprint is never a knowledge document with a status pointer, and the document b
 ## Owner decisions file
 
 The rules for standing owner decisions have one source: the PO workspace `AGENTS.md`, section
-"Quoted standing owner decisions" (see also docs/PROTOCOLS.md, Standing owner decisions on a sprint).
+"Quoted standing owner decisions" (see also docs/protocols/po.md, Standing owner decisions on a sprint).
 This skill needs only the format of the file `sprint create --owner-decisions-file <JSON>` takes.
 
 The file is a list of `{id, scope, kind, value, quotation}`. Preserve the owner's nonempty

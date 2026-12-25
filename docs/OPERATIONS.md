@@ -11,7 +11,16 @@ comes from `ummanu status` and `ummanu doctor`, not from this file.
 - [recovery and the optional cold archive](#recovery);
 - [dispatcher operation and watchdogs](#auto-merging-green-cards);
 - [background roles, web service and units](#background-role-telemetry);
-- [upgrade and runtime health](#upgrade).
+- [upgrade and runtime health](operations/upgrade.md#upgrade).
+
+Runbooks in their own files:
+
+- [PO and interactive heads](operations/po-head.md): the PO workspace, sessions and turns, the PO service, `/po`;
+- [owner events](operations/owner-events.md): the bell and the owner inbox relay;
+- [timing](operations/timing.md): recorded durations and the dashboard measurement;
+- [local web transport](operations/web-transport.md): `web-serve`, the operator's screen, the doctor lamp;
+- [published web front](operations/web-front.md): the password, sites, publishing, rollback;
+- [upgrade](operations/upgrade.md): upgrading, the head registry, curator routing, health, head readiness.
 
 ## Install and check the code
 
@@ -93,7 +102,7 @@ directory of the private repository) and are materialised into env files. The st
 [Recovery](RECOVERY.md#secrets). `runtime.env` next to `instance.yaml` can be a materialisation target;
 whether it is shows under `secret_store.materialize` in `ummanu status --json`. The product does
 not migrate it on its own. Either way the file is `0600`, outside the export allowlist and in no checkpoint or archive.
-`ummanu shell` ([the interactive head](#the-interactive-head-and-its-workspace)) receives the whole file; dispatcher-launched workers and reviewers receive
+`ummanu shell` ([the interactive head](operations/po-head.md#the-interactive-head-and-its-workspace)) receives the whole file; dispatcher-launched workers and reviewers receive
 non-secret runtime switches through the role-environment wrapper.
 
 Migrate an existing `<instance>/runtime.env` with the CLI, never by copying values through a shell or
@@ -174,7 +183,7 @@ repairs it.
 ## Codex provider-internal fan-out policy
 
 The policy and the telemetry it records are in
-[Protocols](PROTOCOLS.md#codex-provider-internal-fan-out-policy). Fan-out observations are telemetry
+[Protocols](protocols/dispatcher.md#codex-provider-internal-fan-out-policy). Fan-out observations are telemetry
 only: do not stop or replace a head, block work or refuse delivery because of one.
 
 Rerun the capability matrix only when an approved disposable-auth probe is warranted (a Codex
@@ -458,443 +467,6 @@ proof and the curator. Each reader counts a session only once. An explicit sessi
 (`UMMANU_CODEX_SESSIONS`, `UMMANU_CODEX_SESSIONS_DIR` or their `TA_*` aliases) is still the only root
 while it is set.
 
-### The PO workspace
-
-The product owner head runs with `DATA_DIR/po` as its working directory (`DATA_DIR` is `data_dir`
-of `instance.yaml`). Install and upgrade materialize it in the `po-workspace` step; after
-`role-skills` has delivered into it, `po-workspace-owner` hands the whole tree to the runtime user on
-every root-invoked upgrade (symlinks and hardlinked files are not followed), so a skill root left
-root-owned by an earlier run is repaired:
-
-| Path | Content | On upgrade |
-| --- | --- | --- |
-| `AGENTS.md` | copy of `packaging/po-workspace/AGENTS.md` from the product checkout | rewritten |
-| `CLAUDE.md` | the single line `@AGENTS.md` | rewritten |
-| `NOTES.md` | the PO's local notes | created if absent, never rewritten |
-| `.mcp.json` | Claude project MCP entry `po_memory` | only that entry reconciled |
-| `.codex/config.toml` | Codex `[mcp_servers.po_memory]` | only that section reconciled |
-| `.claude/skills/` | PO skills for Claude | `role-skills sync` |
-| `.agents/skills/` | PO skills for Codex 0.154, which reads this root in its cwd | `role-skills sync` |
-
-The MCP entries are the same stdio bridge as the user-scoped ones above, written by the same
-writers. The skills are the `po` role of `skills/manifest.toml`: `open-sprint`, `open-issue`,
-`grilling`, `knowledge-doc`, delivered through targets whose root starts with `@po/`. A skill entry
-`ummanu/open-sprint` reads the skill from the ummanu role's tree, so shared skills have one
-source. `role-skills audit|sync` resolves `@po/` from the instance's `data_dir`, or `--data-dir`;
-with no `instance.yaml` those targets are listed as unresolved and skipped.
-
-`role-skills sync` removes a skill copy from a target root once no manifest declares that skill for
-that root, but only a copy it can prove it delivered: one carrying the `.ummanu-role-skill`
-marker it writes into every copy, or, for copies delivered before the marker existed, one whose
-`SKILL.md` is byte for byte a version the manifest's repository shipped under that name. Other
-directories in a shell root are never touched. `audit` lists pending removals under `retired`.
-
-Check:
-
-```bash
-ls -la DATA_DIR/po DATA_DIR/po/.claude/skills DATA_DIR/po/.agents/skills
-ummanu role-skills audit --instance INSTANCE
-```
-
-### The interactive head and its workspace
-
-The owner's interactive head starts with `ummanu shell` and no alias:
-
-```bash
-ummanu shell                     # the registry's role_defaults.new_card head
-ummanu shell --head codex        # any adapter or heads.toml profile id
-ummanu shell --print             # cd DATA_DIR/interactive && <launch command>; starts nothing
-ummanu shell --workspace DIR     # another cwd and Codex trust directory, without the persona
-```
-
-Without `--workspace` the head's cwd and its Codex trust directory are `DATA_DIR/interactive`, the
-data dir of the selected installation (`UMMANU_DATA_DIR`, `UMMANU_INSTANCE`, the `--env-file`'s
-instance, else the default instance). An explicit `--workspace` wins. The shell never materializes
-the workspace: a missing one is refused, exit 2, with a message that names the path and
-`ummanu upgrade`.
-
-Install, upgrade and recover materialize it in the `interactive-workspace` step and hand it to the
-runtime user on a root-invoked run ([The persona boundary](ARCHITECTURE.md#the-persona-boundary)):
-
-| Path | Content | On upgrade |
-| --- | --- | --- |
-| `AGENTS.md` | the shared part `packaging/interactive-workspace/AGENTS.md` from the product checkout, a separator, then the personal part `INSTANCE/persona/AGENTS.md` byte for byte (the shared part alone when that file is absent) | rewritten |
-| `CLAUDE.md` | the single line `@AGENTS.md` | rewritten |
-| `.sources.json` | the digests of both parts and of `AGENTS.md` | rewritten |
-
-The persona lives in two places, and neither is this directory: the shared role contract in the
-product (changed by a product card), the owner's part in the live root's `persona/AGENTS.md` (changed
-by a PO operation and `ummanu config check`, exported with the snapshot). Edits made here are
-overwritten by the next upgrade, which reports `changed` whenever either part changed and
-`unchanged` otherwise. No other head's workspace and nothing under `~/.claude` receives the persona.
-
-The legacy `instance.yaml` fields `persona.name` and `persona.style` still validate but are ignored;
-they do not affect these instructions. `host.orca_repos` also remains accepted and ignored for
-compatibility: it does not create, check or remove Orca registrations.
-
-`ummanu doctor` and `ummanu status` print one line for it, and `status --json` carries it under
-`installation.interactive_workspace`:
-
-```text
-interactive workspace: DATA_DIR/interactive (shared sha256:<12 hex>, personal sha256:<12 hex>|absent)
-```
-
-A workspace not yet materialized reads `(absent; ...)`, one edited by hand since reads
-`AGENTS.md differs from its sources`; both name `ummanu upgrade` as the repair.
-
-### PO head sessions and turns
-
-`ummanu.po.runner` runs the PO head headless, without a head runtime. A **session** is one
-conversation with one CLI (`claude` or `codex`), one model and one reasoning effort, with `DATA_DIR/po` as cwd. A **turn**
-is one CLI process with full permissions (`--dangerously-skip-permissions`,
-`--dangerously-bypass-approvals-and-sandbox`), its own process group, and the owner's message on stdin:
-
-| CLI | turn 1 | later turns | final answer |
-| --- | --- | --- | --- |
-| Claude | `claude -p --output-format json --session-id UUID` (UUID chosen at session creation) | `--resume UUID` once a turn completed; before that `--session-id UUID` again | `result` of the JSON result object |
-| Codex | `codex exec --json -C DATA_DIR/po -` | `codex exec resume THREAD_ID -` (`thread_id` from turn 1's event stream) | the `-o` file |
-
-**Effort.** Every turn carries the session's effort: Claude `--effort LEVEL`, Codex
-`-c model_reasoning_effort=LEVEL` (both checked on Claude Code 2.1.280 and Codex 0.155.1). A new session's
-effort is always explicit (`po/models.py::require_explicit_effort`, used by the web, the PO service and
-the runner). `default` survives only as the stored value of sessions opened before that rule (every
-session from before efforts existed, and later ones opened on `default`): they still resume with no flag,
-so the CLI runs with its own configured effort, and the pages say their effort is `not set`.
-
-**Resolved model.** Each settled turn records the model the CLI actually ran (`po_turns.resolved_model`),
-e.g. `claude-opus-5-5` for `opus`. Claude: the first key of `modelUsage` in its JSON result — the
-session's own model; subagent models follow it (`claude-opus-5-5[1m]` is the long-context variant, kept
-as reported). Codex: its `--json` event stream names no model, so it is the `model` of the last
-`turn_context` in the thread's rollout, `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-*-THREAD_ID.jsonl`. A turn that reported nothing (no result object,
-no rollout) keeps `null`; the session reads show the latest turn's non-null value.
-**Environment.** A turn gets the `po-serve` environment (HOME, auth, `UMMANU_*`, `TA_*` kept) with
-the directory of the interpreter running `po-serve` (the product runtime, `/home/dev/ummanu/.venv/bin`
-on prod) first on `PATH` and the product source it imports first on `PYTHONPATH`. So `python3 -P -m
-ummanu ...` and `ummanu ...` from the PO workspace run the product, not the system Python.
-`PoRunner.turn_environment()` computes it for every turn and re-run; an explicit `env=` replaces it.
-A codex turn runs with `CODEX_HOME` set to the pipeline heads' home (`resolve_codex_home` over the data
-dir, normally `DATA_DIR/codex-home`), whatever the service environment says. Without a login there a
-codex session is refused at create; `ummanu doctor` prints the PO service's codex home (`po codex home:`).
-Check, as the runtime user from `DATA_DIR/po` (prints the service interpreter, then `ok`):
-
-```bash
-BIN=$(dirname "$(tr '\0' '\n' </proc/$(systemctl show -p MainPID --value ummanu-po.service)/cmdline | head -1)"); echo "$BIN"; env PATH="$BIN:$PATH" sh -c 'python3 -P -m ummanu --help >/dev/null && ummanu --help >/dev/null && echo ok'
-```
-
-Board store tables (revisions `0008_po_sessions`, `0009_po_requests`, `0010_po_session_close`,
-`0015_po_effort_resolved_model`):
-
-| Table | Holds |
-| --- | --- |
-| `po_sessions` | id, cli, model, cwd, created_at, state (`open`/`closed`), the CLI's session id, `closed_at` and `closed_by` (set exactly when closed), `effort` (always an explicit offered one for a new session; `default` only on sessions opened before that rule, which resume with no effort flag and read `not set`) |
-| `po_turns` | session, seq, started/finished, `running`/`completed`/`failed`/`interrupted`, stdout path, pid, process identity, reason (why it failed or was interrupted; on a re-run turn, why it was re-run), `resolved_model` |
-| `po_feed` | the owner's messages and the agent's final answers only; no tool calls, no reasoning |
-| `po_requests` | each /po form request id: operation (`po_session_create`, `po_send`, or `po_sprint_session` for a resolver's session, since 0016), fingerprint of its inputs, the session and, for a send, the turn it made |
-
-A partial unique index allows at most one `running` turn per session; the PO service keeps a second
-message queued until the running turn ends ([The PO service](#the-po-service)). Different sessions run
-turns in parallel.
-
-**Close.** `PoStore.close_session(session, actor)` locks the session row and, in one transaction, sets
-`state = 'closed'`, `closed_at = now()` and `closed_by`; the CHECK `po_session_closed_iff_audited`
-refuses a closed row without both. A running turn refuses the close (`TurnInProgress`) and writes nothing;
-closing a closed session answers it unchanged with its first `closed_at`/`closed_by`. A send into a closed
-session is refused in the transaction that would create the turn (`SessionClosed`): no turn, feed entry,
-request row or process. A replay of a send made before the close still answers its turn. Nothing is
-deleted and a closed session is not reopened; its feed and raw output stay. Check:
-
-```bash
-sudo docker exec ummanu-board-store-postgres-1 psql -U ummanu_read -d ummanu -c "SELECT session_id, state, closed_at, closed_by FROM po_sessions ORDER BY created_at DESC LIMIT 10"
-```
-
-Raw output of a turn is in `DATA_DIR/po-runs/SESSION/turn-NNNN.{prompt,stdout,stderr,last-message}`,
-outside the workspace. A non-zero exit, or no final answer, makes the turn `failed`; `reason` names the
-exit status and quotes the stderr tail.
-
-**Stop** kills the turn's process group and marks it `interrupted`. The session continues with
-resume. A Codex turn stopped before its event stream named a `thread_id` leaves no id, and the next
-turn starts a new Codex thread. A Claude session whose turns were all stopped or failed may or may not
-have a saved conversation: the next turn uses `--session-id`, and if Claude answers
-`Session ID UUID is already in use` the same turn is relaunched with `--resume`. Both attempts' output
-is appended to the turn's files.
-
-If the process of a turn starts but cannot be recorded in the store, its process group is killed and
-reaped and the turn is `failed`. If the store does not answer at all, the row stays `running` with no
-pid until the PO service's next start re-runs it.
-
-### The PO service
-
-`ummanu-po.service` (`ummanu po-serve --instance INSTANCE`, `Type=simple`, `Restart=always`, the
-runtime user, the web unit's environment) is the one owner of PO turns: it holds the installation's only
-`PoRunner`, and every turn process is a child in its control group. It has no `PartOf=`/`BindsTo=` tie to
-`ummanu-web.service`, so **a web restart touches no turn**: a running turn finishes and its answer
-reaches the feed. `reconcile apply` and `upgrade` install and enable it with the other catalogue units,
-doctor lists it, and `host.components.po.enabled: false` opts out (then no PO turn runs anywhere). The
-service takes an exclusive lock, `DATA_DIR/po-service/service.lock`; a second `po-serve` on the same data
-dir refuses to start.
-
-**Queue.** A message is one file in `DATA_DIR/po-queue/` (`<time_ns>-<pid>-<n>.json`: `session_id`,
-`text`, `request_id`, `source` — `web`, `dispatcher` or `po-service` — and `queued_at`, plus the
-`card` facts of a dispatcher input and, for an operation card, the service's production rights `note`
-that the turn's prompt ends with), written to a temporary name, fsynced and
-renamed before the submitter gets an answer. The service takes inputs oldest first per session and runs
-one turn per session at a time; a message for a busy session waits in the queue, neither refused nor lost,
-and sessions run in parallel. An input leaves the queue only after its turn row exists (`claim_turn`
-under the input's request id), so a crash between the claim and the removal is answered by the same turn
-on the next hand-over and creates nothing. An input that can never become a turn (session gone or closed,
-request id taken by something else) moves to `DATA_DIR/po-queue/refused/` with its `reason`. A session
-with queued messages refuses a close (409). Queued messages survive any restart of either service. A
-`backup create` archive, core and full, carries `po-queue/` with `refused/` (the in-flight temporary dot
-files stay out), and `restore` puts them back. Every queue write takes the PO recovery target lock, and
-the board checkpoint carries the queue as inert data only ([PO queue capture](RECOVERY.md#po-queue-capture)).
-
-**Request ids.** One check, `PoService._reserve`, decides every request id, for `submit` and
-`create_session` alike (and any later operation that takes one), under the lock that serializes them. An
-id belongs to one operation with fixed inputs from the moment it is acknowledged, wherever it is recorded:
-a `po_requests` row, a message pending in `po-queue/`, or a message set aside in `po-queue/refused/`. The
-same operation with the same inputs is a replay; anything else is 409 `request_conflict`. So a session
-create can never take the id of a message still waiting in the queue.
-
-**Endpoint.** The Unix socket `DATA_DIR/po-service/po.sock` (mode 0600 in a 0700 directory): one JSON
-request line, one JSON answer line, ops `submit`, `create_session`, `sprint_session`, `stop_turn`,
-`close_session`, `rename_session`, `status` and `restart` (`ummanu.po.client`). The web is only a client: it reads the
-store and the queue directory and sends every write here. The service runs a request only once its
-whole line arrived.
-
-**Accepted is accepted.** A message is accepted when its queue file is written, a session when its
-`claim_session` commits. From then on the service answers "accepted" from what it knew at that moment —
-the message queued under its id, or the session — even if a later step (the hand-over to a turn, the
-lookup of the turn it became) fails; that lookup only adds detail. A failure *during* the accepting write,
-which may have landed, is `outcome_unknown`. One wrapper in the service (`PoService._answer_id_operation`)
-applies this to every operation that takes a request id.
-
-**A refused form keeps its request id**, so sending it again is a replay of whatever the first attempt
-did, never a second message or session. Only refusals marked, where they are raised, as having written
-nothing (`data.nothing_written`) get a fresh id:
-
-- nothing reached the service (no socket, connection refused, the send failed before the line ended):
-  503, `the PO service is not running ... nothing was sent or written`;
-- the input was refused before its id was reserved (empty text, a model or effort not offered, an unknown
-  CLI): 400;
-- the id already belongs to another request: 409 `request_conflict`;
-- the session is unknown or closed: 404, 409 `session_closed`.
-
-Everything else keeps the id: a lost or late answer (`the PO service may have accepted this message;
-sending again with the same form is safe`, `data.reason = outcome_unknown`), a store that failed, any
-unexpected error. A lost answer to a stop or a close says repeating it is safe (both are idempotent).
-The web never starts a turn itself.
-
-**Turn environment.** Every turn process gets `UMMANU_PO_SESSION=<session_id>` beside the product
-runtime's `PATH`/`PYTHONPATH`, on its first launch, a re-run and a relaunch alike. `sprint create` inside
-a turn takes it as the default of `--po-session`, so the sprint records the session that opened it.
-Beside it, `UMMANU_PO_REQUEST=<request id>` names the input the turn answers (read from `po_requests`
-for that turn, so a re-run names the same one; unset when the input carried no request id, and never
-inherited from the service's own environment). `task create --role po` inside a turn records both as
-the card's origin, and the card's result comes back to that session when it settles
-([Protocols](PROTOCOLS.md#po-delegation)).
-
-**Session title.** `po_sessions.title` (0019) is a readable name, null for an untitled session. The owner
-sets it from the session page (`POST /po/sessions/ID/title`, field `title`); the PO sets its own with
-`ummanu po rename --instance I --title TEXT [--session ID]`, whose `--session` defaults to
-`$UMMANU_PO_SESSION`. Both go through the service's `rename_session` to `PoStore.set_title`, the one
-rule: trimmed, one line (no C0/C1 control character), at most 120 characters; empty clears it. It carries
-no request id and writes no `po_requests` row: a repeat sets the same value. A closed session may be
-renamed. The resolver titles a sprint's new session with the sprint's ref (`sprint:<N>`). The CLI prints
-`{"kind": "po_session_renamed", "session_id", "title"}`; a refused title or an unknown session exits 2, a
-service that did not answer 1, as `web-run` does.
-
-**A sprint's session (the resolver).** `sprint_session(sprint_ref, request_id)` answers the live PO
-session of a sprint ([Protocols](PROTOCOLS.md#the-sprints-po-session-and-productions)). The session the
-sprint recorded, while it exists and is open, is the answer and nothing is written. Otherwise the service
-**re-seeds**, once: it opens a fresh session (the old one's CLI, model and effort, or the new-session
-form's defaults when the old row is gone), queues as its first input a seeding message (the sprint, why
-the session was opened, the text of the sprint's why-document from `state/knowledge/decisions/`, and the
-instruction to read `NOTES.md` in the workspace), comments on the sprint as `po-service` (`the PO session
-<old or none> no longer exists; opened <new> seeded with ... and NOTES.md`) and records the new id as the
-sprint's `po_session`, in that order. The seed input is queued with `source: po-service`. Resolves run
-under the service lock, so concurrent resolves of one sprint open one session; a repeat of the same
-request id opens nothing and finishes whatever a failed attempt left. Check:
-
-```bash
-ummanu sprint show --ref sprint:ID | jq '{po_session, allowed_productions}'
-ummanu sprint show --ref sprint:ID | jq '.comments[] | select(.body | contains("no longer exists"))'
-```
-
-**The dispatcher, a second source.** The dispatcher submits `decision` and `operation` cards
-([Protocols](PROTOCOLS.md#decision-and-operation-cards)) through the same socket: one `sprint_session`
-and one `submit` with `source: dispatcher` per claimed card, under request ids derived from the card
-ref and the claim attempt. It repeats an unanswered request with the same id on its next tick and
-never starts a turn itself. After the submit it reads only the store (`po_requests` for the turn its
-input became, `po_turns` for that turn's state) and the queue directory (an input set aside in
-`po-queue/refused/` Blocks the card), never the service. The input is queued like any other, so it
-waits behind the sprint session's seed or a running owner turn. A card the PO handed to the owner
-(`task handover`) waits instead of Blocking; each owner comment on it becomes one follow-up `submit`
-(`owner_request_id`, `owner_submitted` on the record). Check what it did for a card:
-
-```bash
-jq '.records["REF"].po_submission | del(.text, .owner_text)' DATA_DIR/dispatcher/production-state.json
-```
-
-**Production rights.** Each dispatcher `submit` carries the card's facts (`card`: `card_ref`, `kind`,
-`touches_production`, `sprint_ref`, `input`), and the service evaluates an operation card's own input
-against its sprint's `allowed_productions` when it queues it ([Protocols](PROTOCOLS.md#production-rights)).
-This is the only place the rule is evaluated, and it refuses nothing: every operation is queued as a
-normal PO turn, with the service's `## Production rights (the PO service)` section after the card's text
-(the `note` of its queue file; the turn's prompt and the `/po` feed show it). An operation touching `none`
-or an allowed production says the sprint allows it and runs with no confirmation. Any other production
-goes to the PO to decide under the owner's standing rule (ummanu production by default; others only as
-agreed at sprint planning). The journal says:
-
-```text
-ummanu po: <card> queued for the PO to decide: touches production <p>; sprint <ref> allows [<list>]
-```
-
-The PO then either records the allowance (`sprint allow-production --role po`, audit kind
-`production_allowed`) and runs the operation in the same turn, or hands the card to the owner with `task
-handover`, like any card it may not decide. The service never hands a card over itself. The owner's answer
-on a handed-over card (`input: owner_answer`) is queued without a rights section: the owner decided. Missing
-facts, an operation naming no production and a sprint the service cannot read are refused `unavailable`:
-nothing is queued, the dispatcher repeats the submit each tick (`po-service-unanswered`), and the journal
-says `ummanu po: dispatcher input <id> not queued: <what is missing>` or `ummanu po: <card> not
-queued: sprint <ref> cannot be read for its allowed productions (...)`. Check a card and its sprint:
-
-```bash
-ummanu task show --ref REF | jq '{touches_production, waiting_owner}'
-ummanu sprint show --ref sprint:ID | jq '.allowed_productions'
-journalctl -u ummanu-po.service | grep -e 'queued for the PO to decide' -e 'not queued'
-```
-
-**Service start.** Every turn left `running` is looked at once:
-
-- its recorded process still alive (same PID and identity, not a zombie): killed first, then as below;
-- no re-run recorded yet: **re-run once**. The reason `re-run: the PO service restarted while this turn was
-  running` is written on the running row (`PoStore.mark_rerun`) and stays on it when it completes; the
-  same prompt goes to the same conversation: Claude `--resume` once a turn of the session completed, else
-  `--session-id` and, when Claude says the id is in use, `--resume`; Codex `exec resume THREAD_ID` when the
-  interrupted attempt named its thread, else a new `exec`. Its output is appended to the same turn files;
-- already a re-run (the reason is set): settled `interrupted` with `the PO service restarted again during
-  this turn's re-run; not re-run a second time (it was re-run because: ...)`.
-
-A turn the owner stopped was settled `interrupted`/`stopped by the owner` by the stop and is never re-run.
-The re-run allowance is spent (`mark_rerun`) only after everything the re-run needs is loaded — the
-owner's message from the feed, the session, the prompt file; a store that fails before that leaves the row
-untouched for the next pass. A re-run that cannot be prepared for good (no owner message) is settled
-`failed` with the reason; one whose launch fails after the allowance is settled `failed` (`the re-run did
-not start: ...`), by the next pass if the store did not answer the first time. Recovery counts as done
-only when every `running` row has a process under this service or is settled; until then it is retried,
-first after a second and then doubling up to 30 s (journal: `still running without a process; recovery
-retries in Ns`), and the sessions of those rows take no queued input while every other session goes on.
-So a restart of the PO service costs at most the turn it interrupted, re-run.
-
-**Upgrades never kill a running turn.** The PO itself runs `ummanu upgrade` inside a turn. The `po`
-step of `ummanu upgrade` asks for a restart when the service's process inputs moved (product code or
-dependencies, bundled schemas, the unit file) or its **process receipt** does not match the checkout,
-and the service decides by one rule
-(`PoService.request_restart`): idle, it exits at once and `Restart=always` starts the new code, which the
-step waits for (`restarted ummanu-po.service while idle`); busy, it starts no queued
-turn (new messages keep queueing) and exits by itself as soon as its running turns settle — the step reports `PO service restart
-deferred: N turn(s) running` and does not fail. The request is the marker `DATA_DIR/po-service/restart-pending`;
-the next process removes it at start. A stopped service is started.
-
-**Process receipt.** This run's pull delta alone cannot tell whether the service runs current code: the
-dispatcher's release fast-forwards the checkout before the PO runs `upgrade`, so the pull is empty.
-Like the web and memory services, the service is bound to what it was started on. Each process
-writes `DATA_DIR/po-service/process-receipt.json` at start, before it removes the
-restart marker and takes the queue: its pid, kernel start ticks and systemd `INVOCATION_ID`, and the
-checkout it runs from — product revision and the sha256 of the tracked product source, dependencies and
-bundled schemas, computed as for the web and memory receipts. It is one private (0600) atomic
-replacement, so a new process generation replaces the previous one's; no backup carries it. The `po`
-step asks for a restart when the receipt is missing (`the PO process receipt is missing`), belongs to
-another generation (`... belongs to a different process generation`), or names another revision or
-digest (`the PO process receipt is stale: product revision A -> B; ...`); with a matching receipt and no
-other reason it answers `unchanged` with `PO process receipt verified: pid N, revision R, ...`. A process
-not started by systemd writes none (journal: `no process receipt was written`). The `verify` step
-reports the receipt too: a current one is named, a non-current one fails the upgrade unless a restart is
-pending (`PO service restart pending: ...`, the deferred case), and an uninstalled or stopped unit is
-named as not checked. Check:
-
-```bash
-systemctl status ummanu-po.service
-journalctl -u ummanu-po.service | grep 'ummanu po'   # recovery, re-runs, set-aside inputs, deferred restarts
-ls -l DATA_DIR/po-queue/ DATA_DIR/po-queue/refused/ DATA_DIR/po-service/
-jq . DATA_DIR/po-service/process-receipt.json                # compare .process.pid with MainPID
-cat DATA_DIR/po-queue/*.json                               # what waits, oldest first by name
-sudo docker exec ummanu-board-store-postgres-1 psql -U ummanu_read -d ummanu -c "SELECT session_id, seq, state, reason FROM po_turns WHERE state <> 'completed' OR reason IS NOT NULL ORDER BY started_at DESC LIMIT 10"
-```
-
-### The PO head in the dashboard
-
-`/po` is a client of the PO service ([The PO service](#the-po-service)): its pages read the board store
-and the queue, and every create, send, stop and close goes over the service's socket. `ummanu
-web-serve` builds no runner and recovers no turn. `/po` is behind the front's password like every other
-page. Routes: [Protocols](PROTOCOLS.md#routes).
-
-**The page.** `/po` lists open sessions, newest activity first, and opens a new one with a CLI, a model
-from the list below and a reasoning effort (the CLI's first offered one preselected; there is no
-`CLI default` option). A create with no effort or `default` is refused on the form with the offered list,
-and nothing is opened. A row's link is the start of the session's first owner message (whitespace
-collapsed, at most 80 characters with `…` when cut, plain text; `no message yet` before the first
-message), then its last activity (the latest of creation, any turn's start or finish, and any feed
-entry), the model — the one its last turn reported (`claude-opus-5-5`, said `Opus 5.5`), else the one it
-was opened with, the CLI and the exact id under it — its effort (bars and the word; `not set` for a session
-stored with `default`), state, whether a turn runs, the short session id and a `close` button. The panel
-links to `closed sessions (N)`, `/po?closed=1`, which lists closed sessions the same way with their
-`closed_at` instead of state and turn, and links back to the open ones. A session page names its model
-and effort beside its title and shows the owner's messages, the PO
-head's final answers and each turn's state (`running`, `completed`, `failed` or `interrupted` with its
-reason), newest first, under a message box (Enter sends, Shift+Enter inserts a newline; the form goes
-out once until the page reloads). **Every control is one row under that box, never at the end of the
-feed**, which the newest-first order puts behind the whole scroll: `send` opens the row, and at its far
-end, set apart from `send`, come `stop turn` while a turn runs, `close` while none does, and `new
-session` always. `close` and `new session` are forms of their own and HTML has no nested form, so they
-stand beside the message form and `send` reaches it by `form="po-send"`. `close` posts to
-`/po/sessions/ID/close` as actor `owner` and returns to `/po`; pressed while a turn runs (from a list row)
-it renders the session refused (409) and closes nothing. `new session` posts the `/po` form's own route,
-`POST /po/sessions`, with the CLI, the model and the effort of the session being read and the page's request id
-suffixed `-new-session` (one id belongs to one operation, so the create never takes the id the message
-box carries); it opens a second session and leaves this one exactly as it was — sessions run side by
-side, and nothing here closes one. A pair the installation no longer offers is refused the way the `/po`
-form's create is, on `/po`, with the list of what it does offer. A closed session's page stays readable, says
-`closed AT by owner`, and has no message box, no `send` and no `close` — only `new session`; a message
-posted to it anyway is refused (409 `session_closed`). The running-turn count counts turns, whatever their session's state. The PO head's answers are rendered
-server-side as a safe Markdown subset (headings, emphasis, code, lists, quotes, rules, `http(s)`/`mailto`
-links; the text is escaped first, so raw HTML shows as text); the owner's messages are shown as typed.
-While a turn runs or a message is queued the page
-polls `/po/api/sessions/ID` every 3 seconds and reloads when the turn ends or the queued message starts. A
-message sent while a turn runs is queued: it shows at the top of the feed marked `queued` and becomes the
-next turn when the running one ends. Each form carries a request id minted when the page was served. It belongs to one
-operation with fixed inputs, installation-wide: `po_requests` binds it to a session create (CLI,
-model and effort; a `default` effort is left out of the fingerprint, so an id recorded before efforts
-existed still binds the same inputs) or a send (session and the exact text), and is written in the transaction that creates the
-session or the turn. Sending the same form again answers with what it made — the session, the message still
-queued, or the turn running, completed, or failed with its reason even when its CLI never started — and
-writes and launches nothing. The same id reused for anything else is refused (409 `request_conflict`). A queued message
-has no request row until its turn is claimed; its id is bound by the queue file meanwhile. The dashboard's pipeline strip shows only the number of running PO turns
-with a link to `/po`; it needs no token, and a PO store that does not answer hides the number.
-
-**Models and efforts.** `instance.yaml`:
-
-```yaml
-po:
-  models:
-    claude: [claude-opus-5-5]
-    codex: [gpt-6-astra, gpt-6-sol, gpt-5.6-terra]
-  efforts:
-    claude: [high, low, medium, xhigh, max]
-    codex: [high, low, medium, xhigh]
-```
-
-Without `po.models` or `po.efforts` the product default is exactly that list. The first entry per CLI is preselected in
-the new-session form: `claude-opus-5-5` and `high` when Claude is chosen, `gpt-6-astra` and `high` when Codex is; a model
-id is shown as people say it (`claude-opus-5-5` is `Opus 5.5`), the id stays the posted value. A CLI left
-out keeps its default; an empty list offers that CLI nothing. Creating a session with a CLI, model or
-effort outside the list is refused (400), and so is a create with no effort or `default`: a listed
-`default` is dropped from the offered efforts. A sprint's session opened by the PO service reuses the
-previous session's CLI, model and effort, taking the CLI's first offered effort instead when that one is
-`default` (or no longer offered), and with no previous session opens at the form's preselection. `new
-session` on a session page sends that session's effort, or for a `default` session the CLI's first offered
-one, and says so beside the button. The lists are read on every request, so an edit needs no restart.
-
 ### Read-only checkpoint and quiet-tick check
 
 Observe an ordinary, already-authorized board transition; do not create a card change, invoke
@@ -1015,324 +587,8 @@ reported. No unit outside the installation's own is expected or probed; before A
 host-owned Orca unit was ([Head runtime](HEAD_RUNTIME.md)).
 
 Doctor also writes the owner's `provider_red` notice for a resource whose probe verdict is
-`unauthenticated` ([Owner events](#owner-events)); `--dry-run` writes none, and nothing else of doctor
+`unauthenticated` ([Owner events](operations/owner-events.md#owner-events)); `--dry-run` writes none, and nothing else of doctor
 writes anything.
-
-## Owner events
-
-The bell in the dashboard's header counts the owner events nobody has read; `/owner-events` lists them
-([Protocols](PROTOCOLS.md#owner-events-and-the-bell) has the entity, the producers and the rules). The
-same list from a terminal, read-only through the board store's read role (it marks nothing read):
-
-```bash
-python3 -P -m ummanu owner-events list --instance INSTANCE            # open needs-the-owner first, then newest first
-python3 -P -m ummanu owner-events list --instance INSTANCE --unread   # only what nobody read
-python3 -P -m ummanu owner-events list --instance INSTANCE --json     # {unread, events: [...]}
-```
-
-Each line is `*` for unread, `#id`, the moment, the class, the kind and the subject, then the text.
-Exit status `1` means the board store did not answer or has no `owner_events` table yet (migration
-`0018` not applied: `the board store has no owner_events table yet`).
-
-What each kind means:
-
-| kind | class | means | what to do |
-| --- | --- | --- | --- |
-| `card_handed_to_owner` | needs the owner | the PO handed a `decision`/`operation` card to you with a reason | answer on the card page (the comment form posts as the owner) or in the sprint's PO session; it clears when the PO completes the card |
-| `po_card_escalated` | needs the owner | the dispatcher escalated a PO episode on a card that timed out or failed unresolved; the text is the reason | read the card and its PO session; it clears when the episode is replaced or ended |
-| `steward_needs_human` | needs the owner | the steward's report card went Blocked with a "Needs a human" section | read the report card; mark the event read once handled |
-| `sprint_closed` | notice | a sprint was closed | read its closeout on the sprint page |
-| `sprint_stopped` | notice | a sprint's budget reached the hard limit and it was stopped | decide whether to reopen it |
-| `sprint_stalled` | stalled | an open sprint's cards and decisions have not moved for 30 minutes; the text names its open cards and their states, Blocked cards, ready-skip reasons and the observer's record | look at the sprint and its observer; it is marked read when the sprint moves again or leaves open |
-| `po_session_moved_account` | needs the owner | a PO turn left an account: it moved to another account of its CLI (the text names both resources, the hold's end and whether the conversation continued), or to the other CLI after an auth, plan or quota refusal (the text names the picked and running heads); or a refused turn failed because no PO account is ready (the text names every account and its reset time, and the card when the turn carried a card's result) | fix the login or the subscription; a session moved to the other CLI stays there; for a named card, ask the session to read it once an account is ready, because its result is not sent again |
-| `po_session_moved` | notice | a PO session moved to the other CLI after any other provider refusal | read the session on `/po` |
-| `provider_red` | notice | a provider's key expired or its login is missing, found by doctor, a probe, a head stuck on its login screen or a refused turn; one per resource and UTC day | renew the login or the plan |
-
-Rows of kinds earlier releases wrote (`card_waits_for_person`, `e2e_budget_spent`, `e2e_after_merge`,
-`budget_signal`, `observer_dead`, `head_dead`, `po_turn_failed`, `delegated_card_settled`) stay listed
-by `owner-events list` and under `?all=1`; nothing writes them.
-
-A notice or a stall is marked read by its button or by "Mark all notices read"; an event that needs the owner is
-read by a click only when its card does not wait for the owner, and otherwise stays unread until the
-card leaves `waiting_owner`. Advisory notice producers log a failed event write and go on.
-Authoritative card waits require the event store: creation, replacement or settlement failure
-refuses the enclosing mutation with a typed backend cause. PostgreSQL rolls back the card,
-metadata, comments and occurrence together; restore the store and retry the same request ID.
-
-The dashboard's sprint attention chip takes scoped open `needs_owner` event IDs from the same
-SQL statement snapshot as the bell count and list. A card subject is joined through its sprint
-foreign key; a superseded or archived card cannot fabricate a human wait. Page responses pin this
-reading, so a settlement during rendering cannot split the chip from the bell. GETs write no events.
-Routine observer, CI and wait-card waits are neutral. An unavailable event/card source and an
-unknown sprint state do not mean attention.
-
-PO handover inserts the established `card_handed_to_owner` event, settles the PO escalation,
-and writes the mark/comment in one transaction with its handover occurrence;
-completion clears the handover mark and settles its events in the transition transaction. Other
-open needs_owner events retain their existing click/settlement behavior. Bell count includes genuine
-unread notices, but notices cannot cause a sprint chip.
-
-### The owner inbox relay on the secretary's host
-
-`packaging/owner-inbox-relay/ummanu-inbox-relay` publishes one event into the secretary's owner inbox
-(C1 `publish` on its unix socket), signing it with the producer key on the inbox host itself. The ummanu
-host reaches it over ssh through a forced command, so the producer key never leaves the inbox host. It
-is one stdlib-only `python3` file and needs no ummanu install.
-
-It reads one JSON object `{"kind", "id", "payload", "source_ts"}` on stdin and prints one JSON line:
-
-| `status` | exit | means | caller |
-| --- | --- | --- | --- |
-| `published` | 0 | the inbox holds the event; also on a repeat of the same event | done |
-| `conflict` | 3 | the inbox holds other content under this `id` | do not retry; the event needs a new id |
-| `refused` | 4 | any other C1 Error, with its `code` and `message` | do not retry; fix the event, the key or the inbox |
-| `invalid` | 65 | the input breaks a C1 rule; `reason` names it. Key and socket were not touched | do not retry; fix the producer |
-| `unavailable` | 75 | the socket is missing or refuses, no answer within the timeout, or an answer outside C1 | retry later with the same event |
-| `config` | 78 | bad arguments, or a key file that is unreadable, open to group or others, or not 32 bytes | do not retry; fix the inbox host |
-
-Over ssh, exit 255 is ssh's own failure to connect and means the same as `unavailable`.
-
-Install it on the inbox host, as the user that owns the inbox socket and the producer key:
-
-```bash
-install -D -m 0755 packaging/owner-inbox-relay/ummanu-inbox-relay ~/.local/bin/ummanu-inbox-relay
-```
-
-On the ummanu host, a dedicated ssh key serves only this command (`ssh-keygen -t ed25519 -N '' -f
-~/.ssh/ummanu-owner-inbox -C ummanu-owner-inbox`). Its public half goes into the inbox user's
-`~/.ssh/authorized_keys` on the inbox host as one line, with the socket and key paths of that host
-(the socket is `[inbox] socket` in that host's `~/.config/paseka/paseka.toml`; for the secretary profile,
-`/run/user/UID/paseka/inbox.sock` and `~/.hermes/profiles/secretary/owner-inbox/producer.key`, with `~` written out):
-
-```text
-restrict,command="python3 /home/USER/.local/bin/ummanu-inbox-relay --socket /run/user/UID/paseka/inbox.sock --key-file /home/USER/.hermes/profiles/secretary/owner-inbox/producer.key" ssh-ed25519 AAAA... ummanu-owner-inbox
-```
-
-`restrict` turns off the pty and every forwarding; `command=` runs the relay whatever command the
-client asks for, so the ssh client sends only stdin. `--timeout SECONDS` (default 5, per socket
-operation) may be added to the command.
-
-Check it by hand with one test event from the ummanu host. The event is real: the secretary delivers it
-into the owner's session, so its text says what it is:
-
-```bash
-printf '{"kind":"task_result","id":"ummanu:relay-check:%s","payload":"ummanu inbox relay check","source_ts":%s}' \
-  "$(date +%s)" "$(date +%s)" > /tmp/relay-check.json
-ssh -i ~/.ssh/ummanu-owner-inbox USER@INBOX_HOST < /tmp/relay-check.json; echo "exit $?"
-ssh -i ~/.ssh/ummanu-owner-inbox USER@INBOX_HOST < /tmp/relay-check.json; echo "exit $?"
-```
-
-Both runs print `{"id":"ummanu:relay-check:...","status":"published"}` and `exit 0`; the second proves a
-repeat is harmless. `config` names the key file problem, `unavailable` the socket one.
-
-### Pushing owner events to the inbox
-
-With `owner_inbox` in `instance.yaml`, every dispatcher tick sends the new owner events through the
-relay. Without the key the step does nothing and status says `not configured`.
-
-```yaml
-owner_inbox:
-  transport: ["ssh", "-i", "/home/USER/.ssh/ummanu-owner-inbox", "-o", "BatchMode=yes", "USER@INBOX_HOST"]
-  kinds: [sprint_closed, sprint_stopped]   # optional
-```
-
-`transport` is the argv the dispatcher runs with one event on stdin; the relay is that key's forced
-command. `kinds` lists the owner event kinds sent and defaults to `sprint_closed`, `sprint_stopped`,
-`sprint_stalled`, `card_handed_to_owner`, `po_card_escalated`, `po_session_moved_account`,
-`steward_needs_human` and `provider_red`. A malformed section fails instance validation.
-
-The dispatcher keeps a cursor over `owner_events` in its production state (`owner_inbox`). The first
-configured tick sets it to the newest event and sends no backlog. Each later tick, a frozen one
-included, after every other step, reads the events past the cursor in id order: an event of another kind only moves the cursor,
-and an event of a sent kind goes to the relay, at most 10 sends per tick and 20 s each. An event
-written before the step runs leaves in that tick; the timer starts a tick 60 s after the last one
-ended. Each event is sent as:
-
-| field | value |
-| --- | --- |
-| `kind` | `task_result` for `sprint_closed`, `task_blocked` for every other kind |
-| `id` | `ummanu:` and the event's dedup key, each character outside `[a-zA-Z0-9:_-]` written as `_`; a result over 96 characters keeps its first 63 and ends in `:` and 32 hex digits of the key's SHA-256 |
-| `payload` | `ummanu KIND SUBJECT`, a newline and the event text, cut at 65536 UTF-8 bytes |
-| `source_ts` | the event's `created_at`, in Unix seconds |
-
-What the relay's answer does to the cursor:
-
-| answer | cursor | next |
-| --- | --- | --- |
-| `published` | moves past the event | the next event; this one is never sent again |
-| `unavailable` (exit 75), ssh exit 255, no answer within 20 s, `refused` with code `internal`, an exit code the relay does not use, a transport that cannot start | stays | the tick stops; the next tick resends the same id and the same bytes |
-| `conflict`, `refused` with any other code, `invalid`, `config` | moves past the event | the event is recorded as held with its outcome and message, and the next event is sent in the same tick |
-
-`ummanu status` prints one `owner inbox:` line, and `status --json` carries `dispatcher.owner_inbox`:
-`configured`, `state` (`not configured`, `not started`, `ok`, `retrying`), `cursor`, `pending` (events
-of a sent kind past the cursor at the last tick), `checked_at`, `last_success_at`, `last_failure`,
-`retry` (the event waiting, its outcome, `since` and `attempts`) and `held` (the last 20 held events).
-Doctor reads the same section:
-
-| finding | when | fix |
-| --- | --- | --- |
-| `owner_inbox_retry_pending` | one event has waited for a retry for more than 10 minutes; the message names the event, its inbox id and the last outcome | make the relay reachable: the inbox host, the ssh key, the socket |
-| `owner_inbox_held` | one per held event, naming it and its outcome | repair the cause; the held event is not resent. Accept the finding under `doctor.accepted_findings` once it is handled |
-
-A failure of the step itself, such as a board store that does not answer, is a degraded tick action
-with step `owner-inbox`; the cursor keeps what was sent before it.
-
-Check the whole path with one test event:
-
-```bash
-python3 -P -m ummanu owner-inbox test --instance INSTANCE
-```
-
-It sends one `task_result` event with id `ummanu:test:UNIX_SECONDS` through `owner_inbox.transport`, the
-way a tick sends one, and prints the relay's line. Exit status is 0 for `published`, 1 for any other
-answer (named on stderr), 2 when the instance is invalid or has no `owner_inbox`.
-
-## How long things take
-
-Three durations are recorded on every running installation, and one command measures the dashboard
-against the thresholds a sprint is judged on.
-
-### Where the durations are
-
-| what | where it lands | how to read it |
-| --- | --- | --- |
-| one web request | `journalctl -u ummanu-web.service` | `127.0.0.1 GET /sprints 200 4612.3ms` — client, verb, request target, HTTP status, and the milliseconds the application spent on it. One line per answered request, including a HEAD, a refusal and a contained 500. |
-| one dispatcher tick | the dispatcher journal, and `ummanu status` | `dispatcher.last_tick` carries `duration_ms` beside the outcome already recorded for that tick (`seq`, `at`, `status`, `healthy`, `actions`). The human `ummanu status` prints it as `last tick: #12 ok at ... in 4322 ms`. |
-| one checkpoint run | `ummanu status` | `checkpoint.checkpoint_duration_ms`, printed by `ummanu status` and by `ummanu doctor` as `checkpoint: committed in 2100 ms`. Every outcome carries its own number, including an unchanged run and a blocked one — a no-change checkpoint still regenerated the whole projection. |
-
-`dispatcher.tick_statistics` reports `sample_count`, `p50_duration_ms` and `p95_duration_ms` from the durable last-100-tick ring using nearest-rank percentiles; `dispatcher.last_tick.phases` gives exclusive phase milliseconds, including `other`, and unavailable measurements appear as null in JSON or unavailable in text. Doctor emits the red `dispatcher_tick_p95_slow` finding when at least 20 valid samples have p95 above 300 000 ms.
-
-The web duration is the application's part of the answer — reading the body, handling the request,
-and writing the headers and body back — not the whole socket lifetime. The tick duration is the
-wall clock of `production_tick` up to the moment its outcome became durable.
-
-### Measuring the dashboard
-
-```bash
-python3 scripts/measure_dashboard.py            # against http://127.0.0.1:8787
-python3 scripts/measure_dashboard.py --json     # the same facts, as one document
-```
-
-Run it from a checkout, on the host the installation runs on, as the runtime user. It reads only,
-and only from the installation named by `--base-url`: three dashboard pages and, to reproduce what
-an operator's browser is doing, the `/po` overview and one session's JSON. It makes no POST and
-starts no head. It also cannot be sent anywhere else: its one opener follows no redirect — a 3xx
-from any route ends the run instead — and reads no `http_proxy`/`https_proxy` variable, because
-either would time a different installation under this route's name.
-
-It prints, with the Definition of Done threshold beside each number and whether that number meets it:
-
-- **warm sequential** `GET /`, `GET /sprints` and `GET /projects` — one discarded warm-up request,
-  then twenty timed ones per route. The judged number is the **p95 by nearest rank**, which over
-  twenty samples is the second-slowest of the twenty: one request that actually happened, so two
-  runs compare the same way every time. Min, median and max are printed beside it, and the warm-up
-  is discarded because the first request after a deploy pays for import and cache warming that no
-  later request pays again. Threshold: 1.0 s.
-- **four concurrent** `GET /`, all four released together, while a `/po/api/sessions/{session}`
-  poll runs on the three-second cadence the `/po` page itself uses. The scenario is repeated
-  **three rounds**; every round's four durations are printed, and the threshold is judged on the
-  **worst round** — the one holding the slowest single request. One round is not a measurement:
-  the same unchanged installation produced 17 s, 27 s and 38 s on three runs of the first version
-  of this script, and the DoD says *each* of the four answers within 2.0 s, so a scenario that
-  breaches that in one round of three has not met it. Threshold: 2.0 s for each request of the
-  worst round.
-
-The session it polls is not just any open one. The `/po` session page installs its three-second
-poll only while a turn is running and clears it when the turn ends, so the command picks the first
-session the overview lists **whose own JSON reports `running: true`**, read at the route that would
-be polled. An installation where nothing is running is one where no page is polling, and the
-concurrent half cannot be reproduced on it at all — see the exit statuses below.
-
-### The cadence, and how a round is scheduled against it
-
-The concurrent number is only the DoD's number if the four requests ran *while* a session was being
-polled every three seconds. Two things in the output say whether that happened, and the command
-refuses to judge anything if either of them says no.
-
-- **The cadence is an independent schedule, and it is observed.** The page polls with
-  `setInterval(async () => { await fetch(...) }, 3000)`, which starts a read every three seconds
-  whether or not the previous one has answered. The command does the same: poll *k* starts at
-  `anchor + 3k` s on a thread of its own, so a slow session read neither delays the next start nor
-  stretches an interval, and slow reads overlap each other as they would under the page. Every
-  poll's actual start is compared with its scheduled one, both ways, and the run is refused if any
-  is more than 100 ms off. The output prints the spacing and the furthest offset
-  (`start against schedule: furthest +1.2 ms …`) and says `the poll started every 3 s` only where
-  those numbers show it.
-- **Every round is launched by a poll that fell due, while it is in flight.** The four requests
-  wait for the next poll on the cadence; when that poll's clock starts they are released, together
-  with the poll's own request, so all five go out at once. A round therefore costs up to three
-  seconds of waiting before its first clock starts — that wait is in no number — and the ordering
-  holds at any installation speed, because it is the order one thread does two things in. A round
-  that no poll was issued for is refused.
-- **Every request starts under a poll.** For each of the four requests the command records how many
-  polls were in flight when it started. A round counts only when every request had at least one; a
-  round that did not is printed as `not counted` and taken again, up to nine attempts for the three
-  rounds, and a run that cannot collect three is refused.
-
-Each round's line reports both facts:
-
-```
-round 2: 2102, 1976, 2034, 2004 ms [launched by a due poll; polls in flight at each start: 1, 1, 1, 1; 1 during the round]
-```
-
-`--no-poll` takes the same three rounds of four concurrent `GET /` with no poll beside them, and
-labels every number `no poll`: the baseline an under-the-poll run is compared against, so the
-difference the poll makes can be read off two runs of one command.
-
-### The load is never lighter than the page's
-
-The concurrent poll is held to a one-sided standard: **it is a load no lighter than an open `/po`
-page on a running turn, so a number that meets its threshold under it is sound, and one that
-exceeds it may be conservative.** The command prints that sentence with the poll it chose. It
-need not be an exact copy of the page — a heavier load can at worst turn a pass into a
-conservative fail, never a fail into a false pass.
-
-That standard is why a turn that **ends during the run** is reported and not refused. The page
-clears its timer when a poll answers `running: false`, which is zero load from then on; the command
-keeps polling on schedule, which is more. It reads `running` from every poll and prints one line
-naming where it happened — `the turn ended during round 2 (a poll answered running: false);
-polling continued on schedule, at least as heavy as the page, which stops polling there` — and the
-run stands. The session still has to be running when it is selected: that is what makes it a
-session a real page is polling at the start.
-
-### What it refuses to report
-
-The rule the whole script is built around: **no number is judged MEETS unless it came from exactly
-the scenario the DoD names.** So the exit statuses are
-
-- `0` — every request answered 2xx, the whole specified scenario ran, and every judged number is at
-  or under its threshold;
-- `1` — the same, except that a judged number is over its threshold. A red number is still a real
-  number, and the full table is printed;
-- `2` — everything else.
-
-Everything else includes: the installation is unreachable; any request on any route answers
-non-2xx, including a 3xx (a missing route, a refusal, a redirect, or the transport's contained 500
-under the load being measured); the data directory cannot be resolved; a
-session's JSON cannot be read for whether it is running, at selection or in any later poll; a
-poll started more than 100 ms off its three-second schedule, either way; a round ran with no poll
-issued for it; the installation has **no open PO session**; and
-the installation has open sessions but **no turn running in any of them**.
-
-Those last two are not faults of the installation — `/po` answered, and simply lists nothing, or
-lists only sessions no page is polling. The concurrent half of the DoD cannot be reproduced without
-a running session, and polling an idle one instead would put a request no page makes beside the
-four and report it under the same heading. In every case the command prints the numbers it did
-take, marks every one of them `NOT JUDGED`, says in one line what could not be measured, and exits
-2. For the two PO cases, run it again while a PO turn is running.
-
-When no turn is running and a number is still wanted, `--poll-idle-session` measures beside a
-stand-in: of the open sessions, the one whose JSON is largest — the heaviest read the page's poll
-makes on this installation — polled on the same cadence. The output names it as a `SUBSTITUTE`
-and every concurrent label carries `substitute poll`, so such a run is never read as the DoD
-scenario itself. An installation with no open session at all still exits 2.
-
-The data directory is resolved the way the product resolves it:
-`--data-dir`, then `UMMANU_DATA_DIR`, then `UMMANU_INSTANCE`, then the instance the CLI
-itself defaults to (`ummanu.onboarding.DEFAULT_INSTANCE`, read through
-`ummanu.config.instance_data_dir`). That last step is what makes the one command above work in
-an ordinary checkout shell, which does not inherit the service unit's environment. The output names
-the directory it resolved and which of those four rules chose it.
 
 ## Record reconciliation and controlled divergences
 
@@ -1355,7 +611,7 @@ reconciliation pass time (`null` until a pass has run).
 ## Connecting a project: gate and stale-input recovery
 
 Stage contract, identity fields and re-onboarding semantics are in
-[Protocols](PROTOCOLS.md#connecting-a-project). This is the order of work.
+[Protocols](protocols/installation.md#connecting-a-project). This is the order of work.
 
 ### Identity and mutable binding fields
 
@@ -1599,8 +855,8 @@ Every section carries a `source` (`available` with read time, or `unavailable` w
 evidence age) and `source.name`. `unavailable` means "nobody could say", never "nothing". The top-level
 `cards.source`, `journal.source`, `liveness.source` and `installation.source` say which sources
 answered. Which section each source can take away is in
-[Protocols](PROTOCOLS.md#one-place-says-which-source-answered) and
-[Protocols](PROTOCOLS.md#what-a-sprint-is-doing).
+[Protocols](protocols/pipeline-reads.md#one-place-says-which-source-answered) and
+[Protocols](protocols/pipeline-reads.md#what-a-sprint-is-doing).
 
 - `checks.state: unknown` with an `unavailable` source: production state unreadable; with an
   `available` source: no dispatcher record for the card yet. It never means the gate failed.
@@ -1613,7 +869,7 @@ Exit statuses: unknown sprint or malformed filter `2` (`not_found` / `validation
 ### A card waiting on its e2e run
 
 A code card of a project that declares `validation.e2e` waits for its e2e run after green CI and its
-review ([Protocols](PROTOCOLS.md#the-e2e-stage)). While it does:
+review ([Protocols](protocols/e2e.md#the-e2e-stage)). While it does:
 
 - the code card stays in **Validate** (in **Assessment** when an accept decision is waiting for a run);
   its heads are not re-launched and its gate is not re-read;
@@ -1685,7 +941,7 @@ Every e2e run pays for stands, so each sprint has an e2e run budget: 3 runs unle
 --e2e-budget N` said otherwise (sprints opened before it have 3). `sprint show --ref sprint:<N>` and
 `sprint status --ref sprint:<N>` carry `e2e`, whose `summary` reads `e2e: <used> of <budget>`, with the
 cards that spent the runs (`cards`) and each run (`charges`). Contract in
-[Protocols](PROTOCOLS.md#the-e2e-run-budget).
+[Protocols](protocols/e2e.md#the-e2e-run-budget).
 
 When a card of the sprint needs a run and none is left, nothing is dispatched and the card is not
 Blocked. What you see:
@@ -1729,7 +985,7 @@ reached (3)`.
 
 A project whose e2e workflow can only run on `main` (the Codegen mega waits for the releases of its exact
 SHA, which only the post-merge CI of `main` publishes) declares `placement: after_merge` in
-`validation.e2e`. Contract in [Protocols](PROTOCOLS.md#after-merge). What you see:
+`validation.e2e`. Contract in [Protocols](protocols/e2e.md#after-merge). What you see:
 
 - its cards do **not** wait for e2e before the merge: they go through review, Assessment and release as
   before, with no `e2e` wait;
@@ -1775,7 +1031,7 @@ refusing to delete, so look at its repository's branch protection.
 ## What was commanded, and what became of a request
 
 Both are reads: they write nothing and never re-send, retry or repair. Contract in
-[Protocols](PROTOCOLS.md#what-has-been-commanded-and-what-became-of-a-request).
+[Protocols](protocols/pipeline-reads.md#what-has-been-commanded-and-what-became-of-a-request).
 
 ### The last commands, across everything
 
@@ -1806,7 +1062,7 @@ running it again to find out:
 | `not_found` | the installation never saw it; safe to send |
 | `unknown` | the audit could not be read; repair the journal and ask again. Not `not_found` |
 
-`--json` carries the operation-identity table ([Protocols](PROTOCOLS.md#operation-identity-in-one-place)).
+`--json` carries the operation-identity table ([Protocols](protocols/pipeline-reads.md#operation-identity-in-one-place)).
 Both commands exit `2` with `validation` for an invalid config, a foreign cursor or a missing request
 id, `1` with `backend_unavailable` if the layer could not run.
 
@@ -1832,7 +1088,7 @@ python3 -P -m ummanu sprint comment-delivery --ref sprint:1431 --comment-id evt_
 ```
 
 It only reads; redelivery belongs to the production tick. States are defined in
-[Protocols](PROTOCOLS.md#what-happened-to-a-comment).
+[Protocols](protocols/pipeline-reads.md#what-happened-to-a-comment).
 
 | `delivery.state` | what to do |
 | --- | --- |
@@ -1854,7 +1110,7 @@ Write two files first.
 
 **The decisions file** states what became of every declared issue and every card outside Done; a
 close missing one is refused before anything is written. Shape and vocabulary:
-[Protocols](PROTOCOLS.md#the-decisions-a-close-carries).
+[Protocols](protocols/sprints.md#the-decisions-a-close-carries).
 
 ```yaml
 issues:
@@ -1944,14 +1200,14 @@ retries it, and no card or sprint changes.
 The account `gh` is authenticated as on the dispatcher host is the assignee and the comment author,
 and it needs the right to assign issues in that repository (triage or write access). The fix itself
 closes the issue through the `Fixes` line the gate writes into the card's pull request
-([Protocols](PROTOCOLS.md#the-pull-request-a-github-gate-opens)); GitHub honours `Fixes #N` only on a
+([Protocols](protocols/delivery.md#the-pull-request-a-github-gate-opens)); GitHub honours `Fixes #N` only on a
 merge into the repository's default branch, so a card merged into another integration base leaves the
 issue open, and the release step then leaves its assignee in place.
 
 ## The two-sprint pilot
 
 The default is one open sprint per installation. Up to three are enabled by an instance setting.
-Admission rules are in [Protocols](PROTOCOLS.md#the-open-sprint-limit): in practice each sprint must
+Admission rules are in [Protocols](protocols/sprints.md#the-open-sprint-limit): in practice each sprint must
 touch nothing another open sprint touches. Each sprint declares its own observer, and the dispatcher
 runs one observer head per open sprint.
 
@@ -2013,7 +1269,7 @@ Per sprint: the declared observer and its bound writes, the observer fence when 
 the budget counter and hard stop, and the claim suppression a blocked card causes.
 
 A sprint opened with `--observer none` has no observer at all: no resume entries, no parking; its
-cards stop at [repeated blockers or the no-observer ceiling](PROTOCOLS.md#repeated-blockers-and-the-no-observer-ceiling). Plan it as work a
+cards stop at [repeated blockers or the no-observer ceiling](protocols/attempts.md#repeated-blockers-and-the-no-observer-ceiling). Plan it as work a
 person checks on.
 
 ### Rolling back to one open sprint
@@ -2209,15 +1465,15 @@ authorized PO operation.
 
 The production tick keeps one observer head per open sprint. Observers claim no cards and use no
 project slot. Observer fence and declared-observer contracts are in
-[Protocols](PROTOCOLS.md#the-observer-fence) and
-[Protocols](PROTOCOLS.md#the-declared-observer); vitality policy is in [Head vitality](HEAD_VITALITY.md).
+[Protocols](protocols/sprints.md#the-observer-fence) and
+[Protocols](protocols/sprints.md#the-declared-observer); vitality policy is in [Head vitality](HEAD_VITALITY.md).
 
 While a sprint is open its observer is the only writer of the sprint's cards on its reserved projects. To
 intervene on such a card, the PO passes `--sprint-override` and a non-empty `--sprint-override-reason-file`
 to `ummanu task create`, `move` or `edit`; the reason goes to the audit. A PO card linked to no sprint
 needs no override; on a reserved project the dispatcher admits it only as `research` or `infra`, and
 blocks a `code` card at admission with `sprint-reservation-blocked` naming the reserving sprint
-([Protocols](PROTOCOLS.md#cards-outside-a-sprint)). Refusals: `sprint_write_forbidden` (names the
+([Protocols](protocols/tasks.md#cards-outside-a-sprint)). Refusals: `sprint_write_forbidden` (names the
 sprint), `sprint_guard_unavailable` (the sprint store could not be checked), `observer_sprint_mismatch`,
 `observer_identity_unbound`. A running observer without a sprint binding (`bound: false` in
 `status --json`) is stopped by the tick with `observer head predates the sprint binding` and relaunched
@@ -2230,7 +1486,7 @@ cards finish their cycle. `ummanu status --json` shows each sprint under `instal
 `installation.sprints.error`. Only `ummanu sprint reopen --role po` continues a stopped sprint.
 
 The observer profile comes only from the sprint's `sprint_observer` field (or `none`); a profile the
-registry lacks is fenced, never launched on a default. The [head readiness](#head-readiness) gate runs
+registry lacks is fenced, never launched on a default. The [head readiness](operations/upgrade.md#head-readiness) gate runs
 first. The head is launched through the role-environment wrapper in its own registered worktree cut
 from a separate observer repository the dispatcher creates under the data directory; do not delete it.
 An unknown directory at the workspace path is removed and recreated. Stopping a head kills the
@@ -2356,8 +1612,8 @@ The launch intent is written to production state before the host call:
 
 Card heads use the same intent on every launch path (claim, rework, watchdog respawn, relaunch on
 resume). Delivery contracts are in
-[Protocols](PROTOCOLS.md#a-settled-head-is-not-a-delivered-prompt) and
-[Protocols](PROTOCOLS.md#a-live-head-is-not-a-delivered-pointer).
+[Protocols](protocols/delivery.md#a-settled-head-is-not-a-delivered-prompt) and
+[Protocols](protocols/delivery.md#a-live-head-is-not-a-delivered-pointer).
 
 - Launch-intent-unwritable (degraded) — no head was launched; fix disk or permissions.
 - A non-empty intent after a dead tick — the next tick resolves it from the heartbeat: launch-adopted,
@@ -2380,7 +1636,7 @@ resume). Delivery contracts are in
   `legacy dispatcher record` reason, and the card goes Blocked naming the record. Nothing is torn down;
   clear that checkout by hand once its heads are confirmed gone.
 - A stop the host did not confirm is not a stop: no replacement, no Blocked move, no freeze listing until
-  confirmed. Check the head with [head-status](#head-status-in-a-live-workspace): the stop is refused
+  confirmed. Check the head with [head-status](operations/upgrade.md#head-status-in-a-live-workspace): the stop is refused
   or the process ignores the signal.
 
 State without reading a transcript:
@@ -2399,7 +1655,7 @@ liveness, launch count, workspace, handle flags, last action, deferred reason, a
 ### An infrastructure bring-up outcome
 
 A card blocked because a head never came up says so. Vocabulary:
-[Bring-up outcomes](PROTOCOLS.md#bring-up-outcomes).
+[Bring-up outcomes](protocols/dispatcher.md#bring-up-outcomes).
 
 - On the card: the Blocked reason ends in `[bring-up outcome: class=infrastructure,
   cause=host_unavailable, stage=claim, head=worker, attempt=ATTEMPT_ID]`. Infrastructure causes:
@@ -2418,7 +1674,7 @@ remote lacks. Neither is fixed by relaunching.
 
 Repair what the cause names (head, resource, adapter, checkout), then move the card out of Blocked with a
 reason. The dispatcher schedules no retry; the observer decides, and a returned card is claimed under a
-fresh attempt id. Before concluding a head is missing, ask [head-status](#head-status-in-a-live-workspace).
+fresh attempt id. Before concluding a head is missing, ask [head-status](operations/upgrade.md#head-status-in-a-live-workspace).
 
 ## Checkpoint push
 
@@ -2477,7 +1733,7 @@ in the export's `state/board/sprints.json` and restore again:
 Use `none` for a row that ran without an observer. A closed row whose head is unknown takes
 `{"kind": "historical", "profile": null, "source": "migration_unknown"}`; an open row may not. An open row
 naming a profile the registry lacks is refused and repaired the same way. Forms:
-[Protocols](PROTOCOLS.md#the-declared-observer).
+[Protocols](protocols/sprints.md#the-declared-observer).
 
 ## Recovery
 
@@ -2547,9 +1803,9 @@ Neither command reconciles or starts processes.
 ## Auto-merging green cards
 
 A green verdict on a card whose sprint declares an observer parks the card in Assessment
-([Tasks](PROTOCOLS.md#tasks)) once the mechanical gate is green; the merge runs on the tick that performs
+([Tasks](protocols/tasks.md#tasks)) once the mechanical gate is green; the merge runs on the tick that performs
 a recorded `accept`. Red or pending gates resolve in Validate. A card with no observer merges on the
-verdict's tick. Gate receipt rules are in [Receipt names](PROTOCOLS.md#receipt-names).
+verdict's tick. Gate receipt rules are in [Receipt names](protocols/delivery.md#receipt-names).
 
 A release the dispatcher cannot carry out takes the card to Blocked with the failure; it never sends the
 card back for rework.
@@ -2582,19 +1838,19 @@ Teardown happens only on this path; parked and rework cards keep their workspace
 
 A merge that landed opens a post-merge CI watch before the card reaches Done, and the observer is woken
 on its result (`green`, `red`, `absent` or `timeout`), not on the Done
-([Protocols](PROTOCOLS.md#post-merge-ci)). `ummanu dispatcher production-observe` lists open watches
+([Protocols](protocols/sprints.md#post-merge-ci)). `ummanu dispatcher production-observe` lists open watches
 under `post_merge_watches`; each resolution is a `post-merge-ci` tick action, and the result is a
 dispatcher comment on the card and on its sprint. `UMMANU_POST_MERGE_CI_CEILING_SECONDS` (3600)
 bounds the wait. A card whose result is `red`, `absent` or `timeout` stays in Post-merge CI until the
 observer or the PO closes it with `ummanu task dispose-post-merge`
-([Protocols](PROTOCOLS.md#manual-disposition)); its Done keeps the non-green result in history.
+([Protocols](protocols/sprints.md#manual-disposition)); its Done keeps the non-green result in history.
 
 Kill switch: `UMMANU_DISPATCHER_AUTOMERGE=off` disables push and fast-forward. The card still reaches
 done and needs a manual merge. Default on.
 
 ## Pausing the pipeline
 
-Pause contract: [Protocols](PROTOCOLS.md#pause).
+Pause contract: [Protocols](protocols/dispatcher.md#pause).
 
 ```bash
 python3 -P -m ummanu pause-scope  --instance INSTANCE                  # what a pause would reach
@@ -2663,7 +1919,7 @@ For a resume of a freeze in that state, `restored` lists are `null`, not empty.
   ([Waiting watchdogs](#waiting-watchdogs)).
 
 A frozen tick answers `skipped` with the reason and a pause snapshot; the health probe answers ok. It
-sends new owner events to the [owner inbox](#pushing-owner-events-to-the-inbox). The independent
+sends new owner events to the [owner inbox](operations/owner-events.md#pushing-owner-events-to-the-inbox). The independent
 checkpoint service keeps its cadence and pushes.
 
 ### A freeze that lifts itself
@@ -2677,7 +1933,7 @@ lifted a pause reports its age and the heads it brought back.
 
 The dispatcher waits for a worker report (In progress) and a review verdict (Validate). Vitality
 observation and the recovery ladder are in [Head vitality](HEAD_VITALITY.md); the headless-card contract
-is in [Protocols](PROTOCOLS.md#a-card-in-an-active-state-with-no-worker).
+is in [Protocols](protocols/delivery.md#a-card-in-an-active-state-with-no-worker).
 
 Each waiting tick reads the head as `head-status` does (`command_terminal_status`): its launch-identity
 pid heartbeat, the exact-run provider cursor and its child processes, reduced to one vitality verdict
@@ -2791,7 +2047,7 @@ unavailable.
 - curator, steward and retro run logs live under `$UMMANU_STATE/<agent>/`, by default `~/ummanu-data/automation-state/<agent>/`.
   Healthy is the last event whose result is neither `error` nor `board-unreachable`.
 - Curator harvest limits (`UMMANU_CURATOR_MAX_TURNS`, `UMMANU_CURATOR_MAX_INPUT_BYTES`, `UMMANU_CURATOR_MAX_SOURCES`),
-  routing and pending-batch rules are in [Protocols](PROTOCOLS.md#memory). Precheck exit 102 is a
+  routing and pending-batch rules are in [Protocols](protocols/memory.md#memory). Precheck exit 102 is a
   successful deferred tick. A lock file never needs stale-PID repair. An unversioned, stale, foreign,
   corrupt or cursor-only pending file is refused and left untouched.
 - the `pipeline` line comes from the production dispatcher's tick telemetry: time, healthy or degraded,
@@ -2809,826 +2065,6 @@ reason, failed tick count, `retained_window` grouped by step/action and error co
 Deduplication uses monotonic incident/recovery counters and a telemetry `generation`; a changed
 generation or a counter that moved backwards gives a telemetry-reset hit. The resource-flip signal reads
 the dispatcher's readiness cache; an unreadable cache keeps the previous baseline.
-
-## The local web transport
-
-`ummanu web-serve` serves the dashboard and card pages over the `web-read` and `web-run` operations.
-It answers on loopback only. Routes and codes: [Protocols](PROTOCOLS.md#serving-the-pipeline-locally).
-
-> **It is never published directly.** A non-loopback bind is refused in code with: "this service has no
-> password, no TLS and no authorisation, and its routes start real heads on this installation, so it
-> binds a loopback address only. External access is published by the guarded front instead (`ummanu
-> web-front`, DoD 5), which terminates TLS, checks a password and proxies here; this refusal is what makes
-> that front the only way in". Do not weaken it and do not forward the port. Outside access is
-> [the published web front](#the-published-web-front).
-
-The packaged `ummanu-web.service` runs it on `127.0.0.1:8787`. To run another by hand:
-
-```bash
-# start it in the foreground; Ctrl-C stops it
-python3 -P -m ummanu web-serve --instance INSTANCE
-
-# a second one beside the first, or a different data plane
-python3 -P -m ummanu web-serve --instance INSTANCE --port 8788 --data-dir DIR
-
-# head profiles from a registry other than the installation's own
-python3 -P -m ummanu web-serve --instance INSTANCE --heads-registry REGISTRY
-```
-
-| flag | default | what it is |
-| --- | --- | --- |
-| `--instance` | `UMMANU_INSTANCE`, else `~/ummanu-data/instance` | instance directory or `instance.yaml` |
-| `--data-dir` | the instance's own | override the data plane, or `UMMANU_DATA_DIR` |
-| `--host` | `127.0.0.1` | bind address; refused unless every resolved address is loopback |
-| `--port` | `8787` | bind port |
-| `--heads-registry` | the installation's own | where `--profile` values resolve, or `UMMANU_HEADS_REGISTRY` |
-| `--offline` | off | collect installation health without inspecting the live host |
-
-**Stopping it** loses nothing: cursors belong to browsers. It does not stop heads its runs raised; a run
-is ended by `ummanu web-run state --run-id RUN` when its result arrives or its deadline passes.
-
-**Diagnosing it.** It logs one line per request on stderr. Direct reads:
-
-```bash
-curl -s localhost:8787/api/system | python3 -m json.tool | head -40      # the dashboard's document
-curl -s -o /dev/null -w '%{http_code}\n' localhost:8787/api/tasks/REF   # 200, 404, 503 …
-python3 -P -m ummanu web-read system --instance INSTANCE              # the same read, no HTTP
-```
-
-An unavailable source renders as a marked block with reason and age, never an empty list; an unreadable
-record under `<data-dir>/webproto/runs/` marks that section and the JSON route answers 503
-`backend_unavailable` naming the file. If the document is right and the page wrong, the transport is at
-fault; if both agree, the source is. A port in use fails the bind naming it; a non-loopback `--host` exits
-2 with `validation`.
-
-### The operator's screen
-
-Every fact is drawn once. What the bottom bar carries on every page — the provider windows and the
-doctor lamp — has no panel of its own anywhere, and a page repeats nothing its header already says.
-Long text (a goal, a decision, a report body) is in the page once, in the reading face: held to two
-lines (eight for a report body on a card) and grown in place by `show more`, never a one-line preview
-followed by the whole text again.
-
-The dashboard (`/`) has three parts that fail apart:
-
-1. **pipeline** — running, drained or frozen (since when, by whom), the dispatcher phase, the number of
-   running PO turns, and the opposite control (`Drain…` opens a reason and the button; `resume`).
-2. **attention** — while installation health reports a problem, a banner names the first one and links
-   to `/doctor`; health that could not be read is the marked block every unreadable source gets. The
-   facts behind health (checkpoint, disk, memory, load, cards, attempts, last tick, failed units) are one
-   collapsed `Installation` panel.
-3. **open sprints** — one card per sprint: goal (two lines), the card in hand with its state, age, gate
-   and title, the heads (observer, worker, reviewer) with model and effort, and the card budget as a thin
-   secondary line — a spend, not progress.
-
-A sprint page (`/sprints/{ref}`) has a `Now` panel (the card in hand, the gate, what the observer is
-doing, the heads, the budget line), the observer's call (decision in prose, its reasons and rejected
-alternatives behind a disclosure, the next step), and tabs for the cards by state, the Definition of Done
-rendered from its Markdown, the rest of the last resume, and the issues. The side panel says what no chip
-does: projects, repositories, the declared observer and whether it is up (the held head is named only when
-it is not the declared one), and the worker and reviewer pins. Closing an open sprint is under `More
-actions`.
-
-A card page (`/tasks/{ref}`) is headed by its ref and the card's title, which wraps rather than being
-cut, and opens on its **Task** tab: the card's full description, rendered from its Markdown. Beside it
-are the work (report, verdict, decision, result), the timeline of transitions with the records that made
-them and the head changes between them ([Protocols](PROTOCOLS.md#head-changes)), and the raw event tail.
-The timeline and the raw events are one vertical feed: each entry's kind, actor, one-line reason and
-time (`3h ago`, the exact moment on hover and a link to the entry) on one line, and a long text under it
-rendered from its Markdown at the full width of the column, collapsed past eight lines behind
-`Show more`. The side panel starts with the card's facts as label and value; a long path or id keeps its
-end in view and is cut in the middle, the whole value on hover. The side panel's `Heads`
-lists every run the card recorded, by role: the latest run of each role is a chip with the model that ran
-it — the exact id the run reported (`claude-opus-5-5`, shown as `Opus 5.5`), else the configured one
-marked as configured — its effort (five bars and a word; hollow bars when no effort flag was passed and
-the CLI default applies) and whether its process is alive; the runs before it are one line each, with
-their own model, effort and attempt. A run a local-pty supervisor held links to its read-only view: the
-tail of its terminal and its journal.
-
-Card pages carry a comment and a move with reason (a second reason past the sprint's reservation); sprint
-pages carry a comment and, when open, the close. All post to the routes in
-[Protocols](PROTOCOLS.md#routes) as role `po`, actor `web`. There is no browser `decide`. Every page reloads
-every 30 seconds unless a field has focus or holds typed text — a half-written `/po` message is never
-discarded by it, and a password field counts, so the `/po` token being typed in is never cleared by a
-tick; the checkbox on the bottom bar turns the reload off. A page rendered as the answer to a POST — a refusal, normally — carries no reload at
-all, because reloading one is the browser offering to send the submission again.
-
-### The bottom status bar
-
-Every HTML page the transport serves — the dashboard, sprints, projects, cards, `/history`, the sprint
-form, `/po` and its sessions, and refusal pages too — ends in one bar fixed to the bottom of the viewport.
-It shows what each provider subscription has left: for Claude and for Codex, every usage window the
-provider reported, its remaining percentage and **how long is left until it resets** — `2d 12h left`,
-`6h 45m left`, `42m left` or `less than a minute left`. A reset moment that has already gone by is
-rolled forward by whole window lengths to the next one ahead, and the percentage is then drawn as
-`stale`, because the reading predates that reset; a past moment with no usable window length, or a
-reading with no moment, says `no reset time recorded` rather than showing a dash. One provider is one group and reads as one: its name is the group's heading, a
-rule separates it from the next provider, each window is a chip of its own (`5-hour 73% · 1h 6m left`),
-and the percentage follows the window's name at the chip's own gap. A percentage is drawn as the layer
-rounded it, with a trailing `.0` dropped: `73%`, and `95.4%` when the reading really is fractional.
-The exact moment is not lost: it is the hover title of that element, as the ISO
-UTC string the reading carried. The time left is counted from when the page was drawn, not from when
-the reading was taken, so a reading served from the cache does not overstate what is left. The bar is
-the one place the windows are drawn. A `stale` reading that carries windows shows its last percentages
-behind a `stale` chip, with the reason, how old it is (`2h old`, counted from its `observed_at` to the
-render, which is its hover title) and, when rate limited, the next try (`next try in 42m`, the ISO moment
-as its title). An unavailable provider, a stale reading with no window and a missing provider show the
-word and the reason and no percentage at all: on a bar a number is read as what is left *now*, so no
-reading is drawn as words rather than as a figure. An available reading taken a while ago says how old
-it is. The bar's height is reserved under the page rather than overlaid, so it
-covers nothing, the `/po` composer included. Up to 1100 px wide the bar's row wraps instead of cutting
-off its tail, and the bar sits at the end of the page, stuck to the bottom of the viewport, as tall as
-its rows need.
-
-Its data is the cached provider layer (`ummanu.web.provider_usage`): each provider keeps in process its
-last successful reading and its own next-attempt moment, five minutes after any read; a `429` moves that
-moment to its `Retry-After` (delta-seconds or an HTTP-date), or without one to a doubling backoff from
-`RATE_LIMIT_BACKOFF_START` up to `RATE_LIMIT_BACKOFF_CEILING` that the next success resets. A failure
-after a success serves that success's windows as `stale` with the failure as its reason, a rate limit
-adds `next_attempt_at`, and concurrent renders on a due provider share one request. A Codex reset
-credit spent from the bar makes only Codex due.
-With no fresh CLI observation (configured below), the Claude HTTP token is the first non-empty one of: `~/.claude/.credentials.json`
-`claudeAiOauth.accessToken`, `CLAUDE_CODE_OAUTH_TOKEN` in the web process environment, and
-`CLAUDE_CODE_OAUTH_TOKEN` under `env` in `~/.claude/settings.json`; an unreadable file or a missing key
-only passes to the next source. All three are read again on every due fetch. The panel never copies,
-logs or refreshes the token: it sends it only in the usage request, and an unavailable or rejected
-login names the source, never the value.
-Claude usage requests send the OAuth beta header and the pinned CLI-compatible
-`User-Agent: claude-code/2.1.319 (ummanu)`. That header is no guarantee against HTTP 429,
-even when the token works in the CLI. The same cache and `Retry-After` rules apply to this request.
-**Rendering a page never adds a provider
-call**: the transport hands the bar the cached read, so a hundred page loads inside one cache window ask
-each provider once, and JSON routes, which render no page, ask nothing. A process built without the
-provider layer, and a read that refuses, both still serve every page; the bar then carries the reason
-where the numbers would be.
-
-
-#### Claude CLI usage capture
-
-Claude's bottom-bar percentages prefer a local Claude Code `statusLine.rate_limits`
-observation over OAuth polling. Claude Code emits these after a normal interactive
-response, including with a working inference-only setup token. This source needs no
-extra provider request or OAuth refresh. See the [upstream statusLine contract](https://code.claude.com/docs/en/statusline).
-
-Configure the user's `~/.claude/settings.json` statusLine command to run the installed
-interpreter with `-I -m ummanu.runtime.claude_usage`. If a command already exists, pass its
-complete shell-quoted command as `--forward COMMAND`; it receives the original stdin
-and retains its stdout. Preserve the other statusLine options and all other settings.
-Back up settings privately with mode 0600 under `~/.claude/` before editing; it may
-hold credentials. Keep that backup out of repositories and the exported data directory. Configuration is
-an explicit operator action, not something the web reader or upgrade silently does.
-Use the absolute installed venv interpreter with `-I` to ignore a head workspace's
-Python environment and same-named modules in its cwd. Removing this module requires
-restoring the previous command first; rehearse restoring the backup before deployment.
-Claude can hot-reload settings in existing sessions; no head restart is required.
-New ordinary Claude interactive turns then refresh `~/.claude/ummanu-usage.json`.
-Print/noninteractive turns may not emit statusLine; there is no background model call.
-
-The collector atomically writes a 0600 file containing only two validated usage
-windows and a conservative observation time from the transcript file mtime (stat only,
-no transcript content read). Identical windows never refresh that timestamp, even on
-a new reply, so idle re-renders cannot make old figures fresh. Concurrent writers are
-serialized and older transcript timestamps cannot replace a newer snapshot. The stored
-time therefore records the last changed reading, not every render. It discards session/transcript identifiers and
-all other input. Missing/malformed windows leave the last snapshot intact. Readers
-reject malformed, oversized or future-dated snapshots. A snapshot older than 15 min,
-or whose window has reset, is visibly stale, never silently reset to zero. With a
-fresh snapshot the bar does not call OAuth usage. Without one it retains the existing
-OAuth sources, cache and Retry-After rules, using an older CLI reading when it is the
-newest available evidence. New CLI data is visible even during an HTTP cooldown;
-it never causes an early HTTP retry. Idle installations can show stale figures until
-the next normal interactive Claude response. Remove the wrapper and restore the prior
-statusLine command to disable capture; delete the cache to discard its last reading.
-
-
-#### The doctor lamp, and the page behind it
-
-The bar also carries a doctor lamp, at its left, on every page. Its state follows recorded findings:
-
-- **red** — the installation cannot be trusted to run work, or its health is unknown. Any of
-  `unit.failed`, `unit.missing`, `checkpoint.blocked`, `checkpoint.last_failed`,
-  `secret_store.key_unusable`, or
-  `health.unreadable` or `doctor.collection_stuck`.
-- **yellow** — it runs, but somebody should look. Any of `pipeline.paused`,
-  `dispatcher.divergences_open`, `host.inventory_unreadable`,
-  `memory.index_missing`. A problem whose code nobody has classified is yellow too — never green.
-- **green** — health was read, and it reports no unaccepted problem.
-- **unknown**: recorded doctor is not yet collected and status reports no problems. This initial
-  state uses a neutral grey lamp. A real status finding still makes it yellow or red.
-
-Each problem carries that stable code beside the sentence a person reads, and the **code**, not the
-wording, is what the colour is decided from (`ummanu.webproto.reads.PROBLEM_SEVERITY`). Red wins
-over yellow, and yellow over green: one red problem is a red lamp however many yellow ones there are.
-
-**Health that could not be read is red and never green.** A reading that did not happen — an instance
-that does not validate, a collector that refused — is reported as the problem `health.unreadable`,
-with the reason, and the lamp goes red. An empty list is never drawn as a clean installation.
-
-The lamp is a link to `/doctor` from every page. That page lists the current problems, each with its
-code and its message, grouped by the severity that decides the colour, with the red group first; when
-there are none it says so plainly; when health could not be read it says that, with the reason.
-
-Refreshing the lamp combines status health with the latest recorded real doctor findings. The
-dashboard's attention banner, Installation panel, lamp and `/doctor` share `DoctorLayer`'s one-minute
-cache over `ReadLayer.health_snapshot`: `collect_status` with no sprints or panel probes, plus a local
-read of `DATA_DIR/doctor/latest.json`. Page reads never launch doctor, provider or SSH probes. Status
-severity remains unchanged; any unaccepted doctor finding, including an unknown future code, makes the lamp
-non-green. Both sources retain their problems. `/doctor` shows finding code/message and identity/details,
-doctor run/completion/exit and the web reading time separately; lamp hover text includes doctor run time.
-Malformed, unreadable, stale, wrong-installation, wrong-mode and failed records remain explicit red
-doctor problems. Missing first results and an ordinary first collection say `unknown / not yet
-collected`, with no `health.unreadable` finding. A process built without the layer remains red.
-
-#### Known doctor findings and foreign project directories
-
-Edit the selected installation's `instance.yaml` through the normal instance configuration
-workflow. Obtain the current complete row from `ummanu doctor --instance INSTANCE --json` under
-`findings`, then copy that object as `finding` and give its acceptance a nonblank reason. For example,
-if doctor emits `{"code": "restore_problem", "message": "memory index has not been rebuilt"}`:
-
-```yaml
-doctor:
-  accepted_findings:
-    - finding:
-        code: restore_problem
-        message: memory index has not been rebuilt
-      reason: Rebuild is scheduled during the maintenance window.
-host:
-  projects_root: /srv/projects
-  foreign_projects:
-    - unrelated-checkout
-```
-
-Copy every field and value, including severity, target and measurements when present. For an
-already accepted JSON row, omit only the added `accepted` and `acceptance_reason` fields. Object key
-order does not matter; changed content or another target with the same code requires explicit
-acceptance again. There are no code selectors, wildcards, regular expressions or prose matching.
-Acceptance belongs to this instance. Remove its entry to restore ordinary classification on the
-next doctor collection. Checks still run, and accepted rows remain visible with their reason in
-text, JSON, the dashboard Installation panel and the doctor page. Only unaccepted doctor rows
-affect the lamp; status faults and unavailable, failed, stale, wrong-installation, wrong-mode or
-stuck diagnostic reads retain their normal classification.
-
-A relative `host.projects_root` resolves from `instance.yaml`, like a relative `data_dir`, never from
-the current directory.
-
-Foreign projects are literal immediate child directory names, not registry IDs or paths. Empty
-or whitespace-only names, `.`, `..`, separators, absolute paths and wildcard syntax are refused.
-Doctor excludes present foreign paths from unmanaged-project findings. It does not require absent
-foreign children, and a registered project with the same path still receives its normal
-missing/present checks. This declaration does not create ownership or authorize cleanup.
-
-The periodic recording below picks up configuration edits on its next collection. The shared web
-cache then refreshes within one minute; refreshing a page alone does not run doctor. To collect
-immediately, use the supported `ummanu doctor-record --instance INSTANCE` command. A direct
-`ummanu doctor` run displays the new disposition but does not publish the lamp's recorded result.
-
-#### Periodic doctor recording
-
-The catalog materializer owns `ummanu-doctor.service` and `ummanu-doctor.timer`. The timer starts
-30 seconds after boot and 60 seconds after the previous oneshot becomes inactive, with one-second
-accuracy. It uses the installation runtime user, home, runtime.env and installed product venv. The
-timer must be enabled/active; its triggered oneshot need not remain active. Component disabled/foreign
-declarations retain their existing ownership boundary. Daily instance Git maintenance is independent.
-
-The rendered command is `PRODUCT_ROOT/.venv/bin/ummanu doctor-record --instance INSTANCE --data-dir DATA_DIR`.
-It calls this installed product's `python -P -m ummanu doctor --instance INSTANCE --json --findings-only`,
-so the record does not grow with the number of sprints. That command's
-`run_doctor_json`/`collect_doctor_inspection` remain the sole diagnostic evaluator. Manual fixture/offline
-runs can pass `--host-fixture DIR`/`--offline`; records retain their mode, and a live web reader refuses
-to treat those modes as a live diagnostic success. No scheduler runs in dispatcher ticks or page requests.
-
-`DATA_DIR/doctor/latest.json` is a bounded document, schema version 2. Both parts share the installation
-identity. `completed` holds the last completed attempt (including failures), or null before the first
-completion. `collecting` holds only the current run's start and mode, or null after completion:
-
-```json
-{
-  "schema_version": 2,
-  "installation": {"instance": "/srv/instance/instance.yaml", "data_dir": "/srv/data"},
-  "completed": {
-    "run_at": "2026-09-29T00:00:00Z",
-    "completed_at": "2026-09-29T00:00:02Z",
-    "mode": "live",
-    "outcome": "result",
-    "exit_code": 1,
-    "reason": null,
-    "result": {"schema_version": 1, "ok": false, "findings": [{"code": "recovery_bypass", "message": "ambient credential configuration", "capability": "checkpoint-git-authentication"}]}
-  },
-  "collecting": {"run_at": "2026-09-29T00:01:02Z", "mode": "live"}
-}
-```
-
-The recording command takes a nonblocking `doctor/record.lock`, atomically retains the validated
-completed attempt alongside a new collection marker, then evaluates in a child process group with a 40-second
-deadline and a 2 MiB output bound. The unit's outer deadline is 50 seconds and kills its control group.
-Timeout kills the collector group, including its probes. Exit 1 with findings is a recorded diagnostic
-result: the recording command succeeds. Exit 2 is `unavailable` and preserves diagnostic findings;
-process/parse failures publish `failed`, without raw stdout/stderr or exception text. No secrets or
-environments are stored. Publication uses a private sibling, file fsync, atomic replace and directory
-fsync. Completion atomically replaces `completed` and clears `collecting`. A killed attempt leaves
-the previous completed attempt readable with its original timestamps, or an honest initial unknown.
-A write refusal fails the unit/journal and never refreshes the prior timestamp; the prior result
-expires normally. No result history is stored.
-
-Precedence is shared by all consumers: completed findings and freshness come from `completed` alone.
-Collection metadata is current only when its start is strictly later than that completion; an older
-or equal marker cannot make the completed run look stuck or override its mode. Producer UTC timestamps
-retain microsecond precision so sequential invocations within the same second remain distinguishable;
-released whole-second timestamps remain readable. Both parts are
-validated under the same installation identity. An ordinary current marker adds no problem and
-the dashboard and `/doctor` show `run in progress since <run_at>` beside the completed reading.
-After more than 60 seconds it adds the separate red `doctor.collection_stuck` finding, with elapsed
-time, threshold and a service/journal inspection hint. Exactly 60 seconds does not trigger it.
-This allows 20 seconds beyond the normal 40-second child deadline (and 10 beyond the unit's outer
-deadline) for termination and publication. An interruption can leave a marker behind; a subsequent
-successful collection clears it. Genuine completed-result staleness remains red during collection.
-
-Released schema-version-1 completed records remain readable and are retained by the next producer
-run. A version-1 `collecting` record already erased its predecessor: it reads unknown/not yet
-collected until completion, and its start still supplies the same stuck-run threshold. No historical
-result is fabricated.
-
-Freshness is 180 seconds from the completed attempt's UTC run start, not from current collection,
-web collection time or file mtime. Future/invalid
-times are malformed. An expired result retains its findings and says stale. Cache reuse can delay a
-new result or expiry by at most another 60 seconds; each response uses one pinned reading throughout.
-
-The dashboard's banner and `Installation` panel read that same cached reading, not a collection of their
-own: one cache, one window, so they and the lamp cannot disagree, and they are up to one minute stale
-exactly as the lamp is. A cache refresh is one collection however many requests arrive during it (they wait
-for it and share it), and one response draws its panel and its lamp from one reading even when the
-window expires mid-request. A warm dashboard render starts no subprocess and opens no `board/*.ndjson`. For the same
-reason `web-serve` runs the board store's git-exclusion guard (`board-store.env` untracked and ignored)
-once at start-up instead of on every request; a refusal it finds there holds for the life of the
-process, and a store repaired or created later is picked up by restarting `ummanu-web.service`.
-
-### Running a card through the installed service
-
-The two POST routes, through the front, as `curl`. `~/.ummanu-owner.curlrc` is a mode-0600 file with
-`user = "owner:..."` and `cacert = "DATA_DIR/webfront/caddy/pki/authorities/local/root.crt"`, so the password
-never reaches a command line or history.
-
-```bash
-F=https://HOST
-K=~/.ummanu-owner.curlrc
-
-# 1. a card this installation may run: a registered project, no open sprint reserving it, Issues
-curl -sS -K $K "$F/api/tasks/REF" | python3 -m json.tool | head -30
-
-# 2. raise the worker. `request_id` is the client's, and it is what makes a retry safe
-curl -sS -K $K -H 'Content-Type: application/json' "$F/api/runs/start" \
-  -d '{"ref":"REF","request_id":"ID","profile":"WORKER_PROFILE","instruction":"..."}'
-
-# 3. watch it. A reload of /tasks/REF resumes; so does the same GET from a kept cursor
-curl -sS -K $K "$F/api/runs/RUN" | python3 -m json.tool
-
-# 4. review it, by its result, once it has ended
-curl -sS -K $K -H 'Content-Type: application/json' "$F/api/runs/review" \
-  -d '{"request_id":"ID2","profile":"REVIEWER_PROFILE","worker_run_id":"RUN"}'
-```
-
-Profiles come from the installation's head registry and must declare `runtime = "local-pty"`; others are
-refused by name. After a registry change, see [Updating the service](#updating-the-service).
-
-Repeating a request with the same `request_id` and inputs returns the existing run (same run id, pid,
-workspace); different inputs are refused. That is the recovery for a reload, reconnect or retry.
-
-On a card page the state column is what the process did (`running`, `finished`, `process_failed`,
-`source_unavailable`, `unknown`, with `(open)` or `(over)`); the outcome column is what it produced
-(verdict, result summary, exit status).
-
-### Opening a sprint from the browser
-
-Routes `GET /sprints/new`, `POST /sprints` and `GET /sprints/{ref}`; contract in
-[Protocols](PROTOCOLS.md#opening-a-sprint-from-a-browser). The form offers this installation's products,
-open issues, registered projects and head profiles. Fill in goal and Definition of Done, tick at least one
-issue and one project, choose the observer, and leave worker and reviewer on "the observer chooses" unless
-a role must be pinned. It calls the same `sprint_create` operation as the CLI, as role `po`, actor `web`.
-The browser does not offer `none`; use `ummanu sprint create --observer none` for that.
-
-"Start this sprint" is the create; the tick raises the observer. The sprint page says:
-
-| what the page says | what to do |
-| --- | --- |
-| saved — no observer is up for it yet | wait for the next tick; `ummanu sprint status --ref REF` agrees |
-| running — an observer head is up | nothing |
-| stopped — an observer was raised for it and is not alive | look at the dispatcher; do not resubmit |
-| no observer — this sprint declared none | nothing |
-| not established — this could not be read at all | production state unreadable; the sprint fields are still true |
-
-`saved` long after a tick is a dispatcher question, not a create problem.
-
-The form keeps one request id while open, so double submits reach one sprint. If it says the sprint exists
-and its request did not finish, submit **the same form again** without reloading; a reloaded form is a new
-request id and can create a second sprint. A refusal returns the form with your values, the reason in the
-board's words, and a fresh request id (except the part-done case, which keeps id and values); the block at
-the top says which.
-
-A POST from another site is refused with 403 based on `Origin`. Clients sending none (`curl`, `ummanu
-web-run`, the diagnostics above) are unaffected; to imitate a browser send `-H "Origin: https://HOST"`.
-
-### Updating the service
-
-Code: `ummanu upgrade` moves the checkout and its `web` step restarts and probes the transport
-([Updating the published application to `main`](#updating-the-published-application-to-main)).
-
-Head profiles: edit the canonical registry, then materialize:
-
-```bash
-$EDITOR INSTANCE/heads/heads.toml
-cd ~/ummanu && python3 -P -m ummanu upgrade --instance INSTANCE --no-pull
-```
-
-Never edit `<data>/heads/heads.yaml`: it is a generated snapshot pinned by `<data>/heads/source.yaml`, and an edited one
-is rejected by the tick. The web process caches the registry, so a regenerated snapshot is a `web` step
-restart reason (`the head registry snapshot changed`). If the upgrade stopped before its `web` step, restart
-by hand:
-
-```bash
-sudo systemctl restart ummanu-web.service            # the front is PartOf= and comes with it
-curl -s -o /dev/null -w '%{http_code}\n' localhost:8787/api/system   # 200
-```
-
-A `validation` refusal saying a profile "is not launchable" right after a registry change usually means
-the process was not restarted.
-
-## The published web front
-
-`ummanu-web-front.service` is Caddy (Ubuntu archive) terminating TLS and checking a password with
-`basicauth`, proxying to the loopback transport. The bcrypt hash comes from the secret store. Commands and
-guard contract: [Protocols](PROTOCOLS.md#publishing-the-pipeline-the-guarded-front).
-
-**The address** is `https://HOST/` for each rendered `--site`; the account is `owner`. Plain `http://`
-redirects.
-
-**Certificates.** A site that is a DNS name gets a publicly trusted certificate from a public CA
-through Caddy's automatic ACME: the name needs public DNS pointing at this host and inbound 80 and 443
-open for the HTTP-01 or TLS-ALPN-01 challenge. Caddy keeps the account and certificate under
-`DATA_DIR/webfront/caddy` and renews it. An IP literal or a local name (`localhost`, `*.localhost`, a
-single-label name, `*.local`, `*.internal`) has no public certificate, so it gets one from Caddy's
-internal CA, and the rest of this section applies to it.
-
-**First visit.** On an internal-CA site, browsers show a full-page warning
-(Firefox *Warning: Potential Security Risk Ahead*; Chrome *Your connection is not private*,
-`NET::ERR_CERT_AUTHORITY_INVALID`). The connection is TLS either way; accept the warning (*Advanced* →
-*Accept the risk* / *Proceed*) and the password prompt follows.
-
-**Trusting the root.** The root is `DATA_DIR/webfront/caddy/pki/authorities/local/root.crt` on the host.
-The front never installs it anywhere. Copy it to the browser's machine:
-
-```bash
-# copy it to the machine the browser runs on
-scp USER@HOST:ummanu-data/webfront/caddy/pki/authorities/local/root.crt ummanu-root.crt
-```
-
-Import it as a trusted **certificate authority**: Firefox *Settings → Privacy & Security → Certificates →
-View Certificates → Authorities → Import* with *Trust this CA to identify websites*; macOS Keychain Access
-(*System* keychain, *Always Trust*); Chrome on Linux *Settings → Privacy and security → Security → Manage
-certificates → Authorities*. Skipping this is fine: only the warning changes.
-
-### Setting or reading the password
-
-Values never travel through argv:
-
-```bash
-# the owner types their own, and it is read from stdin
-python3 -P -m ummanu web-front set-password --instance INSTANCE --stdin
-
-# or the product generates one from `secrets` and stores it
-python3 -P -m ummanu web-front set-password --instance INSTANCE --generate
-```
-
-Read the current one back (writes a mode-0600 env file outside the repository):
-
-```bash
-python3 -P -m ummanu secret materialize --instance INSTANCE --target file
-cat ~/ummanu-data/webfront/owner-password.env      # UMMANU_WEB_FRONT_PASSWORD=...
-```
-
-A new password takes effect after render and restart:
-
-```bash
-python3 -P -m ummanu web-front render --instance INSTANCE \
-  --site https://HOST [--site https://ADDRESS ...]
-sudo systemctl restart ummanu-web-front.service
-```
-
-### Web front sites
-
-The addresses the front answers on are instance config, `host.web_front.sites` in `instance.yaml`:
-
-```yaml
-host:
-  web_front:
-    sites:
-      - "https://HOST"
-      - "https://ADDRESS"
-      - "https://[IPV6-ADDRESS]"
-```
-
-The rendered Caddyfile is data-directory state, outside every checkpoint and snapshot, because it
-holds the hash; `instance.yaml` travels with the live root. So `install`, `recover` and `upgrade`
-render `DATA_DIR/webfront/Caddyfile` from this list in their `web-front-config` step, before the
-`host` step enables and starts the front. The step runs `ummanu web-front render` as the owner of the
-installation key (as root it crosses to that account, the way instance Git does), so the file is
-written by the account whose Caddy reads it. A file already holding the same text is left alone
-(`unchanged web-front-config: … current`); a rewrite makes the `web` step restart the pair.
-The front proxies to the port the installed `ummanu-web.service` serves as systemd starts it: the
-last `ExecStart=` across the unit file and its `ummanu-web.service.d/*.conf` drop-ins in lexical
-order, an empty `ExecStart=` resetting it. A drop-in that moves the transport to another loopback
-port therefore survives upgrades, and the `web` step probes that same address.
-
-**Changing them.** Edit the list in `instance.yaml`, as any other instance config, then:
-
-```bash
-ummanu upgrade --instance INSTANCE --no-pull     # renders, then restarts the pair
-```
-
-`ummanu web-front render … --site …` by hand still works, but the next install, recover or upgrade
-renders the configured list again.
-
-**Without the setting.** An enabled front with no `host.web_front.sites`:
-
-- `upgrade` keeps an existing Caddyfile byte for byte and renders nothing
-  (`unchanged web-front-config: … kept as it is: host.web_front.sites is not set`); with no file
-  either, the step is `skipped` with the same advice, and the `host` step's `caddy validate` fails
-  on the missing file as it always did;
-- `install` and `recover` refuse at prerequisites (`web-front prerequisite failed: …`), naming the
-  setting and the render command, before any live write.
-
-To move an installation that rendered its file by hand onto the setting, copy the site line of the
-current file into the list (each comma-separated address becomes one entry) and run the upgrade
-above; the same addresses render the same file:
-
-```bash
-grep -E '^https://' ~/ummanu-data/webfront/Caddyfile     # e.g. https://HOST, https://ADDRESS {
-```
-
-### Starting, updating and stopping
-
-```bash
-sudo systemctl status ummanu-web.service ummanu-web-front.service
-sudo systemctl restart ummanu-web-front.service       # after a render
-sudo systemctl stop ummanu-web-front.service          # off the public interfaces, now
-python3 -P -m ummanu status --instance INSTANCE   # both units, enabled and active
-```
-
-The front is `PartOf=ummanu-web.service`: restarting or stopping the transport does the same to the
-front. Both are `Restart=always` with a three-second delay. Units roll out through `ummanu reconcile
-apply`; the Caddyfile does not, because it holds the hash — `web-front render` writes it under
-`~/ummanu-data/webfront/`, mode 0600, untracked, from the [configured sites](#web-front-sites). `ExecStartPre` runs `caddy validate`, so a broken
-render fails the start instead of taking down a running front.
-
-### Updating the published application to `main`
-
-`ummanu-web.service` runs the product from the configured editable checkout. A running process keeps
-the code it imported at start but reads bundled schemas and other lazy files from the checkout as it is
-now, so a checkout that moves under a running process can stop it answering. The supported update is one
-command:
-
-```bash
-ummanu upgrade --instance INSTANCE      # `pull` fast-forwards ~/ummanu onto main
-```
-
-Its `web` step runs after `pull`, `dependencies`, `head-registry` and `host` succeed, restarts
-`ummanu-web.service` (the front follows) and probes it. A failure in an earlier step stops the run before
-the restart. Run the upgrade as the installation owner from the installed checkout
-(`/home/dev/ummanu/.venv/bin/ummanu`), never from a task workspace: without `--product-root` it
-materializes the configured checkout.
-
-The `host` step uses the complete `packaging/systemd` catalogue of the selected target checkout,
-including steward, retro and deep sweep. Component opt-outs and `host.foreign_units` exclude units
-from its desired state. The existing managed manifest authorizes writes and runtime repairs;
-an installed name alone does not confer ownership. An unchanged owned timer that is enabled but
-inactive needs `start`; a disabled required unit needs `enable --now`. Healthy repeated runs leave
-both the files and runtime unchanged. `--dry-run` names these repairs without applying them.
-
-Upgrade verify and doctor use `host.unit_runtime_expectations` and `host.assess_unit_runtime`.
-Required timers and long-running services must be enabled and active. Timer-triggered oneshot
-services remain installed and owned but need neither persistent state. Verify collects fresh
-runtime state after materialization, so unchanged bytes and a current manifest cannot hide an
-inactive timer or a missing catalogue file. Doctor uses the installation-pinned checkout's
-catalogue; upgrade uses its explicit target. Neither selects units from the caller's working tree.
-
-Packaged units use the system manager in `/etc/systemd/system`, with services running as the
-resolved installation owner. `infra.systemd.SystemdObservation` supplies the shared bounded probes
-through `systemctl --system`, independently of root or another shell account. An execution or
-manager/bus connection failure is explicitly unavailable and suppresses inventory comparisons;
-a native nonzero status carrying `inactive` is an observed inactive state. The historical
-unreachable operator user bus does not establish a user-unit installation or Orca schedule owner.
-Fixture and offline diagnostics retain their no-live-probe behavior. Web, memory and PO process
-receipts still bind the same PID, kernel start ticks, invocation id and process inputs; their
-format and the PO's deferred-until-idle restart are unchanged.
-
-Restart reasons, from repository-relative changed paths:
-
-| reason | what moved |
-| --- | --- |
-| `product code or dependencies changed` | `src/` (`ummanu`, the background agents' `ummanu.automations` included), `pyproject.toml`/`uv.lock`/`requirements.txt`, or a reinstall by `dependencies` |
-| `bundled schemas changed` | `src/ummanu/schemas/` |
-| `a web unit file changed` | `ummanu-web.service` or the front unit |
-| `the head registry snapshot changed` | `<data>/heads/heads.yaml` regenerated |
-| `the web front configuration was rendered` | `web-front-config` rewrote `<data>/webfront/Caddyfile` |
-
-| line | meaning |
-| --- | --- |
-| `changed   web: restarted ummanu-web.service and probed http://127.0.0.1:8787/api/system -> 200; wrote web process receipt: ...` | replaced, answered, receipt written |
-| `unchanged web: web process receipt verified: ...` | the active process generation matches the receipt for this revision and inputs |
-| `skipped   web: ummanu-web.service is not installed …` / `… is installed but not active; an upgrade does not start it` | the web receipt step has no active transport to reconcile; `host` starts enabled canonical services and `verify` checks their required state |
-| `failed    web: …` | see below |
-
-An empty pull does not prove the process is current: a checkout the dispatcher advanced, or a missing
-receipt, makes `--no-pull` restart once. Between upgrades, `ummanu doctor` reports such a process as
-`process_stale` (`` web runs <old>, checkout is <new>; run `ummanu upgrade` ``) or
-`process_receipt_unreadable`, and the dashboard's Installation panel shows the same line per web,
-memory and PO process, as a warning when stale or unreadable and as `<service> runs <revision>,
-current` otherwise ([Status and doctor](#status-and-doctor)). Neither restarts anything.
-`DATA_DIR/web/process-receipt.json` (mode 0600) is runtime evidence of the process generation,
-revision and input hashes, excluded from backups. A missing or
-mismatched receipt is stale, never `unchanged`; do not copy or edit it.
-
-`--dry-run` compares `HEAD` with `origin/<branch>`, names the actions the target revision would cause
-(`would restart ummanu-web.service and probe ...`), and writes nothing.
-
-`upgrade` restarts onto the dependency set `dependencies` left. That step reinstalls when the venv does
-not match the checkout by its receipt ([Upgrade](#upgrade)); it does not inspect a venv edited by hand
-behind a matching receipt.
-
-#### When the restart or the probe fails
-
-*The restart failed* (`restarting ummanu-web.service failed: …`): nothing was probed; the old process may
-or may not run.
-
-```bash
-systemctl is-active ummanu-web.service
-sudo journalctl -u ummanu-web.service -n 50 --no-pager
-```
-
-*The probe failed* (`ummanu-web.service restarted but the loopback probe failed:
-http://127.0.0.1:8787/api/system did not answer 200 within 20s …`): the new process cannot serve. The
-message gives the last answer (`HTTP 500` or a socket error). An unexpected failure is a `500` carrying a
-reference; the journal line under it names the exception and call site:
-
-```bash
-sudo journalctl -u ummanu-web.service -n 50 --no-pager     # the reference, the class, the frames
-curl -s -o /dev/null -w '%{http_code}\n' localhost:8787/api/system
-```
-
-**Rollback** is the checkout plus `upgrade --no-pull` (`upgrade` is `--ff-only`):
-
-```bash
-git -C ~/ummanu log --oneline -3                  # the revision to go back to
-git -C ~/ummanu switch --detach <previous-sha>
-ummanu upgrade --instance INSTANCE --no-pull
-```
-
-`git switch` alone leaves the head-registry pin, units, dependencies and the memory and web processes as
-the upgrade put them. `upgrade --no-pull` realigns them against the moved checkout: the venv and the memory
-service through their receipts, the web transport through its own (the front is `PartOf=` and comes with
-it). See [Taking the slice down, and rolling the application back a
-revision](#taking-the-slice-down-and-rolling-the-application-back-a-revision).
-For a target revision older than `bb43b5f`, that revision's `upgrade` has no
-dependency or memory receipts. After `ummanu upgrade --no-pull`, also run
-`"$HOME/ummanu/.venv/bin/pip" install -e "$HOME/ummanu[dev,memory]"` and restart
-`ummanu-memory.service`.
-
-When an upgrade did not finish, or a service was restarted by hand, check whether the process is newer than
-the checkout:
-
-```bash
-git -C ~/ummanu rev-parse --short HEAD                        # which revision is checked out
-git -C ~/ummanu reflog show --date=iso -1 HEAD                # when that checkout last moved
-systemctl show -p ExecMainStartTimestamp ummanu-web.service   # when the process started
-```
-
-The process start (UTC) must be later than the reflog time (local time with offset). If the reflog has no
-entry, ask the running process for a route only the expected code has, for example
-`curl -s -o /dev/null -w '%{http_code}\n' localhost:8787/sprints/new`. The head-registry pin in
-`<data>/heads/source.yaml` (printed by `ummanu status`) is written early in the upgrade and never proves the
-upgrade finished or the process was replaced; a pin ahead of the checkout indicates a `git switch` rollback
-without `upgrade`.
-
-A request in flight during the restart fails; a reload a moment later reaches the new code.
-
-### Taking the slice down, and rolling the application back a revision
-
-**Taking the slice down** is `sudo systemctl stop ummanu-web-front.service`; the transport and pipeline
-keep running ([Rolling back to before this front existed](#rolling-back-to-before-this-front-existed)).
-
-**Rolling the application back a revision** while staying published: move the tree, then run
-`upgrade --no-pull` against it (the upgrade last):
-
-```bash
-git -C ~/ummanu log --oneline -10     # `git -C ~/ummanu reflog` says what was installed when
-git -C ~/ummanu switch --detach <revision>
-ummanu upgrade --instance INSTANCE --no-pull
-```
-
-- `upgrade --no-pull` compares the venv and the memory service with the moved checkout through the
-  dependency and memory process receipts ([Upgrade](#upgrade)), and reconciles both: it reinstalls the
-  product with every extra the installation uses when the dependency manifests differ, and restarts the
-  memory service when its revision, code, dependencies, model or pack differ. The `web` step restarts the
-  transport through its own receipt. Do not install `[dev]` or restart units by hand.
-- An `upgrade` that ends `status: failed` did only the steps printed before the failure; it rolls nothing
-  back.
-
-For a target revision older than `bb43b5f`, that revision's `upgrade` has no
-dependency or memory receipts. After `ummanu upgrade --no-pull`, also run
-`"$HOME/ummanu/.venv/bin/pip" install -e "$HOME/ummanu[dev,memory]"` and restart
-`ummanu-memory.service`.
-
-A detached checkout makes the next upgrade's `pull` refuse by name. Return explicitly, the same way:
-
-```bash
-git -C ~/ummanu switch main
-ummanu upgrade --instance INSTANCE --no-pull
-```
-
-### A snapshot of the whole thing, in one go
-
-No password, nothing written to the installation:
-
-```bash
-{
-  date -Is
-  git -C ~/ummanu rev-parse HEAD
-  git -C ~/ummanu status --porcelain
-  systemctl show -p ActiveState -p SubState -p ExecMainStartTimestamp \
-    ummanu-web.service ummanu-web-front.service
-  ss -ltnp '( sport = :8787 or sport = :443 )'
-  ummanu status --instance INSTANCE
-  ummanu web-front check --instance INSTANCE
-  for path in / /api/system /api/tasks/project-1/events; do
-    printf '%s ' "$path"
-    curl -sk -o /dev/null -w '%{http_code} %{size_download}\n' "https://HOST$path"
-  done
-} 2>&1 | tee ~/ummanu-data/webfront/snapshot-$(date -u +%Y%m%dT%H%M%SZ).txt
-```
-
-It shows the served revision and tree cleanliness, both units, that the transport is on `127.0.0.1:8787`
-and only Caddy on `443`, the installation view, unguarded routes, and what an unauthorised client gets.
-
-### Auditing what is exposed
-
-```bash
-python3 -P -m ummanu web-front check --instance INSTANCE
-```
-
-It parses the running configuration against every published route and prints `"unguarded": []`, or exits
-3 naming the routes.
-
-Over the wire, an unauthorised client must get 401 and no body:
-
-```bash
-for path in / /tasks/project-1 /api/system /api/tasks/project-1 \
-            /api/tasks/project-1/events /api/runs/x; do
-  printf '%s ' "$path"
-  curl -sk -o /dev/null -w '%{http_code} %{size_download}\n' "https://HOST$path"
-done
-curl -sk -o /dev/null -w '%{http_code}\n' -X POST -d '{}' https://HOST/api/runs/start
-```
-
-Every line must read `401 0`. A `200` is an incident: `sudo systemctl stop ummanu-web-front.service`
-removes the public listener at once and leaves the pipeline running; then investigate.
-
-### Rolling back to before this front existed
-
-Nothing in the pipeline depends on either unit. In increasing permanence:
-
-```bash
-# 1. off the public interfaces, this second; the transport and the pipeline keep running
-sudo systemctl stop ummanu-web-front.service
-
-# 2. rehearse or run guarded on loopback only — the same file, one line different
-python3 -P -m ummanu web-front render --instance INSTANCE \
-  --site https://HOST --bind 127.0.0.1
-sudo systemctl restart ummanu-web-front.service
-
-# 3. permanently: disable both halves, then let reconcile remove the units
-sudo systemctl disable --now ummanu-web-front.service ummanu-web.service
-```
-
-For 3, set `host.components.web.enabled: false` and `host.components.web-front.enabled: false` in
-`instance.yaml` and run `ummanu reconcile apply`. Delete `~/ummanu-data/webfront/` if wanted; drop the
-password and hash with `ummanu secret remove --id web-front-password` and `--id
-web-front-password-hash`. Remove Caddy with `sudo apt-get remove caddy`; `caddy.service` is masked so the
-package never starts an unconfigured listener (`sudo systemctl unmask caddy.service` to undo).
-
-### When it is unreachable
-
-| symptom | what it means | what to do |
-| --- | --- | --- |
-| connection refused / times out from outside | the front is not listening, or the network is in the way | `ss -ltn '( sport = :443 )'`; `sudo systemctl status ummanu-web-front.service` |
-| the unit is `activating (auto-restart)` | `caddy validate` refused the configuration | `journalctl -u ummanu-web-front.service -n 50`; re-render |
-| `permission denied` binding 443 | the capability is not in effect | `systemctl cat ummanu-web-front.service` must show `AmbientCapabilities=CAP_NET_BIND_SERVICE` |
-| a certificate warning that will not go away | no trusted root | see *Trusting the root*; not a failure |
-| 401 with the right password | the running configuration is older than the store | re-render and restart; `web-front check` prints the file the unit reads |
-| 502 after the password | the loopback transport is down | `sudo systemctl status ummanu-web.service`, then `curl -s localhost:8787/api/system` |
-| a section is marked unavailable | a source below the transport refused | see *Diagnosing it* |
-| every route answers `500` with `reference: <id>` | an unexpected failure escaped; a stale process against a moved checkout is the known cause | grep the reference in `journalctl -u ummanu-web.service`, then *Updating the published application to `main`* |
-
-SSH is unaffected by the front; if it is wedged, SSH in and stop it.
 
 ## Units
 
@@ -3654,433 +2090,3 @@ PRODUCT_ROOT/.venv/bin/python3 -m pip install --no-deps -e PRODUCT_ROOT
 Use Doctor's product root. Do not run `uv sync`, delete a task workspace, rewrite editable metadata, add
 `PYTHONPATH`, attempt an automatic repair, or patch the unit by hand. The next valid tick closes the
 incident.
-
-## Upgrade
-
-`ummanu upgrade --instance <dir>` pulls a new product version and re-materialises the installation. It is
-idempotent once materialized state, including an active web process receipt, is current.
-
-```bash
-ummanu upgrade --instance INSTANCE --dry-run   # decide everything, write nothing
-ummanu upgrade --instance INSTANCE
-```
-
-Each step prints `changed`, `unchanged`, `skipped` or `failed`; the first failure stops the run:
-
-| step | what it does |
-| --- | --- |
-| `pull` | `git fetch` plus `merge --ff-only`; a dirty checkout is refused |
-| `registries` | read the skill manifest, instance overlay, head canon and memory pack; an unreadable or undeliverable registry stops the run before any write |
-| `memory-pack` | materialize the shipped memory pack into the memory canon |
-| `runtime-owner` | after a root-run upgrade, give `runtime.env`, `.gitignore` and `.git` back to the runtime user; a malformed `runtime.env` fails here |
-| `dependencies` | compare the venv with the checkout through the dependency receipt (tracked-manifest digest, extras, venv path); on a mismatch, a snapshot install or a wrong Ruff pin, `pip install -e <root>[dev,…]` with every extra this installation uses, then write the receipt |
-| `dependency-provenance` | import `ummanu`, psycopg, SQLAlchemy and Alembic with `-P` from the selected root and venv |
-| `board-store-provision` | no-op before provisioning; otherwise verify/start the pinned `postgres:16` service and volume without rotating credentials; a missing volume is refused |
-| `board-store` | connect as owner and apply Alembic to the shipped head |
-| `board-store-roles` | verify owner/app/read credentials, attributes and privilege boundaries |
-| `memory-clients` | reconcile the `po_memory` MCP entries (Claude, `~/.codex` and an existing `DATA_DIR/codex-home`, seeding what it lacks) without touching provider login state |
-| `codex-home` | seed `AGENTS.md` and `config.toml` copy-once into `DATA_DIR/codex-home`; never `auth.json`, never the legacy Orca home ([Codex home](#codex-home-codex_home)) |
-| `git-hooks` | point the runtime user's global `core.hooksPath` at the product's shipped hooks ([Host pre-push hook](#host-pre-push-hook)) |
-| `po-workspace` | materialize the PO head's working directory; its notes file is never rewritten |
-| `interactive-workspace` | compose `DATA_DIR/interactive/AGENTS.md` from the product's shared part and the live root's `persona/AGENTS.md`, write `CLAUDE.md`, hand the tree to the runtime user ([The interactive head](#the-interactive-head-and-its-workspace)) |
-| `head-registry` | generate `<data>/heads/heads.yaml` and `<data>/heads/source.yaml` from the canon; no Git call |
-| `instance-packing` | on a live root that is still a Git work tree, keep its local Git packing controls bounded, with implicit `gc --auto` off (`gc.auto=0`, `maintenance.auto=false`); `skipped` on a plain live root ([Recovery](RECOVERY.md#local-git-packing-controls)) |
-| `role-worktrees` | fast-forward role worktrees onto the base branch |
-| `pipeline-state` | restore the dispatcher's untracked run journals (`state/pipeline/`) from the instance checkpoint; a live journal that does not extend the checkpoint fails the step and is never overwritten |
-| `role-skills` | `role_skills sync` into shell skill directories |
-| `po-workspace-owner` | hand the whole PO workspace, delivered skills included, to the runtime user |
-| `web-front-config` | render `DATA_DIR/webfront/Caddyfile` from `host.web_front.sites` before `host` starts the front; with no sites in instance config the existing file is kept byte for byte |
-| `host` | `reconcile apply`: units from `packaging/systemd` |
-| `memory` | start a stopped memory service; restart an active one whose process receipt is missing, belongs to another process or binds another revision, source, dependency digest, `MEMORY_MODEL` or pack digest (or whose code, unit or pack this run changed); then a bounded `memory_list` read and a new receipt |
-| `po` | start a stopped `ummanu-po.service`; restart an active one whose process receipt is missing, of another process or bound to another revision or digest, without killing a running PO turn (idle, it restarts now; busy, the restart is reported deferred); skipped when the component is opted out |
-| `web` | for an active transport, verify its process receipt or restart, probe loopback, write the receipt after 200 |
-| `verify` | repeat dry run; the second rollout must be a no-op |
-
-Flags: `--no-pull`, `--base-branch`, `--product-root`, `--runtime-user`, `--json`.
-
-`dependencies` and `memory` decide by installed state, not by what this run's `pull` moved, so a checkout
-moved outside `upgrade` (a manual reset or pull, `--no-pull`, a recreated checkout) is caught by the next
-run. Each line names what it compared, for example `unchanged dependencies: venv matches checkout (deps
-sha256 1a2b3c4d5e6f, extras dev,memory)` or `changed dependencies: …: deps sha256 1a2b3c4d5e6f ->
-4d5e6f7a8b9c`. The required extras are `dev`, plus `memory` when the memory unit is installed or active,
-plus any declared extra whose distributions the venv already carries. The receipts are
-`DATA_DIR/upgrade/dependency-receipt.json` and `DATA_DIR/upgrade/memory-process-receipt.json` (mode 0600,
-excluded from backups). A missing, unreadable or malformed receipt means the work is done, never
-`unchanged`; do not copy or edit them.
-
-Process receipts for memory, web (`DATA_DIR/web/process-receipt.json`) and PO
-(`DATA_DIR/po-service/process-receipt.json`) share the bounded reader and private atomic publisher in
-`ummanu.infra.process_receipts`. Their released version-1 paths and JSON bytes are unchanged: memory
-and web bind a unit; PO publishes its own process identity without a unit field. Reads reject
-nonregular files, final symlinks, files over 64 KiB and malformed envelopes, including boolean versions.
-Existing valid receipts need no migration or deletion. Missing or stale receipts are repaired by the
-normal producer: upgrade after a successful memory/web probe, or the PO service when it starts.
-
-The packaged systemd timers are the only schedule owner of the background roles (curator, retro,
-steward). Before sprint:1459 they ran as Orca automations; upgrade no longer creates, repoints or
-deletes any, and `doctor` does not report them.
-
-When `pull` advances the checkout, the process re-executes `python -P -m ummanu` from the pulled checkout
-with the same arguments and changed paths, so steps new in that revision run in the same upgrade.
-`--no-pull` runs the current schedule once; `--dry-run` fetches and reports without moving anything.
-
-If `host` reports `unowned names in our namespace`, resolve it as in
-[Ownership and fail-closed behaviour](#ownership-and-fail-closed-behaviour).
-
-### Upgrading from another checkout
-
-`--product-root` names the checkout to install; every step reads only it (skill manifest and roles,
-`packaging/systemd`, agent specs, role worktrees, and its head canon when the installation owns none).
-`ummanu role-skills audit|sync --product-root <checkout>` delivers skills alone.
-
-Without `--product-root`, install and upgrade materialize the configured checkout (`UMMANU_REPO`, else
-`$HOME/ummanu`), not the directory the command runs in. `install` and `recover` refuse a path with no
-product. A first install from a checkout other than `~/ummanu` names it with `--product-root`.
-
-The selected checkout is written into the dispatcher unit as `UMMANU_REPO` and rendered into every
-launched head's command line, so heads import the installed product.
-
-### Path precedence
-
-No absolute product path is shipped. First hit wins:
-
-| what | order |
-| --- | --- |
-| the installation | `--instance` / `UMMANU_INSTANCE`, else `~/ummanu-data/instance` (refused when absent) |
-| the product checkout a head imports | `UMMANU_REPO`, else `$HOME/ummanu` |
-| the checkout an install or upgrade materializes | `--product-root`, else `UMMANU_REPO`, else `$HOME/ummanu` |
-| the product skill manifest | `--product-root`, else `UMMANU_ROLE_SKILLS_MANIFEST`, else the configured checkout's |
-| the checkout a launcher starts a role out of | `UMMANU_RUNTIME_PYTHONPATH`, else `UMMANU_REPO`, else `$HOME/ummanu` |
-| the packaged units a plan or a doctor run compares against | the checkout named by the command, else the one `<data>/heads/source.yaml` recorded, else `UMMANU_REPO`, else `$HOME/ummanu` |
-| the account an upgrade materializes for | `--runtime-user`, else the owner of the instance directory |
-| a skill's shell root | the manifest's `root`, expanded against the installation owner's home |
-| a skill's command link | `UMMANU_BIN_DIR`, else `<owner home>/bin` |
-| a role worktree | `UMMANU_WORKSPACES_ROOT`, else `<owner home>/orca/workspaces` |
-| the role runtime env file | `UMMANU_RUNTIME_ENV_FILE`, else `TA_RUNTIME_ENV_FILE`, else `<instance>/runtime.env` |
-| the head registry a tick reads | `UMMANU_HEADS_REGISTRY`, else the selected instance's `<data>/heads/heads.yaml` (a missing one is an error naming `ummanu upgrade`), else, with no instance selected, the running checkout's default |
-
-`~` in a shipped manifest and `$HOME` in a shipped entry point mean the installation owner's home, resolved
-once per upgrade, so a repair run as root writes under the owner rather than `/root`. Skill sources resolve
-beside their manifest. `ummanu role-skills sync` run by hand uses the caller's home. Nothing falls back
-to the checkout the running module was imported from; an offline `doctor` compares against the checkout
-recorded in `<data>/heads/source.yaml`.
-
-### The installation's head registry
-
-A live tick reads only the installation's `<data>/heads/heads.yaml` and matching `source.yaml` (canon,
-checkout, revision, snapshot digest); a stale or incomplete pair fails before routing. Only `ummanu
-upgrade` (and `recover`) writes that pair, as generated state in the data directory that is never
-committed or pushed, so editing a product checkout's canon does not affect a running installation.
-
-A live root's own `heads/heads.yaml` and `heads/source.yaml` are never read. When
-`<data>/heads/heads.yaml` is absent, every reader fails with an error that names `ummanu upgrade
---instance LIVE_ROOT`, which generates the pair ([Recovery](RECOVERY.md#fresh-install-and-recovery)).
-
-An installation owns its registry by keeping `heads/heads.toml`; otherwise it materialises from the
-product's small shipped default (a Claude and an OpenAI subscription, cross-family fallbacks, one default
-per role, no installation policy). A present but unusable `heads/heads.toml` fails the upgrade by name.
-
-The old top-level `heads` array in `instance.yaml` remains accepted but is ignored; it does not select
-models or create systemd services. Existing `systemd:head:*` ownership records and their unit files
-are retained. If a packaged unit needs the same name, reconcile refuses until the operator explicitly
-resolves that legacy ownership, even when the old unit file is missing.
-
-`ummanu status --json` returns `installation.head_registry` (`snapshot`, `canonical`, `canonical_owner`
-`instance`/`product`, `product_root`, `revision`, `error`). `error` is set when the pin was never written on
-this version or the snapshot is broken.
-
-`[role_defaults]` routes worker and reviewer heads and the curator, retro and steward heads; it does not
-route observers (`role_defaults.observer` only labels an observer record with no sprint to read). An
-`automation.toml` `head` is a last resort. Packaged role units export `UMMANU_INSTANCE` and their
-`runtime.env` path; dispatcher-launched heads get both on their command line. `UMMANU_INSTANCE` in a
-`runtime.env` never overrides them.
-
-### Manual curator routing in an instance canon
-
-This is a deferred, manual operator procedure for an installation whose private
-`INSTANCE/heads/heads.toml` already declares the Terra tier `profiles.codex-terra-high`. It changes only that instance
-canon. Do not add the curator's profile choice, its model, or its account policy to
-`src/ummanu/runtime/heads.toml`: the product file remains the portable fallback for an installation
-with no canon of its own.
-
-Before changing the role default, record the current `role_defaults.curator` as `PREVIOUS_PROFILE`. Inspect the
-existing `profiles.codex-terra-high` without editing it: it must remain a Codex profile with
-`model = "gpt-5.6-terra"` and `effort = "high"`, and its declared `fallback` sequence must name existing profiles.
-The fallback is instance policy. Record its current order and do not invent, delete, or reorder it as part of this
-routing change. If the profile is missing, malformed, has a different model or effort, or has an invalid fallback,
-stop. That is a separate canon-policy decision, not a reason to edit the portable registry or make a replacement
-profile here.
-
-Change the existing instance table only as follows:
-
-```toml
-[role_defaults]
-curator = "codex-terra-high"
-```
-
-`ummanu-curator.timer` is the sole scheduler owner when the curator component is enabled. The Orca curator
-automation must remain disabled: it is a leftover of the schedule before sprint:1459, and removing it is a PO action
-(A20 step 10). This installation's curator component must remain disabled for this deferred route change. Verify the latter read-only against the selected installation:
-
-```bash
-UMMANU_INSTANCE=INSTANCE python3 -P -m ummanu automations health
-```
-
-The output must retain the `DISABLED curator` line. Do not change `host.components.curator`, run `systemctl`, start or stop a service or timer, invoke the curator, run a production
-baseline/backfill, write or delete a fact, reindex, or run a canary. Routing a role authorizes none of those actions.
-
-After a separately approved instance-canon edit, materialize it manually with the normal instance rollout, for
-example `ummanu upgrade --no-pull --instance INSTANCE --product-root PRODUCT_ROOT`. Confirm with
-`ummanu status --json --instance INSTANCE` that the head-registry canonical owner is `instance` and that the new
-snapshot was written. The routing assignment has no automatic rollout, shim, migration, or dependency step. The
-routing change takes effect only for a later eligible scheduled run; it does not justify a
-manual invocation. To roll back, restore `role_defaults.curator = "PREVIOUS_PROFILE"` in the same private canon,
-leave `profiles.codex-terra-high` and its fallback untouched, repeat that same manual materialization, and confirm the
-resulting instance snapshot. Do not delete the profile or alter scheduler ownership during rollback.
-
-The role route does not widen the curator protocol. A fact-bearing pending batch remains bound to its curator workspace, run and
-session identity, its selected-project or all-backlog selector, and its starting cursors. Replay or advance with a
-different identity or selector fails closed.
-
-A role-workspace move is the one supported resolution of a foreign identity: run `ummanu automations curator rebind
---dry-run`, read the plan, then `ummanu automations curator rebind` with the curator's identity (from the role
-workspace, or with `UMMANU_CURATOR_WORKSPACE` set to it). Run it after a move of the curator's workspace and Claude
-project directories, such as the sprint:1475 rename, and before the next tick, which otherwise refuses with
-`belongs to a different run identity` and names this verb. It follows only the known moves
-(`automations.agents.curator.move_paths.claude_move_paths`), never a string replace, and runs under the cursor-settlement lock:
-
-- the pending identity is rebound only when its workspace is a known old path that no longer exists and the rebound
-  identity is the current run's; the facts in the batch are kept, its cursor keys follow the same moves and its batch
-  id is re-signed. A workspace outside the moves, an old workspace that still exists, or a pending starting cursor
-  that disagrees with the carried cursor is refused with a named reason, and nothing is written;
-- a watermark cursor under a moved Claude project directory goes to its new key only when the old file is absent,
-  the new file exists, and the new key holds no cursor or one equal to or behind it. A new key already ahead wins and
-  the old key is dropped; a cursor never moves backwards. Keys outside the moves, keys whose old file still exists
-  and cursors of different kinds are left as they are. A carried transcript is read from its cursor, so only its new
-  turns are harvested;
-- a run that changes state first appends one `rebind` line to `runs.jsonl` (append-only: never read or replaced)
-  with the counts (rebound, carried, superseded, pending keys, skipped by reason), the from/to workspace and
-  `state_digest`, the digest of the `pending.json` and `watermark.json` it is about to publish; only then does it
-  publish them. A failed append changes nothing. A failed publication is rolled back and followed by a `rebind-failed`
-  line with the same digest; the retry appends a new `rebind` line, and the applied attempt is the one whose digest
-  matches the published state. A second run finds nothing and writes nothing. `--dry-run` writes nothing.
-
-`ummanu doctor` reports `automation_busy_without_advance` for a standing agent whose dispatch has been answered
-`supervised-busy-skip` past its threshold (`BUSY_WITHOUT_ADVANCE_HOURS`: 6 h for the curator and the steward's
-three-hourly sweep; the first skip for retro and the steward's deep sweep) with no progress record (`advance`,
-`deep-sweep-advance` for the deep sweep, or a successful `memory_write`) and no head started since. The head is stuck:
-inspect and stop it rather than wait. `ummanu automations health` is red for an agent whose last three head
-dispatches were busy skips. A steward tick refused over a head launched more than `STALE_BUSY_HEAD_SECONDS` (6 h)
-ago closes its report card Blocked with the run id, launch time and refusal; a shorter skip closes it Done.
-Doctor reports `automation_lock_refused` (red) when an agent's latest three or more `runs.jsonl` records are all
-`lock-refused`, naming the holder pid and the first refusal; any later record from a tick clears it. Every
-`runs.jsonl` record carries `source`: `unit:<service>`, `automation:<head scope>` or `manual`.
-A standing head launched with its prompt on its command line that exits within `LAUNCH_CONFIRM_SECONDS` (10 s)
-fails its tick: `supervised-start-failed`, a nonzero unit exit, and the steward report closed with the failure.
-A head that only finished its turn and sat idle (a Codex TUI keeps its composer open after the turn) is
-not this finding any more: the next tick ends it with `stop_if_quiescent` once its supervisor shows no turn
-open, no delivery in flight and no output for `IDLE_HEAD_GRACE_SECONDS` (10 min), logs
-`supervised-idle-stop` with the retired run id, and raises a fresh head in the same tick.
-
-A later intentional baseline is a separate manual operation. It requires one registered canonical project
-or the reserved `review:po` selector,
-an explicit actor, a non-empty reason, and exactly one current opaque cutoff or pending-batch identity. It cannot
-bypass a pending record or use all-backlog mode. The baseline audit records the project, actor, redacted reason,
-evidence identity, outcome, and hashed cursor identities/count only. Legacy line watermarks remain readable only through the released conversion
-path; unversioned, stale, foreign, corrupt or cursor-only pending state, a changed source, an incomplete tail, or a
-failed write is refused and left for manual resolution rather than guessed forward. The detailed protocol is in
-[Memory](PROTOCOLS.md#memory) and [Project baseline settlement](PROTOCOLS.md#project-baseline-settlement).
-
-A broken snapshot stops the tick and names the reason (missing table, wrong shape, unknown resource or
-adapter, a role default naming a missing head). A process given `UMMANU_INSTANCE` whose snapshot is
-missing or unreadable fails on that path; the shipped registry is only for a checkout with no installation
-selected. The dispatcher answers `invalid_heads`; the fix is `ummanu upgrade`.
-
-### Ownership and fail-closed behaviour
-
-`reconcile apply` writes only what the managed manifest confirms. A name under the unit prefix that is in
-neither the plan nor the manifest is a conflict, and any conflict aborts the run before the first write.
-Resolve it:
-
-- the unit is ours and matches the packaged file byte for byte:
-  `ummanu reconcile adopt --instance <dir> --logical-id systemd:unit:<name> --yes`;
-- the name belongs to something else: list it in `host.foreign_units` in `instance.yaml`.
-
-A differing unit is not adopted: remove it and let `apply` install the canonical one, or find out why the
-host diverged. An `orca` record an older reconcile left in the managed manifest is kept, untouched
-(A20 step 8).
-
-Switch off a component in config, not by removing its unit:
-
-```yaml
-host:
-  components:
-    curator:
-      enabled: false
-      reason: "load shedding"
-```
-
-A disabled component whose unit is installed and owned is stopped and removed.
-
-### Health suite
-
-A deterministic gate before and after an upgrade:
-
-```bash
-ummanu doctor --instance <dir>
-ummanu role-skills audit --check
-ummanu dispatcher production-tick --instance <dir> --probe
-python3 -m tests.broad
-```
-
-The `ummanu` commands check the installation; `python3 -m tests.broad` runs the `unit` and `component`
-suites of the code it runs, not repository-wide discovery. This is an operator gate, not the test contract:
-that is the dispatcher-owned exact-SHA CI run ([Testing](TESTING.md)). When an upgrade touches packaging,
-recovery, memory, the local-PTY runtime or the board seam, run that suite directly, for example `python3
-scripts/ci_test_shards.py packaging`.
-
-`--probe` is a real dry tick: same lock, guards, card scan and decisions, but the first write aborts and is
-reported as what the next tick would do.
-
-### Worker-local broad receipt
-
-Receipt ownership and travel are in [Receipt names](PROTOCOLS.md#receipt-names); broad-check handling in
-[Protocols](PROTOCOLS.md#broad-check-handling).
-
-These check commands are worker commands. Reviewer heads refuse every `ummanu check` form with
-125, including show and reuse, and read receipt snapshots from the packet or artifacts. A fresh code
-done report requires the full declared complete green receipt for committed HEAD; its immutable audit
-event retains the admission evidence. See [Testing](TESTING.md) for activation drain preconditions.
-
-```bash
-python3 -m ummanu check broad --module tests.broad
-python3 -m ummanu check show --module tests.broad
-```
-
-When the registered project's adapter declares a `broad_check` module, `ummanu check broad --reuse` and
-`ummanu check show` select it with no flag; `--module` must match the declared module.
-With `broad_check.local`, use `ummanu check`, `ummanu check <module path>` or
-`ummanu check <node-id>`; the selector forms execute without creating or reusing a full receipt.
-See [the local contract and adapter examples](TESTING.md#control-host-local-profile). A project that declares none and passes
-none is refused as `no_broad_check_module`. Task-packet commands use the registered production source and
-interpreter with `-P`; when a contract omits `broad_check.interpreter`, the inner suite uses
-`.ummanu-task-env/venv/bin/python3`.
-
-`check broad` streams output to stderr, exits with the check's status (`128+N` for a signal), and writes one
-receipt under `state/checks/` in the workspace (ignored, never committed): check set and digest, working
-directory, import provenance, timing, exit code, parsed verdict and counts, bounded output tail. In a workspace
-whose `.ummanu-task-env/` the dispatcher owns, writer, `check show` and `--reuse` all use
-`.ummanu-task-env/checks/` instead, so owned cleanup removes the receipt with the namespace. A raw exit
-code that disagrees with the runner's result is refused as `receipt_status_mismatch`.
-
-Two shapes:
-
-- The adapter's `--module` records working directory, interpreter and project package
-  import. An adapter sets `broad_check.interpreter` (relative to the workspace unless absolute) and
-  `broad_check.import_package`. Every registered project that gets cards must declare `broad_check`;
-  otherwise `broad_check_not_declared`, here and at the dispatcher preflight. A checkout matching no
-  registered project uses the CLI default (`module_contract.source: cli_default`, reason
-  `no_project_binding` or `project_binding_disabled`). Adding `broad_check` changes the adapter digest, so
-  run `project gate` again. An interpreter that cannot start gives `interpreter_start_failed`, exit 2, no
-  receipt.
-- In an unregistered manual checkout, `--command '<shell>'` records `origin: unobservable`, claims no
-  import and is never reused. Registered profiles refuse shell replacement and undeclared subsets.
-
-The dispatcher's preflight refuses an unavailable or invalid adapter, a missing or incomplete `broad_check`,
-and an absolute interpreter that cannot start, before any workspace or head, with the infrastructure class
-([Bring-up outcomes](PROTOCOLS.md#bring-up-outcomes)). A relative interpreter is resolved later in the
-workspace, which is why relative spelling is recommended.
-
-A receipt may replace a run only when the check imported the configured package from this workspace. A
-missing or unreadable record, an empty or unresolvable path, a path outside the candidate (for example via
-`PYTHONPATH`), or an import from the interpreter's own environment such as `.venv/.../site-packages` is
-refused for reuse.
-
-A check is identified by its structured check set, not its rendering: `--module-arg 'one two'` and
-`--module-arg one --module-arg two` are different checks.
-
-`check show` runs nothing. It compares the recorded git tree id (tracked edits and untracked files included)
-with the current one and exits non-zero when they differ. A truncated or edited receipt, a killed or
-timed-out run, an unresolvable checkout, an import from outside the candidate, or a shape that attests no
-import is "not usable". `load_receipt` also refuses result combinations no run could produce. `check broad
---reuse` skips the run exactly when `check show` would call the receipt usable.
-
-### Head readiness
-
-Before a worker, reviewer or observer launch the dispatcher probes the profile's resource from
-the installed `heads.yaml`. Verdicts are cached in the data directory for 300 seconds:
-
-```bash
-ummanu dispatcher resource-health --instance <dir>
-```
-
-- `ready` allows a launch.
-- Every other status forbids it (docs/PROTOCOLS.md "Resource probe statuses"). A repeat worker launch on
-  a taken card blocks it; an observer launch is deferred.
-- `unknown` (the provider answered with something unclassifiable) forbids a launch and is probed again
-  after the TTL.
-- `probe_broken` (command, interpreter or import missing) forbids a launch. Probes run with the
-  dispatcher's interpreter directory first on `PATH`.
-
-`ummanu doctor` reports every resource's probe and names broken probes as findings, reusing a fresh
-dispatcher verdict; `--offline` reports only what is recorded.
-
-For a card in Ready, a forbidden verdict walks the registry's fallback chain to the first head whose resource
-allows a launch; the tick, a card comment and the reviewer's document name the substitution. No launchable
-head, or a fallback that would make worker and reviewer the same head, leaves the card in Ready with the
-reason under `skipped_ready`, and the scan continues with the next card.
-
-- `unauthenticated`: re-authenticate that runtime's CLI in the profile's runtime home, then wait for the TTL.
-- `unavailable`: do not restart cards; check provider status and re-read after the TTL.
-- `exhausted`: wait for the quota; cards with a fallback already moved.
-- A red verdict with an expiry is probed again every hour and a ready probe ends it early.
-  `ummanu dispatcher resource-reprobe --instance <dir> --resource <id>` probes now and records the
-  answer, replacing a held verdict.
-- `probe_broken`: run the registry's probe string by hand under the dispatcher's environment and repair
-  what it names; `doctor` prints the failing line.
-
-### Claim capacity
-
-`head_capacity` in `instance.yaml` (default 3) bounds the cards with a head (code, research, infra)
-active at once across the installation; decision, operation and wait cards take no slot. A project's
-`policy.code_concurrency` (default 1, 0 claims none) bounds its own active code cards inside that.
-`ummanu status` prints both. A card the limits keep in Ready is skipped with the reason `waiting for a
-slot` and the cards holding the slots.
-
-### Head status in a live workspace
-
-Whether a workspace that looks empty has a head:
-
-```bash
-ummanu head-status --instance <dir> --workspace <path>
-```
-
-It prints one row per dispatcher-held head (worker and reviewer apart) with an actionable `summary`. Exit 0
-for an answer, 3 for degraded (no workspace path, or a host in `noop` mode). No held head means no rows.
-
-- `head` — `alive`, `absent` or `unproven`, from the vitality snapshot only and bound to the head's
-  `run_id`. `alive`: heartbeat process running or suspended, or an advancing provider cursor bound to the
-  run. `absent`: from the heartbeat alone. Anything else is `unproven`, with `unavailable_sources` and
-  per-source `evidence`.
-- `episode` — the persisted vitality conclusion: `quiet_seconds`, `dark_progress_sources`,
-  `missing_progress_sources`, `last_progress`, and `next_recovery_deadline` (or `null` with
-  `deadline_note`). Ladder semantics: [Head vitality](HEAD_VITALITY.md).
-
-A head on the `local-pty` runtime (worker, reviewer or sprint observer; `kind` names which) is read from
-its own supervisor (`runtime: local-pty`, the backend its recorded run names): `process` and `heartbeat`
-from its launch identity (state, pid), `supervisor` from the supervisor's `status` (`alive`,
-`turn_open`, `turn`, `draining`, `stopping`), `lease` from the kernel's lock table (`held` with
-`holder_pid`, or `free`), and `journal.tail`, the last eight journal records; a journal with skipped,
-torn or untimed lines is `degraded`, with the reason. A source that did not answer is listed in
-`unavailable_sources`, never read as a gone head. A legacy record (a run on `orca-legacy`, or a head
-identity with no durable run) says `runtime: orca-legacy` and `legacy_record: true`, and is read through
-its pid heartbeat alone.
-
-Readings are advisory. No disconnected or unreadable source is evidence that a head is
-absent; never drop the claim, kill the workspace or restart the card on that basis. The command only reads:
-no lifecycle call, no rebinding, no harder probing.
-
-The web card page lists the card's heads under **Heads** (role, run id, state); each local-pty one links to
-`/tasks/<ref>/heads/<run_id>` (JSON: `/api/tasks/...`), a read-only view with no input or control and the
-journal tail. The page does not render the head's PTY output. The sprint page links its observer head the
-same way, at `/sprints/<ref>/heads/<run_id>` (JSON: `/api/sprints/...`).

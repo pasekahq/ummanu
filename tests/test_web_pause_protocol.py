@@ -609,7 +609,7 @@ class ErrorContractTests(PauseProtocolFixture):
     """The published error contract, checked against the operations and against the document.
 
     `PAUSE_ERRORS` is the contract as a value. One test drives every code in it out of the real
-    operation; the other reads the operations table out of `docs/PROTOCOLS.md` and holds it to the
+    operation; the other reads the operations table out of `docs/protocols/dispatcher.md` and holds it to the
     same value. Between them, a code that moves fails here instead of leaving a public sentence
     behind, which is what happened twice on this card.
     """

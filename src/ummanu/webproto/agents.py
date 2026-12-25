@@ -3,7 +3,7 @@
 Liveness comes only from the launch-identity heartbeat the head's shell writes before it `exec`s,
 classified by :func:`head_run_process_status` against the dispatcher's durable ``HeadRun``; no
 terminal, pane or session manager is consulted (a test enforces it). PID reuse is caught by the
-recorded boot id and start ticks. The five states (`AGENT_STATES`) are in docs/PROTOCOLS.md
+recorded boot id and start ticks. The five states (`AGENT_STATES`) are in docs/protocols/pipeline-reads.md
 "The four states of an agent".
 """
 

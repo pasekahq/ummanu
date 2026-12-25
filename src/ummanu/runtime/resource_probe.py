@@ -12,7 +12,7 @@ then carries `provider_error=` with the provider's own words and reset time) by 
 Timeouts are per resource: 75 s for `openai-sub` (Codex refuses slowly), 20 s otherwise;
 `UMMANU_PROBE_TIMEOUT_S` moves the default, `UMMANU_PROBE_TIMEOUT_S_<RESOURCE>` sets one resource.
 `head_health` derives its outer timeout from the same number so this classifier answers first.
-See docs/PROTOCOLS.md "Resource probe statuses".
+See docs/protocols/delivery.md "Resource probe statuses".
 """
 
 from __future__ import annotations

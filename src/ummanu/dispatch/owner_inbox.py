@@ -1,6 +1,6 @@
 """Push owner events to the secretary's owner inbox through the configured transport command.
 
-The transport runs the inbox relay (docs/OPERATIONS.md, "The owner inbox relay on the secretary's host"):
+The transport runs the inbox relay (docs/operations/owner-events.md, "The owner inbox relay on the secretary's host"):
 one JSON object `{kind, id, payload, source_ts}` on stdin, one JSON line and an exit code back. A durable
 cursor in the production state walks `owner_events` in id order; an outcome worth a retry keeps it in
 place, so the next tick resends the same bytes, and every other answer moves it on.

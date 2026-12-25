@@ -584,7 +584,7 @@ matched by the export allowlist, so it exists only on its host) or the recovery 
 `secret init` shows once and the product stores nowhere. Documentation never reads or repeats a
 secret's value. With the phrase the key is rebuilt and values return byte for byte; without it `recover`
 prints a locked/missing report and writes nothing. Losing the phrase means reissuing secrets, not
-losing the installation. Command contracts are in [Protocols](PROTOCOLS.md#secrets).
+losing the installation. Command contracts are in [Protocols](protocols/installation.md#secrets).
 
 Security boundary: a trusted single-user host. Board and memory endpoints listen on loopback. External
 tokens are protected by host access control, the export allowlist (a credential file is excluded by
@@ -753,7 +753,7 @@ script's arguments and environment are described in [Operations](OPERATIONS.md#s
 
 Legacy `instance.yaml` `heads` arrays remain readable and are ignored. Configure actual profiles in
 `heads/heads.toml`; existing managed head units retain their ownership until explicitly resolved
-([Operations](OPERATIONS.md#the-installations-head-registry)).
+([Operations](operations/upgrade.md#the-installations-head-registry)).
 
 The legacy `persona.name` and `persona.style` fields also remain readable and ignored. Personal
 instructions come from `persona/AGENTS.md` in the live root. `host.orca_repos` is retained only for
@@ -826,7 +826,7 @@ pointing at another checkout is refused with the setup instructions; no host mat
 **Web-front sites.** The front's Caddyfile (`<data>/webfront/Caddyfile`) holds the password hash, so
 it is data-directory state that no snapshot carries. What survives is instance config: the https
 addresses the front answers on are `host.web_front.sites` in `instance.yaml`
-([Operations](OPERATIONS.md#web-front-sites)). The materializer's `web-front-config` step
+([Operations](operations/web-front.md#web-front-sites)). The materializer's `web-front-config` step
 (`upgrade.step_web_front_config`) renders the file from that list and the secret store's hash and
 session secret, through `ummanu web-front render` run as the key's owner, before the host step
 enables `ummanu-web-front.service` (whose `ExecStartPre` is `caddy validate` on that file).

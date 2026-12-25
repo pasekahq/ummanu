@@ -11,7 +11,7 @@ workspace, run directory, pid file, log, result file and the backend's head reco
   with another operation or different inputs is a :class:`RequestMismatch`.
 * No stored `state`: the record holds evidence and :mod:`ummanu.webproto.run_state` reads it.
 
-See docs/PROTOCOLS.md, "Running the pipeline".
+See docs/protocols/pipeline-reads.md, "Running the pipeline".
 """
 
 from __future__ import annotations

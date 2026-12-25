@@ -14,7 +14,7 @@ the production tick raises the observer of an open sprint (`ummanu.dispatch.obse
   by the observer (`ummanu.webproto.sprint_observers.ACCEPTANCE_ISSUE`).
 - A close is not a completed Definition of Done (:data:`ummanu.sprint_close.CLOSE_NOT_DONE`).
 
-See docs/PROTOCOLS.md, "Opening and watching a sprint".
+See docs/protocols/pipeline-reads.md, "Opening and watching a sprint".
 """
 
 from __future__ import annotations

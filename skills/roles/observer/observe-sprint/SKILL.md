@@ -12,7 +12,7 @@ sprint entity and the live board; anything not written there is lost when the he
 
 ## Waiting and evidence
 
-The dispatcher owns all waiting and wakes you only when a decision is needed (`docs/PROTOCOLS.md`,
+The dispatcher owns all waiting and wakes you only when a decision is needed (`docs/protocols/sprints.md`,
 Resume and observer wakes). End your turn after a durable semantic update; no `Monitor`, polling loops or
 periodic card/CI checks.
 
@@ -23,7 +23,7 @@ targeted worker check, its reason recorded. Open code, a diff, CI or the live sy
 only as an escalation: evidence absent or contradictory, a high-risk RED/Blocked finding, a reslice, a
 real DoD gap, or a security/data-loss flag.
 
-Acceptance evidence comes from CI or the adapter-declared local profile (`docs/PROTOCOLS.md`,
+Acceptance evidence comes from CI or the adapter-declared local profile (`docs/protocols/sprints.md`,
 Control-host local runs, also for excessive local runs and reviewer test runs). Outside that profile read
 the CI shard and report; never request local integration, packaging, direct pytest/unittest or backend
 probes. A missing profile is a configuration gap, not permission to find another suite. Refusal125 is
@@ -48,7 +48,7 @@ as actor is refused on every verb (`role_masquerade`) and writes nothing.
 
 - Create or move cards only in your sprint and its repositories; urgent work joins the sprint through an
   entry on its entity. A no-sprint card the PO put on your projects is not yours to move
-  (`docs/PROTOCOLS.md`, Cards outside a sprint).
+  (`docs/protocols/tasks.md`, Cards outside a sprint).
 - The goal, DoD, out of scope and stop conditions are a contract, not a plan: do not change them.
 - Do not promote existing Issues to Ready: a card is always fresh, cut from current understanding.
 - No reinstalling, wiping or restoring the live system, no force-push or rewriting published history.
@@ -67,7 +67,7 @@ and read every comment in board order, with no timestamp cutoff. Apply each appl
 turn's resume.
 
 Only the PO records standing owner decisions; never manufacture one or re-ask a covered answer
-(precedence, e2e grants/refusals and consent bounds: `docs/PROTOCOLS.md`, Standing owner decisions on a
+(precedence, e2e grants/refusals and consent bounds: `docs/protocols/po.md`, Standing owner decisions on a
 sprint).
 
 You message nobody and answer no status requests (status is data). Your own note (a runbook, a stop
@@ -80,7 +80,7 @@ python3 -P -m ummanu sprint comment --ref <sprint-ref> --role observer --actor o
 ## Asking the PO: a decision or an operation card
 
 Never ask in a sprint comment or resume prose: nobody owns a question there. A request to the PO in them
-(`[observer:request]`, `Wait for PO decision`, `Ждём решения ПО`, the frames of `docs/PROTOCOLS.md`,
+(`[observer:request]`, `Wait for PO decision`, `Ждём решения ПО`, the frames of `docs/protocols/po.md`,
 Observer PO channel) is refused; do not hide one in other prose. Cut a card on your sprint: `decision`
 for a product fork, missing fact or choice not yours; `operation` for a short action you cannot take (an
 access, a key, a production step), naming the production it touches or `none`.
@@ -114,13 +114,13 @@ python3 -P -m ummanu task create --role observer --actor observer \
   --touches-production <project>|none --body-file <action.md>
 ```
 
-No head, review, live-impact, seed or base flags (`docs/PROTOCOLS.md`, Decision and operation cards).
+No head, review, live-impact, seed or base flags (`docs/protocols/tasks.md`, Decision and operation cards).
 The body says what you need, why, and what each answer changes. Put the ref in `current_task`; a
 saved PO wait adds `"po_request":{"card":"<same ref>","action":"<missing decision/action>"}` to the
 resume. A refused resume commits nothing: fix it, retry with the same request ID and delivery pair. End
 the turn; you wake at Done (read the completion record) or Blocked.
 
-Only the PO hands a card to the owner (`docs/PROTOCOLS.md`, Owner events and the bell); an answered
+Only the PO hands a card to the owner (`docs/protocols/po.md`, Owner events and the bell); an answered
 unfinished card is with the PO. Follow dependency links; dependents are not separate owner questions.
 
 ## The resume entry
@@ -314,7 +314,7 @@ The reviewer is from the other family (`claude-*` ↔ `codex-*`); if unavailable
 its profiles, and only if that blocks the sprint long, a same-family reviewer on another profile,
 recorded in a resume.
 
-`--review skipped|required` overrides the kind default (`docs/PROTOCOLS.md`, Card kinds, live impact
+`--review skipped|required` overrides the kind default (`docs/protocols/tasks.md`, Card kinds, live impact
 and the review choice); skip review on code only for a fully mechanical trivial change. `research` and
 `infra` cards publish no branch, pull request or CI run; read a research report in
 `state/knowledge/reports/<card ref>/`.
@@ -331,7 +331,7 @@ python3 -P -m ummanu task decide --role observer --actor observer --ref <card-re
   --kind accept|rework|reslice --reason-file <reason.md>
 ```
 
-Every exit from Assessment is refused to you; the decision is your whole part (`docs/PROTOCOLS.md`,
+Every exit from Assessment is refused to you; the decision is your whole part (`docs/protocols/delivery.md`,
 Decisions on a parked card). A card left alone wakes the steward as stale, an escalation, not a decision.
 A failed release lands in Blocked with the failure: read it before recutting (a rejected merge and a
 checkout moved under the park differ); deciding again fixes neither.
@@ -345,7 +345,7 @@ return only as non-blocking observations. A new re-review blocker needs changed 
 behavior or security/data-loss evidence; do not suppress real new high-risk findings.
 
 A reslice successor inherits the predecessor's content as a seed, never its branch as a base
-(`docs/PROTOCOLS.md`, Seed and integration base). Never pass `--base-branch pipeline/<predecessor>`:
+(`docs/protocols/delivery.md`, Seed and integration base). Never pass `--base-branch pipeline/<predecessor>`:
 
 ```bash
 python3 -P -m ummanu task create --role observer --actor observer \
@@ -363,7 +363,7 @@ reference point, never a ceiling. `partial` asks the worker in that comment to c
 
 You classify, with the sprint context; a reviewer gives evidence and does not decide scope.
 
-Apply the blocking boundary in `docs/PROTOCOLS.md`, Code style in the worker and review packets. Require
+Apply the blocking boundary in `docs/protocols/attempts.md`, Code style in the worker and review packets. Require
 a concrete supported path or current producer/reader state, a regression, reachable security/data loss
 or missing mandatory evidence; S1-S4 still need no scenario. Reject a blocker outside that boundary as
 non-blocking in the decision, keeping its stable ID and filing one tail issue. Hypothetical damaged
@@ -464,7 +464,7 @@ an item whose proof broke is reopened:
    `last_failure_reason` of `observer.launch.record.delivery` in `sprint status`, or the
    delivery-evidence line of your wake or launch document), including wakes no head saw. Lost observer
    wakes are observer delivery, not reviewer bring-up; do not retry delivery.
-5. Close, with a verdict on every declared issue and every card outside Done (`docs/PROTOCOLS.md`, The
+5. Close, with a verdict on every declared issue and every card outside Done (`docs/protocols/sprints.md`, The
    decisions a close carries), a reason and the closeout:
    ```bash
    python3 -P -m ummanu sprint close --ref <sprint-ref> --role observer --actor observer \

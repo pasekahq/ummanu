@@ -18,7 +18,7 @@ Two-phase so a crash before the memory commit re-harvests instead of dropping tu
 `harvest --json` emits the structured batch; `backlog [--project <canonical-id|unknown|review:po>] [--json]`
 reports metadata only without changing state; `sessions` lists discovered sources;
 `status` shows the watermark; `rebind [--dry-run]` carries a pending record and the transcript
-cursors across a known role-workspace move (OPERATIONS "role route"); `precheck` exits PRECHECK_SKIP (100) when there is nothing new, so
+cursors across a known role-workspace move (docs/operations/upgrade.md "Manual curator routing in an instance canon"); `precheck` exits PRECHECK_SKIP (100) when there is nothing new, so
 the systemd gate can skip the run without spinning up a head.
 """
 

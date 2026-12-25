@@ -4,7 +4,7 @@ The head shell writes `pid`, `boot_id`, `proc_starttime_ticks`, run, role and ta
 This module classifies such a record as running, ended, or a reused pid. `boot_id` and start ticks
 make a stale record read dead; `expected` makes a foreign live process a mismatch. Missing,
 partial, malformed and pid-only files stay inconclusive: "cannot tell" never reads as "no".
-`ummanu.dispatch.watchdog` re-exports these names. See docs/PROTOCOLS.md "Head heartbeat identity".
+`ummanu.dispatch.watchdog` re-exports these names. See docs/protocols/attempts.md "Head heartbeat identity".
 """
 
 from __future__ import annotations

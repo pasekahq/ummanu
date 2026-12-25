@@ -59,14 +59,14 @@ so the pair starts, stops and restarts together, and its configuration is not a 
 carries a bcrypt hash and is rendered from the secret store by `ummanu web-front render` into
 `<data-dir>/webfront/Caddyfile` with mode 0600. The distribution's own `caddy.service` is masked on
 this installation so that installing the package can never start an unconfigured public listener;
-see [Operations](../../docs/OPERATIONS.md#the-published-web-front).
+see [Operations](../../docs/operations/web-front.md#the-published-web-front).
 `ummanu-po.service` runs `ummanu po-serve`, the one owner of PO head turns: every turn process is
 a child in its control group, it takes messages from the durable queue `<data-dir>/po-queue/` and
 listens on the Unix socket `<data-dir>/po-service/po.sock` (mode 0600) for the web and the
 dispatcher. It has no `PartOf=`/`BindsTo=` coupling to the web, so a web restart touches no turn.
 `ummanu upgrade` never restarts it while a turn runs: it asks, and the service exits by itself
 (`Restart=always` brings it back on the new code) once no turn runs; see
-[Operations](../../docs/OPERATIONS.md#the-po-service). Scheduler-backed roles must have exactly one
+[Operations](../../docs/operations/po-head.md#the-po-service). Scheduler-backed roles must have exactly one
 owner: the systemd timer here.
 
 `ummanu-checkpoint.timer` starts `ummanu checkpoint-run` 30 seconds after boot and every minute

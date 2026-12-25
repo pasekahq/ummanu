@@ -7,7 +7,7 @@ There is no freeze operation and no mode parameter: `pause_drain` passes the lit
 
 `action` is the dispatcher's own answer (`paused`, `noop`, `resumed`), never inferred from a flag
 read outside the tick lock. When the command completed but rendering the status afterwards failed
-(`PauseCommandCompleted`), the decision is still reported, with a warning. See docs/PROTOCOLS.md,
+(`PauseCommandCompleted`), the decision is still reported, with a warning. See docs/protocols/dispatcher.md,
 "The pause as protocol operations".
 """
 
@@ -43,7 +43,7 @@ PAUSE_DRAIN_OPERATION = "pause_drain"
 PAUSE_RESUME_OPERATION = "pause_resume"
 
 #: The codes each pause operation can refuse with; `tests/test_web_pause_protocol.py` drives each
-#: one and checks the operations table in `docs/PROTOCOLS.md` against it. The layer-wide
+#: one and checks the operations table in `docs/protocols/dispatcher.md` against it. The layer-wide
 #: `backend_unavailable` from :mod:`ummanu.webproto.boundary` is not listed per operation.
 PAUSE_ERRORS: dict[str, tuple[str, ...]] = {
     PAUSE_DRAIN_OPERATION: ("validation", "owner_conflict", "backend_unavailable"),

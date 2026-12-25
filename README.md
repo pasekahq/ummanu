@@ -22,7 +22,7 @@ mutable and derived runtime state lives in a local data directory. Install and r
 - [Head runtime](docs/HEAD_RUNTIME.md): runtime defaults, Docker guard, progress journal and prompt handoffs
 - [Head scopes](docs/HEAD_SCOPES.md): scope ownership, memory exits and host reconciliation
 - [Head vitality](docs/HEAD_VITALITY.md) — observation axes, snapshots and their invariants
-- [Outcome lineage](docs/PROTOCOLS.md#outcome-lineage) — durable round handoffs between worker and reviewer launches
+- [Outcome lineage](docs/protocols/attempts.md#outcome-lineage) — durable round handoffs between worker and reviewer launches
 - [Board store](docs/BOARD_STORE.md) — board read/write inventory and the PostgreSQL schema
 - [Requests growth](docs/BOARD_STORE.md#requests-growth-policy) — the decision to keep every `requests` row
 - [Owned cleanup](docs/OPERATIONS.md#git-residue-read-the-manifest-then-replay-exact-targets) — who settles dispatcher-owned Git residue

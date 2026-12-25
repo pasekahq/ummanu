@@ -33,7 +33,7 @@ Invariants (each has a test):
   into another answer.
 
 `ummanu web-read`, `ummanu web-run` (:mod:`ummanu.webproto.commands`) and the pause commands are
-callers of this layer, not part of it. See docs/PROTOCOLS.md, "Reading the pipeline" onward.
+callers of this layer, not part of it. See docs/protocols/pipeline-reads.md, "Reading the pipeline" onward.
 """
 
 from __future__ import annotations

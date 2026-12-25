@@ -6,7 +6,7 @@ Everything is assembled from existing owners (`collect_status`, the validated pr
 `TaskReader`, the card client's audit owner, the dispatcher production state plus launch
 heartbeats); no second collector, no cache file. Each section carries its own availability
 (:mod:`ummanu.webproto.sources`), so one failed source never blanks another.
-See docs/PROTOCOLS.md, "Reading the pipeline".
+See docs/protocols/pipeline-reads.md, "Reading the pipeline".
 """
 
 from __future__ import annotations

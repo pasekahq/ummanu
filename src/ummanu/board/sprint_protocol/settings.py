@@ -68,7 +68,7 @@ class SprintSettingsMixin:
                 "saveTaskMetadata", task_id=_sprint_number(sprint), values={PO_SESSION_FIELD: session_id}
             )
 
-        # A literal kind, like every `_write` call: the terminal-write table of docs/PROTOCOLS.md
+        # A literal kind, like every `_write` call: the terminal-write table of docs/protocols/sprints.md
         # is pinned by a test that reads the kinds from these calls.
         return self._write(
             "po_session_set", role, actor, reference, request_id, {"po_session": session_id}, mutation

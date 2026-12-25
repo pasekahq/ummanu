@@ -1,5 +1,5 @@
 """The read half of the sprint surface: the sprint catalogue, sprint state and listing, comment
-delivery, and what a close decided. See docs/PROTOCOLS.md, "Opening and watching a sprint".
+delivery, and what a close decided. See docs/protocols/pipeline-reads.md, "Opening and watching a sprint".
 
 Every value is read from the source that owns it: products/issues from `ProductIssueStore`,
 projects from `registered_projects` plus `sprints/active-repositories.json`, head profiles from

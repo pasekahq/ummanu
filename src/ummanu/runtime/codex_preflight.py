@@ -3,7 +3,7 @@
 A Codex TUI blocks on the trust dialog with nobody at the pane, so the answer is written before the
 pane exists. Order for every launcher: ensure trust, create the pane, wait for readiness, deliver the
 prompt, confirm the turn (the last three are `tui_delivery`). A failure raises here, before any pane.
-Fan-out telemetry: `docs/PROTOCOLS.md` "Codex provider-internal fan-out policy".
+Fan-out telemetry: `docs/protocols/dispatcher.md` "Codex provider-internal fan-out policy".
 """
 
 from __future__ import annotations

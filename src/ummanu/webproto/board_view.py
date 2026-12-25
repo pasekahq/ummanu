@@ -1,7 +1,7 @@
 """The web board: every work card in its column as one tile, from one board store statement.
 
 Each tile value has one normaliser, so a malformed row is a tile with an unknown value, never a
-failed read. See docs/PROTOCOLS.md, "Reading the pipeline".
+failed read. See docs/protocols/pipeline-reads.md, "Reading the pipeline".
 """
 
 from __future__ import annotations

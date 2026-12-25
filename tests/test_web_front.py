@@ -6,7 +6,7 @@ authentication" and "does the front proxy anywhere but loopback" -- are question
 a test that needed a running front would be a test nobody runs on the branch that breaks it.
 
 The route list is never written out here. `ummanu.web.routes.ROUTES` is the same table
-`docs/PROTOCOLS.md` documents and the same one `tests/test_web_transport.py` pins, so a route added
+`docs/protocols/web.md` documents and the same one `tests/test_web_transport.py` pins, so a route added
 there enters these assertions with it, and forgetting one is not a thing anybody can do. What is
 written out here instead are the *counter*-examples: configurations that leave a route open, so the
 predicate that has to catch them is proved able to fail.
