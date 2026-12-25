@@ -23,8 +23,8 @@ def _common(
     parser.add_argument("--data-dir", default=os.environ.get("UMMANU_DATA_DIR"))
     if write:
         parser.add_argument("--role", required=True, choices=roles)
-        # Who wrote it, never inferred from the role: every role head's environment names its actor
-        # (`BOARD_ACTOR`), and a write that names none is refused as `actor_required`.
+        # Never inferred from the role: every role head's environment names its actor (`BOARD_ACTOR`),
+        # and a write that names none is refused as `actor_required`.
         parser.add_argument("--actor", default=os.environ.get("BOARD_ACTOR"))
         parser.add_argument("--request-id")
 
@@ -79,8 +79,7 @@ def add_product_issue_subcommands(subparsers) -> None:
         help="perform the planned moves; without it the command writes nothing",
     )
     lanes.set_defaults(handler=run_product_reconcile_lanes)
-    # The staged journal is shared by Product and Issue writes, so its repair commands live
-    # once, under `product`.
+    # Product and Issue writes share one staged journal, so its repair commands live once, here.
     transaction = product_sub.add_parser("transaction", help="inspect and repair staged Product/Issue writes")
     transaction_sub = transaction.add_subparsers(dest="transaction_command")
     transaction_list = transaction_sub.add_parser("list")

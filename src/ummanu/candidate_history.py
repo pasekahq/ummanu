@@ -1,23 +1,12 @@
-"""Deterministic inspection of a candidate branch's own commit messages.
+"""Deterministic inspection of a candidate branch's own commit messages, before publication.
 
-The pipeline's git history is a published artefact: once a worker's commits reach `origin` the
-ordinary repair is no longer available, and the only remaining fixes are the two this product
-refuses to automate. So the one check that has to happen *before* publication is the one over
-what the commits say. This module reads commit messages and nothing else — no diff, no working
-tree, no network — and names the commits rather than repairing them.
+Reads commit messages only (no diff, working tree or network) and names offending commits instead of
+repairing them: history that reached `origin` can no longer be repaired the ordinary way.
 
-A commit message is untrusted input: written by the head under review, it may contain any byte
-git accepts, and a candidate that wants to hide a trailer will put whatever it takes in it. Two
-consequences run through this module:
-
-  * Nothing here frames records inside message text. The caller reads object ids first, from a
-    format that cannot be forged, then one message per id, so there is no delimiter a message can
-    contain to break the parse into a shape that reads as "no trailers".
-  * Addressed identities are compared to an exact registry of name/address pairs. Neither a model
-    vendor's domain nor an ambiguous local part is evidence on its own.
-
-The identity lists are deliberately narrow: the cost of a false positive is a green candidate
-bounced back to a worker over a colleague's name.
+A commit message is untrusted and may hold any byte git accepts. The caller therefore reads object ids
+first, then one message per id, so no delimiter inside a message can hide a trailer. Addressed identities
+are matched against an exact registry of name/address pairs, kept narrow because a false positive bounces
+a green candidate over a colleague's name.
 """
 
 from __future__ import annotations
@@ -26,19 +15,16 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-# A git trailer, as `git interpret-trailers` writes it and as every runtime here emits it. Matched
-# per line and case-insensitively: `Co-authored-by`, `CO-AUTHORED-BY` and a leading-space variant
-# are the same trailer, and a candidate that hides one behind different casing is exactly what a
-# deterministic check is for.
+# A git trailer, matched per line. Case and leading space are ignored, so a different spelling cannot hide
+# one.
 _TRAILER_RE = re.compile(r"(?i)^[ \t]*co-authored-by[ \t]*:[ \t]*(?P<identity>.+?)[ \t]*$")
 _ANY_TRAILER_RE = re.compile(r"^[ \t]*[A-Za-z0-9-]+[ \t]*:[ \t]*.+?[ \t]*$")
 
-# `Display Name <local@domain>`, the only shape git itself writes for an identity.
+# `Display Name <local@domain>`, the only shape git writes for an identity.
 _IDENTITY_RE = re.compile(r"^(?P<name>.*?)\s*<(?P<address>[^<>]*)>\s*$")
 
-# Exact name/address pairs registered for the agent accounts this pipeline actually encounters.
-# Neither half is matched independently, so a vendor employee or a human with an ambiguous local
-# part stays an ordinary co-author.
+# Exact name/address pairs of the agent accounts this pipeline encounters. Neither half counts alone, so a
+# vendor employee or a human with an ambiguous local part stays an ordinary co-author.
 _REGISTERED_AGENT_IDENTITIES = frozenset(
     {
         ("claude", "noreply@anthropic.com"),
@@ -50,9 +36,8 @@ _REGISTERED_AGENT_IDENTITIES = frozenset(
     }
 )
 
-# Exact identities for the malformed trailer git would never write itself: `Co-Authored-By: Claude`
-# with no address. Compared whole, after collapsing whitespace and casing, so "Claude Martin" —
-# a person — is not one of them.
+# Exact names for a trailer without an address (`Co-Authored-By: Claude`), compared whole after collapsing
+# whitespace and case, so a person called "Claude Martin" is not one of them.
 _AGENT_NAMES = frozenset(
     {
         "aider",
@@ -77,9 +62,9 @@ _GENERATED_BY_RE = re.compile(
     r"(?i)\bgenerated\s+(?:with|by)\s+\[?(?P<name>[a-z][a-z .-]*?)\s*(?:\]|\(|[.,;!]|$)"
 )
 
-# Harnesses write the model into the agent's name: "Claude Opus 5.5". A registered agent name
-# followed by up to four such words, one of them a version, is still that agent on its own address;
-# a suffix without a version ("Claude Martin") is a name, and stays human.
+# Harnesses write the model into the agent's name: "Claude Opus 5.5". On that agent's own address, up to
+# four such words with a version among them are still the agent; without a version ("Claude Martin") it is
+# a human name.
 _MODEL_SUFFIX_RE = re.compile(r"^(?=.*\d)[a-z0-9][a-z0-9.-]*(?: [a-z0-9][a-z0-9.-]*){0,3}$")
 
 _GITHUB_NOREPLY_ID_RE = re.compile(r"^\d+\+")
@@ -117,12 +102,12 @@ def forbidden_identity(trailer: str) -> str:
     identity = " ".join(trailer.split())
     match = _IDENTITY_RE.match(identity)
     if match is None:
-        # No address to judge. Only an exact agent name counts, never a name that contains one.
+        # No address: only an exact agent name counts, never a name that contains one.
         return f"name {identity.lower()}" if identity.lower() in _AGENT_NAMES else ""
     name = " ".join(match.group("name").split()).lower()
     address = match.group("address").strip().lower()
     if "@" not in address:
-        # `<claude>` is not an address either; treat what is inside the brackets as a bare name.
+        # `<claude>` is not an address: judge what is inside the brackets as a bare name.
         bare = address or " ".join(match.group("name").split()).lower()
         return f"name {bare}" if bare in _AGENT_NAMES else ""
     canonical_address = _GITHUB_NOREPLY_ID_RE.sub("", address)
@@ -136,7 +121,7 @@ def forbidden_identity(trailer: str) -> str:
 
 
 def _final_trailer_lines(message: str) -> list[str]:
-    """Return only the terminal Git trailer block, never trailer-shaped prose in the body."""
+    """The terminal Git trailer block only, never trailer-shaped prose in the body."""
     lines = (message or "").rstrip().splitlines()
     trailers: list[str] = []
     start = len(lines)
@@ -185,7 +170,7 @@ def is_ai_attribution_line(line: str) -> bool:
 
 
 def without_ai_attribution(text: str) -> str:
-    """`text` with every AI attribution line removed and nothing else changed but trailing blank lines."""
+    """`text` without its AI attribution lines, otherwise unchanged except for trailing blank lines."""
     lines = [line for line in text.splitlines() if not is_ai_attribution_line(line)]
     if len(lines) == len(text.splitlines()):
         return text
@@ -193,12 +178,9 @@ def without_ai_attribution(text: str) -> str:
 
 
 def parse_shas(text: str) -> list[str]:
-    """Object ids from `git log --format=%H`, or `ValueError` if the output is not exactly that.
+    """Object ids from `git log --format=%H`; `ValueError` on any line that is not one.
 
-    The only thing read out of a candidate-controlled command whose output a candidate could try to
-    shape, and it is read strictly for that reason: a line that is not an object id means the
-    assumption behind this check does not hold. That fails the gate rather than dropping the line,
-    because a skipped line here is an unchecked commit.
+    A skipped line would be an unchecked commit, so an unexpected one fails the gate.
     """
     shas: list[str] = []
     for line in (text or "").splitlines():
@@ -212,10 +194,8 @@ def parse_shas(text: str) -> list[str]:
 
 
 def repair_message(attributions: list[AiAttribution], base: str) -> str:
-    """What the worker is told to do about it. A local repair, spelled out, and nothing else.
-
-    No command here rewrites anything on its own and none of them touches `origin`.
-    """
+    """What the worker is told to do: a local repair that rewrites nothing itself and never touches
+    `origin`."""
     listing = "\n".join(f"  - {item.render()}" for item in attributions)
     return (
         "These commits on your branch carry forbidden AI co-author trailers:\n"

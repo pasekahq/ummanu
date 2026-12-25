@@ -36,10 +36,9 @@ def open_beneath(
 ) -> int | None:
     """Open `names` beneath the descriptor `directory` without following any symlink.
 
-    Each component is opened relative to its parent's descriptor, `O_DIRECTORY | O_NOFOLLOW` for a
-    directory and `O_NOFOLLOW | O_NONBLOCK` for a file leaf (a FIFO cannot hang the open), and is
-    checked with `fstat`. Returns a new descriptor the caller closes; None only for a missing
-    component when `missing_ok`. Anything else raises `BeneathRefused`.
+    Directories open `O_DIRECTORY | O_NOFOLLOW`, a file leaf `O_NOFOLLOW | O_NONBLOCK` (a FIFO cannot
+    hang the open), and each is checked with `fstat`. Returns a new descriptor the caller closes, or None
+    for a missing component when `missing_ok`; anything else raises `BeneathRefused`.
     """
     current = os.dup(directory)
     try:
@@ -54,7 +53,7 @@ def open_beneath(
                     return None
                 raise BeneathRefused(index + 1, "missing") from None
             except OSError as exc:
-                # A refused symlink reads as ELOOP or, under O_DIRECTORY, ENOTDIR; name what is there.
+                # A refused symlink reads as ELOOP or, under O_DIRECTORY, ENOTDIR.
                 try:
                     status = os.stat(name, dir_fd=current, follow_symlinks=False)
                 except FileNotFoundError:
@@ -171,9 +170,8 @@ def write_private_text_atomic_privileged(
 ) -> None:
     """Stage a mode-0600, correctly owned file beside a privileged target, then rename it.
 
-    The caller supplies the existing host's non-interactive sudo argv boundary. No privileged
-    interpreter loads code from a user-owned checkout, and the old target survives a failed stage
-    or rename. The random staging name lives in the target directory, never in a shared temp dir.
+    The caller supplies the host's non-interactive sudo argv. No privileged interpreter loads code from
+    a user-owned checkout, and the old target survives a failed stage or rename.
     """
     staged = path.with_name(f".{path.name}.{secrets.token_hex(12)}.tmp")
 
@@ -253,12 +251,11 @@ def publish_state_atomic(
 ) -> None:
     """Replace the files of one state transition in the given order, then remove `removes`.
 
-    An `OSError` restores every path. A kill or host crash restores nothing: each file is then whole,
-    old or new, and the new ones are a prefix of the given order, because every step reaches its
-    directory before the next one starts (the rollback undoes them last to first). So the caller,
-    which holds the lock of these files, must order the steps so that its next run can finish or
-    repeat the transition from any prefix, normally with the file that authorizes something last. A
-    kill may also leave staged `.NAME.*.tmp` files, mode 0600, beside the targets.
+    An `OSError` restores every path. A kill or host crash restores nothing: each file is then whole, and
+    the new ones are a prefix of the given order, because every step reaches its directory before the
+    next starts. So the caller, which holds the lock of these files, must order the steps so that its
+    next run can finish or repeat from any prefix, normally with the file that authorizes something last.
+    A kill may leave staged `.NAME.*.tmp` files, mode 0600, beside the targets.
     """
     removals = removes or []
     paths = [path for path, _ in writes] + removals
@@ -427,8 +424,8 @@ def publish_component_entries(
 ) -> None:
     """Replace component files, optionally removing one proof file before all others.
 
-    A proof file such as a manifest must disappear before a reader can observe
-    any replaced input, but must be the final new file readers can observe.
+    A proof file such as a manifest disappears before any input is replaced and is published last, so a
+    reader never sees it beside inputs it does not prove.
     """
     if publish_last is not None and publish_last not in entries:
         raise RuntimeError(f"could not publish {label}: publish-last entry is not being published")
@@ -515,9 +512,8 @@ REVISION_PREFIX = "sha256:"
 def content_revision(digests: Mapping[str, str]) -> str:
     """The content revision of a set of named contents: sha256 over the sorted names and per-name sha256.
 
-    The same set gives the same revision wherever it is computed, and any changed byte, added or
-    removed name, or renamed entry changes it. It stands where a Git commit id used to, for every
-    live-root writer that makes no commit (memory, knowledge, the secret store).
+    Any changed byte, added or removed name, or renamed entry changes it. Live-root writers that make no
+    Git commit (memory, knowledge, the secret store) report it in place of a commit id.
     """
     digest = hashlib.sha256()
     for name in sorted(digests):

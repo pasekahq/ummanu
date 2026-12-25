@@ -42,9 +42,7 @@ class RestoreCardObligation:
 def restored_entity_number(kind: str, identity: object, *, error: type[Exception] = RuntimeError) -> int:
     """A restored row's backend number, read through `board/backend.py`'s one identity parser.
 
-    `board/backend.py` mints `<kind>_<backend>_<n>` and reads it back; restore used to strip one
-    literal prefix and hand whatever remained to `int()`, which raised `ValueError` rather than a
-    restore refusal on any identity it did not recognise. The refusal is raised as `error`.
+    An identity it does not recognise raises `error`, never a bare `ValueError`.
     """
     number = entity_number(kind, identity)
     if number is None:
@@ -84,13 +82,10 @@ def _restore_payload_error(item: Any, phase: str, error: Exception) -> Exception
 def refused_in_transaction(client: Any, error: BaseException) -> bool:
     """Whether a failed store call is a refusal the import's transaction cannot read past.
 
-    The import runs in one transaction (`restore.import_normalized_board`), and PostgreSQL aborts
-    a transaction at its first refused statement: every statement after it, the proving read
-    included, answers only "current transaction is aborted". So a refusal there is definite, and
-    re-reading to prove what landed would replace what the store said with that echo -- the
-    ummanu-45 drill saw a foreign-key refusal as "batched comment write is uncertain". Only
-    transport loss (`backend_unavailable`, `sql_connection._driver_error`) leaves an outcome unknown,
-    and only it, or a refusal outside a transaction, takes the ambiguity path.
+    PostgreSQL aborts the import's one transaction at its first refused statement, so a refusal there is
+    definite, and a proving read would only replace the store's reason with "current transaction is
+    aborted". Only transport loss (`backend_unavailable`), or a refusal outside a transaction, leaves an
+    outcome to be proved by reading.
     """
     from ummanu.kernel.errors import TaskError
 
@@ -112,17 +107,17 @@ def store_refusal(what: str, error: BaseException) -> Exception:
 def _foreign_key_rank(item: RestoreCardObligation) -> int:
     """The position of the record's write phase in the import order (`board.import_order`).
 
-    `issues.product_id` is an immediate foreign key, so a Product's row is written before an
-    Issue's, and both before a task card's `task_issues`, whatever order the export's (column,
-    swimlane, position, reference) sort put them in. The sort that uses this is stable, so records
-    of one kind keep their order.
+    `issues.product_id` is an immediate foreign key: a Product's row goes before an Issue's, and both
+    before a task card's `task_issues`. The sort using this is stable, so one kind keeps its order.
     """
     return record_rank(str(item.metadata.get("record_type") or ""))
 
 
 def _store_placed(item: RestoreCardObligation) -> bool:
-    """Whether the store places this record itself: a Product or Issue lives in the Issues column of
-    its product's lane by construction, and the store refuses to move one (`moveTaskPosition`)."""
+    """Whether the store places this record itself, in the Issues column of its product's lane.
+
+    The store refuses to move a Product or an Issue (`moveTaskPosition`).
+    """
     return str(item.metadata.get("record_type") or "") in {"product", "issue"}
 
 
@@ -192,8 +187,7 @@ def restore_cards_batched(
         committed = writer.audit.committed_event(item.request_id)
         if committed is not None:
             if committed.get("kind") == "restored":
-                # Released restores used this same stable request id.  Final parity below remains
-                # their authoritative compatibility proof.
+                # An older restore under the same request id; the final parity is its proof.
                 pass
             else:
                 writer.audit.require_claim(
@@ -239,7 +233,7 @@ def restore_cards_batched(
                 raise _restore_payload_error(missing[0], "create", exc) from None
             if refused_in_transaction(writer.client, exc):
                 raise store_refusal("card create batch", exc) from None
-            # Transport loss or a malformed/incomplete aggregate answer is genuinely ambiguous.
+            # Transport loss or a malformed aggregate answer is ambiguous; the read below decides.
         set_restore_phase(writer.client, "proof")
         existing = _restore_inventory(writer.client, board_id)
         _validate_restore_inventory(existing, obligations)
@@ -296,10 +290,9 @@ def restore_cards_batched(
         )
         if not _metadata_holds(metadata, item.metadata):
             write_entries.append((item, "saveTaskMetadata", {"task_id": task_id, "values": item.metadata}))
-        # createTask does not accept an initial position.  Run the exported placement
-        # once for every fresh obligation.  Overlapping archived positions are intentionally
-        # reconciled after closure, when the active-only order is knowable.  A Product or Issue
-        # is placed by the store, which refuses to move one; the proof below still checks it.
+        # createTask takes no position, so every fresh obligation is placed once. Overlapping archived
+        # positions are reconciled after closure, when the active order is known. The store places a
+        # Product or Issue itself; the proof below still checks it.
         if not _store_placed(item) and (not initialized or not _restore_placement_matches(row, item)):
             write_entries.append(
                 (
@@ -327,7 +320,7 @@ def restore_cards_batched(
                 raise _restore_payload_error(write_entries[0][0], "metadata/state", exc) from None
             if refused_in_transaction(writer.client, exc):
                 raise store_refusal("card metadata/state batch", exc) from None
-            # Reconcile genuinely uncertain aggregate outcomes from fresh evidence below.
+            # An uncertain aggregate outcome is decided by the fresh read below.
 
     set_restore_phase(writer.client, "proof")
     proved_rows = _restore_inventory(writer.client, board_id)
@@ -392,7 +385,7 @@ def close_restored_cards_batched(
             raise _restore_payload_error(entries[0][0], "closure", exc) from None
         if refused_in_transaction(client, exc):
             raise store_refusal("card closure batch", exc) from None
-        # Transport loss or an invalid aggregate answer needs an authoritative read.
+        # Transport loss or an invalid aggregate answer is decided by the read below.
     set_restore_phase(client, "proof")
     rows = _restore_inventory(client, board_id)
     active_ids = {
@@ -525,13 +518,10 @@ def _restore_placement_matches(row: dict[str, Any], item: RestoreCardObligation)
 
 
 def _metadata_holds(live: dict[str, str], expected: dict[str, str]) -> bool:
-    """Whether a row holds the exported metadata, read in the store's vocabulary.
+    """Whether a row holds the exported metadata, where an empty value counts as no value.
 
-    In that vocabulary an empty value is no value: `saveTaskMetadata` clears a key it is handed
-    empty, and a key only the extension bag carries then reads back absent. An export can still
-    spell one as `""` (production's `personal_site-198` carries `"model": ""`, a bag the cutover
-    import wrote verbatim), and comparing spellings called that card's initialization incomplete
-    after the store had taken every write. Every non-empty value still has to match exactly.
+    `saveTaskMetadata` clears a key it is handed empty, so an export's `""` reads back absent. Every
+    non-empty value must match exactly.
     """
     return {key: value for key, value in live.items() if value} == {
         key: value for key, value in expected.items() if value
@@ -549,9 +539,8 @@ def _metadata_map(answer: Any) -> dict[str, str]:
 def restore_comments_batched(writer: Any, occurrences: list[RestoreCommentOccurrence]) -> None:
     """Restore ordered comment histories without the interactive writer read cycle.
 
-    One wave contains at most one comment for any entity.  JSON-RPC does not
-    promise execution order inside a batch, so this is the boundary that permits
-    batching across entities without weakening order within one history.
+    One wave holds at most one comment per entity, so batching across entities never weakens the order
+    within one history.
     """
     from ummanu.board.task_protocol.rows import _BATCH_CHUNK, _now
     from ummanu.kernel.errors import TaskError
@@ -560,8 +549,7 @@ def restore_comments_batched(writer: Any, occurrences: list[RestoreCommentOccurr
     for item in occurrences:
         grouped.setdefault(item.reference, []).append(item)
     for items in grouped.values():
-        # ``occurrence`` is the duplicate-body ordinal in the public audit
-        # contract, not the history index.
+        # ``occurrence`` is the duplicate-body ordinal of the audit contract, not the history index.
         seen: dict[str, int] = {}
         for item in items:
             expected = seen.get(item.body, 0)
@@ -595,9 +583,8 @@ def restore_comments_batched(writer: Any, occurrences: list[RestoreCommentOccurr
                             f"restored comment history does not match normalized prefix for {reference}",
                             1,
                         )
-                    # Reconcile every already-present prefix occurrence before
-                    # considering a new write.  This closes lost replies and
-                    # interruption after write without duplicating a sibling.
+                    # Reconcile every occurrence already present before a new write: this closes lost replies
+                    # and an interruption after a write without duplicating a comment.
                     for index in range(positions[reference], len(live)):
                         item = target[index]
                         event = _restore_comment_event(writer, item, _now)
@@ -657,12 +644,7 @@ def restore_comments_batched(writer: Any, occurrences: list[RestoreCommentOccurr
 
 
 def _read_comment_histories(client: Any, subjects: list[tuple[str, int]]) -> dict[str, list[str]]:
-    """Read histories in the board's stable creation order.
-
-    ``getAllComments`` answers in ``date_creation ASC, id ASC`` order.  The id tie-break is the durable creation
-    order when several restores share the same one-second timestamp; the
-    disposable backend contract canary is recorded in the recovery docs.
-    """
+    """Read histories in the board's stable creation order: by timestamp, then by comment id."""
     from ummanu.kernel.errors import TaskError
 
     answers = client.call_batch(("getAllComments", {"task_id": task_id}) for _, task_id in subjects)
@@ -957,13 +939,9 @@ def _live_restore_group(
 ) -> tuple[list[str], dict[str, dict[str, Any]]]:
     """Read one active group directly from the authoritative board rows.
 
-    The restore creates every row before it closes any archived row, so each
-    placement is made while the group is dense and a later close can leave
-    holes, but cannot create an active-position tie. Reference is therefore
-    only the canonical deterministic tie-breaker for legacy/raw anomalies. If
-    restore timing ever changes and a backend tie has a different visible
-    order, the final authoritative proof and parity gate disagree and fail
-    closed instead of publishing this repair.
+    Every row is placed before any archived row closes, so a close can leave holes but no position tie.
+    Reference only breaks ties of anomalous rows; if the board shows such a tie in another order, the final
+    proof and parity gate fail closed instead of publishing the repair.
     """
     from ummanu.board.legacy_codec import positive_int as _positive_int
     from ummanu.board.task_protocol.rows import _task_is_active, all_project_cards
@@ -1000,17 +978,11 @@ def _restore_order_digest(references: list[str]) -> str:
 
 
 def _without_retired_launch_mode(metadata: dict[str, str]) -> dict[str, str]:
-    """The restore payload with no retired Codex launch mode left in it.
+    """The restore payload with a Codex launch mode the product no longer has cleared.
 
-    This is the write boundary, so it is where the retirement has to be enforced: everything below
-    hands `metadata` to `saveTaskMetadata` verbatim, and a checkpoint taken before the TUI-only
-    rule still carries `codex_launch_mode=exec` in its raw export. Normalized readers already hide
-    such a value, but hiding is not removing — restoring it would put a launch shape the product
-    no longer has back onto a live board, where the next export would carry it forward again.
-
-    The key is cleared rather than dropped: `saveTaskMetadata` is a partial update, so dropping it
-    would leave a retired value already on the card exactly where it was. Every mode the product
-    still has passes through untouched.
+    Everything below hands `metadata` to `saveTaskMetadata` verbatim, so this is where a mode from an old
+    checkpoint is kept off the live board and out of its next export. The key is cleared, not dropped,
+    because the save is a partial update and would leave a value already on the card.
     """
     from ummanu.board.task_protocol.rows import _CODEX_LAUNCH_MODES
 
@@ -1045,8 +1017,8 @@ def restore_comment(
             raise
         payload.pop("restore_body", None)
 
-    # `restore_body` is dropped from the payload once the comment is known to be on the card, so
-    # it is not part of what the id claims; the body digest and the occurrence are.
+    # `restore_body` leaves the payload once the comment is known to be on the card, so the id claims
+    # only the body digest and the occurrence.
     identity = {"body_sha256": payload["body_sha256"], "restore_occurrence": occurrence}
     with writer.audit.marker_comment_lock(reference):
         owner = writer.audit.pending_marker_owner(reference, body, request_id=request_id)

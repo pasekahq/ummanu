@@ -32,45 +32,35 @@ PROBE_TTL_SECONDS = 300
 # probe ends the hold early; any other answer keeps it to its `until`.
 HELD_VERDICT_REPROBE_SECONDS = 3600
 # How long a resource a head's own turn found spent or refused stays red when the provider named no
-# reset time (ummanu-108). Bounded, and followed by a fresh probe; a reset the provider names is
-# held to exactly, however far off it is.
+# reset time; a dated refusal is held to the reset the provider names.
 QUOTA_BACKOFF_SECONDS = 3600
 PROVIDER_FAILURE_BACKOFF_SECONDS = 900
-# The outer timeout of the default probe. A resource's own outer timeout is its inner probe timeout
-# plus `PROBE_TIMEOUT_MARGIN_SECONDS` (`probe_timeout_seconds`), never less than this.
+# The least outer timeout of a probe (`probe_timeout_seconds`).
 PROBE_TIMEOUT_SECONDS = 20
-# How much longer the outer timeout waits than the inner one: interpreter start-up, and the inner
-# probe's own classification and output after its provider call returned or timed out.
+# How much longer the outer timeout waits than the inner one: interpreter start-up plus the inner
+# probe's own classification and output.
 PROBE_TIMEOUT_MARGIN_SECONDS = 10
-# A head named in a fallback chain that the registry no longer describes. It is a readiness status
-# rather than a silent skip because it is the same kind of fact as a red resource — this head
-# cannot be launched — and the tick has to be able to say so.
+# A fallback-chain head the registry does not describe: a status like a red resource, so the tick can
+# name it instead of skipping it silently.
 MISSING_HEAD = "missing"
-# A probe that never reached the provider: the command could not be started, or the interpreter it
-# names could not load the package it was asked to run. That is a defect of this installation's
-# configuration, not a fact about the account, so it is neither `unknown` (the provider answered
-# with something nobody could classify) nor one of the red statuses (which claim the provider said
-# something). It blocks the claim and the fallback chain is walked.
+# A probe that never reached the provider: its command did not start or its interpreter could not load
+# the package. A defect of this installation, not a fact about the account.
 PROBE_BROKEN = "probe_broken"
-# A probe that got no answer in time: the outer command was killed, or the inner probe reported its
-# own provider call timed out. A provider that cannot answer a ping in the probe's time is not one
-# to launch a head into, so this status blocks the claim and the chain is walked.
+# No answer in time: the outer command was killed, or the inner probe reported its provider call timed
+# out. A provider that cannot answer a ping is not one to launch a head into.
 PROBE_TIMED_OUT = "timed_out"
-# Only a probe that succeeded admits a launch; every other status, `unknown` included, walks the
-# fallback chain. A non-ready verdict without `until` expires after `PROBE_TTL_SECONDS` and is
-# probed again.
+# Every other status, `unknown` included, walks the fallback chain. A non-ready verdict without `until`
+# expires after `PROBE_TTL_SECONDS`.
 LAUNCH_ALLOWED_STATUSES = frozenset({"ready"})
-# The inner probe's own failure statuses (`ummanu.runtime.resource_probe`), as its one-line
-# report spells them. Read by name, before any wording: the inner probe already knows which it was.
+# The inner probe's own failure statuses (`ummanu.runtime.resource_probe`), read before any wording.
 INNER_TIMEOUT_MARKER = "status=timeout"
 INNER_PROVIDER_UNAVAILABLE_MARKER = "status=provider-unavailable"
 INNER_EXHAUSTED_MARKER = "status=exhausted"
 INNER_AUTH_MARKER = "status=auth"
 # A healthy inner probe's warning line (`resource_probe.main`): kept in the ready verdict's reason.
 PROBE_WARNING_PREFIX = "warning="
-# What a failed *launch* of the probe looks like in the output the shell hands back. None of these
-# is something a reachable provider says about an account, so they are read only after the
-# provider-failure markers below have had their say.
+# A failed launch of the probe, as its output words it. Read only after the provider-failure markers,
+# because a reached provider may word a refusal the same way.
 PROBE_LAUNCH_MARKERS = (
     "no module named",
     "command not found",
@@ -79,22 +69,15 @@ PROBE_LAUNCH_MARKERS = (
     "cannot execute",
     "permission denied",
 )
-# `sh` answers a command it could not find with 127 and one it could not execute with 126. Both are
-# the shell speaking, before the probe ever ran.
+# `sh` could not execute (126) or find (127) the command, so the probe never ran.
 PROBE_LAUNCH_EXIT_CODES = (126, 127)
 
 
 def probe_env() -> dict[str, str]:
     """This process's environment with our own interpreter's directory first on ``PATH``.
 
-    The probe string lives in the head registry (`resources.*.probe`) and stays host-agnostic on
-    purpose — it says `python3 -P -m <product module> ...` so the registry restores onto another
-    machine — which only resolves to the dispatcher's own interpreter when that interpreter's
-    directory is on `PATH`. Under systemd it is not: the unit pins a `PATH` without the venv while
-    starting the dispatcher from `.venv/bin/ummanu`, so once `691673d` (2026-08-19) moved the
-    package under `src/` and the working directory stopped carrying it, every probe died with
-    `No module named ...` for the probe's package. Repairing it here rather than in the unit or in the
-    registry keeps both of those portable and fixes every caller of the probe at once.
+    The registry's probe command says `python3 -P -m ...` to stay portable across machines, and the
+    systemd unit's ``PATH`` has no venv, so without this the probe finds no `ummanu` package.
     """
     env = dict(os.environ)
     if not sys.executable:
@@ -165,8 +148,8 @@ def failure_until(kind: str, reset_at: float, now: float, *, at: float | None = 
 
 
 def record_provider_red(resource: str, reason: str, *, to: Any) -> bool:
-    """One `provider_red` owner notice for an `unauthenticated` resource, at most one per resource and
-    UTC day under its dedup key; True when this call wrote it. Never raises (`owner_events.record`)."""
+    """Write the `provider_red` owner notice for an `unauthenticated` resource, at most one per resource
+    and UTC day; True when this call wrote it. Never raises (`owner_events.record`)."""
     from ummanu.board import owner_events
 
     day = datetime.now(UTC).strftime("%Y-%m-%d")
@@ -188,34 +171,27 @@ def until_text(until: float) -> str:
 
 
 def probe_timeout_seconds(resource: str) -> int:
-    """The outer timeout around this resource's probe command: always above its inner timeout.
+    """The outer timeout around this resource's probe command.
 
-    The inner timeout is the probe module's (`resource_probe.probe_timeout_s`, 75 s for
-    `openai-sub`, 20 s otherwise, configurable per resource); the outer one adds a margin so the
-    inner classifier always gets to answer before its command is killed. Killing it first is what
-    turned the 2026-09-25 401 into a bare timeout.
+    Always above the inner one (`resource_probe.probe_timeout_s`): a command killed first would turn a
+    classified failure into a bare timeout.
     """
     return max(PROBE_TIMEOUT_SECONDS, probe_timeout_s(resource) + PROBE_TIMEOUT_MARGIN_SECONDS)
 
 
 def run_probe(resource: str, probe: str, now: float, *, timeout: float | None = None) -> HeadReadiness:
-    """Execute one resource probe and classify what came back. Writes nothing.
-
-    Separate from `HeadHealth` because `ummanu doctor` asks the same question read-only: it
-    reports on a probe without owning the dispatcher's TTL cache.
+    """Execute one resource probe and classify what came back. Writes nothing, so `ummanu doctor` may
+    use it without owning the dispatcher's cache.
     """
     limit = timeout if timeout is not None else probe_timeout_seconds(resource)
     try:
-        # Its own process group, so a timeout takes the provider CLI under the shell down too: the
-        # production tick's unit no longer kills what it leaves behind (secretary-1699).
+        # Its own process group, so a timeout also kills the provider CLI under the shell.
         completed = _proc.run_isolated(["/bin/sh", "-c", probe], timeout=limit, env=probe_env())
     except subprocess.TimeoutExpired:
-        # A probe that started and got no answer in time. Not a verdict on the account, and not a
-        # resource a claim may be launched into either (`PROBE_TIMED_OUT`).
         return HeadReadiness(resource, PROBE_TIMED_OUT, f"probe timed out after {int(limit)}s", now)
     except OSError as exc:
         return HeadReadiness(resource, PROBE_BROKEN, f"probe could not be started: {type(exc).__name__}", now)
-    except Exception as exc:  # a broken probe must not turn into a false resource outage  # noqa: BLE001 - a broken probe must not turn into a false outage
+    except Exception as exc:  # noqa: BLE001 - a broken probe must not turn into a false outage
         return HeadReadiness(resource, "unknown", f"probe could not run: {type(exc).__name__}", now)
     if completed.returncode == 0:
         warnings = [
@@ -230,9 +206,8 @@ def run_probe(resource: str, probe: str, now: float, *, timeout: float | None = 
         return HeadReadiness(resource, PROBE_TIMED_OUT, "provider gave the probe no answer in time", now)
     if INNER_EXHAUSTED_MARKER in text:
         return _exhausted(resource, raw, now)
-    # The provider's own failure, named before the account's: a 5xx, a reconnect loop that ran out,
-    # or the inner probe saying the provider refused a valid login (the 2026-09-25 401). An operator
-    # reading `unauthenticated` would log in again, which fixes none of these.
+    # The provider's own failure comes before the account's: a 5xx, an exhausted reconnect loop or a
+    # refused valid login is not fixed by the new login `unauthenticated` asks an operator for.
     provider = classify_provider_error(raw)
     if INNER_PROVIDER_UNAVAILABLE_MARKER in text or (
         provider is not None and provider.kind in (KIND_SERVER, KIND_RECONNECT)
@@ -248,10 +223,8 @@ def run_probe(resource: str, probe: str, now: float, *, timeout: float | None = 
         )
     ):
         return HeadReadiness(resource, "unauthenticated", "resource authentication failed", now)
-    # A spent subscription answers in its own words, and none of them is "rate limit": codex
-    # says "You've hit your usage limit … purchase more credits or try again at <date>".
-    # Read before the provider-unavailable markers: an operator waits for a quota reset but not
-    # for a flaky provider.
+    # A spent subscription in the provider's own words, such as codex's "You've hit your usage limit".
+    # Before the unavailable markers: an operator waits for a quota reset but not for a flaky provider.
     if any(marker in text for marker in ("usage limit", "quota", "credits", "insufficient_quota", "billing")):
         return _exhausted(resource, raw, now)
     if any(
@@ -259,8 +232,7 @@ def run_probe(resource: str, probe: str, now: float, *, timeout: float | None = 
         for marker in ("503", "circuit_open", "unavailable", "rate limit", " 429", "connection", "network")
     ):
         return HeadReadiness(resource, "unavailable", "resource provider is unavailable", now)
-    # Last, so that a provider which happens to word its refusal like a missing file is still read
-    # as the provider talking: everything above is something only a reached provider says.
+    # Last, so a provider that words its refusal like a missing file is still read as the provider.
     if completed.returncode in PROBE_LAUNCH_EXIT_CODES or any(
         marker in text for marker in PROBE_LAUNCH_MARKERS
     ):
@@ -271,7 +243,7 @@ def run_probe(resource: str, probe: str, now: float, *, timeout: float | None = 
 
 
 def _exhausted(resource: str, raw: str, now: float) -> HeadReadiness:
-    """A spent quota, held to the reset the provider names when it names one (ummanu-108)."""
+    """A spent quota, held to the reset the provider names when it names one."""
     reset_at = reset_time(raw, now=now)
     until = reset_at if reset_at > now else 0.0
     return HeadReadiness(
@@ -284,11 +256,8 @@ def _exhausted(resource: str, raw: str, now: float) -> HeadReadiness:
 
 
 def _probe_detail(completed: subprocess.CompletedProcess[str]) -> str:
-    """The one line an operator needs to fix the probe, bounded so it stays a status reason.
-
-    The last line, not the first: both shapes this sees put the fact there — `sh` prints one line,
-    and an interpreter that could not load the module prints a traceback whose message is its last
-    line.
+    """The last output line, bounded to fit a status reason: `sh` prints one line, and a traceback ends
+    with its message.
     """
     for stream in (completed.stderr, completed.stdout):
         lines = [line.strip() for line in (stream or "").splitlines() if line.strip()]
@@ -299,12 +268,10 @@ def _probe_detail(completed: subprocess.CompletedProcess[str]) -> str:
 
 @dataclass(frozen=True)
 class HeadChoice:
-    """Which head a role is actually launched on, once resource health has had its say.
+    """Which head a role is launched on, given resource health.
 
-    ``head`` is empty when nothing reachable from ``preferred`` can be launched — that is the
-    claim-skip: the card stays in Ready and no head is put into a dead resource. ``rejected``
-    carries every candidate the walk turned down, in the order it read them, so the tick can name
-    which resource is dead and why rather than only reporting that nothing was claimed.
+    ``head`` is empty when nothing reachable from ``preferred`` can be launched. ``rejected`` holds every
+    candidate turned down, in walk order.
     """
 
     preferred: str
@@ -325,10 +292,7 @@ class HeadChoice:
     def reason(self) -> str:
         """One line for the tick: why this is the head, or why there is none.
 
-        A preferred head with no chain behind it reads exactly as it did before there were chains —
-        the resource's own reason and nothing else — because that is the whole story there. The
-        chain is spelled out only when one was actually walked, so the line grows only where this
-        card added something to say.
+        The chain is spelled out only when more than the preferred head was tried.
         """
         if not self.head and len(self.rejected) < 2:
             return self.readiness.reason
@@ -363,23 +327,10 @@ def resolve_head_chain(
 ) -> HeadChoice:
     """The first launchable head at or below ``preferred``, breadth-first over the fallback chains.
 
-    A red or spent resource is a property of the account, not of the profile drawing on it, so the
-    answer to "the preferred head cannot run" is another head on a *different* resource — the
-    chain the canon writes down, and only that chain. Nothing is inferred: a head with no chain
-    and a dead resource is a claim-skip, which is the point (a card waiting in Ready costs
-    nothing; a head launched into a spent subscription costs an attempt and a round).
-
-    ``fallback_of`` returns None for a head the registry does not describe, and a *chain entry*
-    that answers None is dropped without ever reaching ``readiness_of``. Existence is asked here
-    because it cannot be asked there: a readiness check reads the profile to find the resource to
-    probe, so a head that is not in the registry either raises out of that call (the dispatcher's
-    catalog) or answers about nothing at all. Neither is a verdict a claim may act on, and the
-    chain is exactly where a deleted profile survives — the registry validates chain targets when
-    it is loaded, so what reaches here is whatever a later edit left behind. ``preferred`` itself
-    is not filtered that way: whoever chose it (a card override, a role default) resolves it
-    against the registry before asking, so a second check here with different manners would answer
-    a question that caller has already answered, and answer it more quietly. Chains may be cyclic —
-    the codex heads name the claude ones and back — so every candidate is read once.
+    Only chains the canon writes down are walked, each candidate once because they may be cyclic. A
+    chain entry whose ``fallback_of`` is None (not in the registry) is rejected without a readiness
+    check, which would raise or answer about nothing. ``preferred`` is not filtered that way: its caller
+    resolved it against the registry.
     """
     seen: set[str] = set()
     rejected: list[tuple[str, HeadReadiness]] = []
@@ -412,10 +363,8 @@ def resolve_head_chain(
 
 
 def resource_health_path(data_dir: Path) -> Path:
-    """The one resource-health cache of an installation: `<data_dir>/dispatcher/resource_health.json`.
-
-    `HeadHealth` is its only writer; readers (steward telemetry, doctor) resolve it here so that no
-    second module names the file and so none can grow a second copy of it.
+    """The one resource-health cache of an installation. `HeadHealth` is its only writer, and every reader
+    resolves the path here.
     """
     return data_dir / "dispatcher" / "resource_health.json"
 
@@ -423,18 +372,10 @@ def resource_health_path(data_dir: Path) -> Path:
 class HeadHealth:
     """Store resource verdicts independently from the dispatcher attempt state.
 
-    Only a ``ready`` verdict admits a launch. An answered but unclassifiable failure is recorded as
-    ``unknown`` and, like every verdict without ``until``, is probed again after the normal TTL.
-
-    The dispatcher also writes here without a probe (``record``): a head whose first turn ended on a
-    provider error is a fresher verdict on its resource than any probe (secretary-1799), so it
-    replaces the cached entry and holds for the same TTL.
-
-    Several processes write the cache, so each write is one locked read-modify-write of its own
-    resource. The lock is never held while a probe runs.
-
-    Every written ``unauthenticated`` verdict raises the owner's ``provider_red`` notice in
-    ``owner_events`` (`record_provider_red`); a writer given none raises none.
+    ``record`` takes verdicts observed outside a probe, such as a head's provider error. Several
+    processes write the cache, so each write is one locked read-modify-write of its own resource; the
+    lock is never held while a probe runs. Every written ``unauthenticated`` verdict raises the owner's
+    ``provider_red`` notice in ``owner_events``, when one was given.
     """
 
     def __init__(self, catalog: Any, data_dir: Path, *, owner_events: Any = None) -> None:
@@ -446,19 +387,16 @@ class HeadHealth:
         try:
             profile = self.catalog.head_profile(head)
             resource = str(profile["resource"])
-        # HostError is how the catalog says "no such head"; a health probe answers that the same
-        # way it answers every other unreadable configuration — unknown, not a crash on the
-        # claim-time walk that is only asking whether this candidate is usable.
+        # HostError is the catalog's "no such head": unknown, like any unreadable configuration, so the
+        # claim-time walk does not crash.
         except (AttributeError, HostError, KeyError, TypeError, ValueError) as exc:
             return HeadReadiness(
                 "", "unknown", f"head health configuration unavailable: {type(exc).__name__}", time.time()
             )
         now = time.time()
         entry = self._load().get(resource)
-        # A fresh recorded verdict answers before the probe command is even looked at: it may have
-        # come from a head's own provider error rather than from a probe (`record`), and it holds
-        # for its TTL on a resource with no probe as much as on one with a probe. A verdict with an
-        # expiry is trusted for `HELD_VERDICT_REPROBE_SECONDS` at a time until that expiry.
+        # A fresh recorded verdict answers before the probe command is looked up, so it also holds for a
+        # resource without a probe. One with an expiry is rechecked every `HELD_VERDICT_REPROBE_SECONDS`.
         held: HeadReadiness | None = None
         if isinstance(entry, dict):
             until = _float(entry.get("until"))
@@ -489,8 +427,7 @@ class HeadHealth:
         try:
             return self._store_probed(verdict, entry)
         except (OSError, RuntimeError):
-            # The preflight still has a useful verdict when its observability cache cannot be
-            # written.  A later dispatcher write will surface a broader data-dir failure.
+            # The verdict is still useful when its cache cannot be written.
             return verdict
 
     def record(
@@ -498,11 +435,8 @@ class HeadHealth:
     ) -> HeadReadiness:
         """Record a verdict on `resource` observed outside a probe, replacing its cached entry.
 
-        Replacing the entry is the cache invalidation: the next `check` within the TTL (or before
-        `until`, when given) answers with this verdict instead of a probe result from before it,
-        and the probe runs again once that has passed. A cache that cannot be written raises,
-        because the caller's next step (walking the fallback chain past this resource) depends on
-        the verdict having landed.
+        It answers `check` until the TTL, or `until` when given. A cache that cannot be written raises,
+        because the caller's walk past this resource depends on the verdict having landed.
         """
         verdict = HeadReadiness(resource, status, reason, time.time() if now is None else now, until=until)
         with directory_lock(self.path.parent):

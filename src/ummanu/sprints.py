@@ -142,11 +142,11 @@ SPRINT_METADATA = {
     sprint_e2e.SPRINT_E2E_USED,
     sprint_e2e.SPRINT_E2E_CHARGES,
 }
-# Observer freshness is based on card transitions, not status-read time.
+# Freshness compares card transitions with the resume, never the time of the status read.
 RESUME_FRESHNESS_GRACE_SECONDS = 5 * 60
 SPRINT_CREATED = "created"
 SPRINT_STATUSES = {state.value for state in SprintState}
-# Terminal sprint states reject semantic writes, so their resume freshness is stable.
+# Terminal states reject semantic writes, so their resume freshness is stable.
 SPRINT_TERMINAL_STATUSES = {SprintState.CLOSED.value, SprintState.STOPPED.value}
 
 
@@ -159,10 +159,7 @@ def budget_thresholds(config: dict[str, Any] | None = None) -> dict[str, int]:
 
 
 def instance_open_sprint_limit(instance: Path | None) -> int:
-    """The limit of one named installation, read at the moment it is asked for.
-
-    Nothing here can widen the limit, which is what makes a malformed setting harmless.
-    """
+    """The limit of one named installation, read live; an unreadable or malformed config gives the default."""
     if instance is None:
         return DEFAULT_OPEN_SPRINT_LIMIT
     from ummanu.config import ConfigError, load_config
@@ -177,9 +174,9 @@ def instance_open_sprint_limit(instance: Path | None) -> int:
 
 def open_sprint_admission_error(rows: list[dict[str, Any]], *, limit: int) -> str | None:
     """Why this set of open sprints could not have been admitted, or None if it could.
-    A whole set is judged by admitting it one row at a time, in reference order,
-    against the rows already accepted: an export must not be a way to arrive at a pair
-    `create` would have refused.
+
+    Admits the rows one at a time in reference order, so an export cannot hold a pair that `create`
+    would have refused.
     """
     admissions = [SprintAdmission.from_document(row) for row in rows]
     admitted: list[SprintAdmission] = []
@@ -198,10 +195,9 @@ def _refuse_open_sprint(
     *,
     limit: int,
 ) -> None:
-    """Refuse a sprint this installation has no room, or no disjoint room, for. Every
-    collision the caller can act on is reported before the generic count refusal,
-    because a resource refusal names the sprint holding the resource while the count
-    refusal distinguishes none of them.
+    """Refuse a sprint this installation has no room, or no disjoint room, for.
+
+    A shared resource is reported before the generic count, because only it names the sprint to act on.
     """
     saturated = len(others) >= limit
     _refuse_shared_reservations(candidate.reservations, others)
@@ -244,14 +240,14 @@ def _refuse_shared_reservations(reservations: tuple[str, ...], others: list[Spri
 
 
 def _refuse_shared_resources(candidate: SprintAdmission, others: list[SprintAdmission]) -> None:
-    """Require concurrent open sprints to have distinct products, disjoint reservations
-    and nonoverlapping repository roots. Compare canonical absolute paths, including
-    containment; reject nonabsolute stored roots and validate the candidate even if it
-    is alone.
+    """Require concurrent open sprints to have distinct products and nonoverlapping repository roots.
+
+    Roots are canonical absolute paths and overlap includes containment. A stored root that is not
+    absolute refuses, and the candidate's roots are checked even when it is alone.
     """
     product = candidate.product
     ordered = sorted(others, key=lambda row: row.ref)
-    # Judge both sides so disjointness does not depend on iteration order.
+    # Both sides are judged, so the answer does not depend on iteration order.
     if ordered and not product:
         raise TaskError(
             "resource_conflict",
@@ -287,9 +283,7 @@ def _refuse_shared_resources(candidate: SprintAdmission, others: list[SprintAdmi
             )
         held_roots = _scanned_roots(
             sprint.repositories,
-            # `reference` is bound here rather than closed over: the callee calls this back
-            # inside the same iteration, but a refusal that named the wrong sprint would be a
-            # silent lie, and the binding costs nothing.
+            # Bound per iteration, so a refusal can never name another sprint.
             refusal=lambda text, why, reference=reference: TaskError(
                 "resource_conflict",
                 f"open sprint {reference} declares repository root {text!r}, which {why}, "
@@ -788,8 +782,8 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
         self.thresholds = (
             budget_thresholds({"sprint_budget": thresholds}) if thresholds else budget_thresholds()
         )
-        # The state of a PO session by id, None when the store has none: the board store's own
-        # `po_sessions` unless a caller supplies the answer.
+        # The state of a PO session by id, None when there is none; the board store's own `po_sessions`
+        # unless a caller supplies the answer.
         self._po_session_state = po_session_state or self._stored_po_session_state
         self.reader = SprintReader(client, data_dir=data_dir, thresholds=self.thresholds)
         from ummanu.board.sql_sprints import SqlSprintTransaction
@@ -905,7 +899,7 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
             standing_decisions=standing_decisions,
             dod_items=dod_items,
         )
-        # Lock admission with row creation; resolve request ownership first.
+        # One lock covers admission and row creation.
         with sprint_admission_lock(self.data_dir):
             try:
                 with self.client.transaction():
@@ -948,9 +942,10 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
         observer: dict[str, Any] | None = None,
         status: str = "open",
     ) -> dict[str, Any]:
-        """Restore an exported sprint without new admission or ownership checks. Write
-        status/observer before publishing its reference so no reader sees an open
-        sprint with an absent observer.
+        """Restore an exported sprint without new admission or ownership checks.
+
+        Status and observer are written before the reference publishes the row, so no reader sees an open
+        sprint without its observer.
         """
         request_id = request_id or str(uuid.uuid4())
         intent = self._create_intent(
@@ -1007,8 +1002,10 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
         standing_decisions: list[dict[str, Any]] | None = None,
         dod_items: list[str] | None = None,
     ) -> SprintCreateIntent:
-        """Normalize replayable sprint intent, preserving observers and reservations.
-        Canonicalize repository roots at admission and reject unresolved roots.
+        """Normalize the replayable intent of a create.
+
+        `canonical_repositories` resolves repository roots and refuses the ones this host cannot name;
+        restore keeps the exported spelling.
         """
         goal = goal.strip()
         reference = reference.strip()
@@ -1083,9 +1080,9 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
         return tuple(_unique_strings(cleaned))
 
     def _check_po_channel(self, intent: SprintCreateIntent) -> None:
-        """Refuse a PO session that is not open and a production that is not a
-        registered project. Both are reads before anything is written, beside
-        `_check_ownership`.
+        """Refuse a PO session that is not open and a production that is not a registered project.
+
+        Reads only, before anything is written.
         """
         if intent.po_session:
             state = self._po_session_state(intent.po_session)
@@ -1127,10 +1124,10 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
         *,
         executable: bool,
     ) -> dict[str, Any] | None:
-        """Require an explicit valid observer declaration on sprint create;
-        absent/empty/default/inherited are invalid. Resolve named profiles against the
-        installed head registry. Restore may replay exported migration provenance
-        without treating it as runnable.
+        """Require an explicit valid observer on sprint create, resolved against the installed head registry.
+
+        An absent observer or migration provenance is refused. Restore (`executable=False`) keeps either as a
+        record, without treating it as runnable.
         """
         if observer is None:
             if executable:
@@ -1153,8 +1150,7 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
                 2,
             )
         if value["kind"] == KIND_HEAD:
-            # Only a concrete head needs the registry. `none` declares no profile, so a sprint
-            # that runs without an observer is not held up by a registry it never asks about.
+            # `none` names no profile, so such a sprint does not depend on a readable registry.
             try:
                 check_observer_profile(
                     value,
@@ -1166,10 +1162,10 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
         return value
 
     def _executor_intent(self, *, worker: str | None, reviewer: str | None) -> dict[str, str | None]:
-        """Validate optional worker/reviewer pins against the head registry before
-        creating a sprint. `None` means no pin and no default lookup; empty string or
-        `none` is invalid for worker/reviewer profiles. Keep observer-specific `none`
-        semantics distinct.
+        """Validate the optional worker and reviewer pins against the head registry.
+
+        `None` means no pin and no default lookup. Unlike the observer, an executor has no `none`: that
+        spelling and an empty string are refused.
         """
         pins: dict[str, str | None] = {}
         profiles: set[str] | None = None
@@ -1267,9 +1263,10 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
             ) from None
 
     def _compensate_create(self, document: dict[str, Any]) -> bool:
-        """Take back the row of a create that never got as far as its reference. The
-        staged intent stays here either way: it is what a repeat resumes, and only the
-        caller of a refusal it will never repeat discards it.
+        """Take back the row of a create that never got as far as its reference.
+
+        The staged intent stays, because a repeat resumes it; only the caller of a refusal that will never be
+        repeated discards it.
         """
         progress = document.get("progress") or {}
         task_id = progress.get("task_id")
@@ -1293,7 +1290,7 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
         progress = document.setdefault("progress", {})
         board_id = ensure_sprint_board(self.client)
         created_ref = self._reference(document, board_id, admitted=admitted)
-        # Recheck admission before a resumed create publishes a sprint.
+        # A resumed create rechecks admission before it publishes a sprint.
         if admitted and not progress.get("reference_done"):
             staged = progress.get("task_id")
             staged_id = staged if isinstance(staged, int) else None
@@ -1313,7 +1310,7 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
         progress["task_id"] = task_id
         self.transactions.save(document)
         self._ensure_metadata(document, task_id, self._create_values(intent, event=event), step="fields")
-        # Write the reference last to publish an atomically admitted sprint.
+        # The reference goes last: it publishes an atomically admitted sprint.
         if str(row.get("reference") or "") != created_ref:
             progress["reference_started"] = True
             self.transactions.save(document)
@@ -1332,9 +1329,9 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
         return created_ref
 
     def _reference(self, document: dict[str, Any], board_id: int, *, admitted: bool) -> str:
-        """Allocate and persist the sprint reference exactly once per admitted create
-        so retries reuse it; rolled-back creates allocate anew. Restore requires an
-        explicit exported reference and may adopt only that row, never invent one.
+        """Allocate and persist the sprint reference once per admitted create, so retries reuse it.
+
+        A rolled-back create allocates anew. A restore must name its exported reference and never invents one.
         """
         intent = SprintCreateIntent.from_document(document["intent"])
         recorded = intent.reference or str(document.get("reference") or "")
@@ -1347,9 +1344,8 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
                 rows = board_rows(self.client.call, board_id)
             except BoardRowsUnavailable:
                 raise TaskError("backend_error", "board store returned an invalid sprint list", 1) from None
-            # Kept beside the staged intent rather than in `progress`, which records what the
-            # request holds on the backend: an allocation holds nothing, and a create discarded
-            # before it wrote a row hands the number straight back.
+            # Not in `progress`, which records what the request holds on the backend: an allocation
+            # holds nothing, and a create discarded before it wrote a row returns the number.
             document["reference"] = next_reference(rows, SPRINT_REFERENCE_PREFIX)
             self.transactions.save(document)
         return str(document["reference"])
@@ -1362,9 +1358,10 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
         *,
         admitted: bool,
     ) -> dict[str, Any]:
-        """The row this request created, creating it once when it has none yet. A row
-        counts as this request's own only when the staged progress names its task id,
-        or, for recovery, when nothing has been written for this reference yet.
+        """The row this request created, creating it once when it has none yet.
+
+        A row is this request's own when the staged progress names its id or it carries the request's marker;
+        a restore also adopts the row that already holds its reference.
         """
         rows = [
             row
@@ -1381,7 +1378,7 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
             row = next((row for row in rows if str(row.get("reference") or "") == reference), None)
             if row is not None:
                 return row
-        # Unpublished create rows are found by request id, not reference.
+        # A row not published yet is found by request id, not reference.
         marker = _create_marker(str(document["request_id"]))
         matches = [row for row in rows if str(row.get("description") or "") == marker]
         if len(matches) > 1:
@@ -1432,19 +1429,16 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
             "sprint_current_task": "",
             "sprint_resume": "",
         }
-        # Written with the fields, which is before the reference publishes the row: a sprint is
-        # never readable open without the observer it was opened with. A restored row that
-        # carried no observer at all keeps carrying none, and the strict reader refuses it.
+        # Written before the reference publishes the row, so a sprint is never readable open without its
+        # observer. A row restored without one keeps none, and the strict reader refuses it.
         if intent.observer is not None:
             values[OBSERVER_FIELD] = encode_observer(intent.observer)
-        # A pinned executor is written with the rest of the fields, for the same reason: the row is
-        # never readable with cards to cut under a pin the sprint was not opened with. A role the
-        # operator pinned nothing on gets no field at all, which is how absence stays absence.
+        # Same rule for a pinned executor. A role without a pin gets no field at all.
         for role, field in EXECUTOR_FIELDS.items():
             executor = {"worker": intent.worker, "reviewer": intent.reviewer}[role]
             if executor:
                 values[field] = encode_executor(executor)
-        # Only what the caller named: a sprint without either reads as null and empty.
+        # Only what the caller named; a sprint without either reads as null and empty.
         if intent.po_session:
             values[PO_SESSION_FIELD] = intent.po_session
         entries = list(intent.owner_decisions)
@@ -1470,8 +1464,7 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
             values[owner_decisions.FIELD] = json.dumps(
                 owner_decisions.attributed(entries, event), sort_keys=True, separators=(",", ":")
             )
-        # A restored legacy row gets no ownership keys at all; `restore` then writes
-        # back exactly the fields its own export carried.
+        # A restored row gets no ownership keys here: `restore` writes back exactly what its export carried.
         if intent.product:
             values["sprint_product"] = intent.product
         if intent.issues:
@@ -1489,8 +1482,8 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
         step: str,
     ) -> None:
         """Write one step of the sprint's fields once, and prove the backend kept it.
-        The board answers its metadata call with a boolean; anything other than `True`
-        is a refusal.
+
+        Any answer to the metadata call other than `True` is a refusal.
         """
         progress = document.setdefault("progress", {})
         if progress.get(f"{step}_done"):
@@ -1523,9 +1516,9 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
         return SprintMutationReceipt(action, str(committed["event_id"])).to_document(sprint_document)
 
     def _check_ownership(self, product: str, issues: list[str], reservations: list[str]) -> None:
-        """Prove the sprint owns a product, an open issue and registered projects.
+        """Prove the sprint owns a product, open issues of it and registered projects.
 
-        Every step is a read, so a rejected sprint leaves no row, no metadata and no audit event.
+        Reads only, so a rejected sprint leaves no row, metadata or audit event.
         """
         if not product:
             raise TaskError("validation", "sprint requires an owning product; pass --product", 2)
@@ -1567,9 +1560,7 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
             raise TaskError("validation", "unknown registered project(s): " + ", ".join(unknown), 2)
 
     def _check_reference_claim(self, reference: str, staged_id: int | None) -> None:
-        """Refuse the reference this create is about to write when another sprint holds
-        it. Both paths pass through here.
-        """
+        """Refuse the reference this create is about to write when another sprint holds it."""
         board_id = _sprint_board(self.client, create=False)
         if board_id is None:
             return
@@ -1585,10 +1576,7 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
         )
 
     def _open_sprint_limit(self) -> int:
-        """This installation's limit, read live at the moment admission runs.
-
-        Nothing here can widen the limit, which is what makes a malformed setting harmless.
-        """
+        """This installation's limit, read live when admission runs."""
         return instance_open_sprint_limit(self.instance)
 
     def _check_conflicts(
@@ -1598,10 +1586,7 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
         excluding: str = "",
         excluding_id: int | None = None,
     ) -> None:
-        """Refuse a sprint this installation has no room, or no disjoint room, for.
-        Every collision the caller can act on is reported before the generic count
-        refusal.
-        """
+        """Refuse a sprint this installation has no room, or no disjoint room, for (`_refuse_open_sprint`)."""
         others = [
             sprint
             for sprint in select_sprints(self.reader, statuses={"open"}, create=False)
@@ -1624,8 +1609,8 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
         )
         if not body.strip():
             raise TaskError("validation", "comment requires a non-empty body", 2)
-        # The observer comments on its own sprint only. Guarded outside the transaction, as `resume`
-        # is, so a refusal's audit record is not rolled back with the write it refused.
+        # Guarded outside the transaction, so a refusal's audit record is not rolled back with the write
+        # it refused.
         request_id = request_id or str(uuid.uuid4())
         self._guard_observer_identity(role=role, actor=actor, reference=reference, request_id=request_id)
         try:
@@ -1666,8 +1651,8 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
             request.card, resume.current_task, self.reader.show(reference, include_cards=False)
         ):
             raise TaskError("po_card_required", CREATE_CARD_HINT, 3)
-        # Hold the actual card against completion/archive/type/sprint races until this
-        # transaction commits the resume and its exact delivery acknowledgement.
+        # Lock the card against completion, archive, type and sprint races until this transaction commits
+        # the resume and its delivery acknowledgement.
         self.client._query("SELECT task_ref FROM tasks WHERE task_ref=%s FOR UPDATE", (request.card,))
         try:
             card = TaskReader(self.client).show(request.card)
@@ -1738,9 +1723,9 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
         reason: str,
         request_id: str | None = None,
     ) -> dict[str, Any]:
-        """Add one production the sprint's operations may touch: the PO's decision,
-        recorded. Role `po` only, on an open sprint, for a registered project, with a
-        reason.
+        """Record the PO's decision to add one production the sprint's operations may touch.
+
+        Role `po` only, on an open sprint, for a registered project, with a reason.
         """
         self._role(role, {"po"}, actor=actor)
         project = str(project or "").strip()
@@ -1866,7 +1851,7 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
         self.client._execute("SELECT ref FROM sprints WHERE ref = %s FOR UPDATE", (reference,))
         known = self.audit.committed_event(request_id) or self.audit.pending_event(request_id)
         if known is not None:
-            # A replay is matched on what the caller asked; `recorded` facts were read at the first write.
+            # A replay matches on what the caller asked: `recorded` facts were read at the first write.
             asked = {key: (known.get("payload") or {}).get(key) for key in payload}
             if (known.get("kind"), known.get("ref"), asked) != (kind, reference, payload):
                 raise TaskError("validation", "request id already belongs to another sprint write", 2)
@@ -2000,10 +1985,10 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
         add: int | None = None,
         request_id: str | None = None,
     ) -> dict[str, Any]:
-        """Raise an open sprint's e2e budget as PO only, using an eligible
-        post-handover owner comment `e2e budget: raise <N>` identified by
-        `authorized_by`. Increment must match N; `no` never authorizes. One event
-        raises once, with idempotent request id derived from that event.
+        """Raise an open sprint's e2e budget, PO only, on the owner comment `authorized_by` names.
+
+        The comment must say `e2e budget: raise <N>` after the handover, and `add`, when given, must match N.
+        One event raises once: the default request id derives from it.
         """
         self._role(role, {"po"}, actor=actor)
         if add is not None and (isinstance(add, bool) or not isinstance(add, int) or add < 1):
@@ -2120,8 +2105,7 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
     ) -> dict[str, Any]:
         """Rewrite one sprint entity's fields verbatim from a checkpoint export.
 
-        Not a sprint mutation an operator makes, so it is not refused on status the way `comment` or
-        `resume` are.
+        Not an operator's mutation, so it is not refused on status the way `comment` or `resume` are.
         """
         unknown = sorted(set(values) - SPRINT_METADATA)
         if unknown:
@@ -2135,10 +2119,10 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
         )
 
     def _guard_observer_identity(self, *, role: str, actor: str, reference: str, request_id: str) -> None:
-        """Refuse a sprint write of role `observer` that is not about the caller's own
-        sprint. The card guard's counterpart on the entity side, with the same two
-        codes and the same fail-closed rule: a head that names no sprint cannot be
-        authenticated at all.
+        """Refuse a sprint write of role `observer` that is not about the caller's own sprint.
+
+        Fails closed: a head that names no sprint cannot be authenticated at all. The card guard uses the same
+        two codes.
         """
         if role != "observer":
             return
@@ -2257,8 +2241,8 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
         return SprintMutationReceipt(kind, event_id).to_document(sprint_document)
 
     def _pending(self, kind: str, event: dict[str, Any]) -> dict[str, Any]:
-        # The staged event is only retained after a successful backend mutation in the
-        # simple writes. Creation stages its board id before assigning metadata.
+        # Simple writes keep the staged event only after a successful backend mutation; creation stages
+        # its board id before assigning metadata.
         sprint_document = self.reader.show(str(event["ref"]))
         sprint = SprintWriteSnapshot.from_document(sprint_document, thresholds=self.thresholds)
         event["task_id"] = sprint.entity_id
@@ -2315,9 +2299,10 @@ def _create_marker(request_id: str) -> str:
 
 
 def canonical_repository_roots(paths: list[Any]) -> list[str]:
-    """The absolute roots a declaration means, resolved where the caller declared them.
-    A relative root only names a tree next to the process that wrote it, so it is
-    resolved once, here, at declaration time.
+    """The absolute roots a declaration means.
+
+    A relative root only names a tree next to the process that wrote it, so it is resolved once, here,
+    where it is declared.
     """
     roots: list[str] = []
     for raw in paths:
@@ -2340,9 +2325,9 @@ def canonical_repository_roots(paths: list[Any]) -> list[str]:
 
 def _scanned_roots(paths: list[Any], *, refusal: Callable[[str, str], TaskError]) -> list[Path]:
     """The stored roots of one sprint being scanned, or a refusal naming the bad value.
-    Fails closed on anything that is not already absolute: such a value is canonical to
-    no host, and resolving it here is exactly how two sprints sharing a working tree
-    read as disjoint.
+
+    Fails closed on a root that is not absolute: resolving it here could make two sprints that share a
+    working tree read as disjoint.
     """
     roots: list[Path] = []
     for raw in paths:

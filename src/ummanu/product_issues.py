@@ -47,8 +47,8 @@ META_ISSUE_CLOSED_REASON = "issue_closed_reason"
 # Failure codes a repeat of the same request cannot turn into a success.
 _TERMINAL_CODES = {"validation", "closed", "backend_rejected"}
 _TRANSACTION_KINDS = {"product_created", "issue_created", "issue_priority_changed", "issue_closed"}
-#: The roles an Issue write command offers. The PO makes every Issue write; the observer only files
-#: one, from the sprint it was launched for, and each other write refuses it (`role_forbidden`).
+#: The roles an Issue write command offers. The observer may only file one, from the sprint it was
+#: launched for; every other write command refuses it (`role_forbidden`).
 ISSUE_WRITE_ROLES = ("po", "observer")
 
 
@@ -65,8 +65,7 @@ def validate_product_issue_records(
     for record in records:
         metadata = record.get("metadata")
         if not isinstance(metadata, dict):
-            # Older checkpoints and task-shaped test fixtures predate normalized
-            # metadata. They are not typed Product/Issue records and remain legacy.
+            # Records without normalized metadata are legacy cards, not typed Product or Issue records.
             continue
         kind = metadata.get(META_RECORD_TYPE)
         if kind not in {PRODUCT_TYPE, ISSUE_TYPE}:
@@ -85,7 +84,7 @@ def validate_product_issue_records(
                 raise ProductIssueValidationError("Product has no title")
             projects = _validated_product_projects(metadata.get(META_PRODUCT_PROJECTS))
             # An archived Product keeps its project links as history: a project retired from the
-            # registry afterwards (a rename's old id) must not make the board unrestorable.
+            # registry later must not make the board unrestorable.
             if registered_project_ids is not None and not bool(record.get("closed")):
                 unknown = sorted(set(projects) - registered_project_ids)
                 if unknown:
@@ -146,7 +145,7 @@ def _validated_product_projects(raw: str | None) -> list[str]:
 
 
 def _comment_was_saved(result: Any) -> bool:
-    """board store returns a positive comment id, unlike its boolean metadata API."""
+    """The board store answers a positive comment id, unlike its boolean metadata API."""
     return result is True or (isinstance(result, int) and not isinstance(result, bool) and result > 0)
 
 
@@ -177,8 +176,8 @@ def registered_bindings(instance: str | Path) -> dict[str, dict[str, Any]]:
 class ProductIssueTransaction:
     """The private staged journal for Product/Issue writes.
 
-    Deliberately separate from the audit's generic pending records: generic task reconciliation must
-    not turn a partially applied Product/Issue intent into an audit event.
+    Kept apart from the audit's generic pending records, so generic task reconciliation cannot turn a
+    partially applied Product/Issue intent into an audit event.
     """
 
     def __init__(self, data_dir: str | Path, audit: Any) -> None:
@@ -421,8 +420,7 @@ def issue_reference(request_id: str) -> str:
 def appended_description(current: str, body: str, *, actor: str, at: str) -> str:
     """The description after one `issue append`: the old text byte for byte, then one dated block.
 
-    A blank line always separates the old text from the rule, because a line of dashes right under
-    text would turn that text into a heading instead of closing it.
+    A blank line separates them, because a rule of dashes right under text would make it a heading.
     """
     trailing = len(current) - len(current.rstrip("\n"))
     gap = "\n" * (2 - min(trailing, 2)) if current else ""
@@ -478,11 +476,9 @@ class ProductIssueStore:
         return self._normalized_metadata(self.client.call("getTaskMetadata", task_id=number))
 
     def _metadata_of(self, cards: list[dict[str, Any]]) -> list[dict[str, str]]:
-        """The metadata of every given card, in card order, read in batches rather than one by one.
+        """The metadata of every given card, in card order, in batched reads.
 
-        The board vocabulary has no bulk metadata read, so a whole-board view otherwise pays one round trip per
-        card. A rejected member of a batch raises instead of dropping a card, so a partial answer
-        cannot be reported as a complete catalogue.
+        A rejected member of a batch raises, so a partial answer is never reported as a complete catalogue.
         """
         numbers = [self._card_number(card) for card in cards]
         answers = self.client.call_batch(("getTaskMetadata", {"task_id": number}) for number in numbers)
@@ -583,11 +579,7 @@ class ProductIssueStore:
     def catalogue(
         self, *, product: str | None = None, include_closed: bool = False
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-        """Both halves of the catalogue off a single board pass.
-
-        A caller that wants products and issues together reads the board once here instead of
-        twice through `list_products` and `list_issues`.
-        """
+        """Products and issues together, off a single board pass."""
         typed = self._typed_cards()
         return (
             self._products_of(typed),
@@ -706,10 +698,8 @@ class ProductIssueStore:
             if not reference:
                 raise
             board_id, column_id = self._board()
-            # The lane is provisioned before this attempt claims the uncertain write window, in
-            # the same order the typed writer keeps it: the transaction is staged and retryable
-            # already, and this writer's retry re-runs the whole step, so a death right here costs
-            # at most an empty lane the next attempt reuses.
+            # Provision the lane before the uncertain write window opens. The staged transaction is
+            # already retryable, so a death here costs at most an empty lane the next attempt reuses.
             swimlane_id = product_swimlane_id(self.client, board_id, product)
             document.setdefault("progress", {})["create_started"] = True
             self.transactions.save(document)
@@ -725,11 +715,9 @@ class ProductIssueStore:
                 )
             )
             if task_id is None:
-                # The board answers a refused create with `false`, and that refusal is
-                # deterministic: the same call is refused again, so a retry can never finish this
-                # transaction.  Once the board shows no row of this request, the attempt wrote
-                # nothing, its progress marker is taken back and the failure is terminal, which
-                # lets the caller drop the transaction instead of blocking checkpoint with it.
+                # A refused create is deterministic, so a retry can never finish this transaction. When the
+                # board holds no row of this request, take the progress marker back and fail terminally:
+                # the caller then drops the transaction instead of blocking the checkpoint with it.
                 marker = self._create_marker(document)
                 if any(row.get("description") == marker for row in self._cards()):
                     raise TaskError("backend_error", "board store rejected the Product/Issue row", 1)
@@ -790,9 +778,8 @@ class ProductIssueStore:
 
     def _finish_create(self, document: dict[str, Any]) -> None:
         intent = document["intent"]
-        # The lane comes from the record's own product: a Product's id, an Issue's `issue_product`.
-        # The staged intent already carries it, so a retry of this transaction resolves the same
-        # lane as its first attempt did.
+        # The lane comes from the record's own product in the staged intent, so a retry resolves the
+        # same lane.
         is_product = intent["record_type"] == PRODUCT_TYPE
         card, task_id = self._ensure_created(
             document,
@@ -861,9 +848,8 @@ class ProductIssueStore:
             self.transactions.complete(document)
         except TaskError as exc:
             if exc.code in _TERMINAL_CODES and not document.get("progress"):
-                # A refusal that a retry cannot turn into a success, with nothing written to the
-                # backend: keeping the staged document would block checkpoint and board export
-                # for a call that already reported its own failure code.
+                # Nothing was written and no retry can succeed; a kept document would block checkpoint
+                # and board export.
                 self.transactions.discard(document)
                 raise
             raise TaskError(
@@ -1009,9 +995,8 @@ class ProductIssueStore:
         except TaskError as exc:
             if exc.code != "not_found":
                 raise
-            # New occurrences are owned by BoardEventCanon.  This released
-            # generic/legacy operator surface must never discard or otherwise
-            # alter that owner, even when the backend cannot be inspected.
+            # BoardEventCanon owns typed occurrences: this legacy surface must never discard or alter
+            # one, even when the backend cannot be inspected.
             pending = self.audit.pending_event(request_id)
             if isinstance(pending, dict) and pending.get("record_type") == "board.protocol_event":
                 raise TaskError(
@@ -1036,8 +1021,7 @@ class ProductIssueStore:
         return {"request_id": request_id, "discarded": True}
 
     def _host(self):
-        # Deliberately local: the host module imports this one, while new writer
-        # calls enter it through BoardHost.
+        # Imported here because the host module imports this one.
         from ummanu.board.sql_host import SqlBoardHost
 
         return SqlBoardHost(self.client, data_dir=self.data_dir, instance=self.instance, audit=self.audit)
@@ -1069,8 +1053,8 @@ class ProductIssueStore:
         except Exception as exc:  # noqa: BLE001 - normalize the host protocol at this boundary.
             if isinstance(exc, ValueError):
                 raise TaskError("validation", str(exc), 2) from None
-            # PostgreSQL rolled the claim, entity/comment effect and event back together.  There
-            # is no repairable half-effect and therefore no `audit_pending` response.
+            # PostgreSQL rolled the claim, effect and event back together, so there is no half-effect to
+            # repair and no `audit_pending`.
             detail = exc.__cause__ or exc
             raise TaskError(
                 "backend_error", f"PostgreSQL Product/Issue transaction rolled back: {detail}", 1
@@ -1081,9 +1065,9 @@ class ProductIssueStore:
     ) -> dict[str, Any]:
         """The sprint an observer's Issue write belongs to, proven by the sprint writer's own guard.
 
-        `reference` defaults to the sprint the head was launched for; a head bound to none is refused
-        as `observer_identity_unbound`, and one bound to another sprint as `observer_sprint_mismatch`,
-        both audited as `sprint_guard_denied` exactly as a sprint write of the observer is.
+        `reference` defaults to the sprint the head was launched for. A head bound to none is refused as
+        `observer_identity_unbound`, one bound to another sprint as `observer_sprint_mismatch`; both are
+        audited as `sprint_guard_denied`.
         """
         from ummanu.runtime.role_env import declared_observer_sprint
         from ummanu.sprints import SprintWriter
@@ -1162,9 +1146,9 @@ class ProductIssueStore:
         title: str | None = None,
         description: str | None = None,
     ) -> dict[str, Any]:
-        """Add and remove registered projects of one Product, or rename it and rewrite its
-        description, through the native audited replace; PO only. A Product keeps at least one
-        project and a non-empty title, and a change to nothing writes nothing.
+        """Add and remove registered projects of one Product, or change its title or description; PO only.
+
+        A Product keeps at least one project and a non-empty title. A change to nothing writes nothing.
         """
         admit_role(role, actor, {"po"})
         product_id = product_id.removeprefix("product:")
@@ -1233,9 +1217,8 @@ class ProductIssueStore:
     ) -> dict[str, Any]:
         """Archive one active Product along the declared active -> archived edge; PO only.
 
-        Nothing is deleted: the Product stays readable with its projects and history. A Product that
-        still has an open Issue, or an open or stopped sprint, is refused, so its work is settled
-        (closed, or moved to another Product) before it leaves the catalogue.
+        It stays readable with its projects and history. A Product with an open Issue, or an open or stopped
+        sprint, is refused until that work is settled.
         """
         admit_role(role, actor, {"po"})
         product_id = product_id.removeprefix("product:")
@@ -1310,9 +1293,7 @@ class ProductIssueStore:
     ) -> dict[str, Any]:
         """File one Issue: the PO for any product, the observer for the product of its own sprint.
 
-        An observer's Issue carries the product of the sprint the head was launched for, proven by
-        the sprint writer's identity guard, and names that sprint among its related refs, so the
-        `entity.created` event says which sprint filed it as well as who and in what role.
+        The identity guard proves the observer's sprint, which the Issue names as a related ref.
         `sprint_close` names the sprint whose owner close files this Issue, as a related ref.
         """
         admit_role(role, actor, {"po", "observer"})
@@ -1457,8 +1438,8 @@ class ProductIssueStore:
             except ValueError as exc:
                 raise TaskError("validation", str(exc), 2) from None
             if known is not None:
-                # The description already holds the block, so the replay is recognized by the
-                # digest of the block the caller asked for, never by rebuilding the text.
+                # The description already holds the block, so the replay is matched by the digest of the
+                # requested block, never by rebuilding the text.
                 evidence = known.data.get("append")
                 if (
                     known.kind.value != "entity.updated"
@@ -1573,7 +1554,7 @@ class ProductIssueStore:
         request_id: str | None = None,
         role: str = "po",
     ) -> dict[str, Any]:
-        """Replace an open Issue's title, kind or GitHub issue link through the native audited mutation; PO only.
+        """Replace an open Issue's title, kind or GitHub issue link through the audited mutation; PO only.
 
         Only the fields whose value changes are written and recorded; a change to nothing writes nothing.
         """
@@ -1708,10 +1689,10 @@ class ProductIssueStore:
         role: str = "po",
         sprint_close: str = "",
     ) -> dict[str, Any]:
-        """Close one Issue: the PO's write, and a verdict of a sprint close in the closer's name.
+        """Close one Issue: the PO's write, or a verdict of a sprint close in the closer's name.
 
-        `sprint_close` names the sprint whose close carries this verdict. Only there is the observer
-        admitted, and only as the observer of that sprint, which the identity guard proves again.
+        `sprint_close` names the sprint whose close carries the verdict. Only there is the observer admitted,
+        and only as the observer of that sprint, which the identity guard proves again.
         """
         admit_role(role, actor, {"po", "observer"} if sprint_close else {"po"})
         request_id = request_id or str(uuid.uuid4())

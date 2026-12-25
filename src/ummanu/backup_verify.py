@@ -38,7 +38,7 @@ def verify_backup(
     *,
     scratch: Path | None = None,
 ) -> VerifyResult:
-    """Check an archive; its board is unpacked for a while under `scratch`, by default the system temp."""
+    """Check an archive; its board is unpacked temporarily under `scratch`, by default the system temp."""
     archive = archive.expanduser()
     if not archive.is_file():
         return VerifyResult(2, [f"archive not found: {archive}"], [])
@@ -55,7 +55,7 @@ def verify_backup(
 def _verify_board_restores(path: Path, scratch: Path | None) -> list[str]:
     """Apply restore's own reading of the board export to an archive whose entries are already verified.
 
-    `restore` itself does not ask: it only unpacks, and an archive this refuses still holds usable data.
+    `restore` itself only unpacks: an archive this refuses still holds usable data.
     """
     from ummanu.restore import RestoreError, check_board_export
 
@@ -85,7 +85,7 @@ def _verify_plain_tar(path: Path) -> VerifyResult:
         return VerifyResult(1, [f"invalid archive: {exc}"], [])
 
     if isinstance(manifest, dict) and manifest.get("version") != POSTGRES_BACKUP_VERSION:
-        # Only the current format has a reading path; any other version is refused whole.
+        # Only the current format has a reading path.
         return VerifyResult(
             1,
             [
@@ -199,9 +199,7 @@ def _verify_postgres_dump_member(members: list[tarfile.TarInfo], archive_name: s
     member = next((item for item in members if item.name == archive_name), None)
     if member is None or not member.isfile() or member.size < 5:
         return ["PostgreSQL dump component is not a regular custom-format dump"]
-    # PostgreSQL custom archives start with the format's stable PGDMP signature.
-    # The checksum proves the remainder; creation also asks matching pg_restore
-    # to list the completed archive before it can be published.
+    # The checksum proves the rest; creation also had the matching pg_restore list the archive.
     return []
 
 

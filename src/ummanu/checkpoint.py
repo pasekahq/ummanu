@@ -1,24 +1,16 @@
-"""Checkpoint writer and pusher for the private instance repository.
+"""Checkpoint writers and pusher for the private instance repository.
 
-Contract: docs/RECOVERY.md, sections "Layout", "Cadence and RPO", "Writers", "Validation gate",
-"Failure and divergence", "Observability". The writer regenerates the normalized board and runs
-exports, validates the snapshot, and commits `state/board` and `state/runs` into the private
-repo. The board is validated flat in staging and published in the split layout of
-`ummanu.board.checkpoint_layout`, so a commit carries only the records and log segments that
-changed. The independent checkpoint service invokes it at most once in a five-minute cadence window,
-or once for a due remote recovery window; it takes the instance repo writer lock so
-checkpoint writes cannot overlap a green-card publish against the same checkout.
+Contract: docs/RECOVERY.md, "Layout", "Cadence and RPO", "Writers", "Validation gate", "Failure and
+divergence", "Observability". `tick_checkpoint_writer` picks one of two writers, both under
+`state_repo_lock`, which keeps other writers' files whole:
 
-Memory (`state/memory`), knowledge (`state/knowledge`) and the secret store's exported files
-(`secrets/catalog.yaml`, `secrets/installation-key.json`, `secrets/values/*.enc.json`) are written
-by their writers without Git, so in this legacy mode the checkpoint stages and commits them with board and
-runs (`LEGACY_LIVE_PATHS`), after the same secret scan; `state_repo_lock` keeps every writer's files
-from being half-written while it does.
+- `CheckpointWriter`, for a live root that is a Git work tree, commits `state/board`, `state/runs` and
+  the files the Git-free writers leave (`LEGACY_LIVE_PATHS`) into it.
+- `SnapshotExporter`, for any other live root, commits a cut (the same export, `SNAPSHOT_ALLOWLIST`,
+  `snapshot-manifest.json`) into a bare snapshot repository.
 
-`SnapshotExporter` grows the same staging and validation into the writer for a live root that is
-not a Git work tree: one cut per changed window (the export, `SNAPSHOT_ALLOWLIST` copied from the
-live root, `snapshot-manifest.json`) committed into a bare snapshot repository with Git plumbing.
-`tick_checkpoint_writer` picks one of the two for the checkpoint service.
+The board is validated flat in staging and published split (`ummanu.board.checkpoint_layout`), so a
+commit carries only the records and log segments that changed.
 """
 
 from __future__ import annotations
@@ -133,12 +125,12 @@ def _secret_scanner(runtime_env: Path, secret_values: tuple[str, ...]) -> Callab
     """`redact` for the checkpoint secret gate of one installation: a text comes back unchanged when its
     only matches are `REVIEWED_SYNTHETIC_SECRET_VALUES`, else redacted from the original.
 
-    Build one per scan: the env files are read here, not again for each of the many texts of a cut.
+    Build one per scan: the env files are read here, not for each text of a cut.
     """
     scrub = redactor([runtime_env], secret_values)
 
     def scan(text: str) -> str:
-        # Masked first, so the usual clean file that quotes a reviewed value is scrubbed once, not twice.
+        # Masked first, so a clean file that quotes a reviewed value is scrubbed once, not twice.
         if any(value in text for value in REVIEWED_SYNTHETIC_SECRET_VALUES):
             masked = _REVIEWED_SYNTHETIC_RE.sub(_REVIEWED_SYNTHETIC_MARK, text)
             if scrub(masked) == masked:
@@ -148,11 +140,9 @@ def _secret_scanner(runtime_env: Path, secret_values: tuple[str, ...]) -> Callab
     return scan
 
 
-# Canonical checkpoint entries per component. `events.ndjson` is stored history: the
-# pre-2026-09-10 file journal, which nothing writes any more. It is copied while the data dir
-# still holds it, because offline analytics projects pre-cutover outcomes from that copy, and
-# is published empty when it does not, because the analytics seal names it. Older checkpoints
-# remain readable without either events.ndjson or the analytics seal.
+# Canonical checkpoint entries per component. `events.ndjson` is a retired file journal: copied while the
+# data dir holds it, because offline analytics reads old outcomes from it, else published empty, because
+# the analytics seal names it. Checkpoints without it or without the seal stay readable.
 ANALYTICS_MANIFEST = "analytics-manifest.json"
 ANALYTICS_SCHEMA = "ummanu.board.analytics-checkpoint"
 ANALYTICS_VERSION = 2
@@ -184,8 +174,7 @@ RUNS_REQUIRED = RUNS_ENTRIES
 # The components `_publish` stages, in the order it publishes them.
 CHECKPOINT_COMPONENTS = ("board", "runs")
 
-# Derived neighbours of the canon. They are never copied into `state/`; the
-# ignore files keep them out if anything else drops them there.
+# Derived files that never belong in `state/`; the ignore files keep them out of Git.
 BOARD_IGNORE = (
     "cards.json",
     "sprints.json",
@@ -196,10 +185,9 @@ RUNS_IGNORE = ("cards.json",)
 
 STAGED_PATHSPEC = BOARD_RUNS_PATHSPEC
 
-# What the legacy tick commits beside board and runs: the live-root paths the Git-free writers (memory,
-# knowledge, secret store) leave uncommitted, each as its Git pathspec and the allowlist pattern it
-# stands for. The secret store's three are exactly its exported paths, so `secrets/installation.key`
-# and the store's undo area are never staged. Nothing else joins (docs/RECOVERY.md, "Writers").
+# What the legacy tick commits beside board and runs: the files of the Git-free writers (memory,
+# knowledge, secret store), as Git pathspec and allowlist pattern. The secret store's three are exactly
+# its exported paths, so `secrets/installation.key` and the store's undo area are never staged.
 LEGACY_LIVE_PATHS = (
     ("state/memory", "state/memory/**"),
     ("state/knowledge", "state/knowledge/**"),
@@ -208,12 +196,10 @@ LEGACY_LIVE_PATHS = (
     (":(glob)secrets/values/*.enc.json", "secrets/values/*.enc.json"),
 )
 
-# Commit runs on every tick, push on its own window. 30 minutes is the durable
-# RPO the contract promises.
+# Commits run on every cadence window, pushes on their own. 30 minutes is the promised durable RPO.
 PUSH_INTERVAL_SECONDS = 30 * 60
 DEFAULT_REMOTE = "origin"
-# A normalized state repo pushes in seconds; bound a stalled remote at a minute
-# and retry in the next independent checkpoint window.
+# A normalized state repo pushes in seconds; a stalled remote is cut off here and retried next window.
 PUSH_TIMEOUT_SECONDS = 60
 
 
@@ -248,7 +234,7 @@ class AnalyticsCheckpoint:
 
     checkpoint_id: str
     directory: Path
-    #: The reader every row read of this cut goes through, in the layout that wrote it.
+    #: The reader for every row of this cut, in the layout that wrote it.
     board: CheckpointBoard
 
 
@@ -287,14 +273,11 @@ def _write_analytics_manifest(directory: Path) -> None:
 
 
 def verify_analytics_checkpoint(directory: Path, *, records_validated: bool = False) -> AnalyticsCheckpoint:
-    """Verify a sealed board cut using only files beneath ``directory``.
+    """Verify a sealed board cut using only files beneath ``directory``; returns its identity, no rows.
 
-    `records_validated` is for the writer that has just run `_validate_board` over these same files: the
-    seal is checked in full, and the records, hundreds of megabytes of them, are not parsed again.
-
-    This deliberately has no board, dispatcher, provider, transcript, comment,
-    or runtime dependency. It returns only the sealed-cut identity; a later
-    projection must call it before it parses analytics rows.
+    A projection must call it before it parses analytics rows. `records_validated` is for the writer that
+    has just run `_validate_board` over these files: the seal is checked in full, the records (hundreds
+    of megabytes) are not parsed again.
     """
     root = Path(directory).expanduser().resolve()
     if not root.is_dir():
@@ -488,7 +471,7 @@ def _verify_analytics_export_summary(board: CheckpointBoard) -> None:
 
 
 def _canonical_run_journals(path: Path, label: str) -> dict[str, list[str]]:
-    """Compare each source journal by JSON value, never incidental spelling."""
+    """Each source's records as canonical JSON, so journals compare by value and not by spelling."""
     try:
         journals: dict[str, list[str]] = {}
         for line in ndjson_lines(path.read_text(encoding="utf-8")):
@@ -513,9 +496,7 @@ class CheckpointResult:
     commit: str = ""
     board_cards: int = 0
     run_records: int = 0
-    #: How long the run that produced this result took, in milliseconds. Filled by
-    #: :meth:`CheckpointWriter.write`, which is the one entry point that spans a whole run;
-    #: 0.0 on a result built by hand, which took no time because it never ran.
+    #: Milliseconds of the whole run, lock wait included; filled only by `CheckpointWriter.write`.
     duration_ms: float = 0.0
 
     def to_json(self) -> dict[str, Any]:
@@ -529,7 +510,7 @@ class CheckpointResult:
         }
 
 
-#: What the published commit is listed for by the emptied-state guard.
+#: Paths the emptied-state guard lists in the published commit.
 GUARDED_PATHS = ("state/board", "state/memory/facts")
 
 
@@ -550,7 +531,7 @@ def _kinds_held(listing: str) -> frozenset[str]:
 
 
 def _is_own_fact(fact: str) -> bool:
-    """Whether a fact is this installation's: `upgrade` writes the product pack's again after any loss."""
+    """False for the product pack's facts, which `upgrade` writes again after any loss."""
     from ummanu.memory.pack import PACK_FACT_DIRECTORY
 
     return not fact.startswith(f"{PACK_FACT_DIRECTORY}/")
@@ -570,21 +551,16 @@ class CheckpointWriter:
         self.data_dir = Path(data_dir).expanduser().resolve()
         self.instance_dir = Path(instance_dir).expanduser().resolve()
         self.state_dir = Path(state_dir)
-        # `client` is the seam a test -- or a caller that already holds the installation's card
-        # client -- supplies its own board through. It is not a mode: with none given the writer
-        # asks the switch for this installation's own client, exactly as `export_board` does.
+        # An injected board client; without one the writer asks for this installation's own.
         self._client = client
-        #: What the last run settled of the stale staged audit rows (`_settle_stale_staged`).
+        #: Stale staged audit rows the last run settled (`_settle_stale_staged`).
         self.settled: tuple[dict[str, Any], ...] = ()
 
     def _audit_owner(self) -> tuple[Any, Any]:
-        """The card client of this installation and the audit owner that client names.
+        """The installation's card client and the audit owner it names.
 
-        The gate below decides whether a snapshot may be published, so it may not be answered by a
-        store nobody writes: the installation is gated on its staged `requests` rows
-        (`docs/BOARD_STORE.md` §7.3). A client that cannot be established blocks the checkpoint by
-        name instead of falling back to a file journal, whose absence or staleness would otherwise
-        report a clean board that was never read.
+        The publication gate reads this owner's staged `requests` rows (docs/BOARD_STORE.md §7.3), so a
+        client that cannot be established blocks the checkpoint instead of gating on a store nobody writes.
         """
         try:
             client = (
@@ -598,11 +574,9 @@ class CheckpointWriter:
             ) from None
 
     def write(self) -> CheckpointResult:
-        """One checkpoint run, and how long it took.
+        """One checkpoint run with its duration; a refused gate returns `blocked`.
 
-        The clock starts before the state-repo lock, because waiting for another writer is part of
-        what a checkpoint run costs an operator, and every outcome the method can produce leaves
-        through here — committed, unchanged, and the blocked one the gate raises.
+        The clock starts before the state-repo lock, so waiting for another writer counts.
         """
         started = time.perf_counter()
         try:
@@ -640,12 +614,11 @@ class CheckpointWriter:
         self, canonical_runs: Path | None, published: Callable[[], frozenset[str]]
     ) -> tuple[int, int, tuple[str, ...]]:
         """The gate every cut passes before anything is staged: settled audit, fresh exports, intact
-        run history, no emptied board or memory; returns the card and run counts and this
-        installation's redaction values.
+        run history, no emptied board or memory. Returns card and run counts and the redaction values.
 
-        `canonical_runs` is the run journal last published, which the live export may only extend;
-        None when nothing was published yet. `published` reads which kinds of record the last commit
-        holds; it is asked only after the audit gate, whose refusal is named first.
+        `canonical_runs` is the published run journal, which the live export may only extend; None when
+        nothing was published. `published` reads the record kinds of the last commit, only after the
+        audit gate, so an audit refusal is named first.
         """
         _, audit_owner = self._audit_owner()
         try:
@@ -677,10 +650,9 @@ class CheckpointWriter:
         return board, runs, secret_values
 
     def _settle_stale_staged(self, audit_owner: Any) -> None:
-        """Let this tick settle what a dead writer left staged, before the gate counts it.
+        """Let the audit owner settle what a dead writer left staged, before the gate counts it.
 
-        The audit owner proves an effect from its store (`SqlTaskAudit.settle_stale_staged`). A row younger
-        than the owner's grace is left alone and still blocks this checkpoint, as it always has.
+        A row younger than the owner's grace stays and blocks this checkpoint.
         """
         settle = getattr(audit_owner, "settle_stale_staged", None)
         if not callable(settle):
@@ -688,11 +660,9 @@ class CheckpointWriter:
         self.settled = tuple(settle())
 
     def _collect_abandoned_staging(self) -> None:
-        """Remove staging an earlier run left behind.
+        """Remove staging an earlier run left behind, matched by the exact name `_publish` gives it.
 
-        Called under the state-repo lock: only one writer holds it, so a staging directory that
-        exists now belongs to no live run. Only directories named exactly as `_publish` names its
-        staging are touched.
+        Call under the state-repo lock: its single holder makes any existing staging dead.
         """
         parent = self.instance_dir / "state"
         for component in CHECKPOINT_COMPONENTS:
@@ -707,8 +677,7 @@ class CheckpointWriter:
                 self.data_dir,
                 instance_dir=self.instance_dir,
             )
-            # Export validates before publishing its local pair. Re-read that freshly published
-            # pair here so a substituted producer cannot reach staging or Git.
+            # The published pair is read again, so a substituted producer cannot reach staging or Git.
             from ummanu.board.normalized_checkpoint import (
                 NormalizedBoardError,
                 validated_normalized_cards,
@@ -725,10 +694,8 @@ class CheckpointWriter:
         return board.count, runs.count
 
     def _prevent_run_history_loss(self, canonical: Path) -> None:
-        """Never truncate or rewrite canonical history from a live export.
-
-        Normal operation appends history, so an empty replacement is an unsafe recovery signal, not
-        routine compaction.
+        """Block unless the live export extends canonical history; an empty or rewritten one is a lost
+        store, not compaction.
         """
         live = self.data_dir / "runs" / "runs.ndjson"
         try:
@@ -748,7 +715,7 @@ class CheckpointWriter:
                 )
 
     def _committed_kinds(self) -> frozenset[str]:
-        """What the live root's own last commit holds; nothing before its first commit."""
+        """The record kinds the live root's last commit holds; none before its first commit."""
         try:
             head = state_repo.run_git(
                 self.instance_dir,
@@ -827,8 +794,7 @@ class CheckpointWriter:
         except RuntimeError as exc:
             raise CheckpointBlocked(str(exc)) from None
         finally:
-            # Staging never outlives its run, whatever leaves this block: a published cut has
-            # already moved out of it, and any failure leaves only a partial copy behind.
+            # Runs on every exit: a published cut has already moved out, a failure leaves a partial copy.
             _cleanup_staging_dir(staging)
 
         _write_text_atomic(destination / ".gitignore", _ignore_text(ignore))
@@ -889,12 +855,10 @@ class CheckpointWriter:
         return self._commit_locked(board_cards=board_cards, run_records=run_records)
 
     def _scan_live_paths(self, secret_values: tuple[str, ...]) -> None:
-        """Every live-root file this commit takes beside board and runs passes the scan.
+        """Scan every live-root file this commit takes beside board and runs.
 
-        `state/memory`, `state/knowledge` and the exported secret-store files leave the host with
-        this commit. Their writers scan what they write; this catches anything else left there, such
-        as a secret pasted into a document by hand. A hit blocks the tick by path before anything is
-        published or staged.
+        The writers scan what they write; this catches a secret put there by hand. A hit blocks the tick
+        by path before anything is published or staged.
         """
         scan = _secret_scanner(self.instance_dir / "runtime.env", secret_values)
         hits: list[str] = []
@@ -944,7 +908,7 @@ class CheckpointWriter:
         try:
             self._git(["add", "--", *STAGED_PATHSPEC], "checkpoint stage")
         except CheckpointBlocked:
-            # A repo that ignores `state/` fails the add with a git hint; say why.
+            # A repo that ignores `state/` fails the add with a git hint; name the cause.
             self._require_tracked()
             raise
         self._require_tracked()
@@ -973,10 +937,8 @@ class CheckpointWriter:
     def _stage_live_paths(self) -> tuple[str, ...]:
         """Stage `LEGACY_LIVE_PATHS`; returns the pathspecs that hold a file on disk or in Git.
 
-        Only these join board and runs: config and every other path stay out of the tick's commit,
-        and the secret store joins by its exported files alone. A pathspec that matches nothing
-        would fail the commit, so a live root without memory, knowledge or a store commits as
-        before; one whose files were all removed still stages the removal.
+        A pathspec that matches nothing would fail the commit, so absent paths are left out; one whose
+        files were all removed still stages the removal.
         """
         specs = [spec for spec, _pattern in LEGACY_LIVE_PATHS]
         tracked = self._git(["ls-files", "-z", "--", *specs], "checkpoint live paths tracked").stdout.split(
@@ -992,8 +954,7 @@ class CheckpointWriter:
 
     def _require_tracked(self) -> None:
         """An ignored `state/` stages nothing, which otherwise reads as unchanged."""
-        # The board is a directory in the split layout and a set of files in the flat one, so it is
-        # tracked when anything under it is.
+        # The board is a directory when split and files when flat: tracked when anything under it is.
         canon = ["state/board", "state/runs/runs.ndjson"]
         tracked = self._git(["ls-files", "--", *canon], "checkpoint tracked").stdout.split()
         missing = [
@@ -1006,13 +967,12 @@ class CheckpointWriter:
         return state_repo.commit_identity(self.instance_dir)
 
     def _git(self, args: list[str], label: str) -> subprocess.CompletedProcess[str]:
-        # The instance repository owns command shape, owner crossing and the Git
-        # environment; this writer owns only the semantic failure it reports.
+        # `state_repo` owns the command, owner crossing and Git environment; only the error is local.
         return state_repo.run_git_checked(self.instance_dir, args, label=label, error=CheckpointBlocked)
 
 
-# The snapshot exporter (docs/RECOVERY.md, "Layout" and "Writers"). Its identity and subject prefix
-# are what a later doctor check reads to tell an exporter commit from a foreign one.
+# The snapshot exporter (docs/RECOVERY.md, "Layout" and "Writers"). Doctor tells an exporter commit from a
+# foreign one by this identity and subject prefix.
 SNAPSHOT_BRANCH = "main"
 SNAPSHOT_REF = f"refs/heads/{SNAPSHOT_BRANCH}"
 SNAPSHOT_AUTHOR_NAME = "ummanu snapshot exporter"
@@ -1021,25 +981,23 @@ SNAPSHOT_SUBJECT_PREFIX = "snapshot(instance): "
 SNAPSHOT_MANIFEST = "snapshot-manifest.json"
 SNAPSHOT_MANIFEST_FORMAT = "ummanu.instance-snapshot"
 SNAPSHOT_MANIFEST_VERSION = 1
-# The takeover marker: where the exporter's own history on the snapshot branch begins. A ref to a
-# blob holding one line, the parent of the exporter's first commit (a seeded legacy tip) or
-# `SNAPSHOT_BASE_ROOT` when that commit was a root commit. Only the exporter creates it, once, in
-# the same ref transaction as that first commit; doctor checks every commit after it.
+# The takeover marker: where the exporter's history on the snapshot branch begins. A ref to a blob with
+# one line: the parent of the exporter's first commit (a seeded legacy tip), or `SNAPSHOT_BASE_ROOT` for
+# a root commit. Created once, in the ref transaction of that commit; doctor checks every later commit.
 SNAPSHOT_BASE_REF = "refs/ummanu/snapshot-base"
 SNAPSHOT_BASE_ROOT = "root"
-# The closed set of live-root paths a cut copies is `SNAPSHOT_ALLOWLIST`, kept in `infra.export_allowlist`
-# with `is_exported`, the one answer to whether a live-root path leaves the host.
+# Which live-root paths leave the host is decided only by `infra.export_allowlist`.
 _REGULAR_MODE = "100644"
 _EXECUTABLE_MODE = "100755"
 
 
 def live_root_is_work_tree(instance_dir: Path) -> bool:
-    """Whether the live root is still a Git work tree, which keeps the tick on the legacy commit."""
+    """Whether the live root is still a Git work tree, which selects the legacy commit."""
     return (Path(instance_dir).expanduser() / ".git").exists()
 
 
 def tick_checkpoint_writer(data_dir: Path, instance_dir: Path) -> CheckpointWriter:
-    """The tick's writer: today's commit into a live root that is a work tree, else the exporter."""
+    """The tick's writer: the legacy commit for a live root that is a work tree, else the exporter."""
     if live_root_is_work_tree(instance_dir):
         return CheckpointWriter(data_dir, instance_dir)
     return SnapshotExporter(data_dir, instance_dir)
@@ -1076,12 +1034,10 @@ def _exporter_made(fields: list[str]) -> bool:
 class SnapshotExporter(CheckpointWriter):
     """Commit one cut of the installation per changed window into a bare snapshot repository.
 
-    A cut is the board and runs export, staged and validated as the legacy writer does; a byte copy
-    of `SNAPSHOT_ALLOWLIST` from the live root; and `snapshot-manifest.json`. It is built in staging
-    beside the snapshot repository, scanned for secrets file by file, and turned into a tree with Git
-    plumbing through a temporary index, so the snapshot never has a work tree. The only Git calls go
-    to the snapshot repository; the live root is read, never written, and its `.git` (if any) is not
-    used. The exporter does not push; `CheckpointPusher` publishes the snapshot branch.
+    A cut is the board and runs export, a byte copy of `SNAPSHOT_ALLOWLIST` and
+    `snapshot-manifest.json`, built in staging, scanned file by file and turned into a tree through a
+    temporary index, so the snapshot never has a work tree. The live root is read, never written, and
+    its `.git` is not used. `CheckpointPusher` does the push.
     """
 
     def __init__(
@@ -1116,7 +1072,7 @@ class SnapshotExporter(CheckpointWriter):
         repo = self.snapshot_repo
         self._ensure_repo(repo)
         self._collect_abandoned_staging()
-        # The compare-and-swap base: whatever moves the branch after this read loses the window.
+        # The compare-and-swap base: a branch moved after this read loses the window.
         tip = self._tip(repo)
         try:
             work = Path(tempfile.mkdtemp(prefix=f".{repo.name}-cut-", suffix=".tmp", dir=repo.parent))
@@ -1220,8 +1176,7 @@ class SnapshotExporter(CheckpointWriter):
             "snapshot commit",
             extra_env=identity,
         ).strip()
-        # Compare-and-swap against the tip this window started from; an all-zero old value means
-        # "the branch must not exist yet".
+        # Compare-and-swap against this window's base; all zeros means "the branch must not exist".
         expected = tip or "0" * len(commit)
         updates = [f"update {SNAPSHOT_REF} {commit} {expected}\n"]
         base = self._takeover_base(repo, tip)
@@ -1229,8 +1184,7 @@ class SnapshotExporter(CheckpointWriter):
             marker = self._repo_git(
                 repo, ["hash-object", "-w", "--stdin"], "snapshot base", input=f"{base}\n"
             )
-            # `create` refuses an existing marker, so it is written once, with the commit it
-            # describes or not at all.
+            # `create` refuses an existing marker, so it is written once, together with its commit.
             updates.append(f"create {SNAPSHOT_BASE_REF} {marker.strip()}\n")
         moved = self._repo_run(
             repo, ["update-ref", "-m", message, "--stdin"], "snapshot ref", input="".join(updates)
@@ -1245,10 +1199,9 @@ class SnapshotExporter(CheckpointWriter):
     def _takeover_base(self, repo: Path, tip: str) -> str:
         """What the takeover marker records for a commit on `tip`, or "" when it needs none.
 
-        The marker exists once the exporter has taken the branch over. Without it, the first commit
-        on an empty branch is a root commit and one on a tip the exporter did not make (a seeded
-        legacy tip) starts the exporter's history; a tip the exporter made itself without a marker
-        predates the marker, and its base is not the exporter's to guess (doctor says so).
+        The first commit on an empty branch is a root; on a tip the exporter did not make (a seeded
+        legacy tip) it starts the exporter's history. An exporter tip without a marker has a base the
+        exporter must not guess; doctor reports it.
         """
         known = self._repo_run(repo, ["rev-parse", "--verify", "--quiet", SNAPSHOT_BASE_REF], "snapshot base")
         if known.returncode == 0:
@@ -1262,13 +1215,11 @@ class SnapshotExporter(CheckpointWriter):
         return "" if records and _exporter_made(records[0]) else tip
 
     def seed(self, legacy_dir: Path) -> dict[str, Any]:
-        """Fetch the legacy checkpoint's branch tip into an empty snapshot repository (one-shot).
+        """Fetch the legacy checkpoint's branch tip into an empty snapshot repository, once at cutover.
 
-        The cutover runs this once, after the final legacy checkpoint and push, so the exporter's
-        next window commits a fast-forward child of that tip. The fetch is shallow: the push needs
-        only the tip (the remote already holds its history), and the legacy history is large. A
-        repository already at that tip is left as it is; one with exporter commits, or at another
-        tip, is refused.
+        Run after the final legacy checkpoint and push, so the exporter's next commit is a fast-forward
+        child of that tip. The fetch is shallow: the remote already holds the history. A repository
+        already at that tip is unchanged; one with exporter commits or another tip is refused.
         """
         legacy = Path(legacy_dir).expanduser().resolve()
         try:
@@ -1302,7 +1253,7 @@ class SnapshotExporter(CheckpointWriter):
                     f"{legacy_tip[:12]}; seed into an empty repository"
                 )
             return {"status": "unchanged", "commit": tip, "legacy_branch": branch}
-        # `-c safe.directory` reaches the upload-pack Git runs in the legacy repository too.
+        # `-c safe.directory` also reaches the upload-pack Git runs in the legacy repository.
         fetched = self._repo_run(
             repo,
             [
@@ -1341,7 +1292,7 @@ class SnapshotExporter(CheckpointWriter):
         ).split()
         if len(hashed) != len(paths):
             raise CheckpointBlocked(f"snapshot blobs: git hashed {len(hashed)} of {len(paths)} file(s)")
-        # `git_env` strips an inherited GIT_INDEX_FILE, so the temporary one is named explicitly.
+        # `git_env` strips an inherited GIT_INDEX_FILE, so it is passed explicitly.
         index_env = {"GIT_INDEX_FILE": str(index)}
         records = "".join(f"{modes[path]} {oid}\t{path}\0" for path, oid in zip(paths, hashed, strict=True))
         self._repo_git(
@@ -1358,7 +1309,7 @@ class SnapshotExporter(CheckpointWriter):
         input: str | None = None,
         extra_env: dict[str, str] | None = None,
     ) -> subprocess.CompletedProcess[str]:
-        # `--git-dir` names the bare repository outright, so Git never discovers another one.
+        # `--git-dir` keeps Git from discovering another repository.
         try:
             return state_repo.run_git(
                 repo, ["--git-dir", str(repo), *args], label=label, input=input, extra_env=extra_env
@@ -1413,7 +1364,7 @@ class SnapshotExporter(CheckpointWriter):
     # -- the cut ---------------------------------------------------------------------------------
 
     def _stage_state(self, cut: Path, work: Path, repo: Path, tip: str) -> dict[str, str]:
-        """`state/board` and `state/runs` of the cut, from the export, in the legacy writer's layout."""
+        """Stage `state/board` and `state/runs` of the cut in the legacy writer's layout."""
         modes: dict[str, str] = {}
         flat = work / "board"
         flat.mkdir()
@@ -1453,11 +1404,10 @@ class SnapshotExporter(CheckpointWriter):
         return modes
 
     def _seed_segments(self, board: Path, flat: Path, repo: Path, tip: str) -> None:
-        """Lay the tip's log segments out again, so a log that grew gains one segment, as in Git.
+        """Lay the tip's log segments out again, so a log that grew gains one segment.
 
-        A segment is written back only from the new log's own bytes, and only while every one of
-        them hashes to the blob the tip holds; anything else leaves the log to be rewritten as one
-        segment, which is what the legacy writer does with history that does not extend.
+        A log is seeded from its own new bytes only while every segment hashes to the tip's blob;
+        otherwise it is rewritten as one segment, as the legacy writer does.
         """
         if not tip:
             return
@@ -1503,9 +1453,8 @@ class SnapshotExporter(CheckpointWriter):
     def _copy_allowlist(self, cut: Path) -> dict[str, str]:
         """Copy every allowlisted regular file of the live root into the cut; refuse anything else.
 
-        Enumeration and copy both walk from one descriptor of the live root, and every byte copied is
-        read through `_open_beneath`, so a directory swapped for a symlink after enumeration blocks
-        the window instead of leading the copy out of the live root.
+        Enumeration and copy share one descriptor of the live root and read through `_open_beneath`, so a
+        directory swapped for a symlink in between blocks the window instead of leading outside.
         """
         modes: dict[str, str] = {}
         root = _open_live_root(self.instance_dir)
@@ -1528,7 +1477,7 @@ class SnapshotExporter(CheckpointWriter):
         return modes
 
     def _write_manifest(self, cut: Path, modes: dict[str, str]) -> None:
-        """`snapshot-manifest.json`: format, digests of every other file, revision, schema head; no clock."""
+        """Write `snapshot-manifest.json`. It holds no clock, so an unchanged cut keeps its tree."""
         manifest = {
             "format": SNAPSHOT_MANIFEST_FORMAT,
             "version": SNAPSHOT_MANIFEST_VERSION,
@@ -1557,7 +1506,7 @@ class SnapshotExporter(CheckpointWriter):
         return self._board_schema_head
 
     def _scan_cut(self, cut: Path, paths: list[str], secret_values: tuple[str, ...]) -> None:
-        """The whole cut leaves the host, so every file of it passes the secret scan."""
+        """Pass every file of the cut through the secret scan."""
         hits: list[str] = []
         scan = _secret_scanner(self.instance_dir / "runtime.env", secret_values)
         try:
@@ -1567,7 +1516,7 @@ class SnapshotExporter(CheckpointWriter):
                     board.read_text("sprints.ndjson"),
                     scan,
                 )
-            # Queue and image parts may cut a line, a token or a UTF-8 sequence, so the whole logical file is scanned.
+            # Parts may cut a line, a token or a UTF-8 sequence, so the whole logical file is scanned.
             if board.has(QUEUE_CHECKPOINT_FILE):
                 scan_queue_secrets(
                     board.read_text(QUEUE_CHECKPOINT_FILE),
@@ -1612,8 +1561,8 @@ class SnapshotExporter(CheckpointWriter):
 
 
 def exported_files(live_root: Path) -> list[str]:
-    """Every live-root file the next cut copies, as sorted relative paths, read as the exporter reads
-    them: nothing is followed, and a symlink or non-regular entry raises `CheckpointBlocked`."""
+    """Every live-root file the next cut copies, as sorted relative paths. Nothing is followed: a symlink
+    or non-regular entry raises `CheckpointBlocked`."""
     return _allowlisted_files(live_root)
 
 
@@ -1636,8 +1585,8 @@ def _open_live_root(live_root: Path) -> int:
 def _allowlisted_entries(root: int) -> list[str]:
     """`SNAPSHOT_ALLOWLIST` expanded beneath the live-root descriptor `root`.
 
-    Nothing is followed: a symlink or any non-regular entry at an allowlisted path, or on the way
-    to one, blocks the window by its path. Directories are entered only through `_open_beneath`.
+    A symlink or non-regular entry at an allowlisted path, or on the way to one, blocks the window by
+    its path. Directories are entered only through `_open_beneath`.
     """
     found: set[str] = set()
     for pattern in SNAPSHOT_ALLOWLIST:
@@ -1755,8 +1704,8 @@ class _GitFailure(Exception):
 class _PublishedRepo:
     """The repository whose branch the pusher publishes and doctor measures.
 
-    The live root while it is a work tree (`HEAD`), else the bare snapshot repository, which every
-    command names with `--git-dir` so Git never discovers another repository around it.
+    The live root while it is a work tree, else the bare snapshot repository, always named with
+    `--git-dir` so Git never discovers another one.
     """
 
     path: Path
@@ -1781,14 +1730,11 @@ class PushOutcome:
 class CheckpointPusher:
     """Send the committed checkpoint to the remote, fast-forward only.
 
-    Fail-closed on the checkpoint, not on the work: a failed push leaves its reason and a growing lag
-    in state while the dispatcher keeps running. A remote holding commits the local repo does not
-    have stops the push and raises `remote diverged`; there is no force-push path here.
+    A failed push leaves its reason and a growing lag in state and stops no work. A remote holding
+    commits the local repo lacks stops the push as `diverged`; there is no force-push path.
 
-    The repository whose branch is pushed and the live root are the same `instance_dir` until the
-    live root stops being a work tree. With `snapshot_repo` the pusher publishes `SNAPSHOT_REF` of
-    that bare repository instead, to a remote it points at `offsite.instance_remote` itself; the
-    lock, the managed credential and the push state still belong to the live root.
+    With `snapshot_repo` it publishes that repository's `SNAPSHOT_REF` to `offsite.instance_remote`
+    instead of the live root's branch; the lock, credential and push state stay the live root's.
     """
 
     def __init__(
@@ -1809,12 +1755,10 @@ class CheckpointPusher:
         self._published = _PublishedRepo(self.instance_dir, bare=False)
 
     def due(self, state: dict[str, Any] | None = None, *, now: float | None = None) -> bool:
-        """Whether the next remote publication window is due.
+        """Whether the next push window is due.
 
-        The dispatcher asks this before preparing its periodic checkpoint, so a due
-        remote window can share one fresh, verified preparation with the ordinary
-        five-minute cadence.  Keep the decision beside ``push``: callers must not
-        grow a second interpretation of a 30-minute window.
+        The checkpoint run asks before it prepares, so one fresh preparation serves both windows. The
+        only interpretation of the window is `is_push_due`.
         """
         stamp = float(self._clock()) if now is None else float(now)
         return self._due(dict(state or {}), stamp)
@@ -1865,8 +1809,7 @@ class CheckpointPusher:
                 )
                 return PushOutcome("pushed", commit=head)
         except _GitFailure as exc:
-            # The remote can move between the probe and the push. Git rejects the
-            # non-ff itself; read that rejection as the divergence it is.
+            # The remote can move between the probe and the push; Git's non-ff rejection is divergence.
             if any(mark in exc.output for mark in ("non-fast-forward", "fetch first", "[rejected]")):
                 return PushOutcome("diverged", str(exc))
             return PushOutcome("failed", str(exc))
@@ -1919,8 +1862,8 @@ class CheckpointPusher:
     def _prepare_snapshot(self) -> str:
         """Select the snapshot repository and point its remote at `offsite.instance_remote`.
 
-        Returns why there is nothing to push yet, or "". The remote URL is rewritten whenever it
-        differs from the configured one, so a new `offsite.instance_remote` re-points the next push.
+        Returns why there is nothing to push yet, or "". A changed `offsite.instance_remote` re-points
+        the remote here.
         """
         source = self._snapshot_repo
         assert source is not None
@@ -1954,10 +1897,8 @@ class CheckpointPusher:
         result = self._run(["symbolic-ref", "--quiet", "--short", "HEAD"], timeout=120)
         if result.returncode == 0:
             return result.stdout.strip()
-        # `symbolic-ref --quiet` uses 1 for the expected detached-HEAD case.
-        # Any other result is a Git failure, not evidence that the repository
-        # has no branch.  In particular, a root process that cannot read a
-        # runtime-user checkout must preserve that actionable cause.
+        # Exit 1 is a detached HEAD. Anything else is a Git failure, such as a checkout root cannot read,
+        # and its cause must reach the operator.
         if result.returncode == 1:
             return ""
         self._raise_git_failure(result, "checkpoint branch discovery")
@@ -1967,7 +1908,7 @@ class CheckpointPusher:
         return self.remote in remotes
 
     def _remote_execution(self, remote_url: str) -> RemoteExecution:
-        """Select a transport once; only the boundary may start remote Git."""
+        """Select the transport and record its credential state; remote Git runs only through the result."""
         remote_git = RemoteExecution(remote_url, "checkpoint", instance_dir=self.instance_dir)
         readiness = remote_git.credential_state
         if remote_git.transport != "github-https":
@@ -2006,15 +1947,10 @@ class CheckpointPusher:
         return ""
 
     def _fast_forward(self, remote_head: str, head: str) -> bool:
-        """True when the remote tip is already in the local history.
-
-        A tip the local repo has never even seen is divergence, not a missing object.
-        """
+        """True when the local history contains the remote tip; a tip never seen locally is divergence."""
         known = self._run(["cat-file", "-e", f"{remote_head}^{{commit}}"], timeout=120)
-        # Git reports an object absent from this clone as either 1 or 128
-        # depending on its version.  That is the expected divergence case;
-        # another 128 (for example an ownership/configuration refusal) is a
-        # failed probe with a cause the operator needs to see.
+        # Git reports an absent object as 1 or 128 depending on its version. Another 128, such as an
+        # ownership refusal, is a failed probe whose cause the operator needs.
         if known.returncode == 1 or "not a valid object name" in self._git_output(known).lower():
             return False
         if known.returncode != 0:
@@ -2070,17 +2006,12 @@ class CheckpointPusher:
 
 
 def is_push_due(state: dict[str, Any], now: float, *, interval_seconds: float) -> bool:
-    """The public remote-window predicate shared by production and its fakes.
+    """The push-window predicate, shared by production and its fakes so the window has one meaning.
 
-    A diverged remote is intentionally rechecked promptly, while a regular
-    failed delivery retains the normal publication interval. Keeping this
-    state-only rule separate lets the dispatcher coordinate preparation
-    cadence without growing a second interpretation of the pusher window.
+    A diverged remote is due on every tick; an ordinary failure waits the normal interval.
     """
-    # A due remote window that was withheld because fresh preparation failed
-    # must retry with that preparation on the next bounded dispatcher tick.
-    # Treating its recorded attempt as a completed 30-minute window would
-    # silently extend the RPO after a local checkpoint failure.
+    # A push withheld because preparation failed retries on the next tick: counting its attempt as a
+    # completed window would silently extend the RPO.
     if state.get("retry_pending"):
         return True
     if state.get("remote_diverged") or state.get("status") == "diverged":
@@ -2102,17 +2033,14 @@ def checkpoint_snapshot(
 ) -> dict[str, Any]:
     """Checkpoint freshness for `status` and `doctor`.
 
-    The commit and lag rows read the repository the pusher publishes: the live root while it is a
-    work tree, else the snapshot repository (`data_dir` roots a relative or default location; it
-    is read from `instance.yaml` when omitted).
+    Commit and lag rows read the repository the pusher publishes. `data_dir` roots a relative or default
+    snapshot location; when omitted it is read from `instance.yaml`.
     """
     write = dict(write_state) if isinstance(write_state, dict) else {}
     push = dict(push_state) if isinstance(push_state, dict) else {}
     stamp = time.time() if now is None else float(now)
     write_status = str(write.get("status") or "pending")
-    # A pre-cadence payload had one outcome only.  It is deliberately not
-    # upgraded into a successful preparation: the coordinator makes the first
-    # upgraded tick fresh.  Status still renders the old result honestly.
+    # A payload without cadence fields has one outcome, rendered here as it is.
     successful_at = str(write.get("last_success_at") or "")
     successful_epoch = _float_field(write, "last_success_epoch")
     successful_status = str(write.get("last_success_status") or "")
@@ -2174,9 +2102,8 @@ def checkpoint_snapshot(
         "last_checkpoint_prepared_status": successful_status,
         "last_checkpoint_prepared_commit": str(write.get("last_success_commit") or ""),
         "last_checkpoint_prepared_age_minutes": successful_age,
-        # How long the run that `checkpoint_status` describes took. It is overwritten by every
-        # outcome the coordinator records, including the cheap not-due decision, so it can never be
-        # the previous run's cost carried forward under this run's status.
+        # Of the run `checkpoint_status` describes: the coordinator overwrites it with every outcome,
+        # the not-due skip included.
         "checkpoint_duration_ms": _float_field(write, "duration_ms"),
         "checkpoint_attempted_at": str(write.get("attempted_at") or ""),
         "checkpoint_attempted_epoch": _float_field(write, "attempted_epoch"),
@@ -2199,13 +2126,11 @@ def checkpoint_snapshot(
             else ("fresh" if attempt_age * 60 < PUSH_INTERVAL_SECONDS else "stale")
         ),
         "lag_commits": lag_commits,
-        # The RPO exposure is the age of the oldest change the remote lacks, not
-        # the time since the last push: a quiet instance with nothing to push is
-        # not behind.
+        # The age of the oldest change the remote lacks, not the time since the last push: an instance
+        # with nothing to push is not behind.
         "lag_minutes": lag_minutes,
-        # How long no checkpoint has reached the remote: the unpushed lag, or, while preparation
-        # fails, the time since the last preparation that succeeded -- a blocked gate commits
-        # nothing, so the lag alone would read zero for as long as the gate stays shut.
+        # The unpushed lag or, while preparation fails, the longer time since it last succeeded: a
+        # blocked gate commits nothing, so the lag alone would read zero.
         "unpublished_minutes": unpublished,
         "rpo_exceeded": unpublished is not None and unpublished > PUSH_INTERVAL_SECONDS // 60,
         "rpo_reason": rpo_reason,
@@ -2218,7 +2143,7 @@ def checkpoint_snapshot(
         "credential": _credential_snapshot(
             Path(instance_dir), _object_field(push, "credential"), stamp, published=published
         ),
-        # Empty while the live root is the published repository, so legacy rows read as before.
+        # Empty while the live root is the published repository.
         "snapshot_repo": str(published.path) if published is not None and published.bare else "",
     }
 
@@ -2243,7 +2168,7 @@ def _unpublished_minutes(
 def _rpo_reason(
     *, failure_reason: str, failing_since_at: str, push: dict[str, Any], attempted_at: str
 ) -> str:
-    """Why the remote lacks a checkpoint, in the words of the step that stopped it."""
+    """Why the remote lacks a checkpoint, named by the step that stopped it."""
     if failure_reason:
         since = f" since {failing_since_at}" if failing_since_at else ""
         return f"checkpoint gate blocked{since}: {failure_reason}"
@@ -2259,7 +2184,7 @@ def _rpo_reason(
 
 
 def rpo_problem(snapshot: dict[str, Any]) -> str:
-    """The sentence of a checkpoint past its RPO, or "" when it is inside it."""
+    """The problem sentence of a checkpoint past its RPO, or "" when it is inside it."""
     if not snapshot.get("rpo_exceeded"):
         return ""
     return (
@@ -2280,10 +2205,9 @@ def _credential_snapshot(
     *,
     published: _PublishedRepo | None | bool = True,
 ) -> dict[str, Any]:
-    """Non-secret credential health. A locked store never implies equality.
+    """Non-secret credential health of the live root's store for the published repository's remote.
 
-    The store is the live root's; the remote is the one of the published repository (`True`: the
-    live root itself, `None`: unknown).
+    `published`: `True` means the live root itself, `None` unknown.
     """
     if published is True:
         published = _PublishedRepo(Path(instance_dir).expanduser().resolve(), bare=False)
@@ -2293,9 +2217,8 @@ def _credential_snapshot(
     reason = current.reason
     transport = "unknown"
     try:
-        # Read the declared URL, not `git remote get-url`: the latter applies url.*.insteadOf
-        # rewrites and would collapse a separately reported ambient bypass into current managed
-        # credential readiness.
+        # The declared URL, not `git remote get-url`, which applies url.*.insteadOf rewrites and would
+        # show an ambient bypass as managed readiness.
         if not isinstance(published, _PublishedRepo):
             raise state_repo.StateRepoError("the published repository is unknown")
         remote = state_repo.git(
@@ -2398,11 +2321,10 @@ def published_repository(instance_dir: Path, data_dir: Path | None = None) -> _P
 def snapshot_foreign_commits(instance_dir: Path, data_dir: Path | None = None) -> str:
     """Why the snapshot branch holds history the exporter did not make, or "" when it holds none.
 
-    The finding behind doctor's red `snapshot.foreign_commit`. It is absent ("") in legacy mode and
-    while there is no snapshot repository. Otherwise every commit after the takeover marker must
-    carry the exporter's author and committer identity and subject prefix, exactly one parent (the
-    exporter's root commit none) and a `snapshot-manifest.json`; the tip's manifest must also
-    match its tree file by file. Exporter commits without a marker are a finding as well.
+    The finding behind doctor's red `snapshot.foreign_commit`; "" in legacy mode and without a snapshot
+    repository. Every commit after the takeover marker must carry the exporter's identity and subject
+    prefix, one parent (none for the exporter's root) and a `snapshot-manifest.json`, and the tip's
+    manifest must match its tree. Exporter commits without a marker are a finding too.
     """
     published = published_repository(Path(instance_dir), data_dir)
     if published is None or not published.bare or not (published.path / "HEAD").is_file():
@@ -2584,8 +2506,7 @@ def _unpushed(published: _PublishedRepo | None, pushed: str) -> tuple[int | None
     if published is None:
         return None, ""
     path, head = published.path, published.ref
-    # A recorded tip this history no longer holds leaves every commit unpushed,
-    # which is the honest reading: nothing local is known to be on the remote.
+    # A recorded tip missing from this history leaves every commit unpushed.
     known = (
         pushed
         and _read_git(path, published.args(["cat-file", "-e", f"{pushed}^{{commit}}"]), ok_only=True)
@@ -2641,10 +2562,8 @@ def _float_field(payload: dict[str, Any], key: str) -> float:
 def _publish_board(staging: Path, destination: Path) -> None:
     """Publish the validated flat board cut into `state/board` in the split layout.
 
-    The staging directory keeps the flat files the gate validated, sealed and scanned; what reaches
-    the instance repository is their split form (`ummanu.board.checkpoint_layout`), written part by
-    part so only what changed becomes a new Git object. The seal leaves first and arrives last, so a
-    reader never verifies a half-written cut.
+    Only changed parts are written, so only they become new Git objects. The seal leaves first and
+    arrives last, so a reader never verifies a half-written cut.
     """
     seal = destination / ANALYTICS_MANIFEST
     try:
@@ -2662,11 +2581,7 @@ def _publish_board(staging: Path, destination: Path) -> None:
 
 
 def _drop_vanished(destination: Path, entries: tuple[str, ...], staged: tuple[str, ...]) -> None:
-    """An optional entry the source no longer has must leave the checkpoint too.
-
-    Otherwise a once-written `events.ndjson` would stay in `state/board` forever and keep getting
-    committed as if it were current.
-    """
+    """Remove entries the source no longer has, else a stale file would stay in every later commit."""
     for entry in entries:
         if entry in staged:
             continue
@@ -2687,7 +2602,7 @@ def _scan_for_secrets(
     runtime_env: Path,
     secret_values: tuple[str, ...],
 ) -> None:
-    """`state/` is what leaves the host, so a pasted token stops the commit here."""
+    """Block the commit when a staged file holds a secret: `state/` leaves the host."""
     scan = _secret_scanner(runtime_env, secret_values)
     for entry in staged:
         text = _read_text(staging / entry, entry)
@@ -2721,9 +2636,8 @@ def _scan_for_secrets(
                 scan_attachment_secrets(text, scan)
             except PoAttachmentsCheckpointError as exc:
                 raise CheckpointBlocked(str(exc)) from None
-        # Scan against this installation rather than the process home default:
-        # a recovery/doctor can intentionally point at another instance, and a
-        # credential in that instance must still fail closed.
+        # `runtime_env` is this installation's, not the process default: recovery and doctor may point at
+        # another instance, whose credential must still fail closed.
         if scan(text) != text:
             raise CheckpointBlocked(f"secret detected in state/{component}/{entry}")
 
@@ -2788,7 +2702,7 @@ def _validate_board(
 
 
 def _validate_board_events(path: Path) -> None:
-    """Validate the typed records of the stored file journal; its generic rows pass as they are."""
+    """Validate the typed records of the stored file journal; its generic rows are not checked."""
     for number, record in enumerate(_read_ndjson(path, "board events.ndjson"), start=1):
         if record.get("record_type") != Event.RECORD_TYPE:
             continue

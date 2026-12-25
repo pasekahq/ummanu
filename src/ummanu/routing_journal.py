@@ -1,14 +1,12 @@
 """Per-attempt routing telemetry: which head ran as worker and as reviewer on each attempt.
 
-Contract: docs/protocols/attempts.md, "Routing telemetry per attempt". The card's own metadata cannot
-answer "who reviewed attempt 2": `resolved_review_head` is cleared when the card leaves Validate
-and the whole routing block is reset on the way back to Ready. The append-only task journal keeps
-every launch instead, one `routing` event per head bring-up plus one per verdict.
+Contract: docs/protocols/attempts.md, "Routing telemetry per attempt". Card metadata cannot answer it,
+because `resolved_review_head` is cleared on leaving Validate and the routing block on the way back to
+Ready. The append-only task journal keeps one `routing` event per head bring-up and one per verdict.
 
-A profile id alone is not a historical key: several profiles resolve to one model with different
-effort, a profile may pin no model at all, and profiles get re-pinned over time. So every
-event carries the launch configuration itself, snapshotted at bring-up and never re-read from
-`heads.toml` afterwards.
+A profile id is no historical key: profiles share models, may pin none and get re-pinned. Every event
+therefore carries the launch configuration itself, snapshotted at bring-up and never re-read from
+`heads.toml`.
 """
 
 from __future__ import annotations
@@ -29,12 +27,11 @@ PHASES = ("worker", "review", "verdict")
 HEAD_FROM_CARD = "card"
 HEAD_FROM_ROLE_DEFAULT = "role_default"
 HEAD_FROM_RECORD = "record"
-# The claim walked the canon's fallback chain because the preferred head's resource was red or
-# spent (secretary-1165). It is a source of its own rather than a flavour of `record`: "a weaker or
-# simply other head did this work" is the one thing a reader of the journal must not have to infer.
+# The claim walked the canon's fallback chain because the preferred head's resource was red or spent.
+# A source of its own, so a reader never has to infer that another head did the work.
 HEAD_FROM_FALLBACK = "fallback"
-# Where `model` was read at bring-up. `cli_default` means no configuration pinned a model and the
-# adapter's CLI picked one itself at startup, which is the only case where `model` may be empty.
+# Where `model` was read at bring-up. `cli_default`: no configuration pinned a model and the CLI picked
+# one at startup. `model` may be empty only under `cli_default` or `unknown`.
 MODEL_FROM_PROFILE = "profile"
 MODEL_FROM_CLI_DEFAULT = "cli_default"
 MODEL_UNKNOWN = "unknown"
@@ -43,18 +40,11 @@ RUNTIME_MODEL_SOURCES = (MODEL_FROM_CLI_DEFAULT, MODEL_UNKNOWN)
 
 @dataclass(frozen=True)
 class RoutingHeadSnapshot:
-    """Immutable routing/telemetry snapshot of one head as it was launched.
+    """Immutable routing/telemetry snapshot of one head as it was launched, one per role per bring-up.
 
-    This is deliberately not the lifecycle ``HeadRun``.  The lifecycle value owns the durable run
-    identity, pane/process state and stop semantics; this value records the resolved routing facts
-    that are appended to the task journal and must never change afterwards.
-
-    There is one snapshot per role per bring-up and no substitution between the decision and the
-    launch. `head_source` says where that id came from: the card's own override, the role default,
-    the dispatcher record of a card claimed earlier, or the canon's fallback chain.
-
-    `model` may be empty only under a `model_source` that says the CLI resolved it at startup, so a
-    profile that pins no model can never be recorded as a silent blank.
+    Not the lifecycle ``HeadRun``, which owns run identity, pane and process state and stop semantics.
+    `head_source` says where the id came from. `model` may be empty only under a `model_source` that allows
+    it, so a profile that pins no model is never recorded as a silent blank.
     """
 
     role: str
@@ -67,14 +57,14 @@ class RoutingHeadSnapshot:
     codex_mode: str = ""
     resource: str = ""
     account: str = ""
-    # The provider's durable conversation identity, rather than the dispatcher's own HeadRun id.
-    # Old records remain readable with a null value; new launch records say why it was unavailable.
+    # The provider's durable conversation identity, not the dispatcher's HeadRun id. None carries a
+    # reason in `session_id_reason`; old records may have neither.
     session_id: str | None = None
     session_id_reason: str = ""
-    # The lifecycle HeadRun identity for this exact pane bring-up. It fences two real launches
-    # before an asynchronous provider has created its own session journal.
+    # The lifecycle HeadRun identity of this pane bring-up. It tells two real launches apart before the
+    # provider has created its own session journal.
     launch_id: str = ""
-    # The exact document delivered to the role and its content address at bring-up.
+    # The document delivered to the role and its content address at bring-up.
     prompt_path: str = ""
     prompt_version: str = ""
 
@@ -111,8 +101,8 @@ class RoutingHeadSnapshot:
         model = str(payload.get("model") or "")
         source = str(payload.get("model_source") or "")
         if not source or (not model and source not in RUNTIME_MODEL_SOURCES):
-            # A record written before this contract, or a hand-edited one. Reading must not fail on
-            # it, but it must not read as a known model either.
+            # An older or hand-edited record: reading must not fail, but it must not read as a known
+            # model either.
             source = MODEL_UNKNOWN if not model else MODEL_FROM_PROFILE
         return cls(
             role=str(payload.get("role") or ""),
@@ -133,8 +123,7 @@ class RoutingHeadSnapshot:
         )
 
 
-# Compatibility for callers migrated in later package-boundary work. There is only one routing
-# snapshot class now; its real class name is no longer confused with the lifecycle HeadRun.
+# Compatibility alias for existing importers; not the lifecycle HeadRun.
 HeadRun = RoutingHeadSnapshot
 
 
@@ -179,8 +168,7 @@ def routing_head_snapshot_from_profile(
     )
 
 
-# Compatibility spelling retained for the existing dispatcher/host surface. New code should use the
-# snapshot name so it cannot be mistaken for ummanu.runtime.head.HeadRun.
+# Compatibility alias for the dispatcher/host surface; new code uses the snapshot name.
 head_run_from_profile = routing_head_snapshot_from_profile
 
 
@@ -191,9 +179,8 @@ def routing_head_snapshot_from_launch(
 ) -> RoutingHeadSnapshot:
     """Bind resolved routing facts to the lifecycle run that was actually launched.
 
-    The dispatcher now keeps this value typed in memory. Mapping inputs remain accepted at this
-    boundary for restart/adoption compatibility with records written before A13; callers always
-    receive the canonical RoutingHeadSnapshot and persistence projects it back to JSON later.
+    Mapping inputs are accepted for restart and adoption of older records; callers always receive the typed
+    snapshot.
     """
     snapshot = run.to_json() if isinstance(run, RoutingHeadSnapshot) else dict(run)
     lifecycle = (
@@ -204,8 +191,7 @@ def routing_head_snapshot_from_launch(
 
 def _enrich_routing_head_snapshot(snapshot: dict[str, Any], lifecycle: dict[str, Any]) -> RoutingHeadSnapshot:
     session_id, session_id_reason = _session_identity(lifecycle)
-    # A launcher that already captured an adapter-specific identity has better information than a
-    # recovery snapshot. Do not replace it with a later unavailable provider-source observation.
+    # An identity the launcher already captured beats a later provider-source observation.
     if snapshot.get("session_id"):
         session_id = str(snapshot["session_id"])
         session_id_reason = str(snapshot.get("session_id_reason") or "")
@@ -216,9 +202,8 @@ def _enrich_routing_head_snapshot(snapshot: dict[str, Any], lifecycle: dict[str,
         snapshot["launch_id"] = launch_id
     prompt_path, prompt_version = _prompt_identity(lifecycle)
     if prompt_path:
-        # This is captured before the head is started, rather than read from a mutable TASK.md
-        # after delivery. A retained worker therefore keeps the exact document it received even
-        # when a later rework has replaced the workspace projection.
+        # Captured before the head starts, not read from the mutable TASK.md: a retained worker keeps
+        # the document it received even after a rework replaces the workspace projection.
         if not snapshot.get("prompt_path"):
             snapshot["prompt_path"] = prompt_path
         if not snapshot.get("prompt_version"):
@@ -252,11 +237,10 @@ def _session_identity(lifecycle_run: dict[str, Any]) -> tuple[str | None, str]:
 
 
 def _prompt_identity(lifecycle_run: dict[str, Any]) -> tuple[str, str]:
-    """Return the launch-time prompt fact held by one lifecycle run.
+    """Return the launch-time prompt fact held by one lifecycle run, or two blanks when it has none.
 
-    New worker and reviewer bring-ups capture this before their pane is opened. Historical runs
-    have no such attestation, so they stay visibly incomplete instead of letting a later routing
-    write hash a document another head may already have rewritten.
+    A run without the attestation stays visibly incomplete, because hashing the document later could
+    attest one that another head has rewritten.
     """
     policy = lifecycle_run.get("fanout_policy")
     identity = policy.get("prompt_identity") if isinstance(policy, dict) else None
@@ -272,16 +256,13 @@ def _prompt_identity(lifecycle_run: dict[str, Any]) -> tuple[str, str]:
 def run_key(run: RoutingHeadSnapshot | dict[str, Any] | None) -> str:
     """Short digest of one launch configuration.
 
-    A round can bring the same role up more than once, and the relaunched head is not necessarily
-    configured like the one that started the round. The digest tells "the same head came back" from
-    "a different configuration now serves this round", so the journal stays idempotent on the former
-    and still appends an event for the latter.
+    It tells "the same head came back" from "a different configuration serves this round", so the journal is
+    idempotent on the former and appends an event for the latter.
     """
     payload = run.to_json() if isinstance(run, RoutingHeadSnapshot) else dict(run or {})
-    # The durable lifecycle run id is the primary bring-up identity. It is present before Claude
-    # writes a JSONL/session id, so two fresh panes cannot collapse into one crash retry. Once a
-    # run later binds its provider session, keep that same key: it is new evidence, not a third
-    # launch. Old routing history has no launch id, and retains its session-id fallback.
+    # The lifecycle run id identifies the bring-up before the provider writes a session id, so two
+    # fresh panes stay distinct. A session bound later is new evidence, not another launch, and keeps
+    # the key. Records without a launch id fall back to the session id.
     if payload.get("launch_id"):
         payload.pop("session_id", None)
     for field in ("session_id_reason", "prompt_path", "prompt_version"):
@@ -319,9 +300,8 @@ class AttemptRecord:
     reviewer: RoutingHeadSnapshot | None = None
     outcome: str = ""
     events: list[str] = field(default_factory=list)
-    # Every bring-up of the round in journal order, not just the head that served it last: a round
-    # whose reviewer was relaunched onto a repinned profile keeps both records, and `reviewer` is
-    # the one the verdict came from.
+    # Every bring-up of the round in journal order: a relaunched reviewer keeps both records, and
+    # `reviewer` is the one the verdict came from.
     worker_runs: list[RoutingHeadSnapshot] = field(default_factory=list)
     reviewer_runs: list[RoutingHeadSnapshot] = field(default_factory=list)
 

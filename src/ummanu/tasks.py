@@ -236,10 +236,10 @@ class TaskReader:
         include_archived: bool = False,
         of_sprints: Collection[str] | None = None,
     ) -> list[dict[str, Any]]:
-        """List active cards, or explicitly opt into archived history before filtering.
+        """List active cards; `include_archived` adds archived history before filtering.
 
-        `of_sprints` reads only the cards linked to those sprints, archived ones included; the store
-        filters them, so the cost follows those sprints and not the board's history.
+        `of_sprints` reads only the cards linked to those sprints, archived ones included. The store
+        filters them, so the cost does not grow with the board's history.
         """
         project_id, columns, swimlanes = self._board()
         cards: Any
@@ -252,8 +252,7 @@ class TaskReader:
         if not isinstance(cards, list):
             raise TaskError("backend_error", "board store returned an invalid task list", 1)
         rows = [card for card in cards if isinstance(card, dict)]
-        # One batched read for the whole listing: metadata is per task in the board vocabulary, so
-        # asking row by row is what made a board-wide listing a per-row round trip.
+        # One batched read: metadata is stored per task, so reading it row by row costs a round trip each.
         metadata = self._metadata_of(rows)
         result = []
         for card in rows:
@@ -283,9 +282,10 @@ class TaskReader:
         ]
 
     def _attach_origin_returns(self, cards: list[dict[str, Any]]) -> None:
-        """Fill each delegated card's `origin.returns` from its outbox rows, in one
-        read. The outbox (`board/origin_outbox.py`) is the one record of what a card
-        owes its origin session and what was delivered.
+        """Fill each delegated card's `origin.returns` from its outbox rows, in one read.
+
+        The outbox (`board/origin_outbox.py`) is the one record of what a card owes its origin session
+        and what was delivered.
         """
         delegated = [card for card in cards if isinstance(card.get("origin"), dict)]
         if not delegated:
@@ -300,10 +300,9 @@ class TaskReader:
             card["origin"]["returns"] = [row.to_json() for row in rows.get(card["ref"], [])]
 
     def steward_reports_in_progress(self, project: str) -> list[dict[str, Any]]:
-        """Return the small, durable report view a steward dispatch needs. This
-        intentionally is not a second public Card list: callers get only the identity,
-        freshness timestamp and report marker needed to decide whether a steward sweep
-        is already running.
+        """The steward report cards In progress for `project`: reference, `date_moved` and report marker only.
+
+        A steward dispatch uses it to decide whether a sweep is already running.
         """
         project_id, columns, _ = self._board()
         in_progress_id = next(
@@ -338,10 +337,7 @@ class TaskReader:
     def steward_signal_cards(
         self, *, states: set[str] | None = None, project: str | None = None
     ) -> list[dict[str, Any]]:
-        """Return the bounded operational card view used by steward anomaly reads. This
-        is deliberately narrower than :meth:`list`: it exposes only the active-card
-        fields a watchdog needs and keeps raw board rows private.
-        """
+        """The active-card fields steward anomaly reads need; deliberately narrower than :meth:`list`."""
         if states is not None and (unknown := states - set(_STATE_BY_COLUMN.values())):
             raise TaskError("validation", f"unknown task states: {sorted(unknown)}", 2)
         project_id, columns, _ = self._board()
@@ -375,8 +371,9 @@ class TaskReader:
         return cards
 
     def done_retention_candidates(self) -> list[dict[str, Any]]:
-        """Return the deliberately small view used by Done-retention cleanup. The
-        cleanup is allowed one active-board snapshot and one metadata batch.
+        """Reference and `date_moved` of every active Done card, for Done-retention cleanup.
+
+        Costs one active-board snapshot and one metadata batch.
         """
         project_id, columns, _ = self._board()
         done_id = next((identifier for identifier, title in columns.items() if title == "Done"), None)
@@ -392,8 +389,7 @@ class TaskReader:
         candidates: list[dict[str, Any]] = []
         for card in done:
             task_id = _task_number(card)
-            # Product and Issue rows may be displayed in a task column, but they
-            # are not execution-task retention candidates.
+            # Products and Issues can sit in a task column but are not retention candidates.
             if metadata[task_id].get("record_type") in _TYPED_RECORD_TYPES:
                 continue
             candidates.append(
@@ -405,18 +401,13 @@ class TaskReader:
         return sorted(candidates, key=lambda candidate: str(candidate["reference"]))
 
     def export(self) -> list[dict[str, Any]]:
-        """Return the complete legacy checkpoint projection in bounded board reads.
-        Checkpoints retain the established board schema while reading it through the
-        canonical Ummanu transport.
-        """
-        # The installed head registry remains the authority for legacy effective-head values;
-        # this is deliberately not a dependency on pipeline board operations or its export CLI.
+        """The complete legacy checkpoint projection, comments included, in bounded board reads."""
+        # The installed head registry is the authority for legacy effective-head values.
         from ummanu.board.sql_cards import SqlCardClient
         from ummanu.runtime.heads import HeadRegistryError, default_head, reviewer_head
 
         def role_default_or_blank(lookup: Callable[[], str]) -> str:
-            # A read path: a registry with no role default for this role leaves the effective head
-            # blank rather than refusing to list the board.
+            # A role without a registry default leaves the effective head blank: a read must not refuse.
             try:
                 return lookup()
             except HeadRegistryError:
@@ -489,8 +480,9 @@ class TaskReader:
         return result
 
     def restore_snapshot(self) -> dict[str, dict[str, Any]]:
-        """Read every active or archived card as a normalized, authoritative snapshot.
-        Recovery uses this after its setup writes and again for final parity.
+        """Every active or archived card by reference, normalized with comments; an open row wins a duplicate.
+
+        Recovery reads it after its setup writes and again for final parity.
         """
         project_id, columns, swimlanes = self._board()
         rows = [row for row in all_project_cards(self.client, project_id) if isinstance(row, dict)]
@@ -523,7 +515,7 @@ class TaskReader:
         return self._show_card(card, columns, swimlanes)
 
     def sprint_e2e_budget(self, sprint_ref: str) -> dict[str, Any] | None:
-        """`{budget, used, charges}` of a sprint's e2e run budget (secretary-1796), or None for no sprint."""
+        """`{budget, used, charges}` of a sprint's e2e run budget, or None for no sprint."""
         return self.client.call("getSprintE2eBudget", sprint_ref=sprint_ref)
 
     def show_id(self, task_id: int) -> dict[str, Any]:
@@ -615,24 +607,21 @@ class TaskReader:
             extensions["swimlane"] = lane
         if extensions:
             result["extensions"] = {EXTENSION_BAG: extensions}
-            # A card handed to the owner says so where a reader looks first, not only in the bag.
+            # The owner's turn is shown where a reader looks first, not only in the bag.
             if (mark := waiting_owner(result)) is not None:
                 result["waiting_owner"] = mark
-            # The production an operation card touches, beside the kind it belongs to.
             if (production := card_production(result)) is not None:
                 result["touches_production"] = production
-        # The observer's expected worker time, from the card or the default.
         if (estimate := estimate_view(result)) is not None:
             result["estimate"] = estimate
-        # A wait card's one structured block: target, deadline, last observation, state.
         if (waiting := wait_card.wait_view(result)) is not None:
             result["wait"] = waiting
-        # The PO session a delegated card came from, and where its results went (secretary-1792).
+        # The PO session a delegated card came from, and where its results went.
         if (origin := origin_field.origin_view(result)) is not None:
             result["origin"] = origin
         if (execution := execution_field.assignment(result)) is not None:
             result[execution_field.PO_EXECUTION] = execution.to_document()
-        # The e2e runs the dispatcher dispatched for a code card, and their wait cards (secretary-1795).
+        # The e2e runs the dispatcher dispatched for a code card, and their wait cards.
         if (e2e := e2e_record.e2e_view(result)) is not None:
             result["e2e"] = e2e
         if comments is not None:
@@ -641,9 +630,9 @@ class TaskReader:
 
 
 def task_audit_for(client: Any, data_dir: str | os.PathLike[str] | None = None) -> Any:
-    """Use the card client's `requests`/`board_events` audit, not an independent file
-    journal. `data_dir` is retained for caller compatibility but ignored; SQL-backed
-    card events must never be read from an unrelated file journal.
+    """The card client's own `requests`/`board_events` audit.
+
+    `data_dir` is ignored: SQL-backed card events must never be read from an unrelated file journal.
     """
     from ummanu.board.sql_audit import SqlTaskAudit
 
@@ -665,9 +654,7 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
         self.data_dir = Path(data_dir)
         self.instance_dir = Path(client.instance_dir).expanduser().resolve()
         self.audit = task_audit_for(client, data_dir)
-        # Importing the concrete adapter here keeps the protocol leaves usable
-        # by the legacy task reader while giving migrated writes the same audit
-        # owner as generic control-plane operations.
+        # Imported here so the protocol leaves stay usable by the legacy task reader.
         from ummanu.board.sql_host import SqlBoardHost
 
         self.board_host = SqlBoardHost(
@@ -711,12 +698,12 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
         return values
 
     def _redact_for_board(self, text: str) -> str:
-        """Remove credentials before they reach either board or audit history. An
-        interrupted archive keeps its retry body locally and every board comment is
-        exported into the checkpoint, so scrubbing happens at the protocol boundary and
-        both copies receive the same safe text.
+        """Remove credentials before the text reaches the board or the audit history.
+
+        Every comment is exported into the checkpoint and an interrupted archive keeps its retry body
+        locally, so scrubbing happens once here and both copies carry the same safe text.
         """
-        # Delay this import to avoid the config/sprints import cycle.
+        # A top-level import would close the config/sprints cycle.
         return redact(
             text,
             env_files=[
@@ -730,19 +717,18 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
     def comment(
         self, *, role: str, actor: str, reference: str, body: str, request_id: str | None = None
     ) -> dict[str, Any]:
-        """One role comment on a card. `owner` comments too, on any card, always as
-        actor `owner`. The owner is not a board role (it moves nothing and creates
-        nothing); its comment is how it answers a card the PO handed to it
-        (`handover`), and the dispatcher reads it back by its `owner` marker.
-        On a sprint-reserved project, roles other than po, observer, dispatcher and
-        owner comment only on their own card: an executor on a card of the holding
-        sprint, the steward on its report.
+        """One role comment on a card.
+
+        The owner is not a board role: it comments on any card, always as actor `owner`, and a comment on
+        a card waiting for the owner is stored as the answer to its handover. On a sprint-reserved
+        project, roles other than po, observer, dispatcher and owner comment only on their own card: an
+        executor on a card of the holding sprint, the steward on its report.
         """
         if str(role) == OWNER_ROLE:
             role, actor = OWNER_ROLE, OWNER_ROLE
         else:
             role = self._role(role, COMMENT_ROLES, actor=actor)
-        # Fix the request identity before staging so the answer can name its own audit event.
+        # Fixed before staging so the answer can name its own audit event.
         request_id = request_id or str(uuid.uuid4())
         if (
             role not in {OWNER_ROLE, "po", "observer", "dispatcher"}
@@ -871,8 +857,9 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
         )
 
     def accept_owner_comment(self, *, actor: str, reference: str, event_id: str) -> dict[str, Any]:
-        """Released owner-comment follow-ups: settle their real answer before delivery.
-        Only the dispatcher's recovery path uses this adapter.
+        """Settle a released owner comment as the answer to the current handover, quoting it verbatim.
+
+        Only the dispatcher's recovery path uses this.
         """
         role = self._role("dispatcher", {Role.DISPATCHER}, actor=actor)
         identity = {"owner_comment": event_id}
@@ -983,10 +970,10 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
         fact: dict[str, Any],
         request_id: str,
     ) -> dict[str, Any]:
-        """Record a release's post-merge CI result as one dispatcher comment on the
-        card. The comment carries the fact in its event payload, which is what the
-        observer wake predicate reads (`post_merge_ci_fact`); the body is the same fact
-        for a human reading the card.
+        """Record a release's post-merge CI result as one dispatcher comment on the card.
+
+        The observer wake predicate reads the fact from the event payload (`post_merge_ci_fact`); the body
+        says the same for a human.
         """
         if str(fact.get("result") or "") not in POST_MERGE_CI_RESULTS:
             raise TaskError(
@@ -1003,8 +990,9 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
         fact: dict[str, Any],
         request_id: str,
     ) -> dict[str, Any]:
-        """Record a stale worker round as one dispatcher comment on the card, its facts in the
-        event payload the observer wake predicate reads (`stale_round_fact`).
+        """Record a stale worker round as one dispatcher comment on the card.
+
+        The observer wake predicate reads the fact from the event payload (`stale_round_fact`).
         """
         if not str(fact.get("rule") or ""):
             raise TaskError("validation", "stale round fact needs its rule", 2)
@@ -1039,10 +1027,10 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
             return ""
 
     def _require_committed_workspace(self) -> None:
-        """Refuse a done or partial report from a dirty checkout. The worker runs the protocol
-        from its own workspace, so failing here lets it commit and retry inside the
-        same session instead of learning from the dispatcher that its card went to
-        blocked.
+        """Refuse a done or partial report from a dirty checkout.
+
+        The worker runs this from its own workspace, so it can commit and retry in the same session instead
+        of having its card Blocked later.
         """
         if self.workspace is not None:
             workspace: Path = self.workspace
@@ -1073,10 +1061,11 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
         classification: str = "",
         request_id: str | None = None,
     ) -> dict[str, Any]:
-        """A worker's report, and for a blocked one the kind of blocker it hit. The
-        classification is required rather than offered: an external fact and a wrong
-        task definition are repaired by different people. A partial report on a code
-        card pins the committed checkout HEAD as `partial_commit`.
+        """Record a worker's report.
+
+        A blocked report must classify its blocker, because an external fact and a wrong task definition are
+        repaired by different people. A partial report on a code card pins the committed checkout HEAD as
+        `partial_commit`.
         """
         role = self._role(role, {Role.WORKER}, actor=actor)
         body = self._redact_for_board(body)
@@ -1097,9 +1086,8 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
                 raise TaskError("validation", refusal, 2)
         classification_value = BlockClassification(classification) if classification else None
         request_id = request_id or str(uuid.uuid4())
-        # Resolve immutable ownership before either fresh admission or a card
-        # read.  A replay must stay a pure replay, including when its worker
-        # checkout has since become dirty or the card is no longer readable.
+        # Resolve request ownership before admission or a card read: a replay must stay a pure replay even
+        # when the checkout is dirty by then or the card is unreadable.
         legacy_owned = False
         try:
             owned = self.board_host.canon.event(request_id)
@@ -1114,10 +1102,8 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
         marker_data = owned.data if owned is not None else {}
         check_data: dict[str, Any] = {}
         if owned is None and not legacy_owned:
-            # This is the writer boundary for a worker report.  Bind the
-            # report to the specification it actually answered now, rather
-            # than asking a later terminal projection to guess from a mutable
-            # card description.
+            # Bind the report to the specification it answers, because the card description is mutable and
+            # cannot be matched to the report later.
             current = self.reader.show(reference)
             if kind == ReportStatus.DONE:
                 if has_candidate(current):
@@ -1135,8 +1121,8 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
                     if evidence is not None:
                         check_data = {"worker_check": evidence}
                 elif current.get("type") == "infra":
-                    # A research/infra card has no candidate, so its checkout may hold uncommitted
-                    # artifacts; an infra report carries its completion record instead.
+                    # No candidate, so the checkout may hold uncommitted artifacts; an infra report carries
+                    # its completion record instead.
                     _fields, refusal = infra_report_fields(body)
                     if refusal:
                         raise TaskError("validation", refusal, 2)
@@ -1159,8 +1145,7 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
                 "specification_revision": revision or None,
             }
         else:
-            # Released marker records remain replayable without being
-            # rewritten into the forward-lineage shape.
+            # Marker records without the specification fields replay as they are, never rewritten.
             specification_data = {
                 name: marker_data[name]
                 for name in ("description_sha256", "specification_revision")
@@ -1200,11 +1185,10 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
         request_id: str | None = None,
         po_session: str = "",
     ) -> dict[str, Any]:
-        """Complete an In progress delegated card in one transaction: the
-        `[completion:<kind>]` comment and Done transition commit together. `po_session`
-        is recorded as return evidence, not permission. Request-id retries are
-        idempotent; conflicting records are refused before writing. This delegated
-        completion does not use the ordinary sprint move guard.
+        """Complete an In progress delegated card: the `[completion:<kind>]` comment and Done commit together.
+
+        `po_session` is recorded as evidence, not permission. A repeated request id is idempotent and one
+        with another record is refused before writing. The sprint move guard does not apply here.
         """
         role = self._role(role, {Role.PO}, actor=actor)
         if kind not in PO_COMPLETION_MARKERS:
@@ -1233,7 +1217,7 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
                 actor=actor,
                 reason=record,
                 request_id=request_id,
-                # A replay repeats the recorded completion, whichever session repeats it.
+                # A replay keeps the recorded session, whichever session repeats it.
                 po_session=str((getattr(existing, "data", None) or {}).get(PO_SESSION_KEY) or ""),
                 finish=self._transition_cleanup(
                     task, source=str(existing.source_state or ""), target=CardState.DONE, reason="", role=role
@@ -1290,11 +1274,11 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
         request_id: str | None = None,
         po_session: str = "",
     ) -> dict[str, Any]:
-        """Hand a delegated card to the owner, preserving In progress. The
-        `waiting_owner` mark, `[handover:owner]` comment, unread owner event, prior
-        PO-wait settlement and `handed_to_owner` audit commit atomically. Record
-        `po_session` as evidence, not authority. Retries are idempotent; conflicting
-        requests and invalid state are rejected before writing.
+        """Hand a delegated card to the owner; it stays In progress.
+
+        The `waiting_owner` mark, `[handover:owner]` comment, unread owner event, settlement of the prior
+        PO wait and `handed_to_owner` audit commit atomically. `po_session` is evidence, not authority.
+        Retries are idempotent; conflicting requests and invalid state are refused before writing.
         """
         role = self._role(role, {Role.PO}, actor=actor)
         if to != OWNER:
@@ -1381,8 +1365,7 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
         request_id: str | None = None,
         runtime: Callable[[], Any] | None = None,
     ) -> dict[str, Any]:
-        """Cancel a non-Done card (`dispatch/card_cancel.py`); `runtime` builds the dispatcher
-        runtime that stops its heads."""
+        """Cancel a non-Done card; `runtime` builds the dispatcher runtime that stops its heads."""
         from ummanu.dispatch.card_cancel import cancel_card
 
         return cancel_card(
@@ -1406,8 +1389,7 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
         request_id: str | None = None,
         runtime: Callable[[], Any] | None = None,
     ) -> dict[str, Any]:
-        """Cancel `reference` in favour of `successor`, repointing its open dependents to it
-        (`dispatch/card_cancel.py`)."""
+        """Cancel `reference` in favour of `successor`, repointing its open dependents to it."""
         from ummanu.dispatch.card_cancel import supersede_card
 
         return supersede_card(
@@ -1466,11 +1448,10 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
         protocol_prerequisites: Iterable[str] = (),
         request_id: str | None = None,
     ) -> dict[str, Any]:
-        """Record the observer's decision for a parked card separately from its move;
-        leaving Assessment requires the recorded decision, and a rework on a Blocked card
-        returns it to Ready in the same write. Only the sprint-bound observer may decide.
-        PO intervention uses an explicit sprint override, and normal reservation/identity
-        guards still apply.
+        """Record the observer's decision for a parked card, separately from its move.
+
+        Leaving Assessment requires the recorded decision; a rework on a Blocked card returns it to Ready in
+        the same write. Only the observer of the sprint that holds the project may decide.
         """
         role = self._role(role, {Role.OBSERVER}, actor=actor)
         body = self._redact_for_board(body)
@@ -1483,7 +1464,7 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
         declared_prerequisites = tuple(protocol_prerequisites)
         request_id = request_id or str(uuid.uuid4())
         with assessment_decision_lock(self.data_dir, reference):
-            # Resolve immutable request ownership before mutable decision state.
+            # Resolve request ownership before reading mutable decision state.
             try:
                 owned = self.board_host.canon.event(request_id)
             except ValueError as exc:
@@ -1492,8 +1473,8 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
                     message = "request id belongs to another operation or payload"
                 raise TaskError("validation", message, 2) from None
             if owned is not None:
-                # A retry must carry the immutable binding which the first decision committed.
-                # Do not re-derive it from mutable board state or drop it from the marker identity.
+                # A retry must carry the binding the first decision committed: never re-derive it from mutable
+                # board state or drop it from the marker identity.
                 owned_data = owned.data if isinstance(owned.data, dict) else {}
                 if tuple(owned_data.get("protocol_prerequisites") or ()) != declared_prerequisites:
                     raise TaskError("validation", "request id belongs to another operation or payload", 2)
@@ -1531,8 +1512,8 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
                     ),
                 )
             current = self.reader.show(reference)
-            # Authorization before anything about the card: which sprint holds the project is the
-            # question of whether this observer may write here at all.
+            # Authorization comes first: which sprint holds the project decides whether this observer may
+            # write here at all.
             self._guard_sprint_write(
                 role=role,
                 actor=actor,
@@ -1671,7 +1652,7 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
             raise TaskError("validation", "claim cap must be positive and code cap non-negative", 2)
         request_id = request_id or str(uuid.uuid4())
         if self._legacy_record(request_id) is not None:
-            # Legacy generic claims retain their replay path and cannot move non-Cards.
+            # Legacy generic claims keep their replay path and cannot move non-Cards.
             _check_execution_record(self.reader.show(reference))
             payload = {
                 "worker": worker,
@@ -1693,18 +1674,16 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
             )
         existing = self._typed_event(request_id)
         task = self.reader.show(reference)
-        # Same guard as move: a product or an issue is not an execution task, so it never takes a
-        # claim even if someone dragged it into Ready by hand.  It runs on the replay too, because
-        # a card can have been retyped between the two attempts.
+        # A product or an issue never takes a claim, even dragged into Ready by hand. Checked on a replay
+        # too, because a card can be retyped between the attempts.
         _check_execution_record(task)
         if existing is None:
             cleanup_refusal = CleanupJournal(self.data_dir).admission_refusal(reference)
             if cleanup_refusal:
                 raise TaskError("live_work", cleanup_refusal, 3)
-            # Admission is the fresh request's job alone, and every part of it binds: a claim is
-            # admitted only from Ready, only when nobody holds the card, and only inside the
-            # predecessor and capacity rules.  A retrying claimant does not get past them by
-            # having tried before, because a failed attempt leaves no claim behind to recognize.
+            # Only a fresh request is admitted, and every rule binds: from Ready, held by nobody, within
+            # the predecessor and capacity rules. A failed attempt leaves no claim, so a retry with a new
+            # request passes the same checks.
             if task["state"] != "ready":
                 raise TaskError("claim_conflict", "claim requires a Ready task", 3)
             if task["claim"]["worker"] is not None:
@@ -1714,8 +1693,8 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
                 predecessor = self.reader.show(str(blocked_by))
                 if predecessor["state"] != "done":
                     raise TaskError("predecessor_open", "blocked_by task is not Done", 3)
-            # A decision/operation/wait card runs no head, so it neither takes nor counts against the
-            # capacity, which is how many heads the installation runs at once.
+            # A decision, operation or wait card runs no head: it neither takes nor counts against the
+            # capacity, which is the number of heads running at once.
             headed = [
                 active
                 for selected in self.reader.capacity_peers()
@@ -1810,9 +1789,8 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
             # The observer files issues and never promotes, moves or closes one.
             raise TaskError("role_forbidden", "the observer may file an issue but not move one", 3)
         if self._legacy_record(request_id) is not None:
-            # A move recorded before Card transitions migrated is a generic audit operation, and
-            # it stays one: its retry replays that record and its pending form is finished by the
-            # released cleanup, exactly as they were on the version that wrote it.
+            # A move recorded as a generic audit operation stays one: its retry replays that record and the
+            # legacy cleanup finishes its pending form.
             return self._legacy_move(
                 role=role,
                 actor=actor,
@@ -1826,18 +1804,15 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
                 task=task,
             )
         existing = self._typed_event(request_id)
-        # Resolve replays before guards: their request id already owns a typed event.
+        # Replays resolve before the guards: their request id already owns a typed event.
         if existing is not None:
-            # A transition written before outcome obligations were introduced
-            # remains a valid lifecycle replay. It cannot be rewritten to add
-            # telemetry, but the caller still finishes its observation
-            # best-effort after the confirmed effect.
+            # A recorded transition without an outcome obligation is a valid replay and is not rewritten to
+            # add one; the caller finishes its observation best-effort.
             if outcome_owed is not None:
                 stored_obligation = existing.data.get("attempt_outcome_owed")
-                # The committed lifecycle fact owns the telemetry identity on
-                # a replay. A later dispatcher record may already describe
-                # the next generation, so re-deriving it here would turn an
-                # exact effect retry into a conflicting payload.
+                # The committed event owns the telemetry identity on a replay. The dispatcher record may
+                # already describe the next generation, so re-deriving it would make an exact retry a
+                # conflicting payload.
                 outcome_owed = dict(stored_obligation) if isinstance(stored_obligation, dict) else None
             if terminal_taxonomy is not None:
                 stored_taxonomy = existing.data.get("terminal_taxonomy")
@@ -1857,10 +1832,8 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
                     3,
                 ) from None
             source = str(existing.source_state or "")
-            # A replay repeats no admission check and no backend move, but it does finish the
-            # idempotent board cleanup the first attempt may have lost. The comment is the one
-            # follow-up it never repeats: it is not idempotent, and the released reconciliation
-            # never recreated one either.
+            # A replay repeats no admission check and no backend move, but finishes the idempotent board
+            # cleanup the first attempt may have lost. The comment is not idempotent and is not repeated.
             comment = ""
         else:
             override_payload = self._guard_sprint_write(
@@ -1970,10 +1943,10 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
     def _steward_needs_human(
         self, task: dict[str, Any], *, role: str, target: str, reason: str, moved: dict[str, Any]
     ) -> None:
-        """The steward's report card went Blocked carrying "Needs a human": one
-        `needs_owner` event. This move is the one place that fact is decided (the
-        steward skill, step 5, moves its report card to Blocked with that section as
-        the reason), so the event is written here, once per move.
+        """Write one `needs_owner` event when the steward's report card goes Blocked with "Needs a human".
+
+        The steward skill moves its report card with that section as the reason, so this move is the one
+        place the fact is decided.
         """
         if role != Role.STEWARD.value or target != CardState.BLOCKED.value or not _is_steward_report(task):
             return
@@ -1999,11 +1972,10 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
         role: str,
         release_claim: bool = False,
     ) -> Callable[[Any], None]:
-        """The board work a migrated Card state edge still owes once its column effect
-        lands. Handed to the adapter so it runs inside the transition's transaction: it
-        completes before the event commits, and an incomplete one leaves the exact
-        pending typed record that both a retry and :meth:`reconcile` know how to
-        finish.
+        """The board work a Card state edge owes once its column effect lands.
+
+        The adapter runs it inside the transition's transaction, before the event commits. An incomplete one
+        leaves the pending typed record that a retry or :meth:`reconcile` finishes.
         """
 
         def finish(_entity: Any) -> None:
@@ -2023,11 +1995,11 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
     ) -> None:
         """Apply the board metadata a Card state edge resets.
 
-        Kept idempotent on purpose: a retry or :meth:`reconcile` may repeat it after the column effect
-        and its typed event are durable.
+        Must stay idempotent: a retry or :meth:`reconcile` may repeat it after the column effect and its
+        typed event are durable.
         """
-        # A card handed to the owner waits for the owner only while it is In progress: whatever
-        # moves it on (`task complete` above all) takes the mark off in the same transaction.
+        # The owner mark lives only while the card is In progress: any move off it clears the mark in the
+        # same transaction.
         clear_mark = CLEAR_MARK if source == CardState.IN_PROGRESS and carries_mark_fields(task) else {}
         if attention_record(task, OWNER_ESCALATION):
             clear_mark = {**clear_mark, OWNER_ESCALATION: ""}
@@ -2070,11 +2042,11 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
         rejected_candidate: dict[str, Any] | None = None,
         finish: Callable[[Any], None] | None = None,
     ) -> MutationResult:
-        """Run claim/move through the typed adapter, combining request staging, board
-        effect, `finish` work and committed audit inside `_mutation()` when the backend
-        is transactional. The adapter reads the live sprint binding itself.
-        Nontransactional backends retain partial-state recovery; PostgreSQL rolls all
-        effects back together.
+        """Run a Card state edge through the typed adapter.
+
+        Request staging, the board effect, `finish` and the committed audit share one `_mutation()`:
+        PostgreSQL rolls them back together, a client without transactions keeps partial-state recovery. The
+        adapter reads the live sprint binding itself.
         """
         try:
             with (
@@ -2129,9 +2101,8 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
                                 if post_merge_disposition
                                 else {}
                             ),
-                            # A wait card's outcome, and a dependent it Blocks: never a budget charge.
+                            # Set for a wait card and for a dependent it Blocks: never a budget charge.
                             **({WAIT_OUTCOME_KEY: wait_outcome} if wait_outcome else {}),
-                            # The PO session whose turn completed the card (`complete`).
                             **({PO_SESSION_KEY: po_session} if po_session else {}),
                             **({REJECTED_CANDIDATE_KEY: rejected_candidate} if rejected_candidate else {}),
                         },
@@ -2272,9 +2243,7 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
         sprint_override_reason: str = "",
         request_id: str | None = None,
     ) -> dict[str, Any]:
-        """Revise a card's spec in place instead of piling corrections into comments.
-        The audit event chains old and new content digests.
-        """
+        """Revise a card's spec in place; the audit event chains old and new content digests."""
         role = self._role(role, EDIT_ROLES, actor=actor)
         title = self._redact_for_board(title) if title is not None else None
         description = self._redact_for_board(description) if description is not None else None
@@ -2289,14 +2258,14 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
             raise TaskError("role_forbidden", "the observer may file an issue but not edit one", 3)
         if current.get("record_type") in _TYPED_RECORD_TYPES:
             raise TaskError("edit_forbidden", "edit a product or an issue with product edit or issue edit", 3)
-        # The bounds are what makes a live-impact card admissible; an edit cannot remove them.
+        # The impact bounds make a live-impact card admissible, so an edit cannot remove them.
         if (
             description is not None
             and current.get("live_impact")
             and (bounds_refusal := impact_bounds_refusal(description))
         ):
             raise TaskError("validation", bounds_refusal, 2)
-        # Nothing edits a head onto a card the PO service executes or the dispatcher advances.
+        # The PO service or the dispatcher runs a headless card, so no edit gives it a head.
         if is_headless(current) and ((head or "").strip() or (review_head or "").strip()):
             runner = "the dispatcher advances it" if is_wait(current) else "the PO service runs it"
             raise TaskError(
@@ -2319,15 +2288,14 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
             and not self._sprint_holds_project(current["project"])
         ):
             raise TaskError("role_forbidden", "role is not permitted for this operation", 3)
-        # A card can be revised until it is claimed, so an edit is the second door onto the same
-        # two fields and goes through the same guard. Only the fields this edit writes are asked
-        # about: an edit of the title alone says nothing about the executors and is left alone.
+        # An edit reaches the same two executor fields as create, so it passes the same guard. Only the
+        # fields this edit writes are checked.
         head, review_head = self._sprint_executor_pins(
             sprint_ref=str(current.get("sprint") or ""),
             head=head,
             review_head=review_head,
         )
-        # A legacy card with no stored choice reads as required and is never refused here.
+        # A legacy card with no stored choice reads as required and is never refused.
         if review_head is not None and current.get("review") == TaskReview.SKIPPED.value:
             self._refuse_unpinned_reviewer_on_skipped(
                 sprint_ref=str(current.get("sprint") or ""), review_head=review_head.strip()

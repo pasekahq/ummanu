@@ -1,10 +1,8 @@
 """Best-effort, launch-bound ingestion of Codex's structured session event journal.
 
-This is intentionally separate from the inexpensive workspace activity lookup used by the
-watchdog.  A source is accepted only after it is bound to the exact ``HeadRun`` and its cursor is
-durably written.  Every later read re-proves that binding before consuming a new line.  Missing,
-malformed, ambiguous, or unwritable fan-out telemetry never controls launch, delivery, stop,
-replacement, board state, or continuation liveness.
+A source is accepted only once bound to the exact ``HeadRun`` with its cursor durably written, and every
+later read re-proves that binding first. Missing, malformed, ambiguous or unwritable telemetry never
+controls launch, delivery, stop, replacement, board state or liveness.
 """
 
 from __future__ import annotations
@@ -51,9 +49,8 @@ class SourceLine:
 class CodexProviderEventIngress:
     """One best-effort Codex event source and its exact ``HeadRun``.
 
-    ``persist`` is the same lifecycle writer used for the role's HeadRun.  ``stop`` and ``block``
-    are retained callback parameters for the installed launch-owner shape, but this observer has
-    no lifecycle authority: source and event diagnostics never invoke them.
+    ``persist`` is the lifecycle writer of the role's HeadRun. ``stop`` and ``block`` keep the launch
+    owner's callback shape and are never invoked.
     """
 
     def __init__(
@@ -84,11 +81,7 @@ class CodexProviderEventIngress:
     def bind_before_delivery(self) -> HeadRun:
         """Bind and scan a Codex session before any prompt is sent, returning its handoff run.
 
-        Binding is not a permission to skip what the provider wrote while the pane was coming
-        up.  The durable parent cursor is the only point at which a source belongs to this run;
-        once it is committed, ``poll`` is the one classifier for the complete initially observed
-        source and every later lifecycle poll.  Source selection and event classification are
-        advisory telemetry, so an unavailable or ambiguous recorder cannot prevent delivery.
+        An unavailable or ambiguous recorder cannot prevent delivery.
         """
         self.poll()
         return self.run
@@ -96,11 +89,9 @@ class CodexProviderEventIngress:
     def _bind_new_session(self, source: dict[str, Any]) -> bool:
         """Select the one new journal this run created, or leave the source unbound.
 
-        Selection is fail-closed on every axis a journal can be claimed by: the immutable
-        preflight descriptor, the pre-pane baseline, the exact workspace the session names, and
-        the requirement that exactly one candidate remains.  A pane which has not written its
-        session yet therefore leaves the source unbound for a later attempt rather than
-        borrowing a journal from another head.
+        A candidate must match the immutable preflight descriptor, be absent from the pre-pane baseline
+        and name this exact workspace. Anything but one candidate stays unbound for a later attempt, so
+        a journal of another head is never borrowed.
         """
         if not _source_descriptor_matches_run(source, self.run):
             self._unknown("Codex provider source descriptor does not match this HeadRun")
@@ -158,19 +149,16 @@ class CodexProviderEventIngress:
             )
         )
         first_line = lines[0]
-        # The preflight descriptor is immutable.  Binding adds the facts the selected journal can
-        # prove, but must not replace its run fence with a journal-only record: the retained
-        # continuation reader needs the same exact HeadRun facts on every later poll.
+        # Binding extends the preflight descriptor and never replaces it: every later poll checks the
+        # same HeadRun facts.
         bound = {
             **source,
             "state": "bound",
             "path": str(path.resolve(strict=False)),
             "session_id": identity["session_id"],
             "parent_thread_id": identity["parent_thread_id"],
-            # This is not a clean root cursor.  It anchors the exact range selected by the
-            # session/root identity before the shared scanner has classified even its preamble.
-            # A crash after this persistence resumes at cursor zero and scans the same first raw
-            # record, while any later recovery can prove that neither range endpoint changed.
+            # Anchors the selected range before anything in it is classified. After a crash the scan
+            # resumes at cursor zero and can still prove that neither endpoint changed.
             "initial_range": {
                 "first": {"line": first_line.number, "digest": first_line.digest},
                 "root": {"line": parent_line.number, "digest": parent_line.digest},
@@ -181,24 +169,18 @@ class CodexProviderEventIngress:
             "bound_at": _now(),
         }
         self._replace_source(bound)
-        # A binding which could not be written down never happened: the caller keeps the unbound
-        # source it already had rather than consuming events under an in-memory-only identity.
+        # A binding that could not be persisted never happened: the caller keeps the unbound source.
         return str(self.source.get("state") or "") == "bound"
 
     def poll(self) -> None:
         """Bind a still-unbound source, then consume every new provider event.
 
-        Binding is the first step of a poll rather than a launch-only act.  A pane whose journal
-        appeared after the launch attempt is picked up by the next lifecycle poll, which is what
-        keeps a source from staying unbound for the whole life of a head that is working
-        normally.  Selection by session/root identity does not exempt the source preamble: the
-        shared scanner starts at the first raw line of a freshly bound journal, crosses the root
-        and consumes the pre-existing tail before the caller can type a prompt.
+        Each poll retries the binding, so a journal that appears after launch is still picked up. A
+        freshly bound journal is scanned from its first raw line, preamble included.
         """
         source = self.source
         if str(source.get("state") or "") == "unbound" and not self._bind_new_session(source):
-            # ``_bind_new_session`` has already recorded why this attempt could not select a
-            # journal.  Do not overwrite that typed reason with the generic recovery diagnostic.
+            # The typed reason is already recorded; the generic diagnostic below must not replace it.
             return
         source = self.source
         if str(source.get("state") or "") != "bound":
@@ -218,8 +200,7 @@ class CodexProviderEventIngress:
             self._unknown("Codex provider source cursor is malformed")
             return
         if cursor_line == 0:
-            # ``_verify_binding`` has already proved this digest belongs to the first selected
-            # source record.  Line zero is deliberately a scanner sentinel, not a journal line.
+            # A sentinel for "nothing scanned"; `_verify_binding` proved the first line's digest.
             fresh = lines
         else:
             prior = next((line for line in lines if line.number == cursor_line), None)
@@ -227,10 +208,8 @@ class CodexProviderEventIngress:
                 self._unknown("Codex provider source cursor no longer matches the bound event journal")
                 return
             fresh = [line for line in lines if line.number > cursor_line]
-        # An ordinary line only moves the advisory cursor. It is kept in memory and written once at
-        # the end of the scan, or carried by the next event's durable recorder write: one durable
-        # write per scan instead of one per rollout line. A crash before that write rescans these
-        # lines, which produce no events and therefore no duplicate effects.
+        # An ordinary line only moves the advisory cursor, written once at the end of the scan or with
+        # the next event. A crash before that rescans lines that produce no events, so no effect repeats.
         unsaved: SourceLine | None = None
         for line in fresh:
             events = list(
@@ -260,12 +239,9 @@ class CodexProviderEventIngress:
                     stop=self.stop,
                     block=self.block,
                 )
-                # The event recorder is the only writer for this line.  If it cannot save, the
-                # cursor-bearing candidate was not durable either, so retain the preceding run
-                # rather than leaking an in-memory telemetry state into the delivery handoff.
+                # The recorder is this line's only writer. If it could not save, the cursor was not
+                # durable either, so the preceding run is kept.
                 self.run = outcome.run if outcome.event else durable_run
-            # A source line which resulted in events was persisted by the recorder at its cursor
-            # when possible.  A failed telemetry write leaves the preceding durable run in force.
         if unsaved is not None:
             self._advance_cursor(source, unsaved)
 
@@ -328,8 +304,7 @@ class CodexProviderEventIngress:
         try:
             self.persist(updated)
         except Exception:  # noqa: BLE001 - advisory cursor telemetry never fails its caller
-            # Cursor telemetry is best effort.  Do not manufacture a non-durable source state or
-            # turn a writer failure into a signal, block, replacement, or liveness input.
+            # Do not keep a source state in memory that is not durable.
             return
         self.run = updated
 
@@ -345,8 +320,7 @@ class CodexProviderEventIngress:
         try:
             self.persist(updated)
         except Exception:  # noqa: BLE001 - diagnostic telemetry never fails its caller
-            # The prior durable run stays authoritative when diagnostic telemetry cannot be
-            # written.  In particular, do not invoke lifecycle callbacks or raise into delivery.
+            # The prior durable run stays authoritative.
             return
         self.run = updated
 
@@ -389,13 +363,9 @@ def _parent_thread(lines: Iterable[SourceLine], *, session_id: str = "") -> str:
         if _is_parent_started(_event_view(line.event))
     ]
     parents = [parent for parent in parents if parent]
-    # The first ``thread.started`` is the parent established at source binding.  Later starts
-    # are not allowed to rewrite that identity: ``_provider_events`` records them as unknown
-    # relations during polling instead of making recovery attribute a child as the parent.
-    # Codex 0.147's interactive journal identifies the root thread in ``session_meta`` and then
-    # emits ``task_started``/``task_complete`` without a separate ``thread.started`` record.  The
-    # session id is the provider thread id in that format. Prefer the explicit event when present,
-    # otherwise retain the exact selected journal's immutable session identity as the root.
+    # The first ``thread.started`` is the root; later ones cannot rewrite it, and `_provider_events`
+    # records them as unknown relations. Codex 0.147's interactive journal has no such event: there the
+    # ``session_meta`` session id is the root thread id.
     return parents[0] if parents else session_id
 
 
@@ -413,11 +383,9 @@ def _is_parent_anchor(event: Any, parent_thread_id: str, session_id: str) -> boo
 
 
 def _initial_range_matches(source: Mapping[str, Any], lines: list[SourceLine]) -> bool:
-    """Verify the initial selected-source span persisted before its first scan.
+    """Verify the source span persisted before its first scan.
 
-    The session and root identify which journal may belong to this HeadRun.  They do not make
-    earlier physical records irrelevant.  Keeping both anchors durable lets a restarted scanner
-    either resume its persisted cursor or fence the run when that exact initial range changed.
+    A restarted scanner may resume its cursor only while that exact range is unchanged.
     """
     initial = source.get("initial_range")
     if not isinstance(initial, Mapping) or not lines:
@@ -468,11 +436,10 @@ def _range_digest(lines: Iterable[SourceLine]) -> str:
 
 
 def _provider_events(event: Any, expected_parent: str, *, raw_event_digest: str) -> Iterable[dict[str, Any]]:
-    """Map one journal line to policy events without retaining its raw content.
+    """Map one journal line to policy events.
 
-    ``raw_event_digest`` is the SHA-256 of the exact JSONL line, rather than a digest of a
-    normalized reconstruction.  The recorder accepts it as an internal transport field and
-    persists only the digest in the terminal event record.
+    ``raw_event_digest`` is the SHA-256 of the exact JSONL line, passed to the recorder as an internal
+    field and stored as the event record's ``raw_event_digest``.
     """
     source = {"_ummanu_raw_event_digest": raw_event_digest}
     if isinstance(event, dict) and event.get("_ummanu_malformed_provider_event"):
@@ -506,9 +473,8 @@ def _provider_events(event: Any, expected_parent: str, *, raw_event_digest: str)
     if not isinstance(item, Mapping):
         return
     item_type = str(item.get("type") or "")
-    # The retained Codex TUI journal uses ``CollabAgentToolCall`` inside
-    # ``event_msg.payload.item``.  Keep the documented exec spelling too.  These are decoder
-    # shapes only, never an allow-list for collaboration capability.
+    # The TUI journal spells it ``CollabAgentToolCall``, the documented exec stream
+    # ``collab_tool_call``. These are decoder shapes, never an allow-list of collaboration capability.
     if item_type not in {"collab_tool_call", "CollabAgentToolCall"}:
         if _collaboration_shaped(item_type):
             yield {
@@ -553,17 +519,12 @@ def _provider_events(event: Any, expected_parent: str, *, raw_event_digest: str)
 
 
 def _malformed(raw: str) -> dict[str, Any]:
-    # Retain no event content.  The recorder records a SHA-256 digest of this fixed typed shape.
+    # Retain no event content; the event record carries the digest of the raw line.
     return {"_ummanu_malformed_provider_event": True, "length": len(raw)}
 
 
 def _event_view(event: Any) -> Mapping[str, Any]:
-    """Return the provider event inside Codex's persisted JSONL envelope.
-
-    Codex journals each runtime event as an ``event_msg`` wrapper whose payload is the provider
-    event.  Direct event objects remain accepted for the documented JSON event stream and the
-    focused fixtures, but policy evidence always retains the digest of the original journal line.
-    """
+    """The provider event inside Codex's ``event_msg`` journal envelope, or a direct event object."""
     if not isinstance(event, Mapping):
         return {}
     payload = event.get("payload")
@@ -577,7 +538,7 @@ def _is_parent_started(event: Mapping[str, Any]) -> bool:
 
 
 def _collaboration_shaped(item_type: str) -> bool:
-    """Whether an unrecognised item must be fenced rather than treated as ordinary output."""
+    """Whether an unrecognised item is recorded as an unknown thread edge instead of ignored."""
     return "collab" in item_type.lower() or "agenttoolcall" in item_type.lower()
 
 

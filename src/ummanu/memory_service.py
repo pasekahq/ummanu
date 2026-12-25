@@ -1,7 +1,7 @@
 """Memory MCP server, shared semantic memory for any MCP-speaking agent.
 
-SQLite + sqlite-vec for storage/ANN, fastembed for multilingual embeddings,
-exposed over streamable-HTTP so Claude / Codex / Hermes all share ONE warm instance.
+SQLite + sqlite-vec for storage and ANN, fastembed for multilingual embeddings, streamable HTTP so every
+agent shares one warm instance.
 """
 
 import datetime
@@ -34,8 +34,8 @@ from ummanu.memory.model import load_text_embedding
 from ummanu.runtime.paths import default_instance_path
 
 DEFAULT_MEMORY_DIR = search_log.DEFAULT_MEMORY_DIR
-# Canon lives in the private instance repo (docs/RECOVERY.md, "Layout"); the
-# export and the vector index stay derived under the data dir.
+# Canon lives in the live root (docs/RECOVERY.md, "Layout"); the export and the vector index are derived
+# and stay under the data dir.
 DEFAULT_CANON = default_instance_path() / "state" / "memory" / "facts"
 
 CANON = Path(os.environ.get("MEMORY_CANON_ROOT", DEFAULT_CANON))
@@ -57,7 +57,7 @@ WATCH_INTERVAL = float(os.environ.get("MEMORY_WATCH_INTERVAL", "10"))
 _embedder = None
 _lock = threading.Lock()
 _reindex_lock = threading.Lock()
-_search_log_lock = threading.Lock()  # own lock: don't couple log I/O to embedder/reindex locks
+_search_log_lock = threading.Lock()  # separate, so log I/O never waits on embedder or reindex
 _ready_event = threading.Event()
 _ready_error = None
 
@@ -162,11 +162,11 @@ def search_memory(
     scope = normalize_scope(scope)
     if scope is not None:
         allowed_scopes = frozenset({scope})
-    # sqlite-vec KNN can't push a join filter into MATCH, so with a scope we over-fetch
-    # and trim post-hoc. Fine at canon size (hundreds of facts).
+    # sqlite-vec KNN can't push a join filter into MATCH, so with a scope we over-fetch and trim: fine for
+    # hundreds of facts.
     fetch = max(k * 5, 25) if allowed_scopes is not None else k
     qvec = sqlite_vec.serialize_float32(embed_query(query).tolist())
-    with _reindex_lock:  # don't read while a rebuild is swapping tables
+    with _reindex_lock:  # a rebuild may be swapping tables
         conn = db()
         rows = conn.execute(
             "SELECT v.rowid, v.distance, m.text, m.scope, m.tags, m.source, m.created_at "
@@ -206,8 +206,7 @@ def log_read(
             "ts": datetime.datetime.now(datetime.UTC).isoformat(),
             "action": action,
             "outcome": outcome,
-            # Keep the schema useful for every denial.  An unresolved identity has no
-            # attributable role or subject, but it is visibly distinct from an omitted field.
+            # Present on every denial, so an unresolved identity differs from an omitted field.
             "role": None,
             "subject": None,
             "scopes": [],
@@ -260,7 +259,7 @@ def read_guard(
 def list_memory_entries(
     limit: int = 50, *, allowed_scopes: frozenset[str] | None = None
 ) -> list[dict[str, Any]]:
-    """Read index entries without MCP authorization, for local index maintenance checks only."""
+    """Read index entries without MCP authorization, for local index maintenance only."""
     conn = db()
     try:
         if allowed_scopes is None:
@@ -284,7 +283,7 @@ def list_memory_entries(
 
 
 def get_memory_entry(id: int, *, allowed_scopes: frozenset[str] | None = None) -> dict[str, Any] | None:
-    """Read one index entry without MCP authorization, for local index maintenance checks only."""
+    """Read one index entry without MCP authorization, for local index maintenance only."""
     conn = db()
     try:
         if allowed_scopes is None:
@@ -313,9 +312,8 @@ def get_memory_entry(id: int, *, allowed_scopes: frozenset[str] | None = None) -
 
 
 # ── Canon → index (daemon-owned reindex) ──────────────────────────────────────
-# The production canon is the live root's state/memory/facts, named by MEMORY_CANON_ROOT.
-# Prefer the atomically published export.ndjson snapshot; without one we read the canon
-# files themselves. The live root need not be a Git work tree, and nothing here calls Git.
+# The canon is the live root's state/memory/facts, named by MEMORY_CANON_ROOT. The atomically published
+# export.ndjson is preferred; without one the canon files are read. Nothing here calls Git.
 
 
 def load_export_snapshot(path: Path) -> list[dict]:
@@ -497,8 +495,7 @@ def offline_rebuild(
 ) -> dict:
     """Build and atomically publish an index from an explicit canon snapshot.
 
-    ``document_embed`` is an injection point for tests. Production callers omit it,
-    which loads the requested fastembed model.
+    ``document_embed`` is an injection point for tests; without it the requested fastembed model loads.
     """
     canon_path = Path(canon)
     export_path = Path(export)
@@ -543,8 +540,8 @@ def incremental_update(
 ) -> dict:
     """Update added, changed and deleted facts in a compatible index.
 
-    Legacy and mismatched indexes are rebuilt atomically. Changed embeddings are
-    computed before the transaction, so an embedding failure preserves the old index.
+    Legacy and mismatched indexes are rebuilt atomically. Changed embeddings are computed before the
+    transaction, so an embedding failure preserves the old index.
     """
     canon_path = Path(canon)
     export_path = Path(export)
@@ -735,7 +732,7 @@ def start_background_bootstrap() -> None:
 
 
 def start_canon_watcher() -> None:
-    """Background thread: rebuild the index whenever the canon changes on disk."""
+    """Background thread: update the index whenever the canon changes on disk."""
 
     def loop():
         last = canon_signature()
@@ -772,8 +769,8 @@ mcp = FastMCP(
     ),
 )
 
-# Memory is read-only for agents: only the curator writes (the markdown canon, then a reindex).
-# Nothing here writes the index directly; the index is derived from the canon by a reindex.
+# Memory is read-only for agents: only the curator writes the markdown canon, and the index is derived
+# from it by a reindex.
 
 
 @mcp.tool()
@@ -786,9 +783,8 @@ def memory_search(query: str, k: int = 5, scope: str = "", caller: str = "") -> 
     if isinstance(authorization, memory_access.MemoryAccessDenial):
         log_read("memory_search", authorization.identity, authorization.code)
         return authorization.response()
-    # Result cap: the ranker's scores sit in a narrow band (~0.80-0.84 in telemetry), so a long
-    # tail is indistinguishable from the top and just clutters the context.
-    # The original k is written to the log: telemetry must see what was actually asked for.
+    # The ranker's scores sit in a narrow band, so a long tail is indistinguishable from the top and only
+    # clutters the context. The log keeps the k that was asked for.
     requested_k = k
     k = max(1, min(k, 10))
     if not search_ready():

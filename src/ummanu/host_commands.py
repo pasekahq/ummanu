@@ -1,4 +1,4 @@
-"""Read-only command handlers for Phase 7 host planning."""
+"""Command handlers of `ummanu reconcile`: `plan`, `apply` and `adopt`."""
 
 from __future__ import annotations
 
@@ -134,12 +134,10 @@ def run_reconcile_adopt(args) -> int:
 
 
 def _verify_unit_identity(resource, unit_dir: Path) -> str:
-    """Adopt a unit only when the installed file is what this product ships.
+    """Why an installed unit may not be adopted, or "" when it is the file this product ships.
 
-    The desired spec carries the shipped file's digest, so a byte-for-byte match
-    is proof that the unit on the host is the one we would have written. A
-    hand-edited or third-party unit under our prefix never matches, and stays a
-    conflict for the operator to resolve deliberately.
+    Only a byte-for-byte match with the shipped digest in the desired spec qualifies: a hand-edited or
+    third-party unit stays a conflict.
     """
     try:
         expected = json.loads(resource.spec)["digest"]
@@ -196,7 +194,7 @@ def _record_adoption(args, report, resource) -> int:
 
 
 def run_reconcile_apply(args) -> int:
-    """Bring the host to the instance config. This is the write half of plan."""
+    """Bring the host to the instance config, the write half of `plan`."""
     from ummanu.host_apply import (
         ApplyInputs,
         SystemdUnitInstaller,
@@ -228,8 +226,7 @@ def run_reconcile_apply(args) -> int:
     source = FixtureHostSource(Path(args.host_fixture)) if args.host_fixture else LiveHostSource(runtime_user)
     collected = source.collect(expected)
     if collected.errors:
-        # Reconciling against a half-read host would read a missing unit as
-        # "absent" and reinstall over whatever is really there.
+        # A half-read host would show a present unit as absent and reinstall over it.
         print("ummanu reconcile apply: host inventory unavailable")
         for kind in KINDS:
             if reason := collected.errors.get(kind):
@@ -271,7 +268,7 @@ def run_reconcile_apply(args) -> int:
 
 
 def add_reconcile_subcommands(subcommands) -> None:
-    """Register the Phase 7 host commands outside the already busy CLI module."""
+    """Register `plan`, `apply` and `adopt`."""
     plan = subcommands.add_parser("plan", help="show the read-only desired host plan")
     add_instance_argument(plan)
     plan.add_argument("--dry-run", action="store_true", help=argparse.SUPPRESS)

@@ -1,7 +1,6 @@
-"""The declared local profile and selectors share broad-check runtime and import provenance.
+"""`ummanu check`: the declared local profile, its selectors, and the legacy broad/show commands.
 
-Only a complete profile writes or reuses a workspace-local broad receipt. Legacy broad/show
-commands retain the adapter's full-profile argv; a selector runs without a broad receipt.
+Only a complete profile writes or reuses a workspace-local broad receipt; a selector runs without one.
 """
 
 from __future__ import annotations
@@ -47,16 +46,16 @@ _GIT_TIMEOUT = 60
 def completion_check(project: str, root: Path, instance: Path) -> dict[str, object] | None:
     """Admit a registered candidate's committed tree using its complete green receipt.
 
-    Read only. The report writer and dispatcher use this same decision; neither
-    executes tests. Projects without a broad declaration retain their contract.
-    No unregistered CLI default or discovery can supply completion evidence.
+    Read only: the report writer and the dispatcher share this decision and neither runs tests. None
+    means no registered project or no broad declaration, so there is no receipt to demand. An
+    unregistered CLI default never supplies completion evidence.
     """
     candidates = {project, project.replace("_", "-")}
     bindings = [
         binding for binding in _load_bindings(instance / "projects") if binding.get("id") in candidates
     ]
     if not bindings:
-        # Do not let a corrupt canonical registration look like an unregistered card.
+        # A corrupt canonical registration must not look like an unregistered card.
         for candidate in candidates:
             path = instance / "projects" / f"{candidate}.yaml"
             if path.is_file():
@@ -156,18 +155,10 @@ def completion_check(project: str, root: Path, instance: Path) -> dict[str, obje
         ) from exc
 
 
-# The import package this command falls back to for a checkout that matches NO registered project.
-# This is the CLI's own default, not a project contract, and it lives here rather than in
-# `projects.contract` for exactly that reason: `decide` now refuses a registered project that
-# declares no `broad_check` by name (`broad_check_not_declared`) instead of lending it Ummanu's
-# default, and nothing in the registry may hand one project another project's contract again.
-#
-# An unregistered checkout is a different case and keeps working. There is no adapter there to have
-# declared anything and no card, no workspace and no round at stake — it is somebody running
-# `ummanu check broad --module unittest` in a clone by hand, and refusing that would break
-# direct interactive use of a documented command to fix a problem it does not have. The response
-# still says so out loud: `module_contract.source` is `cli_default` with the reason
-# (`no_project_binding` / `project_binding_disabled`) that named the fallback before.
+# The import package for a checkout that matches no registered project, so that `ummanu check broad
+# --module unittest` works in a clone by hand. A CLI default, never a project contract: a registered
+# project without `broad_check` is refused by `projects.contract`. The response names it through
+# `module_contract.source` `cli_default` and its reason.
 CLI_DEFAULT_IMPORT_PACKAGE = "ummanu"
 
 
@@ -186,7 +177,7 @@ class ResolvedCheck:
         self.spec = spec
         self.module_contract = module_contract
         self.selector = selector
-        # A registered project's adapter declared this check, rather than the CLI default.
+        # A registered project's adapter declared this check, not the CLI default.
         self.registered = registered
 
 
@@ -208,8 +199,8 @@ def run_check(args: argparse.Namespace) -> int:
         return run_check_show(args)
     if args.check_command == "broad":
         return run_check_broad(args)
-    # The new entrypoint always uses the adapter declaration. Legacy shape flags belong only
-    # to broad/show and cannot be used to replace this profile or smuggle runner arguments.
+    # This form always uses the adapter declaration: the legacy shape flags must not replace the profile
+    # or smuggle in runner arguments.
     if args.module or args.command or args.module_arg:
         return _fail(
             BroadCheckError(
@@ -226,12 +217,9 @@ def _common(parser: argparse.ArgumentParser) -> None:
     add_instance_argument(
         parser, help="registered project adapters (default: UMMANU_INSTANCE or the default instance)"
     )
-    # Not `required=True` any more. Since issue:8b39e60e4df361c6138e the registered project's
-    # adapter can name its own broad suite, and when it does, the whole point is that a worker (or
-    # the prompt that tells a worker what to run) does not have to know the module name to run the
-    # project's broad check. The group stays mutually exclusive — `--module` and `--command` are
-    # still two different promises about import provenance — and neither flag falls back silently:
-    # a project that declares no module and is given none fails with `no_broad_check_module`.
+    # Neither flag is required: a registered project's adapter can declare its broad suite, and without
+    # a declared or given module the command fails with `no_broad_check_module`. They exclude each other
+    # because they promise different import provenance.
     shape = parser.add_mutually_exclusive_group()
     shape.add_argument(
         "--module",
@@ -261,10 +249,10 @@ def _fail(exc: BroadCheckError) -> int:
 
 
 def _spec(args: argparse.Namespace, *, contract: ModuleContract | None = None) -> ResolvedCheck:
-    """Resolve runtime once and validate the complete profile or one declared selector.
+    """Resolve the runtime once and validate the complete profile or a declared selector.
 
-    Registered profiles accept their declared full argv or a validated selector. Legacy manual
-    checks in unregistered clones keep the existing CLI default and shell provenance rules.
+    A registered profile accepts only its declared argv or a validated selector. Manual checks in
+    unregistered clones keep the CLI default and the shell provenance rules.
     """
     if args.module_arg and not args.module:
         raise BroadCheckError("module_arg_without_module", "--module-arg needs --module")
@@ -286,7 +274,7 @@ def _spec(args: argparse.Namespace, *, contract: ModuleContract | None = None) -
             "before using ummanu check or a selector",
         )
     if profile is not None and not profile.runner_owned:
-        # Legacy shape overrides cannot hide the manifest's CI ownership diagnostic.
+        # A legacy shape override must not hide the manifest's CI ownership diagnostic.
         if len(args.module_arg) == 1 and tuple(args.module_arg) != contract.args:
             profile.select(args.module_arg[0])
         if args.module and args.module != contract.module:
@@ -306,7 +294,7 @@ def _spec(args: argparse.Namespace, *, contract: ModuleContract | None = None) -
             )
         if args.module_arg:
             if tuple(args.module_arg) == contract.args:
-                pass  # Dispatcher-produced argv for the declared full profile.
+                pass  # The declared full profile, as the dispatcher spells it.
             elif profile is not None:
                 supplied = tuple(args.module_arg)
                 prefix = contract.args + profile.selector_args
@@ -374,16 +362,9 @@ def _module_contract(
 ) -> ModuleContract:
     """Return the registered project's contract, or the CLI default for an unregistered checkout.
 
-    A worker's checkout is normally a git worktree, not the registered checkout itself. Comparing
-    git common directories identifies the registered repository without guessing from its files;
-    an ordinary unregistered checkout keeps `CLI_DEFAULT_IMPORT_PACKAGE` for direct use, which is
-    a deliberate choice and not a leftover — see the note on that constant.
-
-    A registered project's contract is judged by `projects.contract`, the one implementation of
-    those rules, and the dispatcher's preflight asks it the same question before a card is ever
-    given to a worker (secretary-1458). This side maps its refusal onto the CLI error contract and
-    never re-decides what a usable contract is — including the refusal a registered project earns
-    by declaring no contract at all, which is `decide`'s to name and not this side's to paper over.
+    A worker's checkout is normally a git worktree, so git common directories identify the registered
+    repository. `projects.contract` alone judges the contract, for this command and for the dispatcher's
+    preflight; this side only maps its refusal onto the CLI error contract.
     """
     binding, fallback_reason = _binding_for_workspace(root, instance)
     if binding is None:
@@ -479,7 +460,7 @@ def _git_common_dir(root: Path) -> Path | None:
 
 
 def run_check_broad(args: argparse.Namespace) -> int:
-    """Run the check and hand back its own exit status, never a status of our own invention."""
+    """Run the check and return its own exit status."""
     refusal = check_refusal()
     if refusal is not None:
         return refusal
@@ -490,7 +471,7 @@ def run_check_broad(args: argparse.Namespace) -> int:
         if resolved.selector:
             return _run_subset(args, resolved)
         if args.reuse:
-            # The one authorization question, asked the one way `check show` asks it.
+            # The same authorization question `check show` asks.
             lookup = usable_receipt(root, spec)
             authorized = lookup.authorized()
             if authorized is not None:
@@ -503,12 +484,9 @@ def run_check_broad(args: argparse.Namespace) -> int:
                 if resolved.module_contract is not None:
                     payload["module_contract"] = resolved.module_contract
                 print(json.dumps(payload, sort_keys=True, indent=2))
-                # A receipt that stands in for the run hands back the result that run had, taken
-                # from the canonical model the load boundary reconstructed — never from a raw
-                # field this command read for itself.
+                # The status the reused run had, from the model the load boundary reconstructed.
                 return lookup.authorized_result().shell_status
-        # The check's combined output goes to stderr so it stays visible live while stdout keeps
-        # carrying exactly one JSON document, as every other command here does.
+        # The check's output goes to stderr: visible live, while stdout carries exactly one JSON document.
         with _host_slot(args, resolved) as slot:
             _exit_code, receipt = run_broad_check(
                 spec,
@@ -522,8 +500,8 @@ def run_check_broad(args: argparse.Namespace) -> int:
     result = recorded_result(receipt)
     if result is None:  # unreachable: the writer records the model it just derived
         return _fail(BroadCheckError("unrepresentable_result", "the check result could not be recorded"))
-    # `run_broad_check` derives both values from one RunResult. Refuse loudly if that internal
-    # invariant ever regresses instead of returning a receipt status softer than the subprocess.
+    # Both values derive from one RunResult; refuse if they ever differ rather than return a status softer
+    # than the subprocess's.
     if _exit_code != result.exit_code:
         return _fail(
             BroadCheckError(
@@ -546,8 +524,8 @@ def run_check_broad(args: argparse.Namespace) -> int:
 def _host_slot(args: argparse.Namespace, resolved: ResolvedCheck) -> contextlib.AbstractContextManager[Slot]:
     """The installation's heavy-check slot for a registered project's full profile.
 
-    A checkout no installation registers, or an instance without `instance.yaml`, shares no host
-    with the dispatcher and runs without the slot.
+    A checkout no installation registers, or an instance without `instance.yaml`, shares no host with the
+    dispatcher and runs without the slot.
     """
     instance = Path(args.instance)
     if not resolved.registered or not instance_file(instance).is_file():
@@ -618,6 +596,6 @@ def run_check_show(args: argparse.Namespace) -> int:
     if lookup.receipt is not None:
         payload["summary"] = summarize(lookup.receipt)
     print(json.dumps(payload, sort_keys=True, indent=2))
-    # `show` answers whether a run may be skipped, not what the check decided: 0 when a receipt is
-    # authorized, 1 when it is not. The check's own status is in the receipt it prints.
+    # `show` answers whether a run may be skipped, not what the check decided: that status is in the
+    # receipt it prints.
     return 0 if lookup.authorized() is not None else 1

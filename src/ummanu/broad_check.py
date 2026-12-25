@@ -1,28 +1,13 @@
 """Workspace-local structured receipt for one broad check run.
 
-A worker runs a broad suite once per report generation. This module runs the broad command once,
-keeps the combined output visible while it runs, and writes what the run actually decided into a
-bounded local artifact: the command and its digest, where it ran and which project it imported,
-when it started and how long it took, the process exit status, the parsed verdict and counts, and
-a bounded diagnostic tail.
+Runs the command once with its output visible and writes a bounded artifact: the check set and its
+digest, where it ran and what it imported, times, exit status, parsed verdict and counts, output tail.
 
-The receipt is evidence about content, not about a wall clock: it records the checkout's content
-identity (the git tree object id the worktree would commit to). Everything else
-fails closed — an incomplete run, a corrupt or truncated artifact, a checkout with no resolvable
-identity, or a receipt for other content is not usable evidence, and the reader is told which.
+A receipt is evidence about content: it names the git tree the worktree would commit to. An incomplete
+run, a corrupt artifact, an unresolvable identity or other content is refused with its reason. Only the
+module shape, launched by this wrapper, records an observed import; a shell command may `cd` first.
 
-A receipt only reports the project a check imported when the check process itself said so, which
-is why the standard shape is a module this wrapper launches; an arbitrary shell may `cd` elsewhere
-before any work starts, so that shape records no import. That shape also makes the candidate the
-project by construction: the wrapper puts the candidate's own import roots at the front of the
-check process's `sys.path` before anything imports the project, ahead of whatever `PYTHONPATH` and
-whatever editable install the launching head happened to carry (issue:8b39e60e4df361c6138e).
-
-The runner's verdict is scanned off the stream while it goes past rather than reconstructed from
-the diagnostic tail, because output printed after a summary must not be able to erase it.
-
-This is deliberately not the exact-SHA gate receipt in ``dispatch.gate_receipt``: that one is
-machinery-owned attestation that travels downstream, this one is a worker's own note-to-self.
+The machinery-owned attestation of an exact SHA is `dispatch.gate_receipt`, not this.
 """
 
 from __future__ import annotations
@@ -55,7 +40,7 @@ HEAD_SANDBOX_ENV = "UMMANU_HEAD_SANDBOX"
 RECEIPT_DIR_NAME = Path("state") / "checks"
 #: In a dispatcher workspace the receipt is the pipeline's own output, kept in its owned namespace.
 DISPATCHER_RECEIPT_DIR_NAME = Path("checks")
-#: Bound the artifact's only unbounded input by bytes and lines.
+#: Bounds of the retained output tail.
 TAIL_BYTES = 8192
 TAIL_LINES = 120
 MAX_COMMAND_CHARS = 4096
@@ -93,10 +78,9 @@ class BroadCheckError(Exception):
 
 @dataclass(frozen=True)
 class ContentIdentity:
-    """What the receipt is a receipt *about*: the exact content of a checkout.
+    """The exact content of a checkout, as one git tree object id.
 
-    One git tree object id stands for that content. Committing a dirty worktree unchanged moves
-    HEAD but not the tree, so a receipt taken before the commit still describes the checkout.
+    Committing a dirty worktree unchanged moves HEAD but not the tree, so the receipt still matches.
     """
 
     tree_sha: str
@@ -114,20 +98,10 @@ class ContentIdentity:
 
 #: Give the candidate import precedence, then record what the check process actually imported.
 #
-# The order of these two steps is the whole fix for issue:8b39e60e4df361c6138e. This block used to
-# import the configured package first and only afterwards *append* the workspace root to
-# `sys.path`, which could never make a src-layout candidate importable and would have been too late
-# if it could: by then the package object was already bound. Every head runs with
-# `PYTHONPATH=$UMMANU_REPO/src` (see `ummanu/runtime/launch_prefix.py`) and every
-# worktree shares one venv holding an editable install of the production checkout, so the check
-# process imported production sources, ran the candidate's test files against them, printed OK and
-# exited 0. `candidate_import_refusal()` then honestly refused the receipt, which made `--reuse`
-# dead for this project and made every round pay for the full suite again.
-#
-# So the candidate's own import roots go to the FRONT of `sys.path`, ahead of any inherited
-# control-plane `PYTHONPATH`, and they go there before the import. Provenance is still *observed*
-# rather than asserted: the record says what `importlib` actually returned, and the roots are
-# recorded as what the process was told to prefer, not as a claim about where the import landed.
+# The candidate's roots go to the front of `sys.path` before the first project import: the launching
+# head's `PYTHONPATH` or an editable install of another checkout would otherwise bind the package, and
+# the candidate's tests would run against foreign sources. The recorded import is what `importlib`
+# returned; `import_roots` is only what the process was told to prefer.
 _PROVENANCE_BOOTSTRAP = """\
 import importlib, json, os, runpy, sys
 
@@ -160,18 +134,10 @@ runpy.run_module(_module, run_name="__main__", alter_sys=True)
 
 
 def candidate_import_roots(root: Path) -> list[str]:
-    """The paths a check process must prefer so that "the project" means *this* checkout.
+    """The paths a check process must prefer so that the project means this checkout, in order.
 
-    Two entries, and the order matters. The workspace root comes first because that is what an
-    ordinary `python -m` in the checkout already puts at `sys.path[0]`, so a flat-layout candidate
-    keeps behaving exactly as it did before this list existed. `src/` follows, because a src-layout
-    project (Ummanu itself, `src/ummanu/`) has nothing importable at its root and the root
-    entry alone silently resolves the package from wherever else it happens to be installed --
-    which is the defect in issue:8b39e60e4df361c6138e.
-
-    Both entries are handed over unconditionally, whether or not they exist: a candidate that has
-    no `src/` is not a candidate that should start importing one from somewhere else, and a
-    non-existent `sys.path` entry costs a failed stat.
+    The workspace root first, as `python -m` in the checkout has it, then `src/`: without it a src-layout
+    project resolves from wherever else it is installed. Both are passed whether or not they exist.
     """
     resolved = Path(root).resolve()
     return [str(resolved), str(resolved / "src")]
@@ -198,10 +164,8 @@ _UNOBSERVED_PROVENANCE = {
 class CheckSpec:
     """One accepted shape of a broad check, and what its receipt may claim.
 
-    ``module`` is the documented standard shape: this wrapper builds the argv itself and runs the
-    suite in a process that reports its own import provenance. ``shell`` accepts any command and
-    attests nothing about imports, because a shell command may change directory or import environment
-    between the wrapper and the interpreter that ends up doing the work.
+    ``module`` runs in a process that reports its own import provenance. ``shell`` accepts any command
+    and attests no import, because it may change directory or environment first.
     """
 
     shape: str
@@ -245,12 +209,10 @@ class CheckSpec:
 
     @property
     def check_set(self) -> dict[str, object]:
-        """The canonical structured identity of this check: what is digested and stored.
+        """The canonical identity of this check: every route that keys or matches a receipt uses it.
 
-        A rendered command line cannot carry an argument vector faithfully — `--module-arg 'one two'` and
-        `--module-arg one --module-arg two` render identically while running different checks — so the
-        argument vector is kept as a list and every route that keys, looks up or validates a receipt uses
-        this representation rather than the display string.
+        The arguments stay a list because `--module-arg 'one two'` and `--module-arg one
+        --module-arg two` render the same command line.
         """
         if self.shape == _SHAPE_MODULE:
             return {
@@ -269,7 +231,7 @@ class CheckSpec:
 
     @property
     def identity(self) -> str:
-        """A human rendering for reports and logs.  Never used to key or match a receipt."""
+        """A human rendering for reports and logs. Never used to key or match a receipt."""
         if self.shape == _SHAPE_MODULE:
             return " ".join(["python", "-m", self.module, *self.module_args])
         return self.command
@@ -314,8 +276,7 @@ def as_spec(check: CheckSpec | str) -> CheckSpec:
 def receipt_dir(root: Path) -> Path:
     """Where `root`'s receipts live: the dispatcher's namespace when it owns one, else `state/checks`.
 
-    Writer and every reader resolve the directory here, so a dispatcher workspace's receipt is
-    found where it was written and owned cleanup removes it with the namespace.
+    Writer and readers resolve it here; owned cleanup removes the dispatcher's with its namespace.
     """
     namespace = dispatcher_workspace_namespace(root)
     if namespace is not None:
@@ -324,7 +285,7 @@ def receipt_dir(root: Path) -> Path:
 
 
 def check_set_digest(check_set: Mapping[str, object]) -> str:
-    """Digest the canonical check-set, the way the mechanical gate digests its own check set."""
+    """Digest of the canonical check set."""
     canonical = json.dumps(check_set, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(canonical.encode("utf-8", "surrogateescape")).hexdigest()
 
@@ -350,17 +311,11 @@ def _git(
 
 
 def content_identity(root: Path) -> ContentIdentity:
-    """Name the checkout's content by a git tree object id, not by the commit it sits on.
+    """The git tree the worktree would commit to: tracked paths as on disk plus untracked, non-ignored
+    files. On a clean checkout this is ``HEAD^{tree}``; an unresolvable identity never matches anything.
 
-    A worker reports from a dirty worktree far more often than from a clean one, and it commits that
-    same content moments later; a HEAD object id would call those two checkouts different when they
-    are byte for byte the same. So the identity is the tree the worktree *would* commit to: every
-    tracked path as it stands on disk plus every untracked, non-ignored file, staged into a scratch
-    index and written out with ``write-tree``. On a clean checkout that is exactly ``HEAD^{tree}``.
-
-    The scratch index starts as a copy of the real one, so a tracked path that also matches an ignore
-    rule keeps counting; ignored *untracked* paths (the receipt directory among them) are excluded by
-    construction. The real index is never touched. An unresolvable identity never matches anything.
+    Built in a scratch copy of the index, so the real one is untouched and a tracked path that matches
+    an ignore rule still counts.
     """
     located = _git(root, ["rev-parse", "--git-path", "index"])
     if located is None or located.returncode != 0:
@@ -370,7 +325,7 @@ def content_identity(root: Path) -> ContentIdentity:
         scratch = Path(scratch_dir) / "index"
         try:
             if real_index.exists():
-                # Preserve index metadata to keep Git's racy-clean detection intact.
+                # copy2 keeps the index metadata Git's racy-clean detection needs.
                 shutil.copy2(real_index, scratch)
         except OSError:
             return ContentIdentity("")
@@ -385,11 +340,9 @@ def content_identity(root: Path) -> ContentIdentity:
 
 
 def _read_provenance(record: Path | None, root: Path) -> dict[str, object]:
-    """Read what the check process said about its own import, or claim nothing at all.
+    """What the check process recorded about its own import; without a record, unobserved.
 
-    A separate preflight probe reports what *it* would import, while the check may run somewhere else
-    entirely. Only the record written from inside the running check counts, and its absence is
-    reported as unobserved rather than filled in from the wrapper's own environment.
+    Never filled in from the wrapper's environment: the check may import from somewhere else.
     """
     if record is None:
         return dict(_UNOBSERVED_PROVENANCE)
@@ -417,10 +370,8 @@ def _read_provenance(record: Path | None, root: Path) -> dict[str, object]:
         "imported_package": str(payload.get("imported_package") or ""),
         "imported_project": imported,
         "inside_workspace": inside,
-        # What the check process was told to prefer, as it saw it. This is not evidence about where
-        # the import landed -- `imported_project` above is, and `candidate_import_refusal()` reads
-        # only that -- but it is what a reader needs to explain a refusal that should have been
-        # impossible: roots the process never received, or received and could not use.
+        # What the process was told to prefer, for explaining a refusal. The evidence of where the import
+        # landed is `imported_project`, the path `candidate_import_refusal()` checks.
         "import_roots": [str(entry) for entry in recorded_roots],
     }
 
@@ -447,8 +398,7 @@ class _BoundedTail:
         body = bytes(self._buffer).decode("utf-8", "replace")
         lines = body.splitlines()
         if self.truncated and lines:
-            # The first retained line is almost certainly cut mid-way; a partial line reads as a
-            # real one in a report, so drop it rather than quote half a traceback.
+            # The first retained line is probably cut; quoted in a report it would read as a real one.
             lines = lines[1:]
         if len(lines) > TAIL_LINES:
             lines = lines[-TAIL_LINES:]
@@ -459,9 +409,7 @@ class _BoundedTail:
 class _SummaryScanner:
     """Read the runner's verdict off the stream as it goes by, in constant memory.
 
-    The verdict must not depend on the diagnostic tail: a runner prints ``OK (skipped=8)`` and then
-    an ``atexit`` handler or a subprocess can print megabytes after it, pushing the summary out of any
-    bounded tail. So the scanner keeps only what a summary can be and forgets every other line.
+    The bounded tail cannot supply it: output printed after the summary can push the summary out.
     """
 
     def __init__(self) -> None:
@@ -483,8 +431,7 @@ class _SummaryScanner:
         rest = chunk[start:]
         if rest:
             if len(self._carry) + len(rest) > _MAX_LINE_BYTES:
-                # No runner summary is this long, so the line is dropped rather than buffered;
-                # the scanner resynchronises at the next newline.
+                # No runner summary is this long: drop the line and resynchronise at the next newline.
                 self._carry.clear()
                 self._dropping = True
             else:
@@ -534,7 +481,7 @@ class _SummaryScanner:
 
 
 def parse_unittest_summary(text: str) -> dict[str, object]:
-    """Parse the runner's own verdict where it prints one; absence is not failure."""
+    """Parse the runner's own verdict where it prints one; its absence is not failure."""
     scanner = _SummaryScanner()
     scanner.feed(text.encode("utf-8", "surrogateescape"))
     return scanner.finish()
@@ -548,7 +495,7 @@ def _receipt_digest(payload: Mapping[str, object]) -> str:
 
 
 def _tmpdir_provenance(environment: Mapping[str, object]) -> dict[str, str]:
-    """Return the only execution-environment value broad receipts may attest."""
+    """The only environment value a broad receipt attests."""
     value = environment.get(_TMPDIR_PROVENANCE_KEY, "")
     if (
         not isinstance(value, str)
@@ -594,11 +541,8 @@ def run_broad_check(
 ) -> tuple[int, dict[str, object]]:
     """Run one broad check, keep its combined output visible, and write its receipt.
 
-    A selector uses record_receipt=False: the same process observation stays in memory, and
-    neither the receipt namespace nor a full-round artifact is touched.
-
-    Returns the process's own exit status alongside the observation, so the receipt never becomes a
-    second, softer answer to what the check decided.
+    Returns the process's own exit status with the observation. `record_receipt=False`, used by a
+    selector, keeps the observation in memory and touches no receipt path.
     """
     spec = as_spec(check)
     if len(json.dumps(spec.check_set)) > MAX_COMMAND_CHARS:
@@ -614,11 +558,11 @@ def run_broad_check(
         environment = _normalize_pythonpath_for_child(environment)
     sink = sys.stderr if stream is None else stream
 
-    # A head's workspace TMPDIR can exceed Unix socket address limits before a check
-    # creates anything. Keep the child root short, private and owned by this invocation.
+    # A head's workspace TMPDIR can exceed the Unix socket path limit, so the child gets a short private
+    # one owned by this invocation.
     with tempfile.TemporaryDirectory(prefix="u", dir=_scratch_parent()) as scratch:
         environment["TMPDIR"] = scratch
-        # Keep provenance outside the workspace whose contents the receipt names.
+        # Outside the workspace, whose content the receipt names.
         record = Path(scratch) / "provenance.json" if spec.attests_provenance else None
         environment.pop("UMMANU_TEST_TIMING_RECORD", None)
         if record is not None:
@@ -635,13 +579,11 @@ def run_broad_check(
 
 
 def _scratch_parent() -> str:
-    """The directory the per-invocation scratch is made in.
+    """The directory the per-invocation scratch is made in: `/tmp` except inside the head sandbox.
 
-    `/tmp` itself everywhere but inside the head sandbox, which refuses `/tmp` and lets a head
-    write only its launcher's private temp dir (`/tmp/ummanu-sandbox-<uid>/<digest>`, exported as
-    TMPDIR). That dir is short too: with the scratch's own name a check's TMPDIR there is 51 bytes
-    for uid 1000, leaving 56 of the 108-byte Unix socket path for the check's own names. A sandboxed
-    process without a TMPDIR keeps `/tmp` and fails plainly rather than drift into the workspace.
+    The sandbox refuses `/tmp` and allows only the launcher's private TMPDIR, which is short enough for
+    Unix socket paths. A sandboxed process without TMPDIR keeps `/tmp` and fails plainly rather than
+    drift into the workspace.
     """
     if os.environ.get(HEAD_SANDBOX_ENV) == "1":
         return os.environ.get("TMPDIR") or "/tmp"
@@ -649,16 +591,10 @@ def _scratch_parent() -> str:
 
 
 def _normalize_pythonpath_for_child(environment: dict[str, str]) -> dict[str, str]:
-    """Preserve a launcher's relative ``PYTHONPATH`` when a module check changes directory.
+    """Make relative ``PYTHONPATH`` entries absolute against the wrapper's cwd, keeping their order.
 
-    A supported source-checkout invocation commonly has ``PYTHONPATH=src``.  Python resolves that
-    relative entry only when the child starts.  A broad-check test can then change its child cwd to
-    a fixture candidate with its own ``src/`` directory, turning the launcher's Ummanu source
-    entry into an unintended candidate entry for a configured virtualenv.  Make relative entries
-    absolute in the wrapper's current directory before ``Popen`` changes cwd.  Absolute entries
-    retain their ordering and are never hidden from provenance.
-
-    An empty entry is Python's spelling for the startup cwd, so it needs the same treatment.
+    Python resolves an entry such as ``src`` when the child starts, so a test that changes directory
+    into a fixture would import the fixture's ``src/``. An empty entry means the startup cwd.
     """
     pythonpath = environment.get("PYTHONPATH")
     if pythonpath is None:
@@ -713,8 +649,7 @@ def _run_and_record(
             while True:
                 remaining = None if deadline is None else deadline - time.monotonic()
                 if remaining is not None and remaining <= 0:
-                    # A command that hangs while printing nothing is the case a read-triggered
-                    # deadline would never notice, so the wait itself carries the ceiling.
+                    # The wait itself carries the ceiling: a silent hang triggers no read.
                     incomplete_reason = f"timed out after {timeout_seconds}s"
                     process.kill()
                     break
@@ -728,7 +663,7 @@ def _run_and_record(
                 sink.write(chunk.decode("utf-8", "replace"))
                 sink.flush()
         exit_code = process.wait()
-    except BaseException as exc:  # a killed or interrupted runner still owes an honest receipt
+    except BaseException as exc:  # a killed or interrupted runner still owes a receipt
         process.kill()
         exit_code = process.wait()
         incomplete_reason = incomplete_reason or f"runner interrupted: {type(exc).__name__}"
@@ -805,8 +740,7 @@ def _build_payload(
     incomplete_reason: str,
 ) -> dict[str, object]:
     tail_text = tail.text()
-    # The writer does not compose these fields by hand: it records the one model, so what a reader
-    # reconstructs at the boundary is by construction what was written.
+    # The writer records the same model a reader reconstructs, so the two cannot disagree.
     result = RunResult.observe(exit_code, incomplete_reason)
     if result is None:
         raise BroadCheckError(
@@ -839,7 +773,7 @@ def _build_payload(
 
 
 def _write_receipt(path: Path, payload: Mapping[str, object]) -> None:
-    """Publish the artifact in one rename, so a reader never observes a half-written receipt."""
+    """Publish the artifact atomically, so a reader never observes a half-written receipt."""
     body = json.dumps(payload, sort_keys=True, indent=2, ensure_ascii=False) + "\n"
     try:
         write_text_atomic(path, body)
@@ -849,15 +783,10 @@ def _write_receipt(path: Path, payload: Mapping[str, object]) -> None:
 
 @dataclass(frozen=True)
 class RunResult:
-    """The one canonical model of what a check process did.
+    """The one model of what a check process did; every recorded result field derives from it.
 
-    Every recorded result field is a function of two facts: the raw ``Popen.returncode`` and the
-    reason the runner has for calling the run unfinished. Deriving `signal`, `status`, `verdict`, the
-    stored reason and the shell status from that one model keeps a reader from having to guess which
-    of two disagreeing fields to believe.
-
-    The domain is what this POSIX wrapper can observe: a normal status of 0..255, or a negative code
-    naming a signal this platform defines. Anything else was never written by a run.
+    Two facts define it: the raw ``Popen.returncode`` and the runner's reason for calling the run
+    unfinished. Its domain is a status of 0..255 or a negated signal this platform defines.
     """
 
     exit_code: int
@@ -865,7 +794,7 @@ class RunResult:
 
     @classmethod
     def observe(cls, exit_code: object, incomplete_reason: object) -> RunResult | None:
-        """Build the model from a raw process result, or refuse a result nothing could produce."""
+        """Build the model from a raw process result, or None for one no run could produce."""
         if not isinstance(exit_code, int) or isinstance(exit_code, bool):
             return None
         if not isinstance(incomplete_reason, str):
@@ -873,8 +802,7 @@ class RunResult:
         if exit_code < 0:
             if not (1 <= -exit_code < NSIG):
                 return None
-            # A signalled run is unfinished by construction; if the runner has nothing more
-            # specific to say, the canonical reason is the signal itself.
+            # A signalled run is unfinished by construction; the signal is the default reason.
             reason = incomplete_reason.strip() or f"killed by signal {-exit_code}"
         else:
             if exit_code > _MAX_EXIT_STATUS:
@@ -912,7 +840,7 @@ class RunResult:
 
     @classmethod
     def restore(cls, payload: Mapping[str, object]) -> RunResult | None:
-        """Reconstruct the model from stored fields, and insist the store agrees with it exactly."""
+        """Reconstruct the model from stored fields, or None when any of them disagrees with it."""
         result = cls.observe(payload.get("exit_code"), payload.get("incomplete_reason"))
         if result is None:
             return None
@@ -923,16 +851,15 @@ class RunResult:
 
 
 def recorded_result(receipt: Mapping[str, object]) -> RunResult | None:
-    """The model behind an already-loaded receipt; readers take their answers from here."""
+    """The model behind an already loaded receipt; readers take their answers from here."""
     return RunResult.restore(receipt)
 
 
 def result_refusal(payload: Mapping[str, object]) -> str:
     """Why this receipt's recorded result could not have been written by a run, or ``""``.
 
-    The digest proves a payload was not edited after something computed it; it says nothing about
-    whether the numbers inside describe a run that happened. This rebuilds the canonical model and
-    compares every stored field with it, so the answer cannot drift from what the writer writes.
+    The digest proves only that the payload was not edited later, not that its fields describe a
+    possible run.
     """
     result = RunResult.observe(payload.get("exit_code"), payload.get("incomplete_reason"))
     if result is None:
@@ -951,11 +878,9 @@ def result_refusal(payload: Mapping[str, object]) -> str:
 
 
 def load_receipt(path: Path) -> dict[str, object] | None:
-    """The one semantic boundary: a receipt reaches a reader through here or not at all.
+    """The receipt at `path`, or None when it is unreadable, undigestible, incomplete or inconsistent.
 
-    `usable_receipt` — and therefore `check show` and `check broad --reuse` — call this first, so an
-    unreadable, undigestible, structurally short or internally contradictory artifact is never
-    authorized and never has its status preserved. Corruption outranks both.
+    `usable_receipt` goes through here first, so a corrupt artifact never authorizes anything.
     """
     try:
         raw = Path(path).read_text(encoding="utf-8")
@@ -969,7 +894,7 @@ def load_receipt(path: Path) -> dict[str, object] | None:
 
 
 def intact_receipt(payload: object) -> dict[str, object] | None:
-    """Validate the complete workspace artifact, including its original digest."""
+    """The payload when it is a complete workspace artifact with its original digest, else None."""
     if not isinstance(payload, dict):
         return None
     digest = payload.get("receipt_digest")
@@ -1000,15 +925,13 @@ def intact_receipt(payload: object) -> dict[str, object] | None:
     )
     if any(key not in payload for key in required):
         return None
-    # Every field the result invariants are stated over is written by every run, so its absence is
-    # itself a refusal rather than something to work around.
+    # Every run writes every field the result invariants use, so a missing one is a refusal.
     if RunResult.restore(payload) is None:
         return None
     check_set = payload.get("check_set")
     if not isinstance(check_set, Mapping) or check_set.get("schema") != _CHECK_SET_SCHEMA:
         return None
-    # The receipt carries the whole check set, so a reader recomputes the digest rather than
-    # trusting the name it was filed under.
+    # Recompute the digest from the stored check set instead of trusting the file name.
     if check_set_digest(check_set) != payload.get("command_or_check_set_digest"):
         return None
     if "environment_provenance" in payload and not _valid_tmpdir_provenance(
@@ -1022,8 +945,7 @@ def intact_receipt(payload: object) -> dict[str, object] | None:
 class ReceiptLookup:
     """Whether an existing receipt may stand in for running the broad check again.
 
-    Constructed only by :func:`usable_receipt`, and the one place a caller may ask "may I skip the
-    run?" is :meth:`authorized`. There is no field a caller can read to reach a softer conclusion.
+    Built only by :func:`usable_receipt`; :meth:`authorized` is the one answer to "may I skip the run?".
     """
 
     usable: bool
@@ -1032,11 +954,11 @@ class ReceiptLookup:
     path: Path
 
     def authorized(self) -> dict[str, object] | None:
-        """The receipt that may replace a run, or nothing at all."""
+        """The receipt that may replace a run, or None."""
         return self.receipt if self.usable else None
 
     def authorized_result(self) -> RunResult | None:
-        """The canonical result an authorized receipt recorded, for a caller that owes a status."""
+        """The result an authorized receipt recorded, for a caller that owes an exit status."""
         receipt = self.authorized()
         return None if receipt is None else recorded_result(receipt)
 
@@ -1052,17 +974,14 @@ class ReceiptLookup:
 def candidate_import_refusal(receipt: Mapping[str, object], root: Path, *, expected_package: str = "") -> str:
     """The candidate-trust boundary: why this receipt's import may not be trusted, or ``""``.
 
-    Observed provenance is necessary and not sufficient: only an import resolved *inside this
-    candidate workspace* says the run that produced the receipt was a run of this code. A missing
-    record, an unreadable one, an empty path, a path that no longer resolves and a path outside the
-    candidate are all refusals, here, once, for every caller.
+    Only an observed import that resolves inside this workspace, and not in its interpreter
+    environment, proves the run was a run of this code.
     """
     provenance = receipt.get("project_provenance")
     if not isinstance(provenance, Mapping):
         return "the receipt records no import provenance"
     if provenance.get("origin") != _ORIGIN_CHECK_PROCESS:
-        # A shell shape may change directory or import environment before the interpreter starts,
-        # so nothing observed what the check imported.
+        # A shell check may change directory or environment first, so nothing observed its import.
         return (
             "import provenance was not observed from the check process, so this receipt attests no checkout"
         )
@@ -1082,8 +1001,7 @@ def candidate_import_refusal(receipt: Mapping[str, object], root: Path, *, expec
     except (OSError, ValueError):
         return f"the imported project path could not be resolved: {imported}"
     if not inside:
-        # Recomputed against this workspace rather than read off the receipt's own flag: the
-        # question is where the import lands for the reader, now.
+        # Recomputed for this workspace instead of read from the receipt's own flag.
         return f"the check process imported {imported}, which is outside this candidate workspace"
     environment_prefix = provenance.get("environment_prefix")
     if not isinstance(environment_prefix, str) or not environment_prefix:
@@ -1104,11 +1022,10 @@ def candidate_import_refusal(receipt: Mapping[str, object], root: Path, *, expec
 
 
 def usable_receipt(root: Path, check: CheckSpec | str) -> ReceiptLookup:
-    """Answer the only question a scrolled-away pane raises: has this run already happened here?
+    """Whether this check already ran on this checkout's current content.
 
-    Usable means the artifact is intact, the run finished, the check process imported this candidate
-    workspace, and the receipt describes the content in this checkout right now. A red result is
-    usable evidence too.
+    Usable means intact, finished, with the candidate's own import and the content on disk now. A red
+    result is usable evidence too.
     """
     spec = as_spec(check)
     path = receipt_path(root, spec)
@@ -1119,8 +1036,7 @@ def usable_receipt(root: Path, check: CheckSpec | str) -> ReceiptLookup:
         receipt.get("command_or_check_set_digest") != spec.digest
         or receipt.get("check_set") != spec.check_set
     ):
-        # The stored check set is compared, not only the name the file was filed under, so an
-        # argument vector that renders the same as another one cannot answer for it.
+        # The stored check set is compared too, so a vector that renders the same cannot answer for it.
         return ReceiptLookup(False, "receipt is for a different check", receipt, path)
     if receipt.get("status") != _STATUS_COMPLETE:
         reason = str(receipt.get("incomplete_reason") or "run did not finish")
@@ -1142,7 +1058,7 @@ def usable_receipt(root: Path, check: CheckSpec | str) -> ReceiptLookup:
 
 
 def receipt_provenance_refusal(receipt: Mapping[str, object], root: Path, spec: CheckSpec) -> str:
-    """One import/environment boundary for full artifacts and bounded admission evidence."""
+    """Why the import or interpreter environment is refused, for full artifacts and admission evidence."""
     refusal = candidate_import_refusal(receipt, root, expected_package=spec.import_package)
     if refusal:
         return refusal
@@ -1154,8 +1070,7 @@ def receipt_provenance_refusal(receipt: Mapping[str, object], root: Path, spec: 
         or provenance.get("import_roots") != candidate_import_roots(root)
     ):
         return "receipt is for a different checkout/import roots"
-    # Keep executable symlinks intact: two venvs may link to the same system Python
-    # while supplying different dependencies. Compare the spelling Python observed.
+    # Do not resolve symlinks: two venvs may link one system Python but hold different dependencies.
     interpreter = spec.interpreter
     if not Path(interpreter).is_absolute():
         interpreter = os.path.abspath(root / interpreter)
@@ -1212,10 +1127,10 @@ def _admission_summary(counts: dict[str, object]) -> str:
 def admission_snapshot(
     receipt: dict[str, object], *, candidate_sha: str, tree_sha: str, path: Path
 ) -> dict[str, object]:
-    """Compact writer evidence after completion_check authorizes the intact full artifact.
+    """Bounded, sealed evidence from an intact full artifact that completion_check authorized.
 
-    The original digest identifies that artifact; snapshot_digest seals this separate,
-    bounded decision record. No output, timing arrays or arbitrary parsed fields enter it.
+    `receipt_digest` names that artifact and `snapshot_digest` seals this record. Output, timings and
+    other parsed fields stay out.
     """
     if intact_receipt(receipt) is None or not _valid_tmpdir_provenance(receipt.get("environment_provenance")):
         raise BroadCheckError("done_receipt_required", "full receipt has no valid TMPDIR provenance")
@@ -1245,12 +1160,12 @@ def admission_snapshot(
             "done_receipt_required",
             "green admission snapshot is invalid or exceeds bounded field/16 KiB limits",
         )
-    # Detach nested fields from the loaded artifact before writing immutable audit data.
+    # Detached from the loaded artifact before it is written as immutable audit data.
     return copy.deepcopy(evidence)
 
 
 def admitted_check(evidence: object) -> dict[str, object] | None:
-    """Read a previously admitted immutable snapshot without re-deciding current config/tree."""
+    """The snapshot when it is valid, else None; it is not re-decided against the current config or tree."""
     if not isinstance(evidence, dict) or (
         set(evidence) != _ADMISSION_LEGACY_KEYS and set(evidence) != _ADMISSION_KEYS
     ):
@@ -1343,7 +1258,7 @@ def admitted_check(evidence: object) -> dict[str, object] | None:
 
 
 def summarize(receipt: Mapping[str, Any]) -> str:
-    """One-screen rendering for a report body, so nobody reruns a suite to quote it."""
+    """One-screen rendering for a report body."""
     parsed = receipt.get("parsed")
     counts = ""
     if isinstance(parsed, Mapping) and parsed:
@@ -1357,8 +1272,7 @@ def summarize(receipt: Mapping[str, Any]) -> str:
     else:
         imported, origin = "", ""
     if origin != _ORIGIN_CHECK_PROCESS:
-        # `cwd` above is where the check was launched, which a shell command is free to leave;
-        # only an observed provenance line says where it ended up importing from.
+        # `cwd` is where the check was launched, which a shell command may leave.
         imported = "(not observed; this check shape attests no import)"
     elif imported:
         inside = " (inside workspace)" if provenance.get("inside_workspace") else " (outside workspace)"

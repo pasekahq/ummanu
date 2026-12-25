@@ -1,8 +1,7 @@
 """Shared JSON rendering for CLI handlers with deliberately distinct layouts.
 
-A refusal is one line, ``{"error": {...}}``. Its stream and its exit status stay each command
-group's own: a bare group answers its usage refusal on stdout with status 2, and a group's typed
-errors keep the stream they have always used. Only the rendering lives here.
+A refusal is one line, ``{"error": {...}}``. Only the rendering lives here: each command group keeps its
+own stream and exit status.
 """
 
 from __future__ import annotations
@@ -24,7 +23,7 @@ def print_json(
 
 
 def error_line(error: Mapping[str, Any], *, compact: bool = False, sort_keys: bool = False) -> str:
-    """The refusal envelope as one line, escaped to ASCII as every CLI refusal has been."""
+    """The refusal envelope as one line, escaped to ASCII."""
     separators = (",", ":") if compact else None
     return json.dumps({"error": error}, separators=separators, sort_keys=sort_keys)
 

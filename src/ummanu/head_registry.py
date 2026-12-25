@@ -1,19 +1,15 @@
 """The installation head registry: materialized from a TOML canon, read by the tick.
 
-Two generated files live side by side under ``<data>/heads/``, the installation's data directory,
-never its live root. ``heads.yaml`` is the registry the running installation uses; ``source.yaml``
-records which canonical file, product checkout and revision ``ummanu upgrade`` generated it from,
-and fingerprints the snapshot, so a live tick accepts only a matching installed pair. It reads no
-product checkout: only an upgrade (or a recover) moves the installation, and neither commits the
-pair: it is regenerated from the canon, so it is not recovery canon (docs/RECOVERY.md).
+Two generated files live in ``<data>/heads/``, never in the live root: ``heads.yaml``, the registry the
+running installation uses, and ``source.yaml``, which names the canonical file, product checkout and
+revision it came from and fingerprints it. A live tick accepts only a matching pair and reads no product
+checkout: only ``ummanu upgrade`` or a recover moves the installation. The pair is regenerated from the
+canon, so it is not recovery canon (docs/RECOVERY.md).
 
-Every reader and writer finds the pair through :func:`installed_pair` or :func:`generated_pair`;
-no other module spells its path.
+Every reader and writer finds the pair through :func:`installed_pair` or :func:`generated_pair`.
 
-An installation may own ``heads/heads.toml`` in its instance directory, and that file is then the
-canon; one that owns no such file falls back to the product's small default registry. A canon
-that is *there* but unusable is a broken installation, not a portable one: it stops the upgrade
-by name rather than quietly reverting the host to product heads the operator never chose.
+An instance directory's own ``heads/heads.toml`` is the canon; without one it is the product's default
+registry. An unusable instance canon stops the upgrade by name and never falls back to product heads.
 """
 
 from __future__ import annotations
@@ -40,9 +36,8 @@ from ummanu.runtime.paths import configured_product_root, instance_file
 
 HEADS_RELATIVE = Path("src") / "ummanu" / "runtime" / "heads.toml"
 INSTANCE_HEADS_RELATIVE = Path("heads") / "heads.toml"
-# The pair's directory, below the data directory and never below the live root. It is also the
-# local-pty runtime root, whose readers take only run directories, so the two files sit beside them
-# unread.
+# The pair's directory, below the data directory. It is also the local-pty runtime root, whose readers take
+# only run directories and so skip these two files.
 PAIR_DIRECTORY = Path("heads")
 SNAPSHOT_NAME = "heads.yaml"
 SOURCE_NAME = "source.yaml"
@@ -57,7 +52,7 @@ SOURCE_REQUIRED_FIELDS = ("canonical", "canonical_owner", "product_root", "revis
 
 
 def snapshot_header(canonical: Path) -> str:
-    """Name the file this snapshot came from, so a reader is never left guessing which canon won."""
+    """The snapshot's first lines, naming the canon it came from."""
     return f"# Generated from {canonical} by `ummanu upgrade`.\n# Do not edit this snapshot by hand.\n"
 
 
@@ -68,9 +63,8 @@ class HeadRegistryConfigError(RuntimeError):
 def _validated_registry(data: dict[str, Any], origin: Path) -> dict[str, Any]:
     """The three registry tables, checked the same way wherever they came from.
 
-    Nothing malformed may leave this function as a raw AttributeError or TypeError: an upgrade step
-    and `ummanu status` both report on what they find at a path, so a broken registry has to
-    arrive as a message about that path.
+    Nothing malformed may escape as a raw AttributeError or TypeError: an upgrade step and
+    `ummanu status` report a broken registry as a message about its path.
     """
     tables: dict[str, Any] = {}
     for key in ("resources", "profiles", "role_defaults"):
@@ -89,8 +83,8 @@ def _validated_registry(data: dict[str, Any], origin: Path) -> dict[str, Any]:
 def _instance_dir(instance_path: Path) -> Path:
     """The instance directory, whether the caller named it or its ``instance.yaml``.
 
-    A path that cannot even be stat'd still has to yield a directory, because the caller's job is
-    then to raise a bounded error naming a file under it.
+    A path that cannot be stat'd still yields a directory, so the caller can raise an error naming a file
+    under it.
     """
     try:
         return instance_file(instance_path).parent
@@ -101,13 +95,9 @@ def _instance_dir(instance_path: Path) -> Path:
 def canonical_path(product_root: Path, instance_path: Path | None = None) -> tuple[Path, str]:
     """The registry that wins, and which side of the boundary owns it.
 
-    An installation that ships ``heads/heads.toml`` has decided what its own heads are. "Has not"
-    means the file is genuinely absent — anything else at that path is a canon the operator meant to
-    have, so it fails here by name.
-
-    Every probe goes through one ``lstat``, and every way it can fail is answered here: a
-    ``Path.is_file()`` would raise a bare ``PermissionError`` out of an unreadable ``heads/``
-    directory, past the ``HeadRegistryConfigError`` an upgrade step knows how to report.
+    The product canon is used only when the installation's ``heads/heads.toml`` is absent; anything else
+    at that path fails here by name. Every probe goes through ``lstat`` so an unreadable ``heads/``
+    raises ``HeadRegistryConfigError``, not a bare ``PermissionError``.
     """
     if instance_path is None:
         return product_root / HEADS_RELATIVE, PRODUCT_ORIGIN
@@ -136,7 +126,7 @@ def canonical_heads(product_root: Path, instance_path: Path | None = None) -> di
     path, _ = canonical_path(product_root, instance_path)
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
-        # Reuse the triggered-agents validator so both consumers reject the same malformed canon.
+        # The triggered agents' loader too, so both consumers reject the same malformed canon.
         load_registry(path)
     except (OSError, UnicodeError, tomllib.TOMLDecodeError, HeadRegistryError) as exc:
         raise HeadRegistryConfigError(f"cannot load canonical head registry {path}: {exc}") from None
@@ -172,10 +162,8 @@ def _data_dir(instance_path: Path) -> Path:
 
 
 def generated_pair(instance_path: Path, data_dir: Path | None = None) -> RegistryPair:
-    """Where `ummanu upgrade` and `recover` write the pair: `<data>/heads/`, never the live root.
-
-    ``data_dir`` is the caller's already resolved data directory; without it, the instance's
-    configured ``data_dir`` is read.
+    """Where `ummanu upgrade` and `recover` write the pair; without ``data_dir`` the instance's configured
+    one is used.
     """
     root = Path(data_dir).expanduser() if data_dir is not None else _data_dir(instance_path)
     heads = root / PAIR_DIRECTORY
@@ -183,17 +171,16 @@ def generated_pair(instance_path: Path, data_dir: Path | None = None) -> Registr
 
 
 def installed_pair(instance_path: Path, data_dir: Path | None = None) -> RegistryPair:
-    """The pair a reader reads: `<data>/heads/`, the only place it lives.
+    """The pair a reader reads, in `<data>/heads/` only.
 
-    A live root's own `heads/heads.yaml`, which an upgrade before the data-directory move committed
-    there, is not read: an installation whose data directory has no pair has not been upgraded, and
-    the reader's error names `ummanu upgrade` (:func:`load_snapshot`).
+    A `heads/heads.yaml` in the live root is not read. Without a pair the installation has not been
+    upgraded, and the reader's error names `ummanu upgrade` (:func:`missing_snapshot`).
     """
     return generated_pair(instance_path, data_dir)
 
 
 def missing_snapshot(instance_path: Path, path: Path) -> HeadRegistryConfigError:
-    """The one error for an installation whose `<data>/heads/` has no snapshot: it names the fix."""
+    """The one error for an installation without a snapshot; it names the fix."""
     return HeadRegistryConfigError(
         f"installation head snapshot {path} is missing; run `ummanu upgrade --instance "
         f"{_instance_dir(instance_path)}` to generate the pair"
@@ -248,8 +235,8 @@ def _snapshot_sha256(snapshot: str) -> str:
 def _validated_source_pair(instance_path: Path, pair: RegistryPair, snapshot: str) -> dict[str, Any]:
     """Validate the source pin that makes an installed snapshot trustworthy.
 
-    The pin records the exact source checkout and fingerprint of the generated file, so a reader
-    cannot combine a new snapshot with an old pin or accept one copied from an unrelated checkout.
+    Its fingerprint and canon path keep a reader from combining a new snapshot with an old pin or
+    accepting one copied from an unrelated checkout.
     """
     path = pair.source
     source = read_source(instance_path, pair)
@@ -289,9 +276,8 @@ def _validated_source_pair(instance_path: Path, pair: RegistryPair, snapshot: st
 def pinned_product_root(instance_path: Path) -> Path:
     """Which checkout this installation runs: the recorded pin, else the configured one.
 
-    An installation materialized from an alternate checkout keeps that path in its pin, and it is the
-    only durable record of it. An unreadable or absent pin falls back to what this process is
-    configured with rather than failing a read-only view.
+    The pin is the only durable record of an alternate checkout. An unreadable or absent pin falls back,
+    so a read-only view does not fail.
     """
     try:
         source = read_source(instance_path)
@@ -342,9 +328,8 @@ def record_source(
 def installed_heads(instance_path: Path, pair: RegistryPair | None = None) -> dict[str, Any]:
     """The registry this installation runs off, validated as a matching pair.
 
-    This is what a live tick reads. It deliberately does not compare against any checkout's
-    ``heads.toml``: the installation moves when `ummanu upgrade` moves it and at no other time. A
-    snapshot that is itself broken still stops the caller, by name.
+    A live tick reads this. It is not compared with any checkout's ``heads.toml``: only `ummanu upgrade`
+    or a recover moves the installation.
     """
     pair = pair or installed_pair(instance_path)
     path = pair.snapshot

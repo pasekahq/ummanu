@@ -45,14 +45,10 @@ def _role_choices(roles: frozenset[Role]) -> tuple[str, ...]:
 
 
 def _add_instance_arg(parser) -> None:
-    """Every task command names the installation it talks to, reads included.
+    """Every task command, reads included, names the installation it talks to.
 
-    Reads used to skip this and fall through `_instance` to a home default resolved at import:
-    neither ``--instance`` nor ``UMMANU_INSTANCE`` could move them, so a process bound to one
-    installation still read the home one. On the appliance host that is the production board,
-    reached from a cleared environment — the accident class of secretary-1026, and the reason a
-    unit-suite `task show` could answer with live cards. The fallback now goes through the one
-    resolver, which refuses a default live root that does not exist.
+    Without the option a process bound to one installation would silently read the default one. The shared
+    resolver refuses a default live root that does not exist.
     """
     add_instance_argument(parser)
 
@@ -60,8 +56,8 @@ def _add_instance_arg(parser) -> None:
 def _add_data_dir_args(parser) -> None:
     """Data dir is pinned to the installation, not to the process CWD.
 
-    A worker runs the task protocol from its own project workspace; a CWD-relative
-    default would drop the audit trail into that workspace and leave it dirty.
+    A worker runs the task protocol from its project workspace, where a CWD-relative default would leave the
+    audit trail and a dirty tree.
     """
     parser.add_argument("--data-dir", default=os.environ.get("UMMANU_DATA_DIR"))
     _add_instance_arg(parser)
@@ -197,9 +193,8 @@ def add_task_subcommands(subparsers) -> None:
         choices=tuple(value.value for value in FamilyPreference),
         default=FamilyPreference.AUTO.value,
     )
-    # No `choices`: `--codex-mode exec` names a launch shape the product removed, and it is
-    # answered with that sentence in `_validate_codex_mode_for_create` rather than with argparse's
-    # "invalid choice" over a flag whose only remaining value is the default anyway.
+    # No `choices`: `_validate_codex_mode_for_create` names the removed `exec` launch shape, which says
+    # more than argparse's "invalid choice".
     task_create.add_argument("--codex-mode", "--codex-launch-mode", dest="codex_mode", default="")
     task_create.add_argument("--sprint", default="", help="link the card to an open sprint reference")
     task_create.add_argument(
@@ -249,7 +244,7 @@ def add_task_subcommands(subparsers) -> None:
         command.add_argument(
             "--role",
             required=True,
-            # The owner answers a card handed to it with a comment, and does nothing else here.
+            # The owner may only comment, which is how it answers a card handed to it.
             choices=_role_choices(BOARD_ROLES) + ((OWNER_ROLE,) if name == "comment" else ()),
         )
         command.add_argument("--actor", default=os.environ.get("BOARD_ACTOR"))
@@ -266,8 +261,8 @@ def add_task_subcommands(subparsers) -> None:
             command.add_argument(
                 "--kind", required=True, choices=tuple(status.value for status in ReportStatus)
             )
-            # Required with `--kind blocked`, refused otherwise; the writer holds both
-            # rules so the protocol is the same from a script as from the CLI.
+            # Required with `--kind blocked` and refused otherwise; the writer holds both rules, so a
+            # script and the CLI get the same protocol.
             command.add_argument(
                 "--classification", default="", choices=("", *(value.value for value in BlockClassification))
             )
@@ -286,8 +281,7 @@ def add_task_subcommands(subparsers) -> None:
                 help="registry artifact required by a rework worker; repeat for multiple prerequisites",
             )
         if name == "move":
-            # `--target` is the spelling the restore commands use for the same idea, and the one
-            # operators reach for. Both names write the same dest, so neither is a second contract.
+            # `--target` is the restore commands' spelling of the same argument.
             command.add_argument(
                 "--to",
                 "--target",
@@ -295,8 +289,8 @@ def add_task_subcommands(subparsers) -> None:
                 required=True,
                 choices=tuple(state.value for state in CardState),
             )
-            # A card leaves Assessment on a decision somebody recorded with `task decide`, and
-            # the move has to name it: the writer checks it against the card's audit.
+            # A card leaves Assessment on a decision recorded with `task decide`; the writer checks
+            # the named one against the card's audit.
             command.add_argument(
                 "--decision", default="", choices=("", *(value.value for value in TaskDecision))
             )
@@ -642,8 +636,7 @@ def _read_body(path: str | None) -> str:
 def _read_handoff_body(path: str) -> str:
     """A head's report/verdict body: a regular file this user owns, opened without following a link.
 
-    The dispatcher names the file in a directory private to this user, and the head writes it
-    there itself; a link, a fifo or another account's file at that name is not the head's body.
+    A link, a fifo or another account's file at that name is not the body the head wrote.
     """
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -774,8 +767,9 @@ def run_task_bind_dod(args: argparse.Namespace) -> int:
 
 
 def _refuse_unrunnable_project(instance: Path, project: str, task_type: str) -> None:
-    """A new card names a registered project; one a head runs needs it enabled, and a code card
-    needs a broad check whose receipt can attest the candidate.
+    """Require a registered project, enabled when a head runs the card.
+
+    A code card also needs a broad check whose receipt can attest the candidate.
     """
     from ummanu.board.completion_evidence import is_headless
     from ummanu.product_issues import registered_bindings
@@ -801,8 +795,8 @@ def _refuse_unrunnable_project(instance: Path, project: str, task_type: str) -> 
 def _po_turn_session() -> str:
     """The PO session whose turn runs this command (`UMMANU_PO_SESSION`), or `""` outside one.
 
-    `task complete` and `task handover` record it (secretary-1792): the proof that a delegated card's
-    origin session already has its result. It permits nothing, and no flag sets it.
+    `task complete` and `task handover` record it as proof that a delegated card's origin session already
+    has its result. It permits nothing, and no flag sets it.
     """
     return os.environ.get(PO_SESSION_ENV, "").strip()
 
@@ -810,8 +804,8 @@ def _po_turn_session() -> str:
 def _po_turn_origin(role: str) -> dict[str, str] | None:
     """The PO turn a `--role po` create runs in, from the turn's environment; None anywhere else.
 
-    `PoRunner.session_environment` sets both variables in every PO turn. No flag sets them, and no
-    other role's create reads them: an origin is only ever the PO turn itself (secretary-1792).
+    `PoRunner.session_environment` sets both variables. No flag sets them and no other role's create reads
+    them: an origin is only ever the PO turn itself.
     """
     if role != Role.PO.value:
         return None
@@ -1068,13 +1062,11 @@ def run_task_reconcile_audit(args: argparse.Namespace) -> int:
 
 
 def run_task_verify_audit(args: argparse.Namespace) -> int:
-    """The audit of the store this installation serves cards from, not of a directory.
+    """The audit of the store this installation serves cards from (`docs/BOARD_STORE.md` §7.3).
 
-    The status answers "is anything staged and unsettled", so it has to be asked of the store that
-    holds the claims: `requests` (`docs/BOARD_STORE.md` §7.3). Asked of the file journal beside a
-    PostgreSQL client it reported a clean installation it had never read -- the same false green
-    secretary-1614 was declared stalled by. The exit contract is unchanged: 0 when nothing is staged, 1 when something is, and
-    the named `TaskError` status of any command that cannot reach its backend.
+    The question is whether anything is staged and unsettled, so only the store holding the claims
+    (`requests`) can answer it. Exits 0 when nothing is staged, 1 when something is, and with the
+    `TaskError` status when the backend cannot be reached.
     """
     from ummanu.tasks import BOARD_STORE_KIND, task_audit_for
 
@@ -1094,9 +1086,8 @@ def _validate_codex_mode_for_create(args: argparse.Namespace) -> None:
         return
     mode = str(args.codex_mode).strip()
     if mode not in CODEX_LAUNCH_MODES:
-        # Refused before the registry is even read, and long before the board is touched: there is
-        # one Codex launch shape and it is interactive, so `exec` is not a mode this rejects for
-        # being unavailable here — it is a mode that no longer exists anywhere.
+        # Refused before the registry or the board is read: the only Codex launch shape is
+        # interactive, so an unknown mode is not a matter of what this installation has.
         known = ", ".join(sorted(CODEX_LAUNCH_MODES))
         raise TaskError(
             "validation",

@@ -23,8 +23,7 @@ from ummanu.runtime.onboarding_storage import (
 )
 from ummanu.runtime.paths import default_instance_path
 
-# The installation of a host that configured none. One spelling of the fallback, shared with the
-# runtime, so the CLI and a launched role cannot disagree about which installation they mean.
+# The fallback installation, shared with the runtime so the CLI and a launched role mean the same one.
 DEFAULT_INSTANCE = str(default_instance_path())
 IDENTITY_FIELDS = ("id", "repo", "adapter", "default_branch")
 REQUIRED_DECISIONS = [
@@ -48,9 +47,8 @@ def project_add(
 ) -> tuple[int, dict[str, Any]]:
     """Scan ``repo_value`` and optionally publish a disabled binding and draft.
 
-    ``re_onboard`` is the operator's explicit request to take an enabled binding back down to
-    the disabled draft state. It is the only supported way to re-onboard a legacy project that
-    carries ``enabled: true`` and a canonical adapter but no draft, provision run or gate result.
+    ``re_onboard`` is the operator's explicit request to take an enabled binding back down to the disabled
+    draft state, and the only way to re-onboard an enabled project without onboarding evidence.
     """
     repo = Path(repo_value).expanduser().resolve(strict=False)
     project_id = _project_id(repo.name)
@@ -107,15 +105,12 @@ def _project_add_locked(
         default_branch = str(existing_binding.get("default_branch", default_branch))
 
     identity = _identity(repo, project_id, default_branch)
-    # Taking an enabled binding down is what ``--re-onboard`` asks for, and only that. On an
-    # already disabled binding the flag changes nothing, so repeating the request republishes
-    # the same bytes instead of wiping a provision run the operator has since applied.
+    # ``--re-onboard`` only takes an enabled binding down. On a disabled one it changes nothing, so
+    # repeating the request does not wipe a provision run applied since.
     taking_down = bool(re_onboard) and bool(existing_binding) and existing_binding.get("enabled") is True
-    # A disabled binding on another adapter -- a Phase-2 inventory binding (`adapter:
-    # inventory-only`) the project now gets its own adapter for -- is moved onto this project's
-    # adapter instead of refused. Nothing executes a disabled binding, so the move itself is
-    # safe; what must not survive it is evidence produced for the previous adapter, which is
-    # reset below. An enabled binding keeps refusing: switching what it executes is a takedown.
+    # A disabled binding on another adapter, such as `inventory-only`, is moved onto this project's
+    # adapter: nothing executes it, and the previous adapter's evidence is reset below. An enabled binding
+    # refuses, because switching what it executes is a takedown.
     retargeting = (
         bool(existing_binding)
         and existing_binding.get("enabled") is False
@@ -148,8 +143,8 @@ def _project_add_locked(
         draft_identity = existing_draft.get("identity")
         accepted = {_identity_core(identity)}
         if retargeting:
-            # The draft written for the previous adapter. The new identity stays accepted too:
-            # an interrupted retarget has published the draft but not yet the binding.
+            # The previous adapter's draft. The new identity stays accepted too: an interrupted retarget
+            # has published the draft but not yet the binding.
             accepted.add(_identity_core({**identity, "adapter": existing_binding["adapter"]}))
         if not isinstance(draft_identity, dict) or _identity_core(draft_identity) not in accepted:
             return 1, _fail_draft(
@@ -164,26 +159,21 @@ def _project_add_locked(
         if old_head and scanner.get("repo", {}).get("head") != old_head:
             _reset_scanner_derived_state(artifact)
     if taking_down:
-        # The adapter that was executing under the enable is not evidence for the new draft:
-        # provisioning and the gate start from pending again, on this scanner head. On an
-        # unchanged head the run ids would otherwise repeat, so the new cycle enters them and
-        # the previous run's result and gate receipt can neither be reapplied nor supersede.
+        # The adapter that ran under the enable is no evidence for the new draft. On an unchanged head the
+        # run ids would repeat, so they include the new cycle, and the previous run's result and gate
+        # receipt can neither be reapplied nor supersede.
         _reset_scanner_derived_state(artifact)
         artifact["onboarding_cycle"] = onboarding_cycle(artifact) + 1
     if retargeting:
-        # A provision drafted and a gate run for the previous adapter vouch for nothing on this
-        # one. Both go back to pending, and the run ids derive from the adapter, so the previous
-        # adapter's results answer as foreign. Its canonical file is not this project's to delete.
+        # The run ids derive from the adapter, so the previous adapter's results answer as foreign. Its
+        # canonical file is not this project's to delete.
         _reset_scanner_derived_state(artifact)
 
-    # Updating a binding is a merge over what is already there, not a rebuild from a list of
-    # fields we happen to remember. Identity is recomputed and overwrites; everything else the
-    # operator or an earlier card put into the binding survives, including schema fields this
-    # code does not name.
+    # Merge over the existing binding: identity is recomputed, and every other field survives, including
+    # schema fields this code does not name.
     binding = dict(existing_binding) if existing_binding else {}
     binding.update(identity)
-    # A new project gets no orca_binding: it runs on local-pty heads in git workspaces. The merge
-    # above keeps a legacy one an earlier onboarding wrote, which is what orca-legacy heads read.
+    # A new project gets no orca_binding; the merge keeps an existing one, which orca-legacy heads read.
     binding["enabled"] = False
     binding_errors = validate(binding, "project-binding", binding_path.name)
     artifact_errors = validate(artifact, "onboarding-contract", draft_path.name)
@@ -201,11 +191,9 @@ def _project_add_locked(
     try:
         binding_text = yaml.safe_dump(binding, sort_keys=False, allow_unicode=True)
         draft_text = yaml.safe_dump(artifact, sort_keys=False, allow_unicode=True)
-        # The draft is published before the binding. A refusal or an I/O error rolls the whole
-        # transition back, but an interruption has no rollback, and the binding is what the next
-        # run reads to decide whether a takedown is still owed: writing it last keeps an
-        # unfinished re-onboarding visible as the enabled binding it started from, so a retry
-        # carries it through instead of mistaking the leftovers for a finished disabled state.
+        # The draft is published before the binding. An interruption has no rollback, and the next run
+        # reads the binding to decide whether a takedown is still owed, so writing it last keeps an
+        # unfinished re-onboarding visible as the enabled binding it started from.
         if remove_stale_adapter:
             publish_pair_and_remove_atomic(
                 draft_path,
@@ -259,7 +247,7 @@ def _binding_conflict(
 
 
 def onboarding_cycle(draft: dict[str, Any]) -> int:
-    """The draft's re-onboarding generation. An absent value is the first cycle."""
+    """The draft's re-onboarding generation; the first cycle when absent."""
     value = draft.get("onboarding_cycle")
     return value if isinstance(value, int) and value >= 1 else 1
 

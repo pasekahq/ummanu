@@ -69,8 +69,7 @@ def main(argv: list[str] | None = None) -> int:
         if refusal is not None:
             return refusal
     if argv and argv[0] == "automations":
-        # The background agents own their argv, help and output: hand it over untouched, before
-        # this parser can claim `--help` or reject an agent's own flags.
+        # The background agents own their argv, help and output, so this parser must not see them.
         return run_automations(argv[1:])
     parser = build_parser(argv)
     try:
@@ -92,8 +91,8 @@ def main(argv: list[str] | None = None) -> int:
 def run_automations(argv: list[str]) -> int:
     """`ummanu automations <agent> <cmd> [args]`: the background agents' one entry.
 
-    Imported on demand, so no other command pays for the agents' board wiring; the composition
-    root answers with the agents' own exit protocol (0/100/101/102) and output.
+    Imported on demand, so no other command pays for the agents' board wiring. Output and exit codes
+    (0/100/101/102) are the agents' own.
     """
     from ummanu.automations.composition import main as automations_main
 
@@ -587,10 +586,9 @@ def _add_instance(
 ) -> None:
     add_instance_argument(parser, help=help)
     if data_dir:
-        # Deliberately no UMMANU_DATA_DIR default, unlike task/sprint/product/dispatcher/web: these
-        # data, backup and memory commands write the data plane of the installation `--instance`
-        # names, and every role head inherits UMMANU_DATA_DIR pointing at the live one. An ambient
-        # default would send `data init --instance <other>` or a fixture's export into live data.
+        # No UMMANU_DATA_DIR default: these commands write the data plane of the installation
+        # `--instance` names, and every role head inherits UMMANU_DATA_DIR pointing at the live one, so
+        # `data init --instance <other>` would write into live data.
         parser.add_argument("--data-dir", help=data_dir_help)
 
 
@@ -707,7 +705,7 @@ def run_doctor(args: argparse.Namespace) -> int:
 
     print("host changes: none")
     if inspection.unavailable:
-        # A kind could not be inspected, so this is not a clean "all matched".
+        # A kind that could not be inspected is not a clean "all matched".
         print("status: host inventory incomplete")
         return 2
     active = active_findings(inspection.findings)
@@ -720,11 +718,10 @@ def run_doctor(args: argparse.Namespace) -> int:
 
 
 def _codex_home_status(report) -> dict[str, object]:
-    """The CODEX_HOME a Codex head of this installation launches with now, and which rung chose it.
+    """The CODEX_HOME a Codex head of this installation launches with, and which rung chose it.
 
-    With none (`CodexHomeLoginMissing`) `path` is None and `login_missing` carries the resolver's
-    own message, which names the fix. `codex_required` says whether any installed profile runs
-    Codex: only then is a missing login a finding (`collect_doctor_inspection`).
+    Without one `path` is None and `login_missing` carries the resolver's message, which names the fix.
+    That is a finding only when `codex_required`: an installed profile runs Codex.
     """
     from ummanu.runtime.codex_preflight import CodexHomeLoginMissing, data_dir_codex_home, resolve_codex_home
 
@@ -751,9 +748,9 @@ def _codex_home_status(report) -> dict[str, object]:
 
 
 def _po_codex_home_status(report, codex_home: dict[str, object]) -> dict[str, object]:
-    """The CODEX_HOME the PO service runs codex sessions on: the heads' (`PoRunner.codex_home`).
+    """The CODEX_HOME of the PO service's codex sessions, the same as the heads' (`PoRunner.codex_home`).
 
-    `offered` says whether `po.models` offers codex; with no login a codex session is refused at create.
+    `offered` says whether `po.models` offers codex; without a login a codex session is refused at create.
     """
     from ummanu.po.models import models_from_instance
 
@@ -771,8 +768,8 @@ def _po_codex_home_line(status: dict[str, object]) -> str:
 
 
 def _codex_required(instance_dir: Path) -> bool:
-    """Whether an installed head profile runs on the `codex` adapter; a registry that cannot be read
-    cannot rule one out, so it counts as yes."""
+    """Whether an installed head profile runs on the `codex` adapter; an unreadable registry counts as
+    yes."""
     from ummanu.head_registry import HeadRegistryConfigError, installed_heads
 
     try:
@@ -872,9 +869,8 @@ def run_status(args: argparse.Namespace) -> int:
         print(f"sprints: {len(sprint_status['items'])}, {stopped} stopped, {stale} resume errors")
     memory_facts = snapshot["memory"]["fact_count"]
     print(f"memory facts: {memory_facts if memory_facts is not None else 'unknown'}")
-    # What a tick and a checkpoint cost, next to the outcome each of them reached. Both numbers are
-    # recorded by the dispatcher itself; this is where an operator reads them without opening a
-    # state file (docs/operations/timing.md, "Where the durations are").
+    # What a tick and a checkpoint cost, as the dispatcher and the checkpoint run recorded it
+    # (docs/operations/timing.md, "Where the durations are").
     last_tick = snapshot["dispatcher"]["last_tick"]
     if last_tick is None:
         print("last tick: none recorded")
@@ -933,12 +929,12 @@ def _print_tick_measurements(dispatcher: dict[str, Any]) -> None:
 
 
 def _duration_text(value: float | None) -> str:
-    """Milliseconds as status prints them, or "unknown" for a record made before they existed."""
+    """Milliseconds as status prints them, or "unknown" for a record without a duration."""
     return "unknown" if value is None else f"{float(value):.0f} ms"
 
 
 def run_doctor_json(args: argparse.Namespace, report) -> int:
-    """Structured counterpart to doctor without changing its default transcript."""
+    """Structured counterpart to doctor's text output."""
     from ummanu.infra.doctor_findings import active_findings
 
     if not report.ok:
@@ -993,9 +989,9 @@ def _doctor_status_sections(
 
 
 def _doctor_sprints(section: dict[str, Any]) -> dict[str, Any]:
-    """Open sprints whole, finished ones as counts per status: doctor must not grow with history.
+    """Open sprints whole, finished ones as counts per status, so doctor's output stays bounded.
 
-    `status --json` keeps every sprint's full status; doctor's output has a fixed size bound.
+    `status --json` keeps every sprint's full status.
     """
     from ummanu.sprints import SPRINT_TERMINAL_STATUSES
 
@@ -1117,14 +1113,14 @@ def collect_doctor_inspection(report, args: argparse.Namespace) -> DoctorInspect
     findings.extend(checkpoint_rpo)
     findings.extend({"code": "checkpoint", "message": finding} for finding in checkpoint_plain)
     findings.extend({"code": "secret_store", "message": finding} for finding in secret_store)
-    # A head profile or PO session that cannot fall over to the other subscription family (ummanu-108).
+    # A head profile or PO session that cannot fall over to the other subscription family.
     findings.extend(
         {"code": "head_fallback", "message": f"{error.path}: {error.message}"}
         for error in fallback_errors(report.instance_path.parent, getattr(report, "instance", None))
     )
     codex_home_status = _codex_home_status(report)
     if codex_home_status["login_missing"] and codex_home_status["codex_required"]:
-        # No Codex head of this installation can start: red, with the resolver's own fix text.
+        # No Codex head of this installation can start.
         findings.append({"code": "codex_home_login_missing", "message": codex_home_status["login_missing"]})
     findings.extend(
         {"code": "resource_probe", "resource": readiness.resource, "message": _probe_finding(readiness)}
@@ -1159,9 +1155,8 @@ def doctor_live_root_findings(
 ) -> list[dict[str, object]]:
     """`live_root.git_work_tree` and `live_root.old_path` (`infra.live_root_findings`).
 
-    The installed unit files are host state, read only when doctor inspects the host: the live
-    systemd directory, or a fixture host's `unit-files/`. A test that replaces the live host source
-    with one that names no unit directory reads none.
+    Installed unit files are host state, read only when doctor inspects the host: the live systemd
+    directory or a fixture host's `unit-files/`.
     """
     from ummanu.host import FIXTURE_UNIT_FILES_DIR, LiveHostSource
     from ummanu.host_apply import resolve_runtime_owner
@@ -1264,8 +1259,8 @@ def root_disk_finding(data_dir: Path) -> dict[str, object] | None:
 def board_schema_inspection(report, args: argparse.Namespace) -> dict[str, object]:
     """The board store's schema against this build, read once for both doctor renderers.
 
-    The operational readers' own gate (`board.schema_gate`), read on the `read` role and never
-    written. `--offline` and `--host-fixture` read nothing live, so they report it not inspected.
+    Uses the operational readers' own gate (`board.schema_gate`) and writes nothing. `--offline` and
+    `--host-fixture` report it not inspected.
     """
     from ummanu.board import schema_gate
 
@@ -1318,10 +1313,9 @@ def print_board_schema_status(board_schema: dict[str, object] | None) -> None:
 
 
 def record_provider_owner_events(report, resources: list[object]) -> int:
-    """One `provider_red` notice per provider and UTC day for an `unauthenticated` probe: repeats add nothing.
+    """Record `provider_red` for every `unauthenticated` probe; returns how many notices were written.
 
-    The notice and its key are `head_health.record_provider_red`, shared with every resource-health
-    writer. A dry run records nothing, and an installation without a board store has nowhere to record.
+    The notice and its key, one per resource and UTC day, are `head_health.record_provider_red`'s.
     """
     from ummanu.head_health import record_provider_red
 
@@ -1358,7 +1352,7 @@ def _recovery_findings(recovery: dict[str, object]) -> list[dict[str, object]]:
             continue
         consumer = str(row.get("consumer") or "")
         if consumer.startswith("project-git:"):
-            # A registered project the dispatcher can issue work for, whose Git access would be refused.
+            # An enabled project whose Git access would be refused.
             if row.get("enabled") is not True or row.get("state") not in {
                 "refused",
                 "locked/unverifiable",
@@ -1387,7 +1381,7 @@ def _recovery_findings(recovery: dict[str, object]) -> list[dict[str, object]]:
             if not isinstance(row, dict) or row.get("state") in {"supported", "ready"}:
                 continue
             if section == "materializations" and row["target"] == "file" and not row["present"]:
-                # The expected-credential-file finding below names this missing file once.
+                # The expected-credential-file finding below already names this missing file.
                 continue
             findings.append(
                 {
@@ -1574,8 +1568,7 @@ def dispatcher_findings(
     provenance_message = str(provenance["message"]) if isinstance(provenance, dict) else ""
     if not production:
         return [provenance_message] if provenance_message else []
-    # Unresolved divergences are read from the state snapshot itself, not the live host, so they
-    # surface under --offline too: an operator diagnosing a broken host still needs to see them.
+    # Read from the state snapshot, not the live host, so they surface under --offline too.
     findings: list[str] = _divergence_findings(production)
     if provenance_message:
         findings.append(provenance_message)
@@ -1590,11 +1583,10 @@ def dispatcher_findings(
 def production_runtime_provenance_finding(
     report, *, inspect_runtime: bool = True
 ) -> dict[str, object] | None:
-    """Read the installed pre-import boundary without falling back to this checkout.
+    """The production runtime's provenance finding, or None when it is valid or not inspected.
 
-    Fixtures and offline configuration documents often have no installed source pin.  Falling back
-    to the process's configured checkout in that case would make an offline Doctor accidentally
-    inspect a developer's live venv, so only an explicit installation pin authorizes this probe.
+    Only an explicit installation pin authorizes the probe: falling back to the configured checkout would
+    make an offline doctor inspect a developer's live venv.
     """
     from ummanu.dispatch.runtime_provenance import ProductionRuntime, RuntimeProvenance
     from ummanu.head_registry import HeadRegistryConfigError, read_source
@@ -1606,11 +1598,9 @@ def production_runtime_provenance_finding(
     product_root = source.get("product_root") if isinstance(source, dict) else None
     if not isinstance(product_root, str) or not product_root.strip():
         return None
-    # An offline Doctor reads the installation contract and recorded dispatcher state without
-    # starting any installation-owned executable.  A refusal persisted by the pre-import fence is
-    # already the exact inspector result, so it remains actionable offline.  In the absence of
-    # such a refusal, only live Doctor probes the production interpreter: a portable installation
-    # can validly be configured before its production venv has ever been materialized.
+    # A refusal the pre-import fence persisted is already the inspector's result and stays actionable
+    # offline. Without one only a live doctor probes: a portable installation may be configured before its
+    # production venv exists.
     recorded = _load_dispatcher_state(report.data_dir / "dispatcher" / "production-state.json")
     runtime_state = recorded.get("runtime_provenance")
     observation = runtime_state.get("observation") if isinstance(runtime_state, dict) else None
@@ -1652,9 +1642,8 @@ def production_runtime_provenance_finding(
 def _divergence_findings(production: dict[str, object]) -> list[str]:
     """Every controlled divergence still open in the production state snapshot.
 
-    Reconciliation (`ummanu/dispatch/production.py`) closes a divergence once its card leaves
-    the active dispatcher cycle, so one still open here is either tied to a card still in flight or
-    is genuinely stuck and needs an operator.
+    Reconciliation (`ummanu/dispatch/production.py`) closes one when its card leaves the active cycle, so
+    an open one belongs to a card in flight or is stuck and needs an operator.
     """
     raw = production.get("controlled_divergences")
     items = raw if isinstance(raw, list) else []
@@ -1670,12 +1659,7 @@ def _divergence_findings(production: dict[str, object]) -> list[str]:
 
 
 def _probe_finding(readiness: HeadReadiness) -> str:
-    """Name a broken probe as the gating failure it is, not as a red resource.
-
-    A red resource is an ordinary operational fact and is printed above without becoming a finding.
-    This one is a defect of the installation: while it lasts, every claim on this resource was
-    allowed without the health gate ever having an opinion.
-    """
+    """Name a broken probe as a defect of the installation, not as a red resource."""
     return (
         f"resource {readiness.resource} probe cannot run ({readiness.reason}); "
         "claims on this resource are not gated by health until it is repaired"
@@ -1742,7 +1726,7 @@ def print_recovery_inventory(recovery: dict[str, object]) -> None:
                 f"  {row['target']} {row['path']}: {row['state']} - {row['kind']}; {live}, "
                 f"values={row['comparison']}; next: {row['supported_next_action']}"
             )
-            # Secret ids stay in `--json`: code scanning treats a printed id as a logged secret.
+            # Secret ids only in `--json`: code scanning treats a printed id as a logged secret.
             for variable in row["variables"]:
                 value = f", value {variable['value']}" if variable["value"] else ""
                 print(f"    {variable['variable']}: {variable['action']}{value}")
@@ -1782,11 +1766,7 @@ def print_recovery_inventory(recovery: dict[str, object]) -> None:
 
 
 def print_checkpoint_status(report, *, findings: list[str] | None = None) -> list[str]:
-    """Checkpoint freshness: docs/RECOVERY.md, "Observability".
-
-    Last commit, last push, lag, the gate's blocking reason and the
-    `remote diverged` alarm.
-    """
+    """Print checkpoint freshness (docs/RECOVERY.md, "Observability") and findings; returns the findings."""
     from ummanu.checkpoint import checkpoint_snapshot, render_checkpoint_lines
     from ummanu.infra.checkpoint_run import load_checkpoint_state
 
@@ -1880,9 +1860,8 @@ def checkpoint_cut_lag_findings(report) -> list[dict[str, object]]:
 def checkpoint_rpo_findings(report) -> list[dict[str, object]]:
     """A checkpoint that has not published for longer than the RPO, as a classified finding.
 
-    Its code is classified by the doctor lamp's own table (`webproto.reads.PROBLEM_SEVERITY`), and
-    its sentence names what stopped it: the gate's blocked reason and since when, or the push
-    failure.
+    The code is classified by the doctor lamp's table (`webproto.reads.PROBLEM_SEVERITY`); the message
+    names what stopped publication.
     """
     from ummanu.checkpoint import checkpoint_snapshot, rpo_problem
     from ummanu.infra.checkpoint_run import load_checkpoint_state
@@ -1963,9 +1942,7 @@ def checkpoint_findings(report) -> list[str]:
         if snapshot["blocked_reason"]:
             findings.append(f"checkpoint gate blocked: {snapshot['blocked_reason']}")
     instance = report.instance_path.parent
-    # Example and pre-install configuration documents are intentionally not
-    # instance repositories. The lifecycle cannot have established local Git
-    # controls there, so doctor keeps its existing configuration-only contract.
+    # A live root without `.git` (cut over, an example or not installed yet) has no local Git controls.
     if (instance / ".git").exists():
         try:
             packing = state_repo.packing_controls(instance)
@@ -1989,7 +1966,7 @@ def checkpoint_findings(report) -> list[str]:
 
 
 def print_secret_store_status(report, *, findings: list[str] | None = None) -> list[str]:
-    """Secret store health: catalog/values consistency and installation key health."""
+    """Print secret store findings: catalog and values consistency, installation key health."""
     findings = secret_store_findings(report) if findings is None else findings
     if findings:
         print()
@@ -2435,11 +2412,10 @@ def run_export_runs(args: argparse.Namespace) -> int:
 
 
 def run_data_snapshot(args: argparse.Namespace) -> int:
-    """One exporter window against `--snapshot-repo`, whatever the live root is.
+    """One exporter window against `--snapshot-repo`, whatever the live root is. Nothing is pushed.
 
-    The live root is only read (and its writer lock taken), so this works on a live root that is
-    still a Git work tree without touching its repository. Nothing is pushed. With `--seed-from`
-    it runs no window and seeds the empty repository from the legacy branch tip instead.
+    The live root is only read, under its writer lock. With `--seed-from` it runs no window and seeds the
+    empty repository from the legacy branch tip instead.
     """
     from ummanu.checkpoint import SnapshotExporter
 
@@ -2575,7 +2551,7 @@ def run_residue_maintenance(args: argparse.Namespace) -> int:
     project = getattr(args, "project", None)
     targets = list(getattr(args, "target", None) or [])
     digests = list(getattr(args, "manifest", None) or [])
-    # No global batch exists: a replay names one project and its exact manifest targets.
+    # No global batch exists: a replay names one project and its exact targets.
     refusal = ""
     if args.residue_replay and (not project or not targets):
         refusal = "--residue-replay needs --project and at least one --target with its --manifest digest"
@@ -2659,7 +2635,7 @@ def print_host_inventory(
 ) -> tuple[bool, bool, CollectResult]:
     """Print the read-only host inventory: matched / missing / unmanaged per kind.
 
-    Returns True if any kind could not be inspected (reported as unavailable).
+    Returns whether a kind could not be inspected, whether there are findings, and what was collected.
     """
     from ummanu.host import KINDS
 
@@ -2746,7 +2722,7 @@ def _instance_path(value: str) -> Path:
 
 
 def _instance_dir(value: str) -> Path:
-    """The private repo root. `--instance` may name it or its instance.yaml."""
+    """The private repo root; `--instance` may name it or its instance.yaml."""
     return _instance_path(value).parent
 
 

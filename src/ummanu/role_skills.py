@@ -40,11 +40,11 @@ from ummanu.runtime.paths import (
 )
 
 ROOT = Path(__file__).resolve().parents[2]
-# Manifest shipped by this checkout; hosts use their configured product checkout instead.
+# Shipped by this checkout; hosts use their configured product checkout instead.
 MANIFEST = ROOT / "skills" / "manifest.toml"
-# Where an installation keeps its own manifest, relative to the instance directory.
+# An installation's own manifest, relative to the instance directory.
 INSTANCE_MANIFEST_RELATIVE = Path("skills") / "manifest.toml"
-# Product manifest path, separate from the instance overlay path.
+# The product manifest, relative to the product checkout.
 PRODUCT_MANIFEST_RELATIVE = Path("skills") / "manifest.toml"
 # Registry override selects both its manifest and adjacent roles tree.
 MANIFEST_ENV = "UMMANU_ROLE_SKILLS_MANIFEST"
@@ -74,22 +74,19 @@ class RegistryError(ValueError):
 
 
 def _absolute(value: Path | str) -> Path:
-    """A path that means the same thing from anywhere.
+    """A path that means the same thing from anywhere; symlinks in it are left alone.
 
-    A symlink resolves its own text against the directory it sits in, not against the working
-    directory of whoever ran the sync, so a relative ``--instance`` would materialize a command
-    pointing at a path below ``bin``. Symlinks in the path itself are left alone.
+    A symlink resolves its text against its own directory, so a relative ``--instance`` would otherwise
+    materialize a command pointing at a path below ``bin``.
     """
     return Path(os.path.abspath(os.path.expanduser(str(value))))
 
 
 def manifest_path(product_manifest: Path | str | None = None) -> Path:
-    """The product manifest: the one the caller named, the one under test, or the configured one.
+    """The product manifest: the one the caller named, then the environment's, then the configured one.
 
-    A named manifest wins over the environment because the caller that names one is installing a
-    particular checkout. With neither, the answer is the configured product checkout —
-    ``UMMANU_REPO``, else ``~/ummanu`` — and never the checkout containing this file, since a
-    candidate checkout is a normal place to run ``role-skills`` from.
+    The configured product checkout is ``UMMANU_REPO``, else ``~/ummanu``, never the checkout holding this
+    file: a candidate checkout is a normal place to run ``role-skills`` from.
     """
     if product_manifest is not None:
         return _absolute(product_manifest)
@@ -115,11 +112,10 @@ def configured_instance_path() -> Path:
 
 
 def _expand_home(value: Path | str, home: Path | str | None) -> Path:
-    """A manifest path with ``~`` read as the installation's home, not the caller's.
+    """A manifest path with ``~`` read as the home of the installation being materialized.
 
-    Which home that is belongs to the installation being materialized: an upgrade repairing another
-    account's installation would otherwise deliver every skill under the invoking process's home
-    while the units it renders name the owner's. With no home named, the process's own is right.
+    An upgrade can repair another account's installation, whose skills must not land under the invoking
+    process's home. Without `home` the process's own is used.
     """
     if home is None:
         return Path(os.path.expanduser(str(value)))
@@ -145,11 +141,9 @@ def resolve_data_dir(
 ) -> Path | None:
     """The data directory `@po/` roots are read against, or None when there is no installation.
 
-    A named data directory wins. Otherwise ``instance.yaml`` is read only when a target this
-    question concerns (every target, or the ones carrying ``role``) has a `@po/` root, so a
-    question about any other skill never depends on the instance file. An instance directory with
-    no ``instance.yaml`` is a checkout with nothing installed, and its `@po/` targets are left out
-    rather than guessed. An ``instance.yaml`` that cannot be read refuses.
+    ``instance.yaml`` is read only when no directory is named and a concerned target (every one, or those
+    carrying ``role``) has an `@po/` root, so other skills never depend on it. A missing file leaves the
+    `@po/` targets out; an unreadable one refuses.
     """
     if data_dir is not None:
         return _absolute(data_dir)
@@ -283,8 +277,7 @@ def manifest_sources(
 ) -> list[ManifestSource]:
     """The manifests that make up this installation's registry, product first.
 
-    A missing instance manifest is not an error: a portable installation has nothing to layer.
-    Something at that path that is not a readable file is the opposite case and refuses.
+    A missing instance manifest means nothing to layer; anything at that path that is not a file refuses.
     """
     sources = [ManifestSource(PRODUCT_ORIGIN, manifest_path(product_manifest))]
     overlay = instance_manifest_path(instance_path)
@@ -348,9 +341,8 @@ def load_registry(
 ) -> SkillRegistry:
     """Read every manifest and layer them in order.
 
-    Roles accumulate: an instance adds skills to a product role rather than replacing the role. A
-    target is replaced whole by a later manifest, because a target is one shell root. A
-    `<role>/<skill>` entry is read from wherever that role declares the skill, so it has to.
+    An instance adds skills to a product role, but replaces a target whole, because a target is one shell
+    root. A `<role>/<skill>` entry is read from the tree where that role itself declares the skill.
     """
     sources = manifest_sources(instance_path, product_manifest=product_manifest)
     roles: dict[str, list[tuple[str, ManifestSource]]] = {}
@@ -486,10 +478,10 @@ def iter_expected(
 
 
 def find_conflicting_destinations(expected: list[ExpectedSkill]) -> list[dict[str, str]]:
-    """Two different sources copied into one directory: the second silently buries the first.
+    """Two different sources copied into one directory, where the second would silently bury the first.
 
-    Skill directories are flat under a shell root, so a product skill and an installation skill of
-    the same name land on the same path. The pair is reported instead of resolved.
+    Skill directories are flat under a shell root, so a product and an installation skill of one name
+    collide. The pair is reported, not resolved.
     """
     first_by_dest: dict[Path, ExpectedSkill] = {}
     conflicts: list[dict[str, str]] = []
@@ -522,7 +514,7 @@ def _git_blob_id(path: Path) -> str:
 def _shipped_skill_blobs(roles_root: Path) -> set[tuple[str, str]]:
     """(skill name, blob id) of every SKILL.md the repository holding a roles tree ever had.
 
-    No repository, or git failing, is an empty answer: it only means fewer copies can be proven ours.
+    Empty without a repository or when git fails, which only means fewer copies can be proven ours.
     """
     if not roles_root.is_dir():
         return set()
@@ -569,11 +561,9 @@ def find_retired(
 ) -> list[dict[str, str]]:
     """Skill copies sync delivered into a target root that no manifest declares for that root anymore.
 
-    Only copies that are provably sync's are named: one carrying the marker sync writes into every
-    copy, or one delivered before the marker existed whose SKILL.md is byte for byte a version the
-    repository of one of the manifests shipped under that name. Anything else in a shell root is
-    somebody else's and is never named. A root shared by several targets keeps what any of them
-    declares.
+    Only provable copies are named: one carrying the sync marker, or an unmarked one whose SKILL.md is
+    byte for byte a version a manifest repository shipped under that name. Anything else in a shell root
+    is somebody else's. A root shared by several targets keeps what any of them declares.
     """
     roots = target_roots(registry, home, data_dir)
     declared: dict[Path, set[str]] = {}
@@ -612,8 +602,7 @@ def find_retired(
 def command_script(role: str, skill: str, source: ManifestSource) -> Path | None:
     """The one command a skill may ship: ``<skill>.sh`` beside its ``SKILL.md``.
 
-    Discovered from the tree rather than declared in the manifest, so a skill carries its entry point
-    with it when it moves out of the product and into an installation.
+    Discovered from the tree, so a skill keeps its entry point when it moves into an installation.
     """
     script = source.roles_root / role / skill / f"{skill}.sh"
     return script if script.is_file() else None
@@ -622,9 +611,8 @@ def command_script(role: str, skill: str, source: ManifestSource) -> Path | None
 def iter_expected_commands(registry: SkillRegistry, home: Path | str | None = None) -> list[ExpectedCommand]:
     """Every command the registry ships, keyed by the name the operator types.
 
-    A command belongs to the skill, not to a shell: however many targets a skill is copied into, the
-    link points at the canonical script. Two skills of the same name would want the same link, and
-    that is refused here, before an audit reads the filesystem or a sync writes to it.
+    The link points at the canonical script, however many targets copy the skill. Two skills of one name
+    would claim one link and are refused before anything is read or written.
     """
     root = bin_dir(home)
     by_name: dict[str, ExpectedCommand] = {}
@@ -663,11 +651,10 @@ def _link_target(link: Path) -> Path:
 
 
 def _entry_point_is_owned(link_target: Path, owned_roots: tuple[Path, ...]) -> bool:
-    """Whether a link we did not write is one of ours to repoint, or somebody else's.
+    """Whether an existing link is one of ours to repoint, or somebody else's.
 
-    Ownership is a location this registry reads skills from, not a path that looks like one. That the
-    target no longer exists says nothing either way, so the tree decides and existence is not
-    consulted. Everything else stays somebody else's, however much its path resembles a skill source.
+    Only the location decides: a target inside a tree this registry reads skills from is ours, whether or
+    not it still exists.
     """
     return any(link_target == root or root in link_target.parents for root in owned_roots)
 
@@ -705,11 +692,7 @@ def _entry_point_state(command: ExpectedCommand, owned_roots: tuple[Path, ...]) 
 
 
 def _write_entry_point(command: ExpectedCommand, state: dict[str, str]) -> None:
-    """Point the link at the source and make what it points at executable.
-
-    An entry point that is already right is left exactly as it is. A symlink has no mode of its own,
-    so the exec bit has to be on the script itself.
-    """
+    """Point the link at the source and make the script executable; a symlink has no mode of its own."""
     if state["status"] != "ok":
         command.dest.parent.mkdir(parents=True, exist_ok=True)
         if state["status"] == "stale":
@@ -725,7 +708,7 @@ def _named_manifests(
     instance_path: Path | str | None,
     product_manifest: Path | str | None = None,
 ) -> str:
-    """Every manifest a refusal was decided from — an overlay can be the file at fault."""
+    """Every manifest a refusal was decided from, since an overlay can be the file at fault."""
     product = manifest_path(product_manifest)
     overlay = instance_manifest_path(instance_path)
     return f"{product} + {overlay}" if overlay.is_file() else str(product)
@@ -740,9 +723,7 @@ def skill_delivery(
 ) -> dict[str, Any]:
     """Whether one role skill is materialized in one shell, and where it is expected.
 
-    A head is launched into a shell, not into this repository. Both `delivered` and `reason` are
-    filled for a manifest that cannot be read at all, because an unreadable registry is not evidence
-    that the skill is there.
+    An unreadable registry answers `delivered` false with a `reason`: it is no evidence the skill is there.
     """
     result: dict[str, Any] = {
         "role": role,
@@ -879,8 +860,7 @@ def unmaterializable(
 ) -> list[str]:
     """Every reason this registry cannot be delivered as written, decided without writing.
 
-    Nothing here reads a destination's contents, so the answer is the same before and after a sync.
-    `sync` asks the same question, so the two cannot come to different conclusions.
+    `sync` refuses on the same list, and a sync does not change the answer.
     """
     problems = [
         f"overlapping skill target roots: {error}"
@@ -920,9 +900,8 @@ def sync(
 ) -> dict[str, Any]:
     """Deliver every expected skill and entry point, or refuse before writing anything.
 
-    A registry that is half applied is worse than one that was not applied at all, because the next
-    audit cannot tell the two apart. Copies of skills no manifest declares for their root anymore
-    are removed, but only the ones `find_retired` proves this sync delivered.
+    A half-applied registry is worse than none, because the next audit cannot tell the two apart. Copies
+    no manifest declares for their root anymore are removed only when `find_retired` proves them ours.
     """
     registry = load_registry(instance_path, product_manifest=product_manifest)
     data_dir = resolve_data_dir(registry, instance_path, data_dir)

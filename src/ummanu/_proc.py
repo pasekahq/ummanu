@@ -50,27 +50,15 @@ def run_isolated(
     """Run a child in its own process group; when it returns, normally or by timeout, nothing it
     started is left in that group.
 
-    This is the one place that enforces that for everything a production tick runs and waits on.
-    The dispatcher unit sets ``KillMode=process`` so the local-pty heads a tick launches outlive it
-    (secretary-1699), so the unit's control-group kill no longer sweeps what a child left behind: a
-    gate's or adapter's background process under ``bash -lc``, a provider CLI under a probe shell,
-    Git's ``git-remote-https`` helper. On every path (success, non-zero exit, timeout, exception)
-    whatever remains of the child's group is killed once the leader has exited or timed out, with
-    the same bounded, EPERM-safe reap.
+    The dispatcher unit's ``KillMode=process`` lets the heads a tick launches outlive it, so systemd
+    does not sweep what a child leaves behind: this is the only sweep for what a tick waits on. The
+    group is killed while its leader is still unreaped, so its id cannot be recycled before the kill.
+    A command that leaves its group (``setsid``) is not swept and delays the reap at most by the grace.
 
-    The group is killed while its leader is still unreaped: the leader's exit is observed with
-    ``WNOWAIT`` (a pidfd, or ``waitid``), so the zombie keeps the group id from being recycled
-    until the kill has landed, and only then is it reaped.
-
-    A command that deliberately leaves its group (``setsid``, a daemon) is outside this contract:
-    it is not swept, and it can hold the reap open for at most the grace period.
-
-    ``within`` is what is left of a caller's own deadline. Everything the call does then fits in
-    it, with no grace of its own: the child runs until ``_TERMINATE_SECONDS`` of it are left (or
-    ``timeout``, if sooner); a child still running is asked to end with ``SIGTERM`` to its whole
-    group, which lets Git remove its own lock files, for at most that tail; then the group is
-    killed, and the drain and the reap get only what is left. A timed-out call's
-    ``TimeoutExpired`` says in ``killed`` whether the leader outlived ``SIGTERM``.
+    ``within`` is what is left of a caller's own deadline, and the whole call fits in it: the child runs
+    until ``_TERMINATE_SECONDS`` are left (or ``timeout``, if sooner), its group then gets ``SIGTERM``
+    for that tail, which lets Git remove its lock files, and the kill, drain and reap get the rest.
+    ``TimeoutExpired.killed`` says whether the leader outlived ``SIGTERM``.
     """
     process = subprocess.Popen(
         argv,
@@ -143,7 +131,7 @@ def run_as_user(user: str | None, callback: Callable[[], Any]) -> Any:
                 payload = json.dumps({"ok": False, "error": str(exc)})
             os.write(write_fd, payload.encode("utf-8"))
         finally:
-            # Never return into the parent's stack from the child, whatever was raised.
+            # The child must never return into the parent's stack.
             os._exit(0)
     os.close(write_fd)
     chunks: list[bytes] = []
@@ -165,16 +153,14 @@ def run_as_user(user: str | None, callback: Callable[[], Any]) -> Any:
     return result["value"]
 
 
-# How long the output of a killed group may keep flowing, and then how long its leader may take to
-# die. Only a descendant that left the group (its own `setsid`) or one this process may not signal
-# can still hold the pipes open after the kill; waiting on it would turn a bounded child into an
-# unbounded wait.
+# How long the output of a killed group may keep flowing, and then how long its leader may take to die.
+# Only a descendant outside the group or one this process may not signal still holds the pipes then.
 _REAP_GRACE_SECONDS = 5.0
 
 # Without a pidfd, how often the leader is checked for an exit while its output is read.
 _LEADER_POLL_SECONDS = 0.05
 
-# Inside a caller's deadline, the tail of it a child still running gets to end itself on SIGTERM.
+# The tail of a caller's deadline in which a child still running may end itself on SIGTERM.
 _TERMINATE_SECONDS = 0.25
 
 
@@ -196,12 +182,9 @@ def _end_group(
 ) -> tuple[str, str]:
     """Kill what remains of the child's process group, drain its output, then reap its leader.
 
-    ``killpg`` signals every member this process may signal and fails with EPERM only when it may
-    signal none of them, e.g. a non-root caller whose group holds only a setuid ``sudo`` and the
-    other-uid command under it. Then the leader alone is tried, and whatever cannot be signalled is
-    left running rather than raised or waited on without bound. A root caller (the only one that
-    crosses identity through ``runuser``, which keeps its child in the group) may signal everyone.
-    An already empty group (ESRCH) is the ordinary end of a command that left nothing behind.
+    ``killpg`` fails with EPERM only when no member may be signalled, such as a non-root caller's setuid
+    ``sudo`` and its other-uid command. Then the leader alone is tried, and what cannot be signalled is
+    left running rather than raised or waited on without bound.
     """
     _signal_group(process, signal.SIGKILL)
     try:

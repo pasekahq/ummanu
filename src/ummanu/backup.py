@@ -102,7 +102,7 @@ def create_backups(
     paused_by_us = False
     completed = False
     temp_paths: list[Path] = []
-    # The lock sits beside the pause flag, so whoever holds it owns any freeze `backup create` took.
+    # The lock sits beside the pause flag, so its holder owns any freeze `backup create` took.
     lock_dir = pause_data_dir / "backups"
     lock_dir.mkdir(parents=True, exist_ok=True)
     with _backup_create_lock(lock_dir):
@@ -113,8 +113,8 @@ def create_backups(
         try:
             pre_pause = _pipeline_status(instance_file=instance_file, command=pipeline_command)
             if _pause_owned_by_backup(pre_pause):
-                # Its owner died before the resume. Resuming puts back the heads that freeze stopped
-                # and gives this run a freeze with its own start time and excluded workspace.
+                # Its owner died before the resume. Resuming restores the heads that freeze stopped and
+                # gives this run a freeze with its own start time and excluded workspace.
                 _pipeline_action("resume", instance_file=instance_file, command=pipeline_command)
             elif pre_pause.get("paused"):
                 raise RuntimeError("pipeline is already paused; backup create must own the freeze")
@@ -135,9 +135,8 @@ def create_backups(
             if "full" in kinds:
                 from ummanu.board.postgres_recovery import create_dump
 
-                # Staging lives beside the archives, never in the system temp directory: a tmpfs or
-                # a unit's PrivateTmp is another filesystem (EXDEV on the final rename) and, for the
-                # dump, a path the Docker daemon cannot see.
+                # Staging lives beside the archives: the system temp directory may be another filesystem
+                # (EXDEV on the final rename) or, for the dump, invisible to the Docker daemon.
                 dump_staging = Path(
                     tempfile.mkdtemp(prefix=DUMP_STAGING_PREFIX, suffix=STAGING_SUFFIX, dir=backups_dir)
                 )
@@ -296,12 +295,7 @@ def _pipeline_action(
     command: list[str] | None,
     exclude_workspace: Path | None = None,
 ) -> dict[str, Any] | None:
-    """Freeze or resume the pipeline through the product CLI (secretary-731).
-
-    This used to shell out to the background agents' `pipeline pause`, which wrote a flag the production
-    dispatcher never read: the backup ran while cards kept being claimed. `ummanu pause` is now
-    the one door, and it mirrors the flag back to the legacy path for the background roles.
-    """
+    """Freeze or resume the pipeline through `ummanu pause` and `ummanu resume`."""
     cmd = command or [sys.executable, "-P", "-m", "ummanu"]
     if action == "pause":
         args = [
@@ -365,14 +359,10 @@ def _pipeline_status(
 
 
 def _pause_summary(document: dict[str, Any]) -> dict[str, Any]:
-    """The compact pause facts a backup decides on, out of the pause protocol document.
+    """The pause facts a backup decides on, out of the `ummanu pause-status` document.
 
-    `ummanu pause-status` answers with the layer's `pause_state` document (secretary-1576): the
-    flag is one section of it, and every field of that section is null when the flag could not be
-    read at all. That case is deliberately reported here as paused rather than as running. A backup
-    must own the freeze it takes, and "nobody could read the pause flag" is not evidence that the
-    pipeline is free -- the production tick reads an unreadable flag as a freeze, and a backup that
-    read it as "not paused" would freeze on top of a state it cannot see.
+    An unreadable flag is reported as paused: a backup must own the freeze it takes, and the production
+    tick reads an unreadable flag as a freeze too.
     """
     state = document.get("state")
     state = state if isinstance(state, dict) else {}
@@ -456,7 +446,7 @@ def _json_text(payload: Any) -> str:
 
 
 def _write_tar(destination: Path, source: Path) -> None:
-    """Write and flush the archive, readable by its owner only whatever the umask."""
+    """Write and flush the archive, readable by its owner only, whatever the umask."""
     try:
         descriptor = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(descriptor, "wb") as handle:
@@ -474,7 +464,7 @@ def _write_json(path: Path, payload: Any) -> None:
 
 
 def _payload_checksums(payload: Path) -> dict[str, str]:
-    """Return checksums for every regular payload file except its manifest."""
+    """Checksums of every regular payload file except the manifest."""
     checksums: dict[str, str] = {}
     manifest = payload / "versions.json"
     for path in sorted(payload.rglob("*")):
