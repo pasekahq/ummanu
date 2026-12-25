@@ -16,9 +16,8 @@ from collections import OrderedDict
 TEST_LIMIT = 5.0
 MODULE_LIMIT = 90.0
 
-# One callback outcome domain for timed tests and untimed native events. The
-# associated JUnit tag preserves unittest's callback semantics, independently
-# of the exception type (fixture AssertionError still calls addError).
+# One outcome domain for timed tests and untimed native events. The JUnit tag follows unittest's
+# callback, not the exception class: a fixture AssertionError still calls addError.
 OUTCOME_JUNIT_TAGS = {
     "passed": None,
     "failed": "failure",

@@ -1,12 +1,9 @@
 """`ummanu web-front`: set the password, render the front's configuration, audit it.
 
-Three verbs, and the split between them is the point. `set-password` is the only one that touches a
-plaintext password, and it never puts one on a command line or on stdout. It also rotates the
-independent browser-session secret, revoking every persistent browser session with the password.
-`render` reads the hash and session secret from the secret store and writes the configuration under
-the data directory. For an installation created before persistent sessions existed, its first
-render creates that random session secret once. `check` reads a rendered configuration back and
-reports every published route it would answer without owner authentication.
+Only `set-password` touches a plaintext password, and it never puts one in argv or on stdout; it also
+rotates the session secret, which revokes every browser session. `render` writes the configuration from
+the secret store's hash and session secret. `check` reads a configuration back and reports the published
+routes it answers without owner authentication.
 """
 
 from __future__ import annotations
@@ -57,13 +54,13 @@ DEFAULT_ACTOR = "operator"
 FRONT_DIRNAME = "webfront"
 CONFIG_NAME = "Caddyfile"
 STORAGE_NAME = "caddy"
-#: The env file the owner reads their own password back from, mode 0600, outside the repository.
+#: The env file the owner reads their password back from, mode 0600, outside the repository.
 PASSWORD_FILE_NAME = "owner-password.env"
 PASSWORD_VARIABLE = "UMMANU_WEB_FRONT_PASSWORD"
 #: Bytes of entropy in a generated password: 32 URL-safe characters out of `secrets`.
 GENERATED_BYTES = 24
-#: Where an installation keeps the addresses its front answers on, so a recovered host renders the
-#: same file: instance config travels with the live root, the rendered file does not (ummanu-53).
+#: The addresses the front answers on. Instance config travels with the live root and the rendered file
+#: does not, so a recovered host renders the same file from here.
 SITES_SETTING = "host.web_front.sites"
 
 
@@ -138,8 +135,8 @@ def run_set_password(args: argparse.Namespace) -> int:
         return _fail("set-password", "validation", str(exc))
     session_secret = pysecrets.token_urlsafe(SESSION_SECRET_BYTES)
     try:
-        # Rotate the bearer first. If a later write fails, a subsequent render fails safer: old
-        # browser sessions are revoked while the last complete password/hash pair still guards it.
+        # Rotate the bearer first: if a later write fails, old browser sessions are revoked while the
+        # last complete password and hash pair still guards the front.
         set_secret(
             instance_dir,
             secret_id=SESSION_SECRET_ID,
@@ -301,9 +298,8 @@ def render_front(
 ) -> RenderedFront:
     """Render the front from the secret store's hash and session secret, audit it, then write it.
 
-    `ummanu web-front render` is this function, and the materializer's `web-front-config` step runs
-    that verb as the installation key's owner. The file is rewritten only when its text or mode
-    differs, and never when the guard finds an unauthenticated route.
+    The file is rewritten only when its text or mode differs, and never when the guard finds an
+    unauthenticated route.
     """
     front = _front_dir(instance_dir, str(data_dir) if data_dir else None)
     path = output if output is not None else front / CONFIG_NAME
@@ -339,7 +335,7 @@ def render_front(
         raise FrontRenderError("validation", str(exc)) from None
     findings = unguarded_routes(text, ROUTES)
     if findings:
-        # Belt and braces: the renderer cannot produce this, and the file is not written if it does.
+        # The renderer cannot produce this; if it ever does, nothing is written.
         raise FrontRenderError("state", "; ".join(findings))
     changed = not _holds_private(path, text)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -361,7 +357,7 @@ def _holds_private(path: Path, text: str) -> bool:
 
 
 def _read_or_create_session_secret(instance_dir: Path) -> str:
-    """Return the persistent signing secret, migrating an older installation on first render."""
+    """The persistent session secret, created on the first render when the store holds none."""
     entries = list_secrets(instance_dir)
     if any(entry.get("id") == SESSION_SECRET_ID for entry in entries):
         return read_secret(instance_dir, SESSION_SECRET_ID).decode("utf-8").strip()
@@ -377,15 +373,15 @@ def _read_or_create_session_secret(instance_dir: Path) -> str:
     return value
 
 
-#: A bcrypt hash takes well under a second; a binary that has not answered by then is not going to.
+#: A bcrypt hash takes well under a second.
 HASH_PASSWORD_TIMEOUT_SECONDS = 30
 
 
 def hash_password(password: str, *, executable: str = "caddy") -> str:
     """The bcrypt hash `basicauth` checks, from the same binary that will check it.
 
-    The plaintext goes in on stdin; it is never an argument, so it is never in this host's process
-    table. `caddy hash-password` reads one line, which is why the newline is written explicitly.
+    The plaintext goes in on stdin, never in argv, so it stays out of the process table.
+    `caddy hash-password` reads one line, hence the explicit newline.
     """
     try:
         finished = subprocess.run(
@@ -419,7 +415,7 @@ def _front_dir(instance_dir: Path, data_dir: str | None) -> Path:
 
 
 def _write_private(path: Path, text: str) -> None:
-    """Write the configuration where only its owner can read its hash and bearer."""
+    """Write the configuration at mode 0600: it holds the hash and the bearer."""
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
         handle.write(text)

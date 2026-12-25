@@ -1,10 +1,9 @@
 """Images the owner attaches to a PO message, stored once by content in the session's workspace directory.
 
 A stored image is `<data>/po/sessions/<session>/attachments/<sha256>.<ext>`: inside the PO workspace,
-so the head reads it by its absolute path with its own file tool. Only PNG, JPEG and WebP are kept,
-recognised by their leading bytes and never by a name or a declared type. Publication takes the
-installation's PO recovery target lock, the boundary a checkpoint inventory holds while it reads the
-PO SQL cut.
+so the head reads it with its own file tool. Only PNG, JPEG and WebP are kept, recognised by their
+leading bytes and never by a name or a declared type. Publication takes the installation's PO recovery
+target lock, which a checkpoint inventory holds while it reads the PO SQL cut.
 """
 
 from __future__ import annotations
@@ -106,9 +105,8 @@ class AttachmentInventory:
 def inventory_attachments(data_dir: Path | str, session_ids: list[str]) -> AttachmentInventory:
     """List, under the publication lock, every stored image of these sessions without reading it.
 
-    Directories are opened beneath the data directory without following links. Dot names are a
-    publication in flight and other regular files are not images; a link, a non-regular entry or an
-    image name whose size no upload can have refuses the whole inventory.
+    Links are never followed. Regular files without an image name are skipped; a link, a non-regular
+    entry or an image whose size no upload can have refuses the whole inventory.
     """
     from ummanu.po.recovery_admission import RecoveryAdmissionError, recovery_target_lock
 

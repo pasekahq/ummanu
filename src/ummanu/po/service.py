@@ -1,9 +1,8 @@
-"""Own PO turns through the local socket and durable per-session FIFO.
+"""Own PO turns through the local socket and a durable per-session FIFO.
 
-Claim before removing an input; recover before pumping. Sessions run in parallel with one
-turn each. Restart drains turns and holds queued inputs for the next process. Production
-rights annotate operation inputs; sprint-session resolution is serialized and replayable.
-See docs/operations/po-head.md and the method contracts below.
+An input is claimed before it leaves the queue, and recovery runs before pumping. Sessions run in
+parallel with one turn each. A pending restart lets turns finish and holds queued inputs for the next
+process. See docs/operations/po-head.md.
 """
 
 from __future__ import annotations
@@ -98,12 +97,12 @@ from ummanu.po.store import (
 from ummanu.runtime.cli_composition import add_command_parser
 from ummanu.runtime.paths import add_instance_argument, instance_file
 
-# How often the service looks at its queue, its restart marker and a recovery that did not run yet,
-# besides being woken by a submit or a settled turn.
+# How often the service looks at its queue, its restart marker and an unfinished recovery, besides
+# being woken by a submit or a settled turn.
 TICK_SECONDS = 1.0
 # The longest wait between two recovery passes while a `running` row has no process here.
 RECOVERY_MAX_DELAY_SECONDS = 30.0
-# The longest `sun_path` Linux takes, with its terminating NUL.
+# The longest `sun_path` Linux takes, without its terminating NUL.
 MAX_SOCKET_PATH_BYTES = 107
 STOP_ACTOR = "owner"
 
@@ -121,7 +120,7 @@ class Refused(Exception):
 
 
 class PoService:
-    """Turns, the queue and the endpoint's operations of one installation. No socket here: see `listening`."""
+    """Turns, the queue and the endpoint's operations of one installation; the socket is `listening`'s."""
 
     def __init__(
         self,
@@ -137,14 +136,12 @@ class PoService:
     ) -> None:
         self.runner = runner
         self.store = runner.store
-        # Where a failed turn's owner event goes: the given sink, else the PO store's own board store.
+        # Where owner events about turns go: the given sink, else the PO store's own board store.
         self.owner_events = owner_events if owner_events is not None else self.store
         self.data_dir = Path(data_dir) if data_dir is not None else runner.data_dir
         self.admission = PoRecoveryAdmission(self.data_dir, self.store)
-        # What `sprint_session` needs: the installation's sprints, and the models a session opened
-        # without a previous one takes its default from (read from instance.yaml when not given).
-        # The efforts every new session's effort is checked against, and a sprint's session takes
-        # its first from: given, else instance.yaml's, else the product's.
+        # `models` and `efforts` are what a new session may take; when not given they are read from
+        # instance.yaml.
         self.instance = Path(instance) if instance is not None else None
         self.sprints = sprints
         self.models = models
@@ -167,7 +164,7 @@ class PoService:
     # --- lifecycle --------------------------------------------------------------------------
 
     def start(self) -> list[str]:
-        """Settle what a previous run left, drop a restart this process fulfils, take the queue; journal lines."""
+        """Fulfil a pending restart, ready the queue, recover what a previous run left; journal lines."""
         lines = []
         try:
             if self.marker.exists():
@@ -184,9 +181,9 @@ class PoService:
         return lines
 
     def _recover(self, *, tick: float = TICK_SECONDS) -> list[str]:
-        """Retry incomplete recovery with bounded exponential delay.
+        """Run one recovery pass and schedule the next with bounded exponential delay if rows remain.
 
-        Unowned running rows block only their sessions; other sessions keep pumping.
+        An unowned running row blocks only its own session.
         """
         lines: list[str] = []
         with self._lock:
@@ -215,7 +212,7 @@ class PoService:
         return lines
 
     def run(self, *, tick: float = TICK_SECONDS, say: Callable[[str], None] | None = None) -> int:
-        """Serve until a restart is due at idle (exit 0, `Restart=always` starts the new code)."""
+        """Serve until a restart is due at idle; exit 0 lets `Restart=always` start the new code."""
         say = say or _say
         while not self._exit.is_set():
             self._wake.wait(tick)
@@ -238,7 +235,7 @@ class PoService:
         return self._exit.is_set()
 
     def _settled(self, _session_id: str, _seq: int) -> None:
-        # A waiter finishing can leave an orphan when scope cleanup did not complete.
+        # A finished waiter can leave an orphan when scope cleanup did not complete.
         self._schedule_recovery()
         self._wake.set()
 
@@ -255,9 +252,9 @@ class PoService:
         self._wake.set()
 
     def fallback_choice(self, session: Session) -> tuple[str, str, str] | None:
-        """Return the other CLI's first model, preserving effort if offered, else its first effort.
+        """The other CLI's first model, at this session's effort if offered, else its first effort.
 
-        Return None when that CLI offers no model.
+        None when that CLI offers no model or no effort.
         """
         try:
             models = self._model_list()
@@ -278,8 +275,8 @@ class PoService:
         return None
 
     def _turn_moved(self, move: TurnMove) -> None:
-        """One event on `po-session:<id>` per turn moved to the other CLI family, and per account move
-        off one red hold of a resource.
+        """One event on `po-session:<id>` per turn moved to the other CLI, and per account move off one
+        red hold of a resource.
 
         A move to another account of the same CLI, or across after an auth, plan or quota refusal, needs
         the owner (`po_session_moved_account`); any other is a notice.
@@ -318,7 +315,7 @@ class PoService:
     def _no_account(self, session: Session, seq: int, held: dict[str, HeadReadiness]) -> None:
         """One `po_session_moved_account` per set of red PO accounts and their reset times.
 
-        A turn that carried a card's result gets its own, naming the card: nothing sends that result again.
+        A turn that carried a card's result gets its own event naming the card: nothing resends it.
         """
         kind = owner_events.PO_SESSION_MOVED_ACCOUNT
         named = ", ".join(
@@ -351,10 +348,9 @@ class PoService:
     # --- the queue --------------------------------------------------------------------------
 
     def pump(self) -> None:
-        """Hand the oldest input of every idle session to the runner; hold everything while a restart is pending."""
+        """Hand each idle session's oldest input to the runner; hold everything while a restart is pending."""
         with self._lock:
-            # Not gated on `_recovered`: a row recovery has not settled is `running`, so its session
-            # is busy below and takes nothing until it is.
+            # Not gated on `_recovered`: an unsettled row is `running`, so its session is busy below.
             if self._exit.is_set() or self.marker.exists():
                 return
             try:
@@ -370,7 +366,7 @@ class PoService:
                     self._hand_over(item)
 
     def _hand_over(self, item: QueuedInput) -> None:
-        """One input becomes its turn, then leaves the queue; the claim's request id makes a repeat harmless."""
+        """Turn one input into its turn, then dequeue it; the claim's request id makes a repeat harmless."""
         try:
             self.runner.send_request(
                 item.session_id,
@@ -416,9 +412,9 @@ class PoService:
     # --- the endpoint's operations ----------------------------------------------------------
 
     def create_session(self, *, cli: str, model: str, effort: str = "", request_id: str) -> dict[str, Any]:
-        """Claim one session per request id with explicit, offered effort.
+        """Claim one session per request id with an explicit, offered effort.
 
-        Acceptance starts at claim_session or its replay; later failure still answers the session.
+        A failure after `claim_session` committed still answers the session.
         """
         request_id = _required(request_id, "request_id")
         model = str(model or "").strip()
@@ -456,11 +452,11 @@ class PoService:
         card: dict[str, Any] | None = None,
         attachments: list[str] | None = None,
     ) -> dict[str, Any]:
-        """Queue durably before answering; replay identical id/session/text/card facts, reject conflicts.
+        """Queue an input durably before answering, then hand it over at once if its session is idle.
 
-        Unknown/closed sessions write nothing. Operation inputs carry the production-rights note;
-        idle sessions hand over immediately, and the answer records whether they did. `attachments`
-        names images the session holds (`ummanu.po.attachments`); the text carries their paths.
+        The same id with the same session, text and card facts replays; anything else conflicts. Unknown
+        and closed sessions write nothing. `attachments` names images the session holds, whose paths the
+        text must carry (`ummanu.po.attachments`).
         """
         request_id = _required(request_id, "request_id")
         session_id = _required(session_id, "session_id")
@@ -514,7 +510,7 @@ class PoService:
             return {**self._sent(session_id, request_id), "repeated": False}
 
     def _check_attachments(self, session_id: str, text: str, attachments: Any, source: str) -> None:
-        """Each name is an image this session holds, and the text names its path for the head."""
+        """Refuse unless each name is an image this session holds and the text names its path."""
         if source == DISPATCHER_SOURCE:
             raise Refused("validation", f"a {DISPATCHER_SOURCE} input carries no attachments")
         if not isinstance(attachments, list) or not all(isinstance(name, str) for name in attachments):
@@ -528,10 +524,10 @@ class PoService:
                 raise Refused("validation", f"the message text does not name the attachment {path}")
 
     def _input_context(self, session_id: str, card: dict[str, Any]) -> tuple[dict[str, Any], str]:
-        """Freeze the selected delta under the submit lock before acceptance.
+        """The input's feed metadata and its note of sprint comments not yet delivered to the session.
 
-        Claim moves metadata atomically into the feed. Refusal creates no boundary; legacy frozen
-        facts neither consume nor reformat comments.
+        Selected under the submit lock before acceptance; the claim moves the metadata into the feed, so
+        a refusal advances no comment position. Facts without `deliver_sprint_comments` select none.
         """
         from ummanu.po.input_context import comment_position, comments_note
 
@@ -570,10 +566,10 @@ class PoService:
         return metadata, comments_note(sprint_ref, comments, start)
 
     def _production_rule(self, card: dict[str, Any] | None, request_id: str) -> str | None:
-        """Annotate operation inputs with sprint allowance or the owner's standing decision rule.
+        """The production-rights note of an operation input; None for decision cards and owner answers.
 
-        Decision cards and owner answers get no note. Outside a sprint, the PO decides under the
-        standing rule. Missing/malformed facts or an unreadable sprint refuse as unavailable.
+        An operation outside every sprint is left to the PO under the standing rule. Missing or malformed
+        facts and an unreadable sprint refuse as unavailable.
         """
         problem = facts_problem(card)
         if problem:
@@ -590,7 +586,7 @@ class PoService:
         if production == NO_PRODUCTION:
             return rights_note(production, sprint_ref, None, request_id=allow_id)
         if not sprint_ref:
-            # Cut outside every sprint by a PO session (secretary-1792): no allowance to read.
+            # Cut outside every sprint: no allowance to read.
             _say(
                 f"ummanu po: {card['card_ref']} queued for the PO to decide: touches production "
                 f"{production}; no sprint"
@@ -637,8 +633,8 @@ class PoService:
     ) -> PoRequest | QueuedInput | None:
         """Check installation-wide request-id ownership under the service lock.
 
-        po_requests, pending inputs and refused inputs all reserve ids. Identical operation/inputs
-        replay; different inputs raise RequestConflict before another write can claim the id.
+        Requests, pending inputs and refused inputs all hold ids. The same operation and inputs answer
+        the record; anything else, and any refused id, raises RequestConflict before a write.
         """
         known = self.store.request(request_id)
         if known is not None:
@@ -665,12 +661,13 @@ class PoService:
         return None
 
     def sprint_session(self, *, sprint_ref: str, request_id: str) -> dict[str, Any]:
-        """Return {session_id, created} under the service lock; reuse open sessions within budget or busy.
+        """The sprint's recorded PO session while it is open and within budget or busy, else a new one.
 
-        Replace idle over-budget sessions under the sprint/predecessor id without closing history.
-        Missing/closed sessions use request_id and recorded CLI/model/effort, with current defaults
-        and explicit offered effort as needed. Claim accepts; queue seed, comment, then record the
-        session using derived ids. Partial failure is outcome_unknown; replay completes those steps.
+        An idle session over the context budget is replaced under an id derived from sprint and
+        predecessor, and stays open. A missing or closed one is replaced under `request_id`, or under that
+        derived id if a rollover already claimed it. The claim is the acceptance; seed, comment and the
+        sprint's record follow under derived ids, and a replay completes whatever a failure
+        (outcome_unknown) left out.
         """
         request_id = _required(request_id, "request_id")
         sprint_ref = _required(sprint_ref, "sprint_ref")
@@ -701,13 +698,13 @@ class PoService:
                 if measured <= threshold or self._session_busy(previous.session_id):
                     return {"session_id": previous.session_id, "created": False, "repeated": False}
                 resolve_id = rollover_request_id(sprint.ref, previous.session_id)
-                # Read and bound the sources before the first write. A partially written
-                # canonical resolve is completed below using its frozen first seed.
+                # Read and bound the sources before the first write. A partly written canonical resolve
+                # is completed below from its frozen first seed.
                 if self._reserve(resolve_id, SPRINT_SESSION, fingerprint) is None:
                     rollover = self._rollover_seed(sprints, sprint, threshold, feed)
             else:
-                # Missing/closed replacements use the same bounded durable sources,
-                # while keeping their real reason and released request identity.
+                # A missing or closed session is replaced from the same bounded sources, with its real
+                # reason and the caller's request id.
                 if sprint.po_session:
                     canonical_id = rollover_request_id(sprint.ref, sprint.po_session)
                     canonical = self._reserve(canonical_id, SPRINT_SESSION, fingerprint)
@@ -763,9 +760,10 @@ class PoService:
         *,
         rollover: tuple[str, dict[str, Any]] | None = None,
     ) -> None:
-        """Finish seeding and announcement idempotently, recording the session last.
+        """Queue the seed, comment and record the session on the sprint, each once; the record comes last.
 
-        The previous session identifies unfinished work; leave a different open successor untouched.
+        Until then the sprint still names the predecessor, which marks unfinished work. A sprint that
+        names a different open session is left untouched.
         """
         if sprint.po_session == session_id:
             return
@@ -780,12 +778,11 @@ class PoService:
             ):
                 canonical = None
             if canonical is not None and canonical.session_id == session_id:
-                # The predecessor may have been closed since the first seed or
-                # comment committed. Its canonical write IDs still own replay.
+                # The predecessor may have been closed since the seed or comment was written, but the
+                # canonical ids still own their replay.
                 request_id = canonical_id
         if current is not None and current.state == SESSION_OPEN:
-            # Only the native request for this exact predecessor may intentionally
-            # replace an open session. Released requests keep their original replay.
+            # Only the canonical request of this exact predecessor may replace an open session.
             if canonical is None or canonical.session_id != session_id:
                 return
             if self._session_busy(current.session_id):
@@ -961,9 +958,9 @@ class PoService:
         return {"session_id": session.session_id, "state": session.state}
 
     def rename_session(self, *, session_id: str, title: str) -> dict[str, Any]:
-        """Set a session's title, open or closed; an empty one clears it. A repeat sets the same value.
+        """Set a session's title (`session_title`), open or closed; an empty one clears it.
 
-        No request id: the write is idempotent by its value. The rule is the store's (`session_title`).
+        No request id: the write is idempotent by its value.
         """
         if not isinstance(title, str):
             raise Refused("validation", "title is text; an empty one clears it")
@@ -981,9 +978,9 @@ class PoService:
         }
 
     def request_restart(self, *, reason: str = "") -> dict[str, Any]:
-        """Restart after answering if idle, else defer until running turns settle.
+        """Exit after answering if idle, else defer until running turns settle.
 
-        The requester's marker holds new inputs in the queue so they cannot starve the restart.
+        The marker holds new inputs in the queue, so they cannot starve the restart.
         """
         with self._lock:
             if not self.marker.exists():
@@ -1007,10 +1004,7 @@ class PoService:
     # --- the wire ---------------------------------------------------------------------------
 
     def handle(self, request: Any) -> dict[str, Any]:
-        """Answer one decoded request without raising.
-
-        Request-id operations use _answer_id_operation to preserve the acceptance decision.
-        """
+        """Answer one decoded request without raising."""
         try:
             if not isinstance(request, dict) or not isinstance(request.get("op"), str):
                 raise Refused("validation", "a PO service request is a JSON object with an op")
@@ -1035,10 +1029,10 @@ class PoService:
     def _answer_id_operation(
         self, method: Callable[..., dict[str, Any]], fields: dict[str, Any]
     ) -> dict[str, Any]:
-        """Preserve request acceptance across failures.
+        """Answer without losing whether the request was accepted.
 
-        Return the known answer after acceptance, outcome_unknown during a possibly committed write,
-        and a refusal before acceptance. Mark nothing_written only for known no-write refusals.
+        After acceptance a failure answers the known result; during a write that may have committed it is
+        outcome_unknown; before that it is a refusal, `nothing_written` only for refusals known to be.
         """
         acceptance = _Acceptance()
         token = _ACCEPTANCE.set(acceptance)
@@ -1078,7 +1072,7 @@ class PoService:
 
 
 class _Acceptance:
-    """How far one id-taking request got: into its accepting write, and the answer known right after it."""
+    """How far one id-taking request got: into its accepting write, or to the answer known after it."""
 
     def __init__(self) -> None:
         self.accepting = False
@@ -1097,7 +1091,7 @@ _DEFINITE_REFUSALS = (Refused, RequestConflict, SessionClosed, SessionNotFound, 
 
 
 def _known_answer(session_id: str, known: PoRequest | QueuedInput) -> dict[str, Any]:
-    """What a replayed message is known to be without another read: its turn's seq, or still queued."""
+    """What a replayed message is known to be without another read: its turn, or still queued."""
     if isinstance(known, PoRequest):
         return {"session_id": session_id, "queued": False, "seq": known.seq, "state": None, "repeated": True}
     return {"session_id": session_id, "queued": True, "seq": None, "state": None, "repeated": True}
@@ -1165,8 +1159,8 @@ class _Handler(socketserver.StreamRequestHandler):
     def handle(self) -> None:
         raw = self.rfile.readline(MAX_MESSAGE_BYTES + 1)
         try:
-            # Only a complete line runs: a sender whose write failed before its newline was
-            # told "nothing written" (`ummanu.po.client`), and that has to stay true.
+            # Only a complete line runs: a sender whose write failed before its newline was told
+            # "nothing written" (`ummanu.po.client`).
             if not raw.endswith(b"\n"):
                 raise ValueError("incomplete request line")
             request = json.loads(raw)
@@ -1209,7 +1203,7 @@ def listening(service: PoService) -> Iterator[Path]:
             raise ServiceStartError(
                 f"another PO service already serves this installation (it holds {directory / LOCK_NAME})"
             ) from None
-        # Under the lock no other service is alive, so a socket file left here is a dead one's.
+        # Under the lock no other service is alive, so a socket file here is a dead one's.
         with contextlib.suppress(FileNotFoundError):
             path.unlink()
         try:
@@ -1258,7 +1252,7 @@ def run_po_serve(args: argparse.Namespace) -> int:
     try:
         with listening(service) as path:
             _say(f"ummanu po: serving {path}; queue {service.queue.directory}")
-            # Before `start` fulfils a pending restart: a cleared marker then means a written receipt.
+            # Before `start` clears a pending restart's marker: a cleared marker means a written receipt.
             _say(_write_process_receipt(data_dir))
             for line in service.start():
                 _say(line)
@@ -1273,7 +1267,7 @@ def _write_process_receipt(data_dir: Path) -> str:
     from ummanu.infra.process_receipts import ReceiptError
     from ummanu.installation.upgrade.services import write_po_process_receipt
 
-    # src/ummanu/po/service.py: the checkout this process runs, not the one it was pointed at.
+    # The checkout this process runs, not the one it was pointed at.
     product_root = Path(__file__).resolve().parents[3]
     try:
         return f"ummanu po: {write_po_process_receipt(data_dir, product_root)}"

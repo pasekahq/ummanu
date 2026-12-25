@@ -1,14 +1,9 @@
 """Which models and reasoning efforts a PO session may be opened with, per CLI.
 
-`instance.yaml` may say so under ``po.models`` and ``po.efforts``; a CLI it does not name keeps the
-product default, and an empty list offers that CLI no model (or no effort) at all.
-
-A new session's effort is always explicit: one the installation offers for its CLI
-(:func:`require_explicit_effort`). ``default`` — no effort flag, the CLI's own configured one — is
-never offered and never accepted for a new session, even when an installation lists it; it survives
-only as the stored value of sessions opened before that rule, which still resume with no flag and
-read "not set". The first offered effort of a CLI is what a form preselects and what a session
-opened without a choice (a sprint's) takes.
+`instance.yaml` sets ``po.models`` and ``po.efforts``; a CLI it does not name keeps the product default,
+and an empty list offers that CLI none. A new session's effort is always explicit
+(:func:`require_explicit_effort`). ``default``, which passes no effort flag, is never offered, even when
+listed; it exists only as the stored value of older sessions, which still resume without a flag.
 """
 
 from __future__ import annotations
@@ -30,7 +25,7 @@ DEFAULT_EFFORTS: dict[str, tuple[str, ...]] = {
     "codex": ("high", "low", "medium", "xhigh"),
 }
 
-# Stored values that name no effort: the legacy `default`, and what a form or row may say instead.
+# Values that name no effort: the stored `default` and what a form or row may say instead.
 UNSET_EFFORTS = frozenset({"", DEFAULT_EFFORT, "none"})
 
 
@@ -50,7 +45,7 @@ def efforts_from_instance(instance: Mapping[str, Any] | None) -> dict[str, tuple
 
 
 def first_effort(cli: str, efforts: Mapping[str, Any]) -> str | None:
-    """The effort a session of `cli` opens at when nobody chose one: the first offered, or None."""
+    """The effort a session of `cli` opens at without a choice: the first offered, or None."""
     for value in efforts.get(cli) or ():
         value = str(value).strip()
         if value.lower() not in UNSET_EFFORTS:
@@ -59,10 +54,7 @@ def first_effort(cli: str, efforts: Mapping[str, Any]) -> str | None:
 
 
 def require_explicit_effort(cli: str, effort: Any, efforts: Mapping[str, Any]) -> str:
-    """The one gate for a new session's effort: `effort` stripped, or `EffortRefused` naming the offered.
-
-    Empty, `default`/`none`, or a value `efforts` does not offer for `cli` is refused.
-    """
+    """The one gate for a new session's effort: `effort` stripped, or `EffortRefused` naming the offered."""
     offered = [
         value
         for value in (str(item).strip() for item in efforts.get(cli) or ())
@@ -95,13 +87,11 @@ def _lists(
 
 
 def default_session_choice(models: Mapping[str, Any]) -> tuple[str, str] | None:
-    """The CLI and model a new session is opened with when nobody chose: the web form's preselection.
+    """The CLI and model of a session opened without a choice, or None when no CLI offers a model.
 
-    The first CLI that offers any model, and the first model it lists; None when no CLI offers one.
-    The effort of such a session is the first one offered for that CLI (`first_effort`). The web's
-    new-session form (`web/pages.py`, `_po_new_session_form`) preselects by the same rule over the
-    same `po_models` document; the web transport imports nothing outside
-    `ummanu.web`/`ummanu.webproto`, so it spells it itself.
+    The first CLI that offers any model, and its first one. The web's new-session form spells the same
+    rule itself (`web/page_po.py`, `_po_new_session_form`), because the web transport imports nothing
+    outside `ummanu.web` and `ummanu.webproto`: change both together.
     """
     for cli, values in models.items():
         listed = [str(value) for value in values or () if str(value).strip()]
@@ -117,13 +107,10 @@ def successor_choice(
 ) -> tuple[str, str, str] | None:
     """The CLI, model and effort of a session opened to succeed a closed or missing one.
 
-    The previous session's `(cli, model, effort)`, or the new-session form's defaults when there is
-    no row (`default_session_choice`). A model the installation no longer offers for that CLI gives
-    way to the first one it does offer, or to the form's defaults when the CLI offers none: a model
-    taken off `po.models` must not come back through a successor. An effort that is `default` or no
-    longer offered gives way to the first one offered for the chosen CLI. None when no CLI offers a
-    model. The one rule for a sprint's successor (`PoService.sprint_session`) and a wait card's
-    (`ummanu.dispatch.wait_cards`).
+    The previous session's choice, or `default_session_choice` without one. A model or effort no longer
+    offered gives way to the CLI's first offered one, or to the default choice when the CLI offers no
+    model, so a model taken off `po.models` never returns through a successor. None when no CLI offers
+    a model.
     """
     if previous is not None:
         cli, model, effort = previous

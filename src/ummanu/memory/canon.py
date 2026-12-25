@@ -1,15 +1,11 @@
 """The memory canon as files: content revision, fact digests and the undo-guarded write.
 
-Contract: docs/RECOVERY.md, "Writers". The canon is the regular `*.md` files under
-`state/memory/facts` of the live root, plus the pack ledgers under `state/memory/packs`. No Git
-call is part of this path: a write is made atomic by an undo area, and what used to be a commit id
-is the content revision of the fact set.
+Contract: docs/RECOVERY.md, "Writers". The canon is the regular `*.md` files under `state/memory/facts`
+of the live root, plus the pack ledgers under `state/memory/packs`. No Git call is part of this path.
 
-A canon write (`canon_transaction`) records the prior state of every path before it replaces or
-removes that path, in `<data>/memory/.undo`. On a failure the transaction restores exactly that
-set; after a crash the next writer, under the same locks, restores it before it proceeds. The undo
-area is never under `state/memory`, so neither the snapshot allowlist nor the legacy tick commit
-can see it.
+`canon_transaction` records the prior state of every path in `<data>/memory/.undo` before it changes the
+path. A failure restores exactly that set; after a crash the next writer restores it first, under the
+same locks. The undo area is never under `state/memory`, so no snapshot or tick commit can see it.
 """
 
 from __future__ import annotations
@@ -50,7 +46,7 @@ FRONTMATTER_DELIMITER = re.compile(r"^---(?:\r?\n|\Z)", re.MULTILINE)
 def fact_files(facts_dir: Path) -> list[tuple[str, Path]]:
     """Every canon fact as `(id, path)`, sorted by id; the id is the path under `facts` without `.md`.
 
-    Symlinks and anything under a `.git` are not facts, exactly as the export reads them.
+    Symlinks and anything under a `.git` are not facts, as in the export.
     """
     if not facts_dir.is_dir():
         return []
@@ -79,7 +75,7 @@ def text_digest(text: str) -> str:
 
 
 def canon_revision(facts_dir: Path) -> str:
-    """The content revision of the canon under `facts_dir` as it is on disk now."""
+    """The content revision of the canon as it is on disk."""
     return content_revision(fact_digests(facts_dir))
 
 
@@ -98,9 +94,8 @@ def scope_for_relative(path: Path) -> str:
 def parse_frontmatter(raw: str) -> tuple[dict[str, Any], str]:
     """Split a fact on whole ``---`` lines, preserving the body's line endings.
 
-    Delimiters use LF or CRLF; the closing delimiter may also end at EOF. A fact without an
-    opening delimiter is plain Markdown. Once a block is opened it must close and contain a
-    YAML mapping (an empty block is allowed), otherwise writers and indexers refuse it.
+    A fact without an opening delimiter is plain Markdown. An opened block must close and hold a YAML
+    mapping or nothing; otherwise writers and indexers refuse it.
     """
     opening = FRONTMATTER_DELIMITER.match(raw)
     if opening is None:
@@ -239,8 +234,8 @@ class CanonTransaction:
         else:
             raise RuntimeError(f"{self.label} path is not a regular file: {relative}")
         self._entries.append(entry)
-        # The journal names a path only after its prior state is kept, and the path changes only
-        # after the journal names it: a crash anywhere in between restores bytes that are current.
+        # The journal names a path only after its prior state is kept, and the path changes only after
+        # that: a crash in between restores bytes that are current.
         _write_journal(self.undo, self.root, self._entries)
         self._guarded.add(relative)
 
@@ -260,9 +255,8 @@ def canon_transaction(
 ) -> Iterator[CanonTransaction]:
     """One all-or-nothing canon write under `root` (`state/memory` of the live root).
 
-    The caller holds the memory lock and the live-root writer lock. An undo a crashed writer left
-    is restored first; a failure inside the block restores every path the block touched. The secret
-    store uses the same transaction over `secrets/`, with its undo area in `secrets/.undo`.
+    The caller holds the memory lock and the live-root writer lock. An undo a crashed writer left is
+    restored first. The secret store uses the same transaction over `secrets/`.
     """
     recover_canon_undo(memory_dir)
     transaction = CanonTransaction(memory_dir, root, label=label)
@@ -289,8 +283,8 @@ def pending_undo(memory_dir: Path) -> tuple[str, ...] | None:
 def recover_canon_undo(memory_dir: Path) -> tuple[str, ...]:
     """Restore what an unfinished write left behind; returns the restored paths.
 
-    Called under the same locks as a write. An undo area without a journal recorded no path yet, so
-    nothing was changed and it is only removed.
+    Needs the locks of a write. An undo area without a journal recorded no path yet, so nothing was
+    changed and it is only removed.
     """
     for leftover in memory_dir.glob(f"{UNDO_DIR}-*.tmp"):
         shutil.rmtree(leftover, ignore_errors=True)

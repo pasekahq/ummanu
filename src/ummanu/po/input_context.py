@@ -1,8 +1,7 @@
-"""Explicit service display and append-only sprint comment positions.
+"""Service display metadata and append-only sprint comment positions.
 
-Positions belong to an actual session and sprint, never to a timestamp. Pending
-accepted queue inputs and claimed feed entries own the boundary; rendering does
-not. Released inputs without metadata retain their original expanded readback.
+A position belongs to a session and sprint, never to a timestamp. Accepted queue inputs and claimed
+feed entries own the boundary; rendering does not.
 """
 
 from __future__ import annotations

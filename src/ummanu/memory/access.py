@@ -1,9 +1,8 @@
 """Launch-bound read authority for the Memory MCP service.
 
-The bearer token is only an opaque lookup capability.  The authority it represents
-is recovered by the service from a grant written at launch, then checked against
-the head's versioned heartbeat.  Nothing supplied in a tool call can select a role,
-subject or scope.
+The bearer token is only an opaque lookup capability. Its authority is a grant written at launch,
+checked against the head's heartbeat; nothing supplied in a tool call can select a role, subject or
+scope.
 """
 
 from __future__ import annotations
@@ -65,7 +64,7 @@ class MemoryAccessGrant:
 
     @property
     def launch_identity(self) -> dict[str, str]:
-        """The only launch-time value a client needs to send the bearer token."""
+        """The only launch-time value a client needs: its bearer token."""
         return {MEMORY_ACCESS_TOKEN_ENV: self.token}
 
 
@@ -110,7 +109,7 @@ def interactive_po_subject(subject: str = "interactive") -> dict[str, str]:
 
 
 def standing_subject(role: str) -> dict[str, str]:
-    """The durable standing duty used by the scheduled maintenance heads."""
+    """The standing duty of a scheduled maintenance head."""
     name = _name(role, "role")
     return {"kind": "standing", "ref": name}
 
@@ -164,8 +163,8 @@ def _scopes(role: str, subject: Mapping[str, Any], run: HeadRun) -> frozenset[st
             raise MemoryAccessError("scheduled memory access requires a standing HeadRun")
         if reference != role:
             raise MemoryAccessError("scheduled memory access subject does not match role")
-        # The curator and retro compare canon facts across projects.  Steward's system watch
-        # only needs the Ummanu product and its implementation project.
+        # The curator and retro compare canon facts across projects; the steward watches only the
+        # Ummanu product and its implementation project.
         if role in {"curator", "retro"}:
             return None
         return frozenset({PRODUCT_UMMANU_SCOPE, PROJECT_UMMANU_SCOPE})
@@ -180,7 +179,7 @@ def issue_grant(
     ttl_seconds: int = DEFAULT_GRANT_TTL_SECONDS,
     now: float | None = None,
 ) -> MemoryAccessGrant:
-    """Persist a digest-only grant before the head command is rendered."""
+    """Persist a digest-only grant; only the returned value carries the bearer."""
     if ttl_seconds <= 0:
         raise MemoryAccessError("memory grant TTL must be positive")
     copied_subject = json.loads(json.dumps(dict(subject)))
@@ -237,8 +236,8 @@ def resolve_grant_id(
 ) -> MemoryReadIdentity | MemoryAccessDenial:
     """Re-check a bearer-authenticated grant at each tool call.
 
-    FastMCP has already verified the bearer secret.  The second check is intentionally
-    still performed so a stopped or superseded head cannot keep an existing MCP session.
+    FastMCP already verified the bearer. This check stops a stopped or superseded head from keeping an
+    open MCP session.
     """
     if not isinstance(grant_id, str) or not re.fullmatch(r"[0-9a-f]{32}", grant_id):
         return MemoryAccessDenial("runtime_identity_missing")
@@ -290,13 +289,9 @@ def _resolve_payload(
 ) -> MemoryReadIdentity | MemoryAccessDenial:
     """Resolve one stored grant, or deny it with the first reason that holds.
 
-    A grant's `head_run` is read with `HeadRun.from_json`, so a legacy Orca record — one naming
-    `orca-legacy`, or no runtime — loads like any other and is never `runtime_identity_malformed`
-    for its runtime alone. Its runtime is not an identity fact here: liveness is. The head it names
-    was an Orca pane, and none is alive, so it is denied as `runtime_identity_unbound` (no pid
-    file) or `runtime_identity_stale` (a heartbeat that is not this run's live one). A deliberate
-    runtime denial would also cut off a live PO bridge or health probe that wrote its grant before
-    they named `local-pty` (both hand-build their spec, and a hand-built spec is legacy by default).
+    The recorded runtime is never a reason of its own, only liveness is: a legacy Orca record loads like
+    any other and is denied as unbound or stale. A denial by runtime would cut off a live client whose
+    hand-built spec defaulted to the legacy runtime.
     """
     if payload is None:
         return MemoryAccessDenial("runtime_identity_unknown")
@@ -338,8 +333,8 @@ def _digest(value: str) -> str:
 def _write_json(path: Path, payload: dict[str, Any]) -> None:
     fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     try:
-        # One owner of the descriptor: this frame until `fdopen` takes it, the handle after. A second
-        # close of a number another thread has reused since would close that thread's file.
+        # This frame owns the descriptor until `fdopen` takes it. A second close would hit whatever
+        # file another thread has since opened under that number.
         try:
             os.fchmod(fd, 0o600)
             handle = os.fdopen(fd, "w", encoding="utf-8")

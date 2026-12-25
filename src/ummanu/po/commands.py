@@ -1,10 +1,7 @@
-"""`ummanu po rename`: a PO session's title from a terminal or from a PO turn (secretary-1782).
+"""`ummanu po rename`: set a PO session's title from a terminal or from a PO turn.
 
-The write goes where the web's does: `PoLayer.po_rename` over the PO service's socket
-(`PoServiceClient.rename_session`), which runs the store's one rule (`ummanu.po.store.session_title`).
-Inside a PO turn the session needs no flag: the PO service gives every turn `UMMANU_PO_SESSION`,
-and that is the default here, as it is for `sprint create --po-session`. The statuses are `web-run`'s:
-a refused title is 2, an unknown session 2, a service that did not answer 1.
+It writes as the web does, `PoLayer.po_rename` over the PO service's socket, so the store's one title
+rule applies (`ummanu.po.store.session_title`). The exit statuses are `web-run`'s.
 """
 
 from __future__ import annotations

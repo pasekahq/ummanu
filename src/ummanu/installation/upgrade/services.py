@@ -104,7 +104,7 @@ def _unit_environment(unit_text: bytes | None, key: str) -> str | None:
 
 
 def memory_process_inputs(context: UpgradeContext, unit: str) -> dict[str, str | None]:
-    """The checkout and installed state an active memory process has to be bound to."""
+    """What an active memory process has to have been started on."""
     _source_fence(context)
     model = _unit_environment(context.units.installed(unit), "MEMORY_MODEL") or DEFAULT_MEMORY_MODEL
     revision = _product_revision(context.product_root, ReceiptError)
@@ -161,9 +161,9 @@ def _memory_inputs_summary(inputs: dict[str, str | None]) -> str:
 def step_memory(context: UpgradeContext) -> StepResult:
     """Keep the memory service running the checkout's code, dependencies, model and pack.
 
-    Like `step_web`, the service is bound to what it was started on by a process receipt, so a
-    service started before the checkout moved outside this upgrade is restarted, not reported as
-    current. Unlike the web, a stopped memory service is started: the pipeline cannot run without it.
+    A process receipt binds the service to what it was started on, so one left behind by a checkout
+    that moved outside this upgrade is restarted. Unlike the web, a stopped memory service is started:
+    the pipeline cannot run without it.
     """
     report = context.report
     unit = f"{_memory_unit_prefix(report)}service"
@@ -291,7 +291,7 @@ def _digest_web_units(context: UpgradeContext, name_prefix: str) -> str:
 
 
 def web_process_inputs(context: UpgradeContext, name_prefix: str) -> dict[str, str]:
-    """The product and materialized state an active web process has to be bound to."""
+    """What an active web process has to have been started on."""
     _source_fence(context)
     revision = _product_revision(context.product_root, WebProcessReceiptError)
     try:
@@ -355,7 +355,7 @@ def _write_web_process_receipt(
     identity: UnitProcessIdentity,
     inputs: dict[str, str],
 ) -> None:
-    """Publish the receipt only after a proved generation, as one private atomic replacement."""
+    """Publish the receipt of a proved process generation as one private atomic replacement."""
     _source_fence(context)
     process_receipts.write_process_receipt(
         web_process_receipt_path(context),
@@ -368,13 +368,11 @@ def _write_web_process_receipt(
     )
 
 
-# The PO service writes its own process receipt when it starts (`ummanu po-serve`), unlike the web
-# and memory receipts, which the upgrade writes after its own restart: an upgrade only asks the PO
-# service to restart, and a busy service exits long after the upgrade that asked has ended
-# (secretary-1759). It lives in the service's own directory, which the runtime user owns, and no
-# backup carries it (`po-service/` is outside the backed-up roots).
+# The PO service writes its own receipt at start (`ummanu po-serve`), unlike web and memory, whose
+# receipts follow the upgrade's own restart: a busy PO service exits long after the upgrade that asked
+# it to. The receipt lives in the service's directory, which no backup carries.
 def po_process_inputs(product_root: Path, *, context: UpgradeContext | None = None) -> dict[str, str]:
-    """The checkout a PO process has to be bound to: its code, dependencies and bundled schemas."""
+    """What a PO process has to have been started on: its code, dependencies and bundled schemas."""
     if context is not None:
         if context.product_root != product_root:
             raise ReceiptError("PO inputs selected a different product root from their upgrade context")
@@ -401,10 +399,9 @@ def write_po_process_receipt(
 ) -> str:
     """Bind the calling PO service process to the checkout it was started on; the journal line.
 
-    The identity is the one `SystemdUnitInstaller.process_identity` observes from outside: this pid,
-    its kernel start ticks and systemd's ``INVOCATION_ID``. A process systemd did not start has no
-    invocation id and gets no receipt, so an upgrade asks it to restart. The receipt is one private
-    atomic replacement, so a new process generation replaces the previous one's.
+    The identity must equal what `SystemdUnitInstaller.process_identity` observes from outside: pid,
+    kernel start ticks and systemd's ``INVOCATION_ID``. A process systemd did not start gets no
+    receipt, so an upgrade asks it to restart.
     """
     env = os.environ if environ is None else environ
     pid = os.getpid()
@@ -460,24 +457,14 @@ def _po_inputs_summary(inputs: dict[str, str]) -> str:
 def step_po(context: UpgradeContext) -> StepResult:
     """Put the PO service on this upgrade's code without killing a running PO turn.
 
-    Every PO turn is a child of `ummanu-po.service`, and the PO itself runs `ummanu upgrade`
-    inside a turn, so restarting the unit here would kill and re-run this very upgrade's caller. The
-    one rule is the service's (`PoService.request_restart`, asked through
-    `ummanu.po.client.request_restart`): idle, it exits now and `Restart=always` starts the new
-    code, which this step waits for; busy, it takes no new turn and exits as soon as its running turns
-    settle, and this step reports the restart as deferred rather than failing.
+    PO turns are children of `ummanu-po.service` and the PO runs `ummanu upgrade` inside one, so an
+    active unit is never restarted here, only asked to (`PoService.request_restart`). Idle, it exits and
+    `Restart=always` starts the new code, which this step waits for; busy, it exits once its turns
+    settle and the step reports the restart as deferred.
 
-    The reasons are the service's process inputs: the product source and dependencies, the bundled
-    schemas and the unit file (an update; a unit reconcile just created was started on this code).
-    This run's pull delta is not enough: on an installation whose dispatcher release fast-forwards the
-    checkout before the PO runs `upgrade`, the pull is empty while the service still runs the old code
-    (secretary-1759). So, like the web and memory services, the running process is bound to what it
-    was started on by a process receipt the service writes at start (`write_po_process_receipt`): a
-    missing one, one of another process generation, or one whose revision or digests differ from the
-    checkout is a reason too. Like
-    the memory service and unlike the web, a stopped PO service is started: nothing runs in a stopped
-    unit, and without it no PO turn runs at all. An installation that opted the component out has no
-    unit, and the step is skipped.
+    This run's changes are not reason enough: the checkout may have moved before the upgrade ran. So a
+    receipt that is missing, of another process generation or of other inputs is a reason too. A stopped
+    service is started, since no PO turn runs without it.
     """
     report = context.report
     unit = _po_unit(report)
@@ -576,50 +563,20 @@ def _sleep(seconds: float) -> None:
 
 
 def step_web(context: UpgradeContext) -> StepResult:
-    """Make the long-lived web process coherent with what this upgrade just materialized.
+    """Restart an active web service that does not run what this upgrade materialized, and prove it.
 
-    The web transport was the one supported long-lived process an upgrade did not own. That is not
-    a gap you can see from a step list: `ummanu upgrade` reported `ok`, the checkout was current,
-    the unit was current, and `ummanu-web.service` went on running the callables it had imported
-    a day earlier. On 2026-09-11 that process answered every route with an empty reply for nineteen
-    hours, because `importlib.resources` reads the bundled schemas from the checkout *now* while the
-    validator that reads them was loaded *then*: a new relative `$ref` against an old registry-less
-    validator (secretary-1624). Timestamps could not fix that and were never the defect; the process
-    was. So the reconciliation is a restart, and it is here, after everything the new process needs.
+    Runs after every other materializing step: the new process reads the checkout, dependencies, schemas
+    and unit at start, and `run_steps` stops at the first failure, so a failed prerequisite never ends in
+    a restart. A stale process is unsafe, not just old: it reads bundled schemas from the checkout with
+    the validator it imported earlier.
 
-    Three properties are load-bearing:
+    An accepted `restart` proves nothing, so one loopback GET against the address the installed unit and
+    its drop-ins name must answer 200. An uninstalled or stopped unit is skipped and never started: a
+    stopped transport is the operator's choice.
 
-    **It is last of the materializing steps.** A restart is the moment the old code stops being the
-    code that answers, so everything the new process reads has to be in place first: the checkout
-    (`step_pull`), the installed dependencies and the bundled schemas that came with them
-    (`step_dependencies`), and the unit itself (`step_host`). `run_steps` stops at the first failed
-    step, so a failed prerequisite means this step does not run at all and the run is failed — it
-    can never be the case that something reported the web as serving current code over a failed
-    prerequisite.
-
-    **A restart without a read is not evidence.** systemd accepting `restart` says nothing about
-    whether the new process bound its socket or whether it can answer. So a restart is followed by
-    one bounded loopback GET against the address the installed unit and its drop-ins name, and a
-    probe that does not come back 200 fails the step: an upgrade that cannot read the transport it
-    just restarted does not get to say the transport is current.
-
-    **The unit is optional and this step never starts it.** The web is not on every installation,
-    and a stopped transport is a state an operator chose — an upgrade that quietly published a
-    dashboard because it found a unit file would be making that choice for them. So an uninstalled
-    or inactive unit is reported as skipped, with which of the two it was, and nothing is started.
-    That is the one place this step deliberately differs from `step_memory`, which starts a stopped
-    memory service because the pipeline cannot run without it.
-
-    Only `ummanu-web.service` is restarted. `ummanu-web-front.service` is `PartOf=` it and
-    comes along, which is also why a change to either unit file is a reason to restart this one.
-
-    The restart reasons are every process-local input this upgrade materializes: the product source
-    and its dependencies, the bundled schemas, the shipped web unit files, and the head registry
-    snapshot — `load_registry` caches per process, so a profile added to the canon by a `--no-pull`
-    run is invisible to the running transport until it is replaced, and that made the documented
-    `heads.toml` procedure need a manual restart nobody was reminded of. A unit change is read from
-    both sides: `web_unit_changed` is what reconcile actually did, and `planned_unit_names` is what
-    the target revision will do, which is the only one of the two that can answer under `--dry-run`.
+    Only `ummanu-web.service` is restarted; the front unit is `PartOf=` it, so a change to either unit is
+    a reason. So is a new head registry snapshot, which `load_registry` caches per process.
+    `web_unit_changed` is what reconcile did; `planned_unit_names` answers under `--dry-run`.
     """
     report = context.report
     name_prefix = _component_unit_prefix(report, WEB_COMPONENT)
@@ -718,7 +675,7 @@ def step_web(context: UpgradeContext) -> StepResult:
 
 
 def step_verify(context: UpgradeContext) -> StepResult:
-    """Re-plan against the host we just wrote. A second pass must be a no-op."""
+    """Re-plan against the host just written: a second pass must be a no-op, process receipts current."""
     if context.dry_run:
         return StepResult("verify", "skipped", "--dry-run made no changes to verify")
     probe = replace(context, dry_run=True, pull=False)
@@ -768,8 +725,8 @@ def step_verify(context: UpgradeContext) -> StepResult:
             return StepResult("verify", "failed", f"active PO process receipt cannot be verified: {exc}")
         verified, po_evidence = _po_receipt_evidence(data_dir, po_identity, po_inputs)
         if not verified:
-            # A busy service restarts itself once its turns end (`step_po` deferred it): the PO runs
-            # `ummanu upgrade` inside a turn, so its own upgrade always ends here.
+            # A pending restart is not a failure: the PO runs `ummanu upgrade` inside a turn, so its own
+            # upgrade always ends with the restart `step_po` deferred.
             if data_dir is None or not po_client.restart_marker_path(data_dir).exists():
                 return StepResult(
                     "verify", "failed", f"active PO process receipt is not current: {po_evidence}"

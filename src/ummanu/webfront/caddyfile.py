@@ -1,13 +1,9 @@
-"""Rendering the front's configuration, auth material included, from installation secrets.
+"""Render the front's configuration from the auth material its caller read from the secret store.
 
-The whole site has one authentication boundary. A valid persistent session cookie reaches the
-loopback transport directly; otherwise Caddy's basic auth checks the owner's password and the
-successful response mints that cookie. The cookie bearer is derived from its own random session
-secret, not from the bcrypt verifier: reading a password hash must never itself grant access.
-
-Nothing about a plaintext password or the session-signing secret is stored here. `render` is given
-the bcrypt hash and the independent session secret by its caller; the module holds the secret *ids*,
-which are open metadata, and the file it produces is private machine state under the data directory.
+The site has one authentication boundary: a valid session cookie reaches the loopback transport,
+otherwise basic auth checks the owner's password and the admitted response mints that cookie. The
+cookie bearer derives from its own random secret, not from the bcrypt hash, so reading the hash never
+grants access. This module holds only secret ids; the rendered file is private machine state.
 """
 
 from __future__ import annotations
@@ -25,27 +21,25 @@ from ummanu.web.server import (
     resolve_bind,
 )
 
-#: The single account the front knows. Roles and users are a different card; this one has an owner.
+#: The single account the front knows.
 USERNAME = "owner"
 
-#: Catalog ids. Open metadata: `secret list` prints these and never the values behind them.
+#: Catalog ids: open metadata, printed by `secret list` without the values.
 PASSWORD_SECRET_ID = "web-front-password"
 HASH_SECRET_ID = "web-front-password-hash"
 SESSION_SECRET_ID = "web-front-session-secret"
 
-#: The browser session is a bearer derived from an independent random installation secret. The
-#: `__Host-` prefix makes supporting browsers require Secure, Path=/ and no Domain attribute, which
-#: is exactly the shape rendered below. `set-password` rotates the secret and therefore every issued
-#: browser session; old installations get one lazily on their first render after this feature lands.
+#: The `__Host-` prefix makes browsers require Secure, Path=/ and no Domain attribute, the shape
+#: rendered below. `set-password` rotates the session secret and so revokes every issued session.
 SESSION_SECRET_BYTES = 32
 SESSION_COOKIE_NAME = "__Host-ummanu_front"
 SESSION_COOKIE_MAX_AGE = 30 * 24 * 3600
 _SESSION_COOKIE_CONTEXT = b"ummanu web front session cookie v1"
 
-#: What the owner's browser is told to send the password to. A rendered file names these verbatim.
+#: No site is served by default.
 DEFAULT_SITES: tuple[str, ...] = ()
 
-#: Suffixes of names no public CA issues for. Single-label names (`localhost` too) are internal anyway.
+#: Suffixes of names no public CA issues for; single-label names are internal anyway.
 INTERNAL_NAME_SUFFIXES: tuple[str, ...] = (".localhost", ".local", ".internal")
 
 HEADER = (
@@ -57,18 +51,17 @@ HEADER = (
 
 @dataclass(frozen=True)
 class FrontConfig:
-    """Everything the rendered file says, before it is a file.
+    """Everything the rendered file says.
 
-    ``bind`` is the rehearsal handle and the rollback handle at once: with it the front listens on
-    the addresses named and nothing else, which is how the guard is proved working before a public
-    listener exists, and how it is taken off the public interfaces without changing anything else.
+    ``bind`` limits the front to the named addresses: it proves the guard before a public listener
+    exists, and takes the front off the public interfaces without changing anything else.
     """
 
     #: Site addresses, as Caddy spells them: `https://name`, `https://1.2.3.4`, `https://[::1]`.
     sites: tuple[str, ...]
     #: The bcrypt hash `basicauth` checks. Never a plaintext password, and never logged.
     password_hash: str
-    #: Random installation secret used only to derive the persistent browser bearer.
+    #: Random installation secret that only derives the persistent browser bearer.
     session_secret: str
     upstream_host: str = DEFAULT_UPSTREAM_HOST
     upstream_port: int = DEFAULT_UPSTREAM_PORT
@@ -84,7 +77,7 @@ class FrontConfigError(ValueError):
 
 
 def session_cookie_value(session_secret: str) -> str:
-    """The fixed browser bearer derived from one installation's random session secret."""
+    """The browser bearer derived from the installation's session secret."""
     return hmac.new(session_secret.encode("utf-8"), _SESSION_COOKIE_CONTEXT, hashlib.sha256).hexdigest()
 
 
@@ -130,8 +123,8 @@ def render(config: FrontConfig) -> str:
 def _needs_internal_issuer(site: str) -> bool:
     """Whether no public CA can issue for this site address, so `tls internal` must serve it.
 
-    True for IP literals and for `localhost`, `*.localhost`, single-label names, `*.local` and
-    `*.internal`; every other DNS name gets Caddy's automatic ACME certificate.
+    True for IP literals, single-label names and `INTERNAL_NAME_SUFFIXES`; any other name gets Caddy's
+    automatic ACME certificate.
     """
     host = site.removeprefix("https://").split("/", 1)[0]
     if host.startswith("["):
@@ -213,8 +206,8 @@ def _check(config: FrontConfig) -> None:
         raise FrontConfigError("the browser session secret is missing or too short")
     if not config.username or any(character.isspace() for character in config.username):
         raise FrontConfigError("the account name must be one word")
-    # The same predicate the transport binds by, asked here about where this proxy sends: a front
-    # that could forward off the host would be a second, unguarded route into something else.
+    # The transport's own bind predicate: a front that could forward off the host would be an
+    # unguarded route into something else.
     try:
         resolve_bind(config.upstream_host)
     except LoopbackOnly as refused:

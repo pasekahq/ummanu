@@ -1,23 +1,16 @@
-"""The PO service's local endpoint, seen from a submitter: the web, the upgrade, later the dispatcher.
+"""The PO service's local endpoint, seen from a submitter: the web, the upgrade and the dispatcher.
 
-The service (`ummanu.po.service`, unit `ummanu-po.service`) listens on the Unix socket
-``<data_dir>/po-service/po.sock`` (mode 0600, in a 0700 directory, so only the runtime user and root
-reach it). One connection carries one request, a JSON object on one line with an ``op``, and one
-answer line: ``{"ok": true, "result": {...}}`` or ``{"ok": false, "error": {"code", "message"}}``.
-The codes are the store's outcomes (`session_not_found`, `session_closed`, `request_conflict`,
-`turn_in_progress`) plus `validation`, `unavailable`, `outcome_unknown` and recovery admission
-codes (`recovery_hold`, `recovery_busy`, `recovery_invalid`); :class:`PoServiceClient`
-raises the store's own exception for the first four, so a caller keeps the vocabulary it had when the
-runner was local. A refusal the service knows wrote nothing carries ``"nothing_written": true``, and the
-raised exception an attribute of the same name; every other refusal may follow an accepted request, and
-its safe repeat is the same request id.
+The service (`ummanu.po.service`) listens on ``<data_dir>/po-service/po.sock``, mode 0600 in a 0700
+directory. One connection carries one JSON object with an ``op`` on one line, and one answer line:
+``{"ok": true, "result": {...}}`` or ``{"ok": false, "error": {"code", "message"}}``.
+:class:`PoServiceClient` raises the store's own exception for the store's codes. The others are
+`validation`, `unavailable`, `outcome_unknown`, `recovery_hold`, `recovery_busy` and `recovery_invalid`.
 
-Two failures are told apart, because a submitter acts on them differently. Before the request line is
-written — no socket, the connection refused, the send failing — nothing reached the service: the
-service executes only a complete line, so :class:`ServiceUnavailable` means "not running, nothing
-written". After the line was written a lost or late answer is :class:`OutcomeUnknown`: the service may
-have carried the request out, and the safe repeat is the same request (the same request id), which the
-service answers as a replay. Nothing here falls back to running a turn: this module imports no runner.
+:class:`ServiceUnavailable` means nothing was written: the service runs only a complete line, and this
+one never arrived whole. A lost or late answer after it is :class:`OutcomeUnknown`. A refusal known to
+have written nothing has a true ``nothing_written`` attribute; any other may follow an accepted request,
+and its safe repeat, like that of an unknown outcome, is the same request id. Nothing here falls back
+to running a turn.
 """
 
 from __future__ import annotations
@@ -38,7 +31,7 @@ LOCK_NAME = "service.lock"
 RESTART_MARKER_NAME = "restart-pending"
 # Written by the service when it starts; `ummanu upgrade` (`step_po`) compares it with the checkout.
 PROCESS_RECEIPT_NAME = "process-receipt.json"
-# A stop joins the turn's waiter for up to ten seconds; a submit may launch a turn.
+# Covers a stop, which joins the turn's waiter for up to ten seconds, and a submit that launches a turn.
 DEFAULT_TIMEOUT_SECONDS = 30.0
 MAX_MESSAGE_BYTES = 4 * 1024 * 1024
 NOT_RUNNING = "the PO service is not running (ummanu-po.service)"
@@ -55,7 +48,7 @@ class ServiceUnavailable(PoServiceError):
 
 
 class OutcomeUnknown(PoServiceError):
-    """The request was written to the service and no readable answer came back: it may have been done."""
+    """The request reached the service and no readable answer came back: it may have been done."""
 
 
 class ServiceRefused(PoServiceError):
@@ -118,11 +111,11 @@ class PoServiceClient:
         card: dict[str, Any] | None = None,
         attachments: list[str] | None = None,
     ) -> dict[str, Any]:
-        """One input; a dispatcher's carries its card's facts (`card`), which the service checks first.
+        """Submit one input; the answer is the input queued or the turn it became.
 
-        The answer is the input queued or the turn it became. An operation card's input is queued with
-        the service's production rights note; the rule itself refuses nothing. `attachments` names
-        images the session holds, whose paths the text carries.
+        A dispatcher input carries its card's facts (`card`), and one without usable facts is refused. An
+        operation card is queued with the service's production-rights note. `attachments` names images the
+        session holds, whose paths the text carries.
         """
         fields: dict[str, Any] = {"card": card} if card is not None else {}
         if attachments:
@@ -132,7 +125,7 @@ class PoServiceClient:
         )
 
     def sprint_session(self, *, sprint_ref: str, request_id: str) -> dict[str, Any]:
-        """The live PO session of a sprint, `{session_id, created, repeated}` (`PoService.sprint_session`)."""
+        """The live PO session of a sprint: `{session_id, created, repeated}` (`PoService.sprint_session`)."""
         return self.call("sprint_session", sprint_ref=sprint_ref, request_id=request_id)
 
     def stop_turn(self, *, session_id: str, seq: int) -> dict[str, Any]:
@@ -156,8 +149,8 @@ class PoServiceClient:
             connection.settimeout(self.timeout)
             try:
                 connection.connect(str(self.path))
-                # A failed sendall did not deliver the final newline, and the service runs no
-                # request without it: still nothing written.
+                # A failed sendall did not deliver the final newline, and the service runs no request
+                # without it.
                 connection.sendall(line)
             except OSError as exc:
                 raise ServiceUnavailable(f"{NOT_RUNNING}: {self.path}: {exc.strerror or exc}") from None
@@ -188,7 +181,7 @@ class PoServiceClient:
             else ServiceRefused
         )
         refusal = outcome(message) if outcome is not None else refusal_type(code, message)
-        # Only the service says a refusal wrote nothing; the exception carries that on.
+        # Only the service knows whether a refusal wrote nothing.
         refusal.nothing_written = error.get("nothing_written") is True  # type: ignore[attr-defined]
         raise refusal
 
@@ -217,7 +210,7 @@ class RestartAnswer:
 
 
 def write_restart_marker(data_dir: Path | str, reason: str) -> Path:
-    """Durably ask the PO service to restart once it runs no turn; it reads this between turns."""
+    """Durably ask the PO service to restart once it runs no turn."""
     from ummanu.po.queue import write_durably
 
     path = restart_marker_path(data_dir)
@@ -242,10 +235,8 @@ def request_restart(
 ) -> RestartAnswer:
     """The one way to restart the PO service for new process inputs: never while a turn runs.
 
-    The marker is written first, so the request survives whatever happens to the socket; the service
-    then answers whether it is idle (it exits now, and `Restart=always` starts the new code) or busy
-    (it starts no new turn and exits as soon as its running turns settle). The rule itself is the
-    service's (`PoService.request_restart`); this only asks.
+    The marker is written first, so the request survives a socket failure (`unanswered`). The service
+    decides whether it exits at once or after its running turns (`PoService.request_restart`).
     """
     write_restart_marker(data_dir, reason)
     try:

@@ -1,19 +1,12 @@
-"""Reading a rendered front configuration back, and answering which routes it leaves unguarded.
+"""Read a rendered front configuration back and name the published routes it leaves unguarded.
 
-This is the half of the card that has to survive people. A template that happens to contain
-authentication today proves nothing about a file after somebody adds a `handle` block for a new
-route, and a test that lists the protected paths by hand is a list that goes stale the first time
-the route table grows. So the question is asked the other way round: parse the configuration, and
-for every route the transport publishes -- read from `ummanu.web.routes.ROUTES`, the same table
-`docs/protocols/web.md` documents -- decide whether a request for it reaches something that answers
-before either the password or the persistent session bearer was checked.
+The file may have been edited and the route table grows, so the configuration is parsed and every
+route of `ummanu.web.routes.ROUTES` is checked, instead of asserting a template or a path list.
 
-The parser is small and deliberately not a general Caddyfile implementation. It understands the
-grammar this project generates and the grammar somebody would plausibly hand-edit it into: site
-blocks, named matchers, path matchers, nested `handle`/`handle_path`/`route` blocks, and the
-directives that end a request. Anything it does not recognise as a guard is not a guard, and
-anything it does not recognise as terminal is asked about again inside its own block -- both
-defaults fail towards reporting a route as unguarded rather than towards silence.
+This is not a general Caddyfile parser. It knows site blocks, path and session-cookie matchers, nested
+`handle`/`handle_path`/`route` blocks and the directives that end a request. A matcher it cannot reduce
+to paths counts as matching every path, and any other directive, `import` included, is skipped. Neither
+is reported, so an empty finding covers only configurations written in this grammar.
 """
 
 from __future__ import annotations
@@ -22,11 +15,10 @@ from dataclasses import dataclass, field
 
 from ummanu.webfront.caddyfile import SESSION_COOKIE_NAME
 
-#: Directives that check the password. Caddy renamed the directive in 2.8 and kept the old spelling
-#: working; the archive build this installation runs is 2.6 and spells it `basicauth`.
+#: Directives that check the password; Caddy 2.8 renamed `basicauth` and kept the old spelling working.
 GUARD_DIRECTIVES = frozenset({"basicauth", "basic_auth"})
 
-#: Directives that answer a request. Reaching one of these without a guard is the finding.
+#: Directives that answer a request; reaching one without a guard is the finding.
 TERMINAL_DIRECTIVES = frozenset(
     {
         "abort",
@@ -66,7 +58,7 @@ class Site:
     directives: tuple[Directive, ...] = ()
     #: Matchers the block named, by their `@name`.
     matchers: dict[str, tuple[str, ...]] = field(default_factory=dict)
-    #: Header matchers requiring the exact shape of the generated high-entropy session bearer.
+    #: Matchers that require a Cookie header in the shape of the generated session bearer.
     auth_matchers: frozenset[str] = field(default_factory=frozenset)
 
 
@@ -104,10 +96,10 @@ def parse(text: str) -> tuple[Site, ...]:
 
 
 def _named_matchers(directives: tuple[Directive, ...]) -> dict[str, tuple[str, ...]]:
-    """`@name path /a /b*` and its block form, flattened to the paths they match.
+    """`@name path /a /b*` and its block form, as the paths they match.
 
-    A named matcher this reader cannot reduce to paths is recorded as matching everything, because
-    a matcher it does not understand must never be the reason a route is called guarded.
+    A matcher without a path condition is recorded as matching everything, and conditions beside a path
+    are ignored, so behind a guard directive either one overstates what is guarded.
     """
     matchers: dict[str, tuple[str, ...]] = {}
     for directive in directives:
@@ -127,10 +119,8 @@ def _named_matchers(directives: tuple[Directive, ...]) -> dict[str, tuple[str, .
 def _auth_matchers(directives: tuple[Directive, ...]) -> frozenset[str]:
     """Named Cookie matchers that require one concrete generated session bearer.
 
-    A Cookie header existing at all is not authentication, and neither is a wildcard bearer. The
-    renderer emits an HMAC-SHA256 bearer as 64 lowercase hex characters; only that exact structural
-    shape is accepted here. As with a hand-edited basic-auth hash, this checker proves that a secret
-    is required before content is answered; secret strength and provenance belong to the renderer.
+    Neither a Cookie header as such nor a wildcard bearer is authentication: only the renderer's shape,
+    64 lowercase hex characters, counts. The secret's strength and origin are the renderer's.
     """
     found: set[str] = set()
     for directive in directives:
@@ -161,9 +151,7 @@ def _is_session_cookie_pattern(value: str) -> bool:
 def unguarded_routes(text: str, routes) -> tuple[str, ...]:
     """Every published route this configuration would answer without authenticating the owner.
 
-    ``routes`` is the transport's own route table: each entry carries a `method` and a `pattern`,
-    and a pattern's `{placeholder}` stands for one path segment. The answer names the route and the
-    site that would serve it, so a finding says where to look.
+    ``routes`` is the transport's route table. Each finding names the route and the site that serves it.
     """
     findings: list[str] = []
     sites = parse(text)
@@ -179,7 +167,7 @@ def unguarded_routes(text: str, routes) -> tuple[str, ...]:
 
 
 def upstreams(text: str) -> tuple[str, ...]:
-    """Every address this configuration proxies to, in order. Used to pin it to loopback."""
+    """Every address this configuration proxies to, in order."""
     found: list[str] = []
 
     def walk(directives: tuple[Directive, ...]) -> None:
@@ -216,13 +204,12 @@ def _walk(site: Site, directives: tuple[Directive, ...], path: str, *, guarded: 
         if directive.name in NESTING_DIRECTIVES:
             branch_guarded = _walk(site, directive.block, path, guarded=now_guarded)
             if conditional_auth:
-                # Possessing the exact bearer makes the matching branch authenticated, but a
-                # request without that header does not enter it. Prove the branch, then keep
+                # A request without the bearer does not enter this branch: prove the branch, then keep
                 # walking to prove the no-cookie fallback as well.
                 if not branch_guarded:
                     return False
                 continue
-            # Path handles are exclusive: once one matches the request, what follows is irrelevant.
+            # Path handles are exclusive: once one matches, what follows is irrelevant.
             return branch_guarded
         if directive.name == "redir":
             if conditional_auth:
@@ -259,13 +246,12 @@ def _matches(site: Site, matcher: str, path: str) -> bool:
     if matcher.startswith("@"):
         patterns = site.matchers.get(matcher)
         if patterns is None:
-            # A matcher this file never defined is not something to guess about.
+            # Never guess what an undefined matcher matches.
             raise CaddyfileSyntaxError(f"{matcher} is used but never defined")
         return any(_path_matches(pattern, path) for pattern in patterns)
     if matcher.startswith("/"):
         return _path_matches(matcher, path)
-    # Not a matcher this reader understands; treat it as matching so it can never be the reason a
-    # route was called guarded, and so a terminal directive behind it is still reported.
+    # Unknown matcher: treat it as matching, so a terminal directive behind it is still reported.
     return True
 
 
@@ -282,7 +268,7 @@ def _is_matcher(token: str) -> bool:
 
 
 def _concrete(pattern: str) -> str:
-    """One concrete path a route pattern stands for: `/tasks/{ref}` is a request for `/tasks/x`."""
+    """One concrete path a route pattern stands for: `/tasks/{ref}` becomes `/tasks/sample`."""
     parts = []
     for part in pattern.split("/"):
         parts.append("sample" if part.startswith("{") and part.endswith("}") else part)
@@ -352,4 +338,3 @@ def _block(tokens: list[str], position: int) -> tuple[tuple[Directive, ...], int
         if position < len(tokens) and tokens[position] == "{":
             block, position = _block(tokens, position + 1)
         directives.append(Directive(name, tuple(args), block))
-    # unreachable

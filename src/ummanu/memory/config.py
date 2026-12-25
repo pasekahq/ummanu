@@ -32,11 +32,10 @@ def memory_config(host: Mapping[str, Any]) -> MemoryConfig:
 
 
 def index_matches(path: Path, config: MemoryConfig) -> bool:
-    """A recovery retry may reuse only an index bearing this model and dimension.
+    """Whether recovery may reuse the index: it exists and records this model and dimension.
 
-    Missing, legacy and unreadable indexes are derived state that recovery can rebuild. Read only
-    the SQLite metadata table: importing ``memory_service`` here would load the embedding stack in
-    the parent that must release its memory before starting the service.
+    Any other index is derived state that recovery rebuilds. Reads only the SQLite metadata: importing
+    ``memory_service`` would load the embedding stack into the parent process.
     """
     try:
         if not path.is_file():

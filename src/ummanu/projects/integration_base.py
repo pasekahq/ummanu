@@ -1,34 +1,25 @@
 """Seed versus integration base: the two different git meanings a card's workspace block carries.
 
-A card names at most two refs and they answer different questions:
+The seed is where the checkout starts: a reslice successor inherits its predecessor's unreleased
+content from a card branch or an exact object id. The integration base is where the increment lands:
+the pull request's base, the range its history is read over, the `base_sha` of the gate receipt and
+the merge target. It is durable and shared, never a card branch: a project's `pull_request` CI does not
+trigger there, so the gate would wait on an empty check rollup.
 
-  seed          — where the successor's checkout *starts*.  A reslice successor inherits the
-                  predecessor's unreleased content, so its worktree is cut from that candidate:
-                  a card branch, or the exact object id of the candidate that was assessed.
-  integration   — where the increment *lands*.  It is the pull request's base, the range the
-  base          candidate history is read over, the `base_sha` of the exact-SHA gate receipt and
-                  the branch the merge writes to.  It is durable and shared, never a card branch.
-
-Until issue:2c82ba8f5d1c3bf5b8cc one field, `workspace.base_branch`, carried both.  Pointing it at
-a predecessor's `pipeline/*` branch opened the release pull request into that dead branch, where
-the project's `pull_request` workflow does not trigger at all: GitHub created zero check-runs, the
-empty rollup read as `pending`, and the card burned the gate's six-hour pending ceiling before
-anybody learned anything.  Keeping the two apart is what this module is for; the rules live here
-rather than in the dispatcher because the board refuses a bad card before a workspace exists.
+The rules live here, not in the dispatcher, because the board refuses a bad card before a workspace
+exists.
 """
 
 from __future__ import annotations
 
 import re
 
-# The namespace the dispatcher publishes one card's candidate under (`dispatch.helpers.
-# _legacy_worker_branch`).  A branch in it belongs to a single card and dies with it, so it is a
-# legitimate seed and never an integration target.
+# The namespace of one card's published candidate (`dispatch.helpers._legacy_worker_branch`). Such a
+# branch dies with its card, so it is a legitimate seed and never an integration target.
 CARD_BRANCH_PREFIX = "pipeline/"
 
-# Deliberately narrow: a ref name git accepts, or an object id.  It travels into `git fetch` and
-# `orca worktree create --base-branch`, so a value that could be read as an option or a path
-# traversal is refused here rather than quoted at every call site.
+# Deliberately narrow: the value travels into `git fetch` and `orca worktree create --base-branch`, so
+# anything readable as an option or a path traversal is refused here.
 _REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
 _EXACT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 # A remote serves an object only by its full id, so an abbreviated one cannot be fetched.
@@ -40,7 +31,7 @@ class IntegrationBaseError(ValueError):
 
 
 def is_card_branch(ref: str) -> bool:
-    """Is `ref` in the per-card branch namespace the dispatcher owns?"""
+    """Whether `ref` is in the per-card branch namespace the dispatcher owns."""
     return str(ref or "").startswith(CARD_BRANCH_PREFIX)
 
 
@@ -63,8 +54,7 @@ def ref_shape_refusal(value: str, *, field: str) -> str:
 def integration_base_refusal(value: str) -> str:
     """Why `value` may not be a card's integration base, or "" when its shape is acceptable.
 
-    Shape only: whether a well-formed branch name is one *this project* integrates into is a
-    question about the project's binding, and `resolve_integration_base` answers that one.
+    Shape only: `resolve_integration_base` decides whether this project integrates into the branch.
     """
     shape = ref_shape_refusal(value, field="base branch")
     if shape:
@@ -97,11 +87,8 @@ def seed_ref_refusal(value: str) -> str:
 def resolve_integration_base(*, default_branch: str, declared: list[str] | None, override: str | None) -> str:
     """The branch this card integrates into, refusing an override the project cannot integrate into.
 
-    `declared` is the binding's `integration_bases`: the long-lived branches, besides the default
-    one, that this project actually integrates into and whose CI its workflows trigger for. An
-    override outside that set is refused rather than accepted and discovered six hours later as an
-    empty check rollup — including the `pipeline/*` case, which is refused by name because that is
-    the mistake the field evidence records.
+    `declared` is the binding's `integration_bases`: the long-lived branches besides the default one
+    for which the project's CI triggers.
     """
     default = str(default_branch or "").strip() or "main"
     chosen = str(override or "").strip()

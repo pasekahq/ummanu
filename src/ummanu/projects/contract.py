@@ -1,70 +1,19 @@
 """Whether a registered project's broad-check contract can attest that project.
 
-A card's broad check is the one evidence a worker's round produces about its own code, and the
-contract behind it — which suite it runs, which package the run must import and, where it matters,
-which interpreter runs it — belongs to the registered project's adapter. Until secretary-1458 that contract was resolved lazily, inside
-the workspace, by the worker itself: an adapter that could not name a usable one was discovered
-after a workspace had been created, a head brought up and the card put in work, and the round was
-already spent by the time anybody could read the refusal.
+The worker's resolution (``ummanu check broad``, in ``check_commands``) and the dispatcher's
+preflight both ask `decide`, so the rules and refusal shapes live only here. It answers with one of
+three named states, and every caller must branch on each by name:
 
-The rules are here, once, so both sides ask the same question of the same registry:
+* ``refused(shape)`` stops the card before it is issued: no workspace, no head, no round spent.
+* ``undecidable(question)`` issues the card. The adapter schema resolves a relative interpreter
+  against the candidate workspace, which does not exist at preflight; testing the registered
+  checkout instead would judge another directory. The side that holds the tree answers it there.
+* ``fit`` issues the card with the declared contract.
 
-* the worker's own resolution (``ummanu check broad --module``, in ``check_commands``), and
-* the dispatcher's preflight before a card is given to a worker at all.
-
-`decide` is the single decision point, and it answers with **three** named states, never with two
-and a silence:
-
-* ``fit`` — the contract is declared usably, and here it is;
-* ``refused(shape)`` — one of the enumerated refusal shapes, which are enumerated once, below,
-  and neither side may add one of its own;
-* ``undecidable(question)`` — the question cannot be answered without something the asker does not
-  have. This is a state with a name, an evidence record and tests, not the absence of an answer.
-
-The third one exists because leaving it unnamed is what made this card cost three rounds. The
-adapter schema resolves a *relative* interpreter against the candidate workspace
-(``schemas/adapter.schema.json``), and at preflight there is no candidate workspace. Round one had
-the dispatcher test that interpreter in the registered checkout — an assertion about a different
-directory, which approved contracts the worker then refused. Round two had the dispatcher say
-nothing about it — and a silence is not a decision, so nobody could see or test what the caller
-then did with it. Now the state is returned, and every caller must branch on it by name.
-
-Which suite the check runs may be part of that contract too, since issue:8b39e60e4df361c6138e. Only
-the project can say what its broad suite is; without a place to say it, the worker task packet
-printed a placeholder and the documentation answered it with repository-wide discovery, which runs
-every CI suite in one process. So a declared ``broad_check`` may name a ``module`` (and the exact
-``args`` vector that goes with it), and when it does, the caller no longer has to name the suite.
-
-That ``module`` is an *enrichment* of the contract, not a new requirement of it. PR #330 made a
-declared block that omitted it `BROAD_CHECK_INCOMPLETE`, and that was wrong: a contract written
-before a field existed is not an incomplete contract. Every adapter on the live installation
-predates the field and declares ``interpreter`` and ``import_package`` only — a perfectly good
-contract under the rules that applied when it was written — so the refusal took three registered
-projects out of the pipeline entirely, refused at preflight, no workspace, no head, no round. The
-absence of ``module`` means one thing and one thing only: the caller must name the suite itself,
-which is what every worker did before the field existed. It is required exactly where it is
-actually needed — ``check broad`` / ``check show`` invoked with no ``--module`` — and that path
-already refuses by its own name (``no_broad_check_module``), telling the operator to pass
-``--module`` or to add ``module:`` to the adapter.
-
-What each state buys a card is settled here and not re-decided by a caller:
-
-* ``refused`` always wins, and always before the card is issued. Its guarantee is the card's:
-  no workspace, no head, no round spent.
-* ``undecidable`` resolves in favour of **compatibility, not of saving the round**: the card goes
-  to work, and the side that holds the tree answers the question there. A relative interpreter is
-  the documented and recommended spelling; breaking that published promise to make an internal
-  check convenient would move the product contract the wrong way, and absolute paths are
-  machine-specific. This branch is reachable in production and is taken on every tick: the
-  ``codegen-orchestrator`` and ``service-template`` adapters both declare a relative interpreter,
-  and their cards are issued through ``undecidable``, not through ``fit``. (The docstring used to
-  say the live cost was zero because no adapter declared ``broad_check`` at all. That stopped being
-  true on 2026-08-28, and ``ummanu``'s own adapter declares one now too.)
-* ``fit`` goes to work, as it always did.
-
-Declaring ``broad_check`` is mandatory for a project that gets cards; an adapter that declares none
-is refused as ``broad_check_not_declared``. Nothing here judges a checkout by its layout: what a
-declared run actually imported is caught afterwards, by the receipt's own import provenance.
+A project that gets cards must declare ``broad_check``. Its ``module`` is optional: without one the
+caller names the suite, and only ``check broad`` or ``check show`` without ``--module`` refuses, as
+``no_broad_check_module``. Nothing here judges a checkout by its layout: the receipt's import
+provenance records what a run actually imported.
 """
 
 from __future__ import annotations
@@ -81,9 +30,7 @@ from ummanu.config import ConfigError, load_config, validate
 ADAPTER_UNAVAILABLE = "adapter_unavailable"
 ADAPTER_INVALID = "adapter_invalid"
 BROAD_CHECK_INCOMPLETE = "broad_check_incomplete"
-# An adapter that declares no `broad_check` at all. Its own shape since
-# issue:81a0a1e5c15225fa360e, so that silence is diagnosed as silence rather than through a
-# contract substituted for it.
+# Its own shape, so a missing declaration is never diagnosed through a substituted contract.
 BROAD_CHECK_NOT_DECLARED = "broad_check_not_declared"
 INTERPRETER_UNAVAILABLE = "interpreter_unavailable"
 CONTRACT_REFUSALS = (
@@ -124,26 +71,11 @@ WORKER_ERROR_CODES = {
 
 @dataclass(frozen=True)
 class ModuleContract:
-    """The adapter-owned module-check runtime and suite, plus any CLI-default diagnosis.
+    """The module-check runtime and suite an adapter declares, or the CLI default for no project.
 
-    `module` and `args` are the half added for issue:8b39e60e4df361c6138e. Before them the contract
-    could say which interpreter runs a broad check and which package it must import, but not WHICH
-    SUITE it runs — so the worker task packet printed the literal placeholder
-    ``<this project's broad suite module>`` and the documentation answered it with repository-wide
-    discovery, a run that costs every CI suite in one process. Only the project can name its own
-    broad suite, so the project's adapter is where it is named.
-
-    `module` is empty whenever no suite was named, which a declared ``broad_check`` written before
-    the field existed does not. That is not a refusal — an empty `module` only means the caller has
-    to name the suite itself, the way every caller did before.
-
-    `interpreter_declared` distinguishes an adapter-owned interpreter from the dispatcher-selected
-    candidate default. It is internal routing metadata and does not change the public source record.
-
-    `reason` is set on exactly one contract now, and it is not a project's: the default
-    ``check_commands`` uses for a checkout that matches no registered project at all. A registered
-    project never reaches here without a declared contract, so no verdict from `decide` carries a
-    reason (see `BROAD_CHECK_NOT_DECLARED`).
+    An empty `module` is no refusal: the caller names the suite. `interpreter_declared` is routing
+    metadata, false when the dispatcher or CLI chose the interpreter, and is not in the public source
+    record. `reason` is set only on the default ``check_commands`` uses for an unregistered checkout.
     """
 
     interpreter: str
@@ -176,7 +108,7 @@ class ContractUnusable(Exception):
         return WORKER_ERROR_CODES[self.shape]
 
     def evidence(self) -> dict[str, str]:
-        """What is missing, in the words an outcome carries: the adapter and the exact shape."""
+        """The adapter, the exact shape and the message, as an outcome carries them."""
         return {"shape": self.shape, "adapter": self.adapter, "detail": self.message}
 
     def detail(self) -> str:
@@ -184,19 +116,16 @@ class ContractUnusable(Exception):
 
 
 class ContractStateError(Exception):
-    """A verdict reached a caller that cannot act on it. Never a default allow, never a silence."""
+    """A verdict reached a caller that cannot act on it."""
 
 
 @dataclass(frozen=True)
 class ContractVerdict:
-    """The answer `decide` gives: one of three named states, each carrying its own evidence.
+    """The answer `decide` gives; build it only through the `as_*` constructors.
 
-    Built only through the three constructors below, so a state can never arrive without the thing
-    that makes it readable — a refusal without its shape, or an open question without its name.
-
-    `declared_contract` preserves validated command metadata for the relative-interpreter question.
-    Its interpreter is still the adapter's relative spelling, not a runnable resolution. Only a
-    fit verdict carries `contract`; the worker must still ask again with its candidate workspace.
+    Only a fit verdict carries `contract`. `declared_contract` keeps the validated metadata of an
+    undecidable one, whose interpreter is still the adapter's relative spelling and is not runnable:
+    the worker must ask again with its candidate workspace.
     """
 
     state: str
@@ -254,7 +183,7 @@ class ContractVerdict:
         return self.state == CONTRACT_UNDECIDABLE
 
     def evidence(self) -> dict[str, str]:
-        """What this verdict says, in the words an outcome or a log carries."""
+        """This verdict as an outcome or a log carries it."""
         if self.refused and self.refusal is not None:
             return self.refusal.evidence()
         record = {"state": self.state, "adapter": self.adapter, "detail": self.detail}
@@ -272,17 +201,9 @@ def decide(
 ) -> ContractVerdict:
     """The one decision point about one registered project's broad-check contract.
 
-    `workspace` is the tree the check will actually run in, or ``None`` when no candidate workspace
-    exists yet. The workspace-independent questions are asked first and a refusal among them always
-    wins; only once they are all answered can what is left be `undecidable`.
-
-    It takes no project checkout any more. The only thing that ever looked at one was the legacy
-    default's layout heuristic, and a declared contract is executed as declared rather than checked
-    against a layout — what such a run imported is caught afterwards by the receipt's provenance.
-
-    Cheap and offline by construction: the binding it was handed and the adapter beside it. Nothing
-    here starts a process, creates a workspace or brings up a head, which is what lets the
-    dispatcher ask it before a claim.
+    `workspace` is the tree the check will run in, or ``None`` while no candidate workspace exists.
+    A refusal that needs no workspace always wins over `undecidable`. Reads only the binding and its
+    adapter file and starts nothing, so the dispatcher can ask before a claim.
     """
     adapter_name = binding.get("adapter")
     if not isinstance(adapter_name, str) or not adapter_name:
@@ -299,10 +220,7 @@ def decide(
         )
     configured = adapter.get("broad_check")
     if configured is None:
-        # Silence is a refusal with its own name, not somebody else's contract substituted for it.
-        # A project that gets cards declares its own broad check; until this issue an adapter that
-        # declared none inherited Ummanu's default, which either refused the project under a
-        # diagnosis about a package it never named or attested a contract its owner never wrote.
+        # Never substitute a default: it would attest a contract the project's owner never wrote.
         project = str(binding.get("id") or "")
         return ContractVerdict.as_refused(
             BROAD_CHECK_NOT_DECLARED,
@@ -333,14 +251,9 @@ def _declared_contract(
             f"adapter {adapter_name!r} has no broad-check contract",
         )
     import_package = str(configured.get("import_package") or "").strip()
-    # An omitted `module` is not an incomplete contract either. It is the shape every adapter on the
-    # installation was written in, before issue:8b39e60e4df361c6138e gave a project anywhere to name
-    # its own broad suite, and a contract written before a field existed is not an incomplete
-    # contract. Refusing it here cost three registered projects their cards: the refusal lands at
-    # preflight, so no workspace was created, no head brought up and no round run. What the absence
-    # actually means is narrow — the caller has to name the suite itself — so it is enforced where
-    # it bites and nowhere else: `check broad`/`check show` with no `--module` fails there by its
-    # own name, `no_broad_check_module`, which says to pass the flag or to declare the key.
+    # An omitted `module` is a complete contract: the caller names the suite, and `check broad` or
+    # `check show` without `--module` refuses by its own name. Refusing here would stop every card of
+    # the project at preflight.
     module = str(configured.get("module") or "").strip()
     if not import_package:
         return ContractVerdict.as_refused(
@@ -369,12 +282,9 @@ def _declared_contract(
             validate_declaration(local, module, args)
         except BroadCheckError as exc:
             return ContractVerdict.as_refused(BROAD_CHECK_INCOMPLETE, adapter_name, exc.message)
-    # An omitted interpreter is not an incomplete contract, it is the common case. PR #329 made the
-    # check subprocess prepends the candidate workspace's own import roots to `sys.path` before it
-    # imports the project. The dispatcher may supply its reserved candidate interpreter for the
-    # inner suite while its outer wrapper stays on the production runtime; direct CLI callers use
-    # the interpreter they deliberately invoked. A declared interpreter still means exactly what
-    # it always did.
+    # An omitted interpreter is the common case, not an incomplete contract. The dispatcher may supply
+    # its candidate interpreter for the inner suite while the outer wrapper stays on the production
+    # runtime; direct CLI callers get the interpreter they invoked.
     if "interpreter" not in configured:
         interpreter = default_interpreter or sys.executable
         interpreter_path = Path(interpreter)
@@ -401,8 +311,7 @@ def _declared_contract(
         )
     interpreter = str(configured.get("interpreter") or "").strip()
     if not interpreter:
-        # Present but blank is a typo, not an omission: it names nothing runnable, and answering it
-        # with the wrapper's interpreter would silently run a contract nobody wrote down.
+        # Blank is a typo, not an omission: a default here would run a contract nobody wrote down.
         return ContractVerdict.as_refused(
             BROAD_CHECK_INCOMPLETE,
             adapter_name,
@@ -448,11 +357,10 @@ def _declared_contract(
 
 
 def contract_of(verdict: ContractVerdict) -> ModuleContract:
-    """The contract to run, for the side that holds the tree. Exhaustive over the three states.
+    """The contract to run, for the side that holds the tree.
 
-    There is no branch here that turns an unanswered question into permission: a verdict this side
-    cannot act on raises rather than falling through. `decide` leaves no question open once it is
-    given a workspace, so `undecidable` reaching here is a programming error and is reported as one.
+    `decide` leaves no question open once it is given a workspace, so `undecidable` or an unknown
+    state here is a programming error and raises.
     """
     if verdict.refused and verdict.refusal is not None:
         raise verdict.refusal
@@ -473,11 +381,9 @@ def module_contract(
     project_root: Path,
     default_interpreter: str = "",
 ) -> ModuleContract:
-    """The worker's own resolution: the contract to run in THIS tree, or ``ContractUnusable``.
+    """The worker's own resolution: the contract to run in this tree, or ``ContractUnusable``.
 
-    `project_root` is the workspace the check will run in, which is what the adapter schema means
-    when it resolves a relative interpreter. Having that tree, this side leaves no question open —
-    and it does not re-decide anything either: the state it acts on is the one `decide` returned.
+    `project_root` is the candidate workspace against which a relative interpreter resolves.
     """
     return contract_of(
         decide(
@@ -493,7 +399,7 @@ def candidate_receipt_refusal(binding: dict[str, Any], *, instance: Path) -> str
     """Why this project's declared broad check can never attest a candidate tree, or `""`.
 
     A standard-library `import_package` always resolves outside the candidate, so its receipt
-    fails import provenance whatever the tree holds. Refused and open contracts are the claim's.
+    fails import provenance whatever the tree holds. Refused contracts are left to the claim.
     """
     verdict = decide(binding, instance=instance, workspace=None)
     contract = verdict.contract or verdict.declared_contract
