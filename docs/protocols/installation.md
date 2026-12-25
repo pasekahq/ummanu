@@ -119,7 +119,7 @@ Diagnosis, stale draft recovery, re-onboarding and verification:
 ```bash
 python3 -P -m ummanu secret init --instance INSTANCE
 python3 -P -m ummanu secret set --instance INSTANCE --id ID --scope SCOPE --purpose PURPOSE \
-  --stdin [--environment VAR] [--materialize runtime-env|file [--materialize-path PATH]]
+  --stdin [--environment VAR] [--materialize runtime-env|file [--materialize-path PATH]|none]
 python3 -P -m ummanu secret list --instance INSTANCE
 python3 -P -m ummanu secret import --instance INSTANCE --file ENV_FILE --scope SCOPE \
   --purpose PURPOSE [--materialize runtime-env|file [--materialize-path PATH]]
@@ -131,6 +131,11 @@ A secret value never travels through argv: `set` reads stdin or `--file`; `impor
 env file (LF-separated, no comments or blank lines, one secret per variable). No command prints a value:
 `list` returns catalog metadata only; `import` and `materialize` print ids and variable names. Reading a
 value is internal API only.
+
+For an existing secret, `--environment` and `--materialize` flags that are not given keep the stored
+values, so `secret set --id ... --stdin` rotates a value without repeating the binding; the command
+prints the binding in force afterwards. An explicit `--materialize none` removes the binding, and the
+variable is gone from the env file at the next `secret materialize`.
 
 Host `runtime.env` uses a single-line subset of systemd `EnvironmentFile` syntax. The installer
 and role launchers decode the same values as systemd: interior spaces and `#` in unquoted values
