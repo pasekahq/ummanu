@@ -31,6 +31,7 @@ so the two harvest the same sources on separate schedules without clobbering eac
 
 from __future__ import annotations
 
+import argparse
 import copy
 import json
 import sys
@@ -253,11 +254,26 @@ def cmd_status() -> int:
     return 0
 
 
+COMMANDS = ("harvest", "advance", "precheck", "sessions", "status", "log-proposal")
+
+
 def main(argv=None, *, retention: DoneRetention | None = None) -> int:
     argv = list(argv or [])
     cmd = argv[0] if argv else "help"
+    if cmd not in COMMANDS:
+        print(__doc__)
+        return 0 if cmd in ("help", "-h", "--help") else 2
+    # Parsed before the command runs: `harvest --help` must not retire Done cards.
+    parser = argparse.ArgumentParser(prog=f"python3 -P -m ummanu automations retro {cmd}")
     if cmd == "harvest":
-        return cmd_harvest("--json" in argv, retention)
+        parser.add_argument("--json", action="store_true")
+    if cmd == "log-proposal":
+        parser.add_argument(
+            "--ref", required=True, action="append", help="board card reference filed this run (repeatable)"
+        )
+    ns = parser.parse_args(argv[1:])
+    if cmd == "harvest":
+        return cmd_harvest(ns.json, retention)
     if cmd == "advance":
         return cmd_advance()
     if cmd == "precheck":
@@ -266,17 +282,7 @@ def main(argv=None, *, retention: DoneRetention | None = None) -> int:
         return cmd_sessions()
     if cmd == "status":
         return cmd_status()
-    if cmd == "log-proposal":
-        import argparse
-
-        p = argparse.ArgumentParser(prog="ummanu automations retro log-proposal")
-        p.add_argument(
-            "--ref", required=True, action="append", help="board card reference filed this run (repeatable)"
-        )
-        ns = p.parse_args(argv[1:])
-        return cmd_log_proposal(ns.ref)
-    print(__doc__)
-    return 0 if cmd in ("help", "-h", "--help") else 2
+    return cmd_log_proposal(ns.ref)
 
 
 if __name__ == "__main__":

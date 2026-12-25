@@ -424,6 +424,56 @@ class UmmanuCliEntryTests(unittest.TestCase):
             )
 
 
+class CommandArgumentTests(unittest.TestCase):
+    """Help and an unknown flag exit before the command reads or writes anything."""
+
+    def _exit_code(self, argv: list[str]) -> tuple[int | str | None, str]:
+        output = io.StringIO()
+        with (
+            contextlib.redirect_stdout(output),
+            contextlib.redirect_stderr(output),
+            self.assertRaises(SystemExit) as raised,
+        ):
+            composition.main(argv)
+        return raised.exception.code, output.getvalue()
+
+    def test_every_steward_and_retro_command_answers_help_and_refuses_an_unknown_flag(self) -> None:
+        for agent, cli in (("steward", steward_cli), ("retro", retro_cli)):
+            for command in cli.COMMANDS:
+                with (
+                    self.subTest(agent=agent, command=command),
+                    mock.patch.object(cli, f"cmd_{command.replace('-', '_')}", return_value=0) as run,
+                ):
+                    for flag in ("--help", "-h"):
+                        code, output = self._exit_code([agent, command, flag])
+                        self.assertEqual(code, 0)
+                        self.assertIn(f"automations {agent} {command}", output)
+                    self.assertEqual(self._exit_code([agent, command, "--unknown"])[0], 2)
+                    run.assert_not_called()
+
+    def test_dispatch_answers_help_and_refuses_an_unknown_flag_for_every_agent(self) -> None:
+        for agent in triggered_main.AGENTS:
+            with (
+                self.subTest(agent=agent),
+                mock.patch.object(composition.dispatch, "run", return_value=0) as run,
+            ):
+                code, output = self._exit_code([agent, "dispatch", "--help"])
+                self.assertEqual(code, 0)
+                self.assertIn("--cleanup-only", output)
+                self.assertEqual(self._exit_code([agent, "dispatch", "--unknown"])[0], 2)
+                run.assert_not_called()
+
+    def test_json_still_reaches_the_commands_that_print_it(self) -> None:
+        for cli, command in ((steward_cli, "scan"), (steward_cli, "role-skills"), (retro_cli, "harvest")):
+            for flags, as_json in (([], False), (["--json"], True)):
+                with (
+                    self.subTest(command=command, as_json=as_json),
+                    mock.patch.object(cli, f"cmd_{command.replace('-', '_')}", return_value=0) as run,
+                ):
+                    self.assertEqual(cli.main([command, *flags]), 0)
+                    self.assertIs(run.call_args.args[0], as_json)
+
+
 class DispatchArgumentParityTests(unittest.TestCase):
     def test_the_variant_is_the_first_non_flag_and_cleanup_only_is_still_accepted(self) -> None:
         parsed = triggered_main.parse_dispatch_arguments(["deep-sweep"])
