@@ -120,8 +120,32 @@ class DispatcherHeadWatchdogTests(DispatcherRuntimeCase, unittest.TestCase):
             _review_chain_switch(self.runtime, task, record, record.attempt_id, readiness)
             self.assertEqual(record.review_head, "claude-opus")
 
+        [switch] = self._reviewer_switches()
+        self.assertIn("claude-opus instead of codex-reviewer", switch)
+        self.assertIn("quota spent", switch)
+        self.assertNotIn("quota resets tomorrow", switch)
+
+    def test_repeated_switch_after_another_reviewer_run_gets_its_own_comment(self) -> None:
+        self.start_dispatcher()
+        self._run_worker_to_validate()
+        self.catalog.profiles["codex-reviewer"]["fallback"] = ["claude-opus"]
+        task = self.reader.show("ummanu-510")
+        record = self._record_of()
+        exhausted = {"openai-sub": ("exhausted", "quota spent")}
+        for resources in (exhausted, {}, exhausted):
+            self.runtime.head_readiness = self.readiness_by_resource(resources)
+            readiness = self.runtime.head_readiness(record.review_head)
+            _review_chain_switch(self.runtime, task, record, record.attempt_id, readiness)
+            record.review_head_run = self.host.start_review(task, record).head_run
+
+        first, second, third = self._reviewer_switches()
+        self.assertIn("claude-opus instead of codex-reviewer", first)
+        self.assertIn("codex-reviewer instead of claude-opus", second)
+        self.assertEqual(third, first)
+
+    def _reviewer_switches(self) -> list[str]:
         comments = self.reader.show("ummanu-510")["comments"]
-        self.assertEqual(sum("claude-opus instead of codex-reviewer" in c["body"] for c in comments), 1)
+        return [c["body"] for c in comments if "Reviewer head:" in c["body"]]
 
     def test_reviewer_still_quiet_after_its_reminder_takes_the_respawn_path(self) -> None:
         self.assertEqual(self._remind_quiet_reviewer()["action"], "review-verdict-prompted")
