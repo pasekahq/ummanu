@@ -29,6 +29,7 @@ from ummanu.secret_store import (
     MATERIALIZE_FILE,
     MATERIALIZE_RUNTIME_ENV,
     MATERIALIZE_TARGETS,
+    UNSET,
     SecretStoreError,
     SecretStoreStateError,
     SecretStoreValidationError,
@@ -77,7 +78,8 @@ def add_secret_subcommands(subparsers) -> None:
     set_command.add_argument("--scope", required=True, help="'installation' or 'project:<id>'")
     set_command.add_argument("--purpose", required=True)
     set_command.add_argument("--environment", help="environment variable this value materializes into")
-    _add_target_arguments(set_command, "where this value materializes", default="none")
+    # Not given keeps the binding of an existing secret; `--materialize none` removes it.
+    _add_target_arguments(set_command, "where this value materializes", default=None)
     source = set_command.add_mutually_exclusive_group(required=True)
     source.add_argument("--file", help="read the value from this file")
     source.add_argument("--stdin", action="store_true", help="read the value from standard input")
@@ -239,17 +241,18 @@ def run_secret_init(args: argparse.Namespace) -> int:
 @_secret_command("set")
 def run_secret_set(args: argparse.Namespace) -> int:
     value = _read_value(args)
-    materialize = _materialize_spec(args)
+    materialize = _materialize_spec(args, not_given=UNSET)
     result = set_secret(
         _instance_dir(args.instance),
         secret_id=args.secret_id,
         value=value,
         scope=args.scope,
         purpose=args.purpose,
-        environment=args.environment,
+        environment=UNSET if args.environment is None else args.environment,
         materialize=materialize,
         actor=args.actor,
     )
+    # The binding in force after the command: a rotation that repeated no flag keeps the stored one.
     return {
         "ok": True,
         "op": "set",
@@ -258,6 +261,8 @@ def run_secret_set(args: argparse.Namespace) -> int:
         "bytes": len(value),
         "created": result.created,
         "commit": result.commit,
+        "environment": result.environment,
+        "materialize": result.materialize,
     }
 
 
@@ -338,10 +343,18 @@ def run_secret_materialize(args: argparse.Namespace) -> int:
     }
 
 
-def _materialize_spec(args: argparse.Namespace) -> dict[str, str] | None:
-    """Turn the two target flags into the instruction the catalog stores."""
-    choice = getattr(args, "materialize", "none")
+def _materialize_spec(args: argparse.Namespace, *, not_given: object = None) -> dict[str, str] | None:
+    """Turn the two target flags into the instruction the catalog stores.
+
+    A `--materialize` flag that was not given answers `not_given`, so `secret set` can keep the
+    stored binding of an existing secret; `--materialize none` still removes it.
+    """
+    choice = getattr(args, "materialize", None)
     path = getattr(args, "materialize_path", None)
+    if choice is None:
+        if path:
+            raise SecretStoreValidationError("--materialize-path needs --materialize " + MATERIALIZE_FILE)
+        return not_given
     if choice == "none":
         if path:
             raise SecretStoreValidationError("--materialize-path needs --materialize " + MATERIALIZE_FILE)

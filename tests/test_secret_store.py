@@ -354,6 +354,84 @@ class RoundTripCase(SecretStoreCase):
         )
         self.assertEqual(read_secret(self.instance_dir, "openrouter.api-token"), b"sk-live-value")
 
+    def test_rotating_a_value_without_flags_keeps_the_stored_binding(self) -> None:
+        set_secret(
+            self.instance_dir,
+            secret_id="service.token",
+            value=b"first-value",
+            scope="installation",
+            purpose="service credential",
+            actor="tester",
+            environment="SERVICE_TOKEN",
+            materialize={"target": "runtime-env"},
+        )
+
+        # A rotation that repeats neither flag keeps the binding (#1108) and reports it.
+        rotated = set_secret(
+            self.instance_dir,
+            secret_id="service.token",
+            value=b"second-value",
+            scope="installation",
+            purpose="service credential",
+            actor="tester",
+        )
+        self.assertEqual(rotated.environment, "SERVICE_TOKEN")
+        self.assertEqual(rotated.materialize, {"target": "runtime-env", "order": 0})
+
+        materialize_secrets(self.instance_dir)
+        env_text = secret_store.role_env.runtime_env_path().read_text(encoding="utf-8")
+        self.assertIn("SERVICE_TOKEN=second-value", env_text)
+
+    def test_rotating_a_value_with_materialize_none_removes_the_binding(self) -> None:
+        # Two variables, as in the report: the file is rewritten while the other secret still
+        # claims it, so the removed binding's line is gone after the next materialize.
+        for secret_id, variable, value in (
+            ("service.token", "SERVICE_TOKEN", b"first-value"),
+            ("other.token", "OTHER_TOKEN", b"other-value"),
+        ):
+            set_secret(
+                self.instance_dir,
+                secret_id=secret_id,
+                value=value,
+                scope="installation",
+                purpose="service credential",
+                actor="tester",
+                environment=variable,
+                materialize={"target": "runtime-env"},
+            )
+        materialize_secrets(self.instance_dir)
+        env_path = secret_store.role_env.runtime_env_path()
+        self.assertIn("SERVICE_TOKEN=first-value", env_path.read_text(encoding="utf-8"))
+
+        rotated = set_secret(
+            self.instance_dir,
+            secret_id="service.token",
+            value=b"second-value",
+            scope="installation",
+            purpose="service credential",
+            actor="tester",
+            materialize=None,
+        )
+        self.assertIsNone(rotated.materialize)
+        self.assertEqual(rotated.environment, "SERVICE_TOKEN")
+
+        materialize_secrets(self.instance_dir)
+        env_text = env_path.read_text(encoding="utf-8")
+        self.assertNotIn("SERVICE_TOKEN", env_text)
+        self.assertIn("OTHER_TOKEN=other-value", env_text)
+
+    def test_a_new_secret_without_flags_still_gets_no_binding(self) -> None:
+        result = set_secret(
+            self.instance_dir,
+            secret_id="plain.value",
+            value=b"a value that is never materialized",
+            scope="installation",
+            purpose="kept for recovery only",
+            actor="tester",
+        )
+        self.assertIsNone(result.environment)
+        self.assertIsNone(result.materialize)
+
     def test_multiline_and_binary_values_survive_unchanged(self) -> None:
         multiline = b"-----BEGIN CERTIFICATE-----\nline one\r\nline two\n\n  trailing spaces   \n"
         binary = bytes(range(256)) * 4
