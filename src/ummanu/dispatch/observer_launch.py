@@ -180,7 +180,7 @@ def _write_launch_intent(
         pid_file = record.pid_file or str(runtime.host.observer_pid_file(ref))
     except Exception as exc:  # noqa: BLE001 - observer bookkeeping never fails the tick
         # An intent without a workspace or pid file could neither find its head again nor read its liveness.
-        return f"{type(exc).__name__}: {exc}"
+        return f"observer launch intent could not be persisted: {type(exc).__name__}: {exc}"
     run_id = uuid.uuid4().hex
     preflight_run: dict[str, Any] | None = None
     attest = getattr(runtime.host, "preflight_codex_run", None)
@@ -235,7 +235,7 @@ def _write_launch_intent(
                 setattr(record, name, value)
         # `to_json` omits an empty fallback, so the loop above does not restore it.
         record.fallback_head = str(previous.get("fallback_head") or "")
-        return f"{type(exc).__name__}: {exc}"
+        return f"observer launch intent could not be persisted: {type(exc).__name__}: {exc}"
     return None
 
 

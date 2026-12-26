@@ -261,6 +261,7 @@ def observer_unreachable(record: ObserverRecord) -> bool:
     return (
         delivery.stage != DeliveryStage.IDLE
         and delivery.replacements >= OBSERVER_MAX_REPLACEMENTS
+        and delivery.last_failure_method != "observer-launch"
         and delivery.attempts >= observer_wake_max_attempts()
     )
 

@@ -162,6 +162,20 @@ class ObserverGitWorkspaceTests(unittest.TestCase):
 
     # -- the supervised observer -----------------------------------------------------------------
 
+    def test_launch_retries_an_unfinished_observer_root_commit(self) -> None:
+        repo = observer_root_repo(self.data_dir)
+        repo.mkdir(parents=True)
+        git(repo, "init", "--initial-branch", OBSERVER_REPO_BRANCH)
+        lock = repo / ".git" / "index.lock"
+        lock.touch()
+        with self.assertRaises(HostError):
+            self.prepare(SUPERVISED_HEAD)
+        lock.unlink()
+
+        self.prepare(SUPERVISED_HEAD)
+        self.assertEqual(git(self.git_path, "rev-parse", "HEAD"), git(repo, "rev-parse", OBSERVER_REPO_BRANCH))
+        self.assertEqual(git(repo, "rev-list", "--count", "HEAD"), "1")
+
     def test_a_local_pty_observer_is_a_detached_git_worktree_with_no_orca_argv_from_intent_to_removal(self) -> None:
         intent = self.host.observer_workspace(REF)
         self.assertEqual(intent, str(self.git_path))
