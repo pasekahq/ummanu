@@ -722,6 +722,60 @@ class ObserverLifecycleTests(TwoOpenSprintAdmission, unittest.TestCase):
         self.assertNotIn("stop_observer_if_quiescent", self.host.calls)
         self.assertEqual(self.observers()["sprint:1"].launches, 2)
 
+    def test_launch_failures_do_not_spend_the_replacement_wake_budget(self) -> None:
+        self.open_sprint()
+        self.board.save_metadata(12, sprint_ref="sprint:1")
+        self.runtime.production_tick()
+        self.writer.comment(
+            role="dispatcher",
+            actor="dispatcher",
+            reference="ummanu-510",
+            body="card changed",
+            request_id="replacement-retry-event",
+        )
+        self.host.observer_status_result = {"last_activity": time.time(), "idle": True}
+        limit = observer_wake_max_attempts()
+        with mock.patch.object(self.host, "nudge_observer", side_effect=HostError("wake refused")):
+            # Reach the last replacement, with one refused wake left on the current head.
+            for _ in range(2 * limit - 1):
+                self.runtime.production_tick()
+                self.expire_wake_retry()
+                self.age_delivery(observer_ack_deadline_seconds() + 1, deadline=True)
+            self.host.fail_observer_reason = "terminal unavailable"
+            for _ in range(limit):
+                self.runtime.production_tick()
+                self.expire_launch_retry()
+                self.expire_wake_retry()
+            self.host.fail_observer_reason = ""
+            launched = self.runtime.production_tick()
+            self.age_delivery(observer_ack_deadline_seconds() + 1, deadline=True)
+            retry = self.runtime.production_tick()
+
+        delivery = self.observers()["sprint:1"].delivery
+        self.assertEqual(delivery.launch_delivery_failures, limit)
+        self.assertEqual(delivery.replacements, 2)
+        for result in (launched, retry):
+            reasons = [row["observer_reason"] for row in self.actions(result, "observer-fence")]
+            self.assertNotIn("observer_unreachable", reasons)
+        self.assertEqual([row["action"] for row in self.actions(retry)], ["observer-wake-deferred"])
+
+    def test_observer_policy_refusal_blocks_the_next_launch(self) -> None:
+        self.open_sprint()
+        with mock.patch.object(
+            self.host, "preflight_codex_run", create=True, side_effect=HostError("policy refused")
+        ) as preflight:
+            first = self.runtime.production_tick()
+            self.expire_launch_retry()
+            again = self.runtime.production_tick()
+
+        for result in (first, again):
+            [action] = self.actions(result)
+            self.assertEqual(action["action"], "codex-fanout-policy-blocked")
+            self.assertIn("policy refused", action["reason"])
+        roles = [call.kwargs["role"] for call in preflight.call_args_list]
+        self.assertEqual(roles.count("observer"), 1)
+        self.assertEqual(self.host.observers, [])
+
     def test_a_batch_no_head_takes_stops_replacing_after_two_heads_and_stays_fenced(self) -> None:
         self.open_sprint()
         self.board.save_metadata(12, sprint_ref="sprint:1")

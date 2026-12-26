@@ -439,6 +439,11 @@ Claims, routing, reports, validation telemetry and observer-authored writes do n
 prompt; the next ordinary reconciliation reads one durable audit snapshot and closes the batch only on
 the matching resume. Delivery never polls the board or calls an observer-facing `Monitor` command.
 
+A replacement that starts or is adopted gets its full wake retry budget. Failed launches still count
+in delivery evidence. A refused Codex fan-out check blocks the observer without a scheduled retry.
+If the dispatcher stopped after initialising the observer repository, the next launch finishes the
+root commit before creating a workspace.
+
 #### Post-merge CI
 
 After a release, the observer is woken on the post-merge CI result, not on the merge. When a release

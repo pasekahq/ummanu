@@ -98,6 +98,7 @@ def _adopt_launch_intent(
     record.pending_launch = 0
     record.head_possible = True
     record.abandoned_handle = False
+    record.delivery.attempts = 0
     record.state = "running"
     record.state_reason = ""
     record.last_action = "adopted"
@@ -295,7 +296,7 @@ def _launch_observer(
             ref,
             record,
             head=head,
-            reason=f"observer launch intent could not be persisted: {intent}",
+            reason=intent,
         )
     _bind_codex_provider_ingress(runtime, payload, observers, ref, record)
     try:
@@ -399,6 +400,7 @@ def _launch_observer(
     record.bound = True
     record.head_possible = True
     record.workspace_live = True
+    record.delivery.attempts = 0
     record.state = "running"
     record.state_reason = ""
     record.launched_at = now

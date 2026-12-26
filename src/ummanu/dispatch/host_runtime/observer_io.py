@@ -104,6 +104,8 @@ class ObserverHostMixin:
                 ],
                 "observer repo init",
             )
+        # A tick can stop between git init and the first commit.
+        if self._observer_git(["rev-parse", "--verify", "--quiet", "HEAD"], repo).returncode == 1:
             self._run(
                 [
                     "git",
