@@ -359,12 +359,15 @@ def observe(
     )
 
 
-def _load_state(path: Path) -> dict[str, Any]:
+def _load_state(path: Path) -> dict[str, Any] | None:
+    """Only a missing state can be initialized. None means the existing state is unavailable."""
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
     except (OSError, UnicodeError, ValueError):
-        payload = {}
-    return payload if isinstance(payload, dict) else {}
+        return None
+    return payload if isinstance(payload, dict) else None
 
 
 def _write_json_atomic(path: Path, payload: Mapping[str, Any]) -> None:
@@ -464,19 +467,25 @@ def record_diagnostic(state_path: str | Path, provenance: RuntimeProvenance) -> 
     """Atomically publish the one diagnostic an unimportable dispatcher can leave behind."""
     path = Path(state_path)
     payload = _load_state(path)
-    previous = payload.get("runtime_provenance")
     if provenance.valid:
+        if payload is None:
+            return
+        previous = payload.get("runtime_provenance")
         # A valid preflight is not yet a successful tick: it only supersedes an earlier refusal, and
         # the command that follows records the healthy tick and closes its incident.
         if not isinstance(previous, Mapping) or previous.get("status") != "refused":
             return
         payload["runtime_provenance"] = {"status": "valid", "at": _now(), "observation": provenance.as_dict()}
     else:
-        payload["runtime_provenance"] = {
+        refusal = {
             "status": "refused",
             "at": _now(),
             "observation": provenance.as_dict(),
         }
+        if payload is None:
+            _write_json_atomic(path.with_suffix(".preflight.json"), {"runtime_provenance": refusal})
+            return
+        payload["runtime_provenance"] = refusal
         _record_refusal_telemetry(payload, provenance)
     payload.setdefault("version", 1)
     payload.setdefault("mode", "production")
