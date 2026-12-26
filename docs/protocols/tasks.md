@@ -475,8 +475,9 @@ with its recorded answer still settled. Initial and answer follow-ups use one cu
 rule: closed/superseded cards and new handovers win over turn outcomes; failed execution escalates
 immediately, and queued/running or not-yet-submitted work escalates at 30 minutes from the durable
 claim or answer time. Retries preserve that clock and submission ID. An unavailable PO read is degraded
-evidence. An interrupted follow-up retains the intentional stop; an interrupted initial turn keeps
-its existing Blocked route. Another owner turn requires another explicit handover.
+evidence. A follow-up stopped by the owner waits without escalation. Any other interruption of the
+follow-up triggers one immediate escalation for the answer episode. An interrupted initial turn goes
+to Blocked. Another owner turn requires another explicit handover.
 
 Recording an answer applies no standing grant. The PO may quote/reference an already recorded
 standing decision as its basis. New sprint authority goes through `sprint record-owner-decisions`

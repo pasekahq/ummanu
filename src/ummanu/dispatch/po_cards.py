@@ -7,10 +7,10 @@ Request ids derive from the card ref and claim attempt and stay on the record (`
 unanswered resolve or submit repeats under the same id: a fresh one could open a second PO session. A
 silent service leaves the card In progress and the tick degraded.
 
-After the submit each tick reads the PO store, never the service. A turn that ends completed or
-interrupted with the card still In progress Blocks it (an interrupted owner-answer turn waits); a
-failed turn, or 30 minutes without the required response, escalates the episode. An input the service
-set aside never becomes a turn, so it Blocks the card.
+After the submit each tick reads the PO store, never the service. A completed turn, an interrupted
+initial turn or an input set aside Blocks an unfinished card. An interrupted owner-answer turn waits
+only if the owner stopped it. Other interruptions of that turn escalate the episode, as do execution
+failure and 30 minutes without the required response.
 
 The card's facts are frozen with the text because the service binds the submit id to both. Only the
 service evaluates production rights on them, and it refuses nothing: a production the sprint does not
@@ -66,7 +66,7 @@ from ummanu.po.client import (
     ServiceUnavailable,
 )
 from ummanu.po.queue import QueuedInput
-from ummanu.po.runner import po_provider_error
+from ummanu.po.runner import STOPPED_REASON, po_provider_error
 from ummanu.po.store import (
     COMPLETED,
     FAILED,
@@ -875,8 +875,9 @@ def _episode_outcome(
             f"the PO service set the {subject} aside and will not run it: "
             f"{set_aside.get('reason') or 'no reason recorded'}",
         )
-    if turn is not None and turn.state in {COMPLETED, INTERRUPTED}:
-        if turn.state == INTERRUPTED and answer:
+    failed = turn is not None and turn.state == FAILED
+    if turn is not None and turn.state == INTERRUPTED and answer:
+        if turn.reason == STOPPED_REASON:
             return _waiting(
                 record,
                 ref,
@@ -884,6 +885,8 @@ def _episode_outcome(
                 "the recorded owner answer reached the PO, but its turn was interrupted; "
                 "a new owner comment requires a new explicit handover for a new question",
             )
+        failed = True
+    elif turn is not None and turn.state in {COMPLETED, INTERRUPTED}:
         return _block(
             runtime,
             current,
@@ -892,7 +895,6 @@ def _episode_outcome(
             record.attempt_id,
             f"PO turn {turn.session_id}/{turn.seq} ended {turn.state} without completing the card",
         )
-    failed = turn is not None and turn.state == FAILED
     if episode is not None and (failed or time.time() - _utc_timestamp(episode["occurred_at"]) >= 30 * 60):
         from ummanu.kernel.errors import TaskError
 
