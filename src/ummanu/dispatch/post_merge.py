@@ -298,10 +298,17 @@ def _read_ci(runtime: Any, watch: dict[str, Any]) -> dict[str, Any] | None:
         repo = str(watch["repo"])
         required = _required_checks(host, {"project": project})
         run_pages, pages, status = _fetch_answers(host, repo, sha)
+        reading = read_merge_ci(
+            run_pages,
+            pages,
+            status,
+            sha,
+            required,
+            lambda run_id: _answer(host, f"repos/{repo}/actions/runs/{run_id}"),
+        )
     except (HostError, OSError, ValueError, TypeError, AttributeError) as exc:
         watch["last_state"] = safe_one_line(f"CI unreadable: {exc}", limit=300)
         return None
-    reading = read_merge_ci(run_pages, pages, status, sha, required)
     runs = _runs(repo, list(reading.checks))
     if runs:
         watch["last_runs"] = runs
@@ -426,16 +433,10 @@ def read_merge_ci(
     status_answer: str | None,
     sha: str,
     required: list[str],
+    run_by_id: Callable[[str], str | None],
 ) -> CiReading:
-    """The one place raw `gh` answers for the merge commit become a result.
-
-    `green` or `red` needs a complete and exact reading, else it is pending: every page and the combined
-    status have the expected shape and add up to their `total_count`; every check run and the status name
-    exactly `sha`; and a check run that has not passed belongs to a listed workflow run, when it names one.
-    Checks of `dynamic` runs and those `without_superseded` drops do not count.
-
-    The gate's rollup then decides: a terminal failure is red even while a required check is not posted.
-    Without `required`, an unfinished workflow run that is not `dynamic` holds a green.
+    """Judge complete answers for one merge SHA, recovering unlisted runs before the gate rollup.
+    Dynamic and superseded checks do not count. An incomplete reading stays pending.
     """
 
     def pending(reason: str, seen: list[dict[str, Any]] | None = None) -> CiReading:
@@ -451,6 +452,20 @@ def read_merge_ci(
         return pending(short, runs)
     if not all(_count(run.get("id")) is not None for run in workflow_runs):
         return pending("a workflow run has no id", runs)
+    listed = {str(run["id"]) for run in workflow_runs}
+    for item in runs:
+        run_id = _actions_run_id(item)
+        if not run_id or run_id in listed:
+            continue
+        detail = _json_object(run_by_id(run_id))
+        if detail is None or str(_count(detail.get("id"))) != run_id:
+            return pending(f"workflow run {run_id} is not readable yet", runs)
+        if detail.get("head_sha") != sha:
+            return pending(f"workflow run {run_id} does not name the merge commit", runs)
+        if not isinstance(detail.get("event"), str) or not detail["event"].strip():
+            return pending(f"workflow run {run_id} has no event", runs)
+        workflow_runs.append(detail)
+        listed.add(run_id)
     managed = {str(run["id"]) for run in workflow_runs if run.get("event") == "dynamic"}
     runs = [item for item in runs if _actions_run_id(item) not in managed]
     for item in runs:
@@ -462,9 +477,6 @@ def read_merge_ci(
         conclusion = item.get("conclusion")
         if status.lower() == "completed" and (not isinstance(conclusion, str) or not conclusion):
             return pending(f"check run {safe_one_line(item['name'])} completed without a conclusion", runs)
-    listed = {str(run["id"]) for run in workflow_runs}
-    if any(_actions_run_id(item) not in listed | {""} and _check_result(item) != "pass" for item in runs):
-        return pending("a check run belongs to a workflow run that is not listed yet", runs)
     runs = without_superseded(runs, workflow_runs)
     combined = _json_object(status_answer)
     statuses = combined.get("statuses") if combined is not None else None

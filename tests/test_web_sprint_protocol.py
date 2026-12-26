@@ -1510,12 +1510,14 @@ class WaitingSourceIsolationTests(SprintWorkFixture):
             payload = {"phase": "production", "records": {}, "observers": {}, "post_merge_watches": watched}
             state.write_text(json.dumps(payload), encoding="utf-8")
 
+        watch["last_state"] = "waiting for run 777"
         write({card: watch})
         for operation, work in self._work(reference):
             with self.subTest(operation=operation):
                 waiting = work["waiting"]
                 self.assertEqual(waiting["state"], sprint_waits.WAITING_WAITING)
                 self.assertIn(f"watching the CI of {sha[:12]} on main since 2026-09-05T23:13:20Z", waiting["reason"])
+                self.assertIn(watch["last_state"], waiting["reason"])
                 self.assertEqual(waiting["card"], card)
 
         write({card: {**watch, "result": {"result": "green"}}})

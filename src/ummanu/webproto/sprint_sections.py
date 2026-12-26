@@ -529,9 +529,13 @@ class SprintSections(SectionSet):
             base = str(watch.get("base") or "") or "the base"
             started = watch.get("started_at")
             since = f" since {sources.isoformat(float(started))}" if isinstance(started, int | float) else ""
+            reason = f"{current} is merged: the dispatcher is watching the CI of {sha} on {base}{since}"
+            last_state = watch.get("last_state")
+            if isinstance(last_state, str) and last_state:
+                reason += f" ({last_state})"
             return {
                 "state": WAITING_WAITING,
-                "reason": f"{current} is merged: the dispatcher is watching the CI of {sha} on {base}{since}",
+                "reason": reason,
                 "card": current,
             }
 
