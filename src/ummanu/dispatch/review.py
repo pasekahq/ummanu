@@ -704,17 +704,14 @@ def reviewer_pending_liveness(
             runtime,
             payload,
             records,
-            ref,
+            task,
             record,
             launch_intent(record),
             REVIEW_ROLE,
             step,
             readiness=str(delivery.get("state") or ""),
             attempts=int(delivery.get("attempts") or 0),
-            reason=(
-                f"the reviewer's handoff stayed pending and {why}; it has been stopped and the "
-                "launch is made again"
-            ),
+            reason=f"the reviewer's handoff stayed pending and {why}",
         )
     if durable_view(record) != written:
         records[ref] = record

@@ -873,6 +873,9 @@ class DispatcherRecord:
     review_head_run: PersistedHeadRun = field(default_factory=PersistedHeadRun)
     worker_run: PersistedRoutingHeadSnapshot = field(default_factory=PersistedRoutingHeadSnapshot)
     review_run: PersistedRoutingHeadSnapshot = field(default_factory=PersistedRoutingHeadSnapshot)
+    # Confirmed stops without delivery across replacement heads. A green reviewer uses the
+    # review infrastructure budget instead, so its candidate stays available to the operator.
+    undeliverable_launches: int = 0
     # Consecutive ticks whose reviewer launch came up but could not be finished and kept its intent. This
     # never blocks the card, since the head may still be running; past the stuck ceiling one operator
     # escalation is emitted. Reset when a reviewer takes the checkout.
@@ -1043,6 +1046,9 @@ class DispatcherRecord:
             "review_head_run": self.review_head_run.to_json(),
             "worker_run": self.worker_run.to_json(),
             "review_run": self.review_run.to_json(),
+            **(
+                {"undeliverable_launches": self.undeliverable_launches} if self.undeliverable_launches else {}
+            ),
             "review_launch_aborts": self.review_launch_aborts,
             "review_infra_failures": self.review_infra_failures,
             "review_infra_error": self.review_infra_error,
@@ -1168,6 +1174,7 @@ class DispatcherRecord:
             worker_leaf=str(payload.get("worker_leaf") or ""),
             worker_pid_file=str(payload.get("worker_pid_file") or ""),
             review_pid_file=str(payload.get("review_pid_file") or ""),
+            undeliverable_launches=int(payload.get("undeliverable_launches") or 0),
             review_launch_aborts=int(payload.get("review_launch_aborts") or 0),
             review_infra_failures=int(payload.get("review_infra_failures") or 0),
             review_infra_error=str(payload.get("review_infra_error") or ""),

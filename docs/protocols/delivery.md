@@ -491,8 +491,9 @@ refuses an undelivered launch: no claim, no routing event, no `review_starting`,
 `UMMANU_LAUNCH_DELIVERY_MAX_ATTEMPTS` (default 5). Inside it, a reviewer re-delivers the *same*
 immutable pointer at the same path over the exact recorded run (the document body never enters the
 terminal), so an interrupted tick resumes one delivery transaction. Past the ceiling the head is
-stopped through its own intent and the ordinary path launches again; a stop the host will not confirm
-keeps the intent.
+stopped through its own intent. Only confirmed stops count toward the
+[launch limit](../OPERATIONS.md#worker-and-reviewer-launch-intent),
+including a reviewer handoff that exhausted its progress checks. An unconfirmed stop keeps the intent.
 
 This covers delivery and adoption only; it does not change watchdog rungs or the `healthy_quiet`
 ceiling. Ordering with the headless recovery below: the delivery-evidence refusal runs first inside
