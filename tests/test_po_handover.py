@@ -59,6 +59,7 @@ from ummanu.dispatch.po_cards import (
 from ummanu.dispatch.state import attempt_request_id
 from ummanu.po import store as po_store
 from ummanu.po.queue import PoQueue
+from ummanu.po.runner import RERUN_INTERRUPTED_REASON
 from ummanu.po.service import PoService
 from ummanu.po.sprints import SprintRecord
 from ummanu.tasks import TaskError, TaskReader, TaskWriter
@@ -471,6 +472,25 @@ class EscalationTests(WriterFixture):
         [event] = self.client.owner_events.of_kind("po_card_escalated")
         self.assertIn("execution failed", event.text)
 
+    def test_answer_interrupted_by_a_restart_escalates_once(self) -> None:
+        runtime = self.runtime(po_store.INTERRUPTED)
+        self.writer.audit.committed["claim-episode"]["request_id"] = attempt_request_id(
+            "attempt", "claim", REF
+        )
+        self.hand_over()
+        self.writer.comment(role="owner", actor="owner", reference=REF, body="Approved.", request_id="answer")
+        answer = attention_record(self.card, OWNER_ANSWER)
+        runtime.po.turn.return_value.reason = RERUN_INTERRUPTED_REASON
+
+        for _ in range(2):
+            advance_po_card(runtime, self.card, {}, {}, "restart")
+            events = self.client.owner_events.of_kind("po_card_escalated")
+            self.assertEqual(len(events), 1)
+            self.assertIn(RERUN_INTERRUPTED_REASON, events[0].text)
+            self.assertEqual(attention_record(self.card, "owner_escalation")["episode"], answer["event_id"])
+        self.assertEqual(self.card["state"], "in_progress")
+        runtime.po.submit.assert_not_called()
+
     def test_handover_replaces_escalation_and_answer_replaces_handover(self) -> None:
         self.advance(self.runtime(), 1800)
         escalation = self.client.owner_events.of_kind("po_card_escalated")[0]
@@ -842,17 +862,18 @@ class OwnerAnswerDispatchTests(HandedOverFixture):
         self.assertEqual(self.cards.card["state"], "in_progress")
         self.assertIsNone(attention_record(self.cards.card, "owner_escalation"))
 
-    def test_interrupted_followup_and_unavailable_store_do_not_claim_execution_failure(self) -> None:
+    def test_owner_stopped_followup_and_unavailable_store_do_not_claim_execution_failure(self) -> None:
         from ummanu.po.store import PoStoreError
+
         runtime, session = self.submitted_card()
         self.hand_over()
-        self.owner_says("Approved.", "evt-owner-stop")
+        self.owner_says("GATE Approved.", "evt-owner-stop")
         self.tick(runtime)
-        self.settled(session, 3)
+        self.reached_gate(session, 3)
+        self.assertTrue(self.services[0].stop_turn(session_id=session, seq=3)["stopped"])
         answer = attention_record(self.cards.card, OWNER_ANSWER)
         start = datetime.fromisoformat(answer["at"]).timestamp()
-        with mock.patch.object(runtime.po, "turn", return_value=SimpleNamespace(state="interrupted")), mock.patch(
-                "ummanu.dispatch.po_cards.time.time", return_value=start + 7200):
+        with mock.patch("ummanu.dispatch.po_cards.time.time", return_value=start + 7200):
             self.assertEqual(self.tick(runtime)["action"], "po-card-owner-answer-turn-ended")
         with mock.patch.object(runtime.po, "turn", side_effect=PoStoreError("unavailable")):
             outcome = self.tick(runtime)
