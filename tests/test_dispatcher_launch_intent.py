@@ -2532,14 +2532,8 @@ class LaunchIntentTests(unittest.TestCase):
         self.assertNotEqual(record.state, "claimed")
         self.assertTrue(self.stored_intent(), "and the intent survives for the next tick")
 
-    def test_a_head_that_never_accepts_its_pointer_is_replaced_within_a_bounded_window(self) -> None:
-        """It never sits indefinitely while the card reports progress.
-
-        The refusal is bounded on purpose: past the ceiling the head is stopped through its own
-        intent — stopped first, so nothing is ever opened beside it — and the ordinary path makes
-        the launch again.
-        """
-        self.host.fail_prepare_error = HeadLaunchAborted(
+    def _worker_dialog(self) -> HeadLaunchAborted:
+        return HeadLaunchAborted(
             "the launch nudge was not confirmed delivered",
             handle="term:leftover",
             leaf="leaf:leftover",
@@ -2553,17 +2547,69 @@ class LaunchIntentTests(unittest.TestCase):
                 "pre_delivery_before": "unknown-dialog",
             },
         )
+
+    def _tick_delivery_due(self) -> dict:
+        payload = self.runtime.production_state.load()
+        delivery = payload["records"][REF].get("launch_intent", {}).get("delivery")
+        if delivery:
+            delivery["next_at"] = 0.0
+            self.runtime.production_state.save(payload)
+        return self.tick()
+
+    def _exhaust_launch(self) -> dict:
+        for _ in range(LAUNCH_DELIVERY_MAX_ATTEMPTS + 1):
+            outcome = self._tick_delivery_due()
+            if not self.stored_intent() or outcome.get("action", "").endswith("-stop-unconfirmed"):
+                return outcome
+        self.fail("the launch did not reach its delivery ceiling")
+
+    def test_repeated_worker_dialogs_block_once_only_after_confirmed_stops(self) -> None:
+        self.host.fail_prepare_error = self._worker_dialog()
+        for _ in range(2):
+            self.assertEqual(self.tick()["action"], "worker-launch-aborted")
+            self.assertEqual(self._exhaust_launch()["action"], "worker-launch-undeliverable")
+        self.assertEqual(self.tick()["action"], "worker-launch-aborted")
+        self.host.fail_stop_head_reason = "stop refused"
+        self.assertEqual(self._exhaust_launch()["action"], "worker-stop-unconfirmed")
+        self.assertTrue(self.stored_intent())
+        self.assertEqual(self.reader.show(REF)["state"], "in_progress")
+        self.host.fail_stop_head_reason = ""
+        self.assertEqual(self.tick()["status"], "blocked")
+        self.runtime.production_tick()
+        task = self.reader.show(REF)
+        self.assertEqual(task["state"], "blocked")
+        notes = [c["body"] for c in task["comments"] if "infrastructure" in c["body"]]
+        self.assertEqual(len(notes), 1)
+        self.assertIn("never accepted", notes[0])
+
+    def test_worker_delivery_clears_prior_undeliverable_launches(self) -> None:
+        self.host.fail_prepare_error = self._worker_dialog()
+        self.tick()
+        self.assertEqual(self._exhaust_launch()["action"], "worker-launch-undeliverable")
+        record = self.record()
+        assert record is not None
+        self.assertEqual(record.undeliverable_launches, 1)
+        self.host.fail_prepare_error = None
+        self.tick()
+        record = self.record()
+        assert record is not None
+        self.assertEqual(record.state, "claimed")
+        self.assertEqual(record.undeliverable_launches, 0)
+
+    def test_a_head_that_never_accepts_its_pointer_is_replaced_within_a_bounded_window(self) -> None:
+        """It never sits indefinitely while the card reports progress.
+
+        The refusal is bounded on purpose: past the ceiling the head is stopped through its own
+        intent — stopped first, so nothing is ever opened beside it — and the ordinary path makes
+        the launch again.
+        """
+        self.host.fail_prepare_error = self._worker_dialog()
         self.tick()
         self.host.fail_prepare_error = None
 
         actions: list[str] = []
         for _ in range(LAUNCH_DELIVERY_MAX_ATTEMPTS + 1):
-            payload = self.runtime.production_state.load()
-            delivery = payload["records"][REF].get("launch_intent", {}).get("delivery")
-            if delivery:
-                delivery["next_at"] = 0.0
-                self.runtime.production_state.save(payload)
-            actions.append(self.tick()["action"])
+            actions.append(self._tick_delivery_due()["action"])
 
         self.assertIn("worker-launch-undelivered", actions)
         self.assertIn("worker-launch-undeliverable", actions)
@@ -2812,9 +2858,7 @@ class LaunchIntentTests(unittest.TestCase):
         self.assertEqual(self.host.calls.count("nudge_review_delivery"), 1)
         self.assertEqual(self.host.calls.count("freeze_worker"), 1)
 
-    def test_busy_retry_does_not_adopt_when_payload_remains_in_composer(self) -> None:
-        """A started turn is not a document receipt when the composer still holds the payload."""
-        self.run_to_validate()
+    def _launch_busy_reviewer(self) -> None:
         evidence = {
             "subject": "reviewer-launch",
             "handle": f"review:{REF}",
@@ -2847,6 +2891,48 @@ class LaunchIntentTests(unittest.TestCase):
         with mock.patch.object(self.host, "start_review", side_effect=busy_before_send):
             self.assertEqual(self.tick()["action"], "review-launch-busy")
 
+    def _defer_busy_reviewer(self) -> None:
+        self.run_to_validate()
+        self.host.review_status_result = {"known": True, "live": False, "reason": "missing-terminal"}
+        self.host.fail_review_delivery_retry_error = HeadLaunchAborted(
+            "busy", evidence={"subject": "reviewer-launch", "readiness_state": "busy"}
+        )
+
+    def test_busy_reviewers_spend_the_green_candidate_infrastructure_limit(self) -> None:
+        self._defer_busy_reviewer()
+        with mock.patch.dict(os.environ, {"UMMANU_REVIEW_INFRA_RETRY_ATTEMPTS": "2"}):
+            self._launch_busy_reviewer()
+            self.assertEqual(self._exhaust_launch()["action"], "review-launch-undeliverable")
+            self._launch_busy_reviewer()
+            self.assertEqual(self._exhaust_launch()["status"], "blocked")
+        self.runtime.production_tick()
+        task = self.reader.show(REF)
+        self.assertEqual(task["state"], "blocked")
+        self.assertIn("reviewer infrastructure failed", task["comments"][-1]["body"])
+        record = self.record()
+        assert record is not None
+        self.assertEqual(record.review_infra_failures, 2)
+        self.assertEqual(record.gate_state, "green")
+
+    def test_reviewer_adoption_ends_the_undeliverable_episode(self) -> None:
+        self._defer_busy_reviewer()
+        self._launch_busy_reviewer()
+        self.assertEqual(self._exhaust_launch()["action"], "review-launch-undeliverable")
+        record = self.record()
+        assert record is not None
+        self.assertEqual(record.review_infra_failures, 1)
+        self.host.fail_review_delivery_retry_error = None
+        self._launch_busy_reviewer()
+        self.assertEqual(self._tick_delivery_due()["action"], "review-launch-adopted")
+        record = self.record()
+        assert record is not None
+        self.assertEqual(record.review_infra_failures, 0)
+        self.assertEqual(record.review_infra_error, "")
+
+    def test_busy_retry_does_not_adopt_when_payload_remains_in_composer(self) -> None:
+        """A started turn is not a document receipt when the composer still holds the payload."""
+        self.run_to_validate()
+        self._launch_busy_reviewer()
         payload = self.runtime.production_state.load()
         payload["records"][REF]["launch_intent"]["delivery"]["next_at"] = 0.0
         self.runtime.production_state.save(payload)

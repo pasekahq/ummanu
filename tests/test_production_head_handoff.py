@@ -1652,6 +1652,7 @@ class AReviewerPendingHandoffAnswersToTheSharedLivenessRuleTests(HandoffTestCase
                 break
             self.clock.advance(7200.0)
         self.assertEqual(outcomes[-1]["action"], "review-launch-undeliverable")
+        self.assertEqual(self.record.undeliverable_launches, 1)
         self.assertLessEqual(len(outcomes), 4, "three scheduled looks, then the existing end")
         self.assertEqual(outcomes[0]["action"], "review-launch-handoff-pending")
         self.runtime.host.stop_review.assert_called_once()

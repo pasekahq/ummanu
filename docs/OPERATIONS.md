@@ -1633,8 +1633,11 @@ resume). Delivery contracts are in
 - `worker-launch-undelivered` / `review-launch-undelivered` (degraded) — the pointer was not accepted
   (`busy`, `blocked`, `update-modal`, `starting`, `unknown-dialog`, or `refused` when found in the
   composer). The launch is not adopted as a claim, whatever the pid. After
-  `UMMANU_LAUNCH_DELIVERY_MAX_ATTEMPTS` (5) the head is stopped and relaunched
-  (`*-launch-undeliverable`). A stop the host will not confirm reports `*-stop-unconfirmed` and keeps the
+  `UMMANU_LAUNCH_DELIVERY_MAX_ATTEMPTS` (5) the head is stopped (`*-launch-undeliverable`).
+  Three consecutive launches stopped without delivery move the card to Blocked for infrastructure.
+  Over a green candidate, a reviewer instead spends the existing `UMMANU_REVIEW_INFRA_RETRY_ATTEMPTS`
+  budget (10), preserving the candidate and held worker. Delivery resets the count.
+  A stop the host will not confirm reports `*-stop-unconfirmed` and keeps the
   intent; nothing is opened beside an unstopped head. A report of `pre-delivery-starting` after bytes were
   written is the normal path for a head still starting.
 - Codex update prompt: preflight sets `dismissed_version` in the runtime `CODEX_HOME` `version.json`,
