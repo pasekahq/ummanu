@@ -30,8 +30,10 @@ def rollover_request_id(sprint_ref: str, predecessor: str) -> str:
     return "po-context-rollover:" + hashlib.sha256(identity).hexdigest()
 
 
-def byte_excerpt(text: str, limit: int) -> str:
-    if len(text.encode("utf-8")) <= limit:
+def byte_excerpt(
+    text: str, limit: int, *, marker: str = "\n[Excerpt; read the full native source above.]"
+) -> str:
+    data = text.encode("utf-8")
+    if len(data) <= limit:
         return text
-    marker = "\n[Excerpt; read the full native source above.]"
-    return text.encode("utf-8")[: max(0, limit - len(marker))].decode("utf-8", errors="ignore") + marker
+    return data[: max(0, limit - len(marker.encode("utf-8")))].decode("utf-8", errors="ignore") + marker

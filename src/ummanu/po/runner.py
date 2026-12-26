@@ -26,6 +26,7 @@ from ummanu._fsutil import fsync_directory
 from ummanu.head_health import HeadHealth, HeadReadiness, failure_status, failure_until, until_text
 from ummanu.head_registry import HeadRegistryConfigError, installed_pair
 from ummanu.po import PO_REQUEST_ENV, PO_SESSION_ENV
+from ummanu.po.context_budget import byte_excerpt
 from ummanu.po.models import DEFAULT_EFFORTS, EffortRefused, require_explicit_effort
 from ummanu.po.recovery_admission import PoRecoveryAdmission
 from ummanu.po.restore_context import UNCERTAIN, RestoredContexts
@@ -38,6 +39,7 @@ from ummanu.po.store import (
     OWNER,
     RUNNING,
     SESSION_CREATE,
+    FeedEntry,
     PoStore,
     PoStoreError,
     Session,
@@ -93,6 +95,28 @@ FALLBACK_CONTEXT_BYTES = 24_000
 
 class RunnerError(RuntimeError):
     """A PO turn could not be started or addressed."""
+
+
+def _fallback_history(feed: list[FeedEntry]) -> str:
+    if not feed:
+        return "(no earlier messages)"
+    lines = [
+        f"[{entry.role} {entry.turn_seq}] {entry.text.strip()}" for entry in feed[-FALLBACK_CONTEXT_ENTRIES:]
+    ]
+    separator = "\n\n"
+    available = FALLBACK_CONTEXT_BYTES - len(separator) * (len(lines) - 1)
+    sizes = [len(line.encode("utf-8")) for line in lines]
+    excess = sum(sizes) - available
+    # Shorten older messages first, reserving each message an equal share before giving newer ones the rest.
+    share = available // len(lines)
+    for index, size in enumerate(sizes):
+        if excess <= 0:
+            break
+        if size > share:
+            limit = max(share, size - excess)
+            lines[index] = byte_excerpt(lines[index], limit, marker="\n[message truncated]")
+            excess -= size - len(lines[index].encode("utf-8"))
+    return separator.join(lines)
 
 
 def runs_dir(data_dir: Path | str) -> Path:
@@ -1461,15 +1485,7 @@ class PoRunner:
             feed = [entry for entry in self.store.feed(previous.session_id) if entry.turn_seq < seq]
         except Exception:  # noqa: BLE001 - the rerun goes ahead without its history
             feed = []
-        lines: list[str] = []
-        size = 0
-        for entry in reversed(feed[-FALLBACK_CONTEXT_ENTRIES:]):
-            line = f"[{entry.role} {entry.turn_seq}] {entry.text.strip()}"
-            size += len(line.encode("utf-8"))
-            if size > FALLBACK_CONTEXT_BYTES:
-                break
-            lines.append(line)
-        history = "\n\n".join(reversed(lines)) or "(no earlier messages)"
+        history = _fallback_history(feed)
         return (
             f"[ummanu] This PO session ran on {previous.cli}/{previous.model} ({left.resource}) until its "
             f"provider refused this turn ({failure.summary}). It continues here on {moved.cli}/{moved.model} "
