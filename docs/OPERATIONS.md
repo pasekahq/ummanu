@@ -1315,8 +1315,12 @@ When the adapter declares `broad_check` without `broad_check.interpreter`, the c
 `.[dev,typecheck]` is installed into this environment, so worker and reviewer tools and the inner broad suite resolve there.
 That install may need package-index access; an unavailable index is a bring-up failure, never
 permission to install into the production virtualenv. An adapter with no `broad_check` gets a bare
-environment. Adapter setup runs with neither virtualenv active and the production venv off `PATH`. A
-retained older workspace gets the environment on its next rework or review launch. Never run candidate
+environment. Adapter setup runs with neither virtualenv active and the production venv off `PATH`.
+A worker claim records `.ummanu-task-env/setup-ready` only after all setup commands and smoke succeed.
+A kept checkout with only the Python environment's `ready` marker runs the full sequence on the next
+claim, including after an upgrade. Setup commands must tolerate a repeat. Rebuilding the environment
+invalidates the setup marker. A retained older workspace gets the environment on its next rework or
+review launch. Never run candidate
 installs against `PRODUCT_ROOT/.venv`, and never use `PYTHONPATH` to hide or repair an editable install
 that points elsewhere.
 

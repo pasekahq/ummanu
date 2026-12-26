@@ -286,6 +286,39 @@ class GitWorkspaceManagerTests(unittest.TestCase):
         self.assertIn(["git", "-C", str(first), "branch", "--show-current"], self.host.argvs)
         self._no_orca()
 
+    def _retry_setup(self, failing_step: str, expected: list[str]) -> None:
+        def prepare_environment(workspace: str, *, project: str) -> None:
+            self.host._claim_workspace_environment(workspace)
+            self.host._workspace_environment_ready_file(workspace).touch()
+
+        def command(step: str) -> str:
+            log = ".ummanu-task-env/steps"
+            return f"echo {step} >> {log}" + (" && test -f fixed" if step == failing_step else "")
+
+        adapter = self.catalog.adapter(PROJECT)
+        adapter["setup"] = {"commands": [command("setup")]}
+        adapter["smoke"] = {"command": command("smoke")}
+        with (
+            mock.patch.object(self.host, "_prepare_workspace_environment", side_effect=prepare_environment),
+            mock.patch.object(_RecordingHost, "_run_setup", CommandHostRuntime._run_setup),
+        ):
+            with self.assertRaisesRegex(HostError, f"{failing_step} command failed"):
+                self._prepare(_task())
+            self.assertEqual(self.host.launches, [])
+            (self.git_path / "fixed").touch()
+            self._prepare(_task())
+            self._prepare(_task(), require_existing_workspace=True)
+
+        self.assertEqual(len(self.host.launches), 2)
+        steps = self.git_path / ".ummanu-task-env" / "steps"
+        self.assertEqual(steps.read_text(encoding="utf-8").splitlines(), expected)
+
+    def test_a_kept_checkout_retries_failed_setup_once(self) -> None:
+        self._retry_setup("setup", ["setup", "setup", "smoke"])
+
+    def test_a_kept_checkout_reruns_setup_and_smoke_after_failed_smoke(self) -> None:
+        self._retry_setup("smoke", ["setup", "smoke", "setup", "smoke"])
+
     def test_a_worktree_the_check_rejects_preserves_the_unadmitted_workspace_and_ref(self) -> None:
         refusal = HostError(
             "resume workspace is on the wrong branch", bring_up_cause=CAUSE_WORKSPACE_CONTRACT
