@@ -23,9 +23,15 @@ set, so a test never writes into a real Codex home.
 
 from __future__ import annotations
 
+import contextlib
 import inspect
+import os
+import signal
 import subprocess
+import threading
 import time
+
+from ummanu.po.runner import PoRunner
 
 
 def unscoped_test_launch(session, seq, argv, files, environment, spec):
@@ -38,6 +44,7 @@ def unscoped_test_launch(session, seq, argv, files, environment, spec):
         )
 
 SETTLE_SECONDS = 30
+STOP_SECONDS = 10
 # The full id the fake Claude reports for each alias it may be given.
 FAKE_CLAUDE_RESOLVED = {"opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5", "fable": "claude-fable-5-1"}
 
@@ -172,6 +179,36 @@ with open(out, "w") as handle:
     handle.write(f"codex {'resume' if resume else 'new'} {thread}: {prompt}\n")
 print(json.dumps({"type": "turn.completed"}))
 """
+
+
+def join_thread(thread: threading.Thread, timeout: float = STOP_SECONDS) -> None:
+    thread.join(timeout)
+    if thread.is_alive():
+        raise AssertionError(f"{thread.name} did not stop before fixture cleanup")
+
+
+def kill_live_turns(*runners: PoRunner) -> None:
+    """Kill every live turn and wait for its waiter, which writes the data directory until it ends."""
+    waiters = []
+    for runner in runners:
+        with runner._lock:
+            waiters.extend(runner._live.values())
+    deadline = time.monotonic() + STOP_SECONDS
+    killed = set()
+    while waiters:
+        for live in waiters:
+            # A waiter may relaunch its turn, so its current process can be a new one.
+            process = live.process
+            if process not in killed:
+                killed.add(process)
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+        for live in waiters:
+            live.thread.join(0.05)
+        waiters = [live for live in waiters if live.thread.is_alive()]
+        if waiters and time.monotonic() >= deadline:
+            names = ", ".join(live.thread.name for live in waiters)
+            raise AssertionError(f"{names} did not stop before fixture cleanup")
 
 
 def eventually(predicate, message: str, timeout: float = SETTLE_SECONDS) -> None:

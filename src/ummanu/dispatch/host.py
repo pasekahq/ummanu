@@ -525,6 +525,7 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         elif not workspace.is_dir():
             # The checkout this rework continues in is gone: the card's own bring-up contract, not the host's.
             raise HostError("rework workspace is missing", bring_up_cause=CAUSE_WORKSPACE_CONTRACT)
+        self._validate_resumable_workspace(task, str(workspace))
         self._prepare_workspace_environment(str(workspace), project=str(task["project"]))
         self._require_workspace_environment(str(workspace))
         base = self.catalog.integration_base(task["project"], task.get("workspace", {}).get("base_branch"))

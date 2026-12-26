@@ -125,8 +125,12 @@ A card with no seed starts from its integration base; a card with neither starts
 the project's default branch.
 
 A worker brought up again in its retained checkout (rework, respawn, provider fallback, pause resume,
-or a claim that reuses the checkout) first fetches `origin/<integration base>` and counts the commits
-of it that HEAD lacks. At zero the checkout is not touched. Otherwise a clean worktree is rebased onto
+or a claim that reuses the checkout) requires a registered project worktree on `pipeline/<ref>`.
+A detached HEAD, a different branch or an unfinished rebase blocks launch with `workspace_contract`.
+The checkout is left intact for recovery.
+
+The dispatcher fetches `origin/<integration base>` and counts the commits of it that HEAD lacks.
+At zero the checkout is not touched. Otherwise a clean worktree is rebased onto
 `origin/<integration base>`, keeping every worker commit, before `TASK.md` is written. The relaunch's
 tick outcome carries `base_sync: {behind: N, action: unchanged|rebased}`. A rebase conflict, or a
 tracked change not committed, aborts the update with HEAD and branch as they were, and no head

@@ -640,6 +640,10 @@ class RecordingReviewHost(CommandHostRuntime):
         self.wait_answer: dict | Exception = {}
         self.backend = SupervisedBackend().install(self)
 
+    def _validate_resumable_workspace(self, task: dict[str, Any], workspace: str) -> None:
+        """Transport fixtures have no Git worktree."""
+        return None
+
     def _require_workspace_environment(self, workspace: str) -> None:
         """Transport fixtures do not execute candidate Python tooling."""
         return None

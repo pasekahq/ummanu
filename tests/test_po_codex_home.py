@@ -6,10 +6,8 @@ store; owner events land in the in-memory store of `tests.owner_event_fakes`.
 
 from __future__ import annotations
 
-import contextlib
 import json
 import os
-import signal
 import stat
 import tempfile
 import unittest
@@ -17,7 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 from tests.owner_event_fakes import FakeOwnerEvents
-from tests.po_cli_fakes import FAKE_CLAUDE, FAKE_CODEX, SETTLE_SECONDS, unscoped_test_launch
+from tests.po_cli_fakes import FAKE_CLAUDE, FAKE_CODEX, SETTLE_SECONDS, kill_live_turns, unscoped_test_launch
 from tests.po_fake_store import FakeBoard, FakePoStore
 from ummanu.board.owner_events import NEEDS_OWNER, NOTICE, PO_SESSION_MOVED, PO_SESSION_MOVED_ACCOUNT
 from ummanu.po import store as po_store
@@ -64,12 +62,7 @@ class PoCodexHomeTests(unittest.TestCase):
         )
         self.events = FakeOwnerEvents()
         self.service = PoService(self.runner, data_dir=self.data, models=MODELS, owner_events=self.events)
-        self.addCleanup(self.stop_everything)
-
-    def stop_everything(self) -> None:
-        for live in list(self.runner._live.values()):
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.killpg(live.process.pid, signal.SIGKILL)
+        self.addCleanup(kill_live_turns, self.runner)
 
     def log_in(self) -> None:
         (self.home / "auth.json").write_text('{"tokens": "fixture"}\n', encoding="utf-8")

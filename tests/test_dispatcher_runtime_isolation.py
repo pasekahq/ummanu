@@ -660,6 +660,9 @@ class DispatcherRuntimeIsolationTests(unittest.TestCase):
             with (
                 mock.patch.object(host, "_require_project_available"),
                 mock.patch.object(
+                    host, "_validate_resumable_workspace", side_effect=lambda *args: order.append("validate")
+                ),
+                mock.patch.object(
                     host,
                     "_prepare_workspace_environment",
                     side_effect=lambda *args, **kwargs: order.append("prepare"),
@@ -684,7 +687,7 @@ class DispatcherRuntimeIsolationTests(unittest.TestCase):
             ):
                 host.restart_worker(task, record)
 
-            self.assertEqual(order, ["prepare", "require", "sync", "launch"])
+            self.assertEqual(order, ["validate", "prepare", "require", "sync", "launch"])
 
     def test_retained_review_prepares_a_missing_pre_upgrade_environment_before_launch(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

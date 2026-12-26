@@ -105,10 +105,10 @@ jobs:
         id: run_suite
         continue-on-error: true
         run: >-
-          mkdir -p "$RUNNER_TEMP/ci-coverage/${{ matrix.suite }}"
+          mkdir -p "$RUNNER_TEMP/ci-coverage/${{ matrix.suite }}/ci-coverage-${{ matrix.suite }}-${{ github.event.pull_request.head.sha || github.sha }}"
           &&
           python3 -m coverage run
-          --data-file "$RUNNER_TEMP/ci-coverage/${{ matrix.suite }}/coverage.${{ matrix.suite }}"
+          --data-file "$RUNNER_TEMP/ci-coverage/${{ matrix.suite }}/ci-coverage-${{ matrix.suite }}-${{ github.event.pull_request.head.sha || github.sha }}/coverage.${{ matrix.suite }}"
           scripts/ci_test_shards.py --suite "${{ matrix.suite }}"
           --report-dir "$RUNNER_TEMP/ci-evidence/${{ matrix.suite }}"
           --candidate-sha "${{ github.event.pull_request.head.sha || github.sha }}"
@@ -139,7 +139,8 @@ jobs:
         with:
           name: ci-coverage-${{ matrix.suite }}-${{ github.event.pull_request.head.sha || github.sha }}
           overwrite: true
-          path: ${{ runner.temp }}/ci-coverage/${{ matrix.suite }}/coverage.${{ matrix.suite }}
+          # The directory inside the artifact keeps its name when a lone artifact is unpacked flat.
+          path: ${{ runner.temp }}/ci-coverage/${{ matrix.suite }}
           if-no-files-found: error
           retention-days: 14
       - name: Preserve suite result
@@ -233,6 +234,7 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        shell: bash # The explicit shell sets pipefail, so tee cannot hide a failure.
         run: >-
           python3 scripts/ci_test_shards.py --coverage-aggregate
           --coverage-dir "$RUNNER_TEMP/ci-coverage"
@@ -241,7 +243,7 @@ jobs:
           --base-sha "$BASE_SHA"
           --selection-plan "$RUNNER_TEMP/ci-selection/plan.json"
           --event "$GITHUB_EVENT_NAME" --event-ref "$GITHUB_REF"
-          >> "$GITHUB_STEP_SUMMARY"
+          | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Upload combined coverage evidence
         if: ${{ always() }}
         continue-on-error: true
@@ -258,6 +260,7 @@ jobs:
         continue-on-error: true
         env:
           SUITES_RESULT: ${{ needs.test_suites.result }}
+        shell: bash
         run: >-
           python3 scripts/ci_test_shards.py --aggregate
           --evidence-dir "$RUNNER_TEMP/ci-evidence"
@@ -266,7 +269,7 @@ jobs:
           --candidate-sha "${{ github.event.pull_request.head.sha || github.sha }}"
           --base-sha "${{ github.event.pull_request.base.sha }}"
           --event "$GITHUB_EVENT_NAME" --event-ref "$GITHUB_REF"
-          >> "$GITHUB_STEP_SUMMARY"
+          | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Publish main coverage baseline
         if: >-
           ${{ github.ref == 'refs/heads/main' && steps.coverage_aggregate.outcome == 'success' &&

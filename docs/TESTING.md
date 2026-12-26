@@ -368,7 +368,9 @@ The runner records `git status --porcelain=v1 --untracked-files=all` for the can
 and after each suite; a green suite requires identical snapshots. Evidence keeps entry counts, digests
 and at most ten changed-status entries.
 
-Each suite also uploads raw coverage `coverage.<suite>` as `ci-coverage-<suite>-<sha>` (line and branch
+Each suite also uploads raw coverage `ci-coverage-<suite>-<sha>/coverage.<suite>` in the artifact
+`ci-coverage-<suite>-<sha>`; the inner directory binds the file to its SHA when a lone artifact is
+unpacked without a directory of its own (line and branch
 coverage of `src/ummanu`, the background agents' `ummanu.automations` included; coverage is a CI-only dependency). The
 aggregate step rejects missing, malformed or uncombinable data as an infrastructure failure and
 publishes `ci-coverage-combined-<sha>` with `combined-coverage.json` (per-file executed/missing/excluded
@@ -419,8 +421,8 @@ PR run does not supersede a failed run with the same names, and supersedes a can
 Use the existing PR run when it supplies the required evidence. Let already-started runs finish;
 if a selected run was interrupted, rerun its failed/cancelled jobs and wait for their terminal
 results. Do not report completion while a selected check remains failed, cancelled or pending.
-The failed aggregate's preceding suite/coverage steps identify its cause; the final shell assertion
-alone does not establish a candidate test defect.
+The failed aggregate's preceding suite/coverage steps identify its cause in the job log and the step
+summary; the final shell assertion alone does not establish a candidate test defect.
 
 Read-only inspection for this repository (replace `CANDIDATE_SHA` with the committed full SHA):
 
