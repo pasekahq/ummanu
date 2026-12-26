@@ -401,6 +401,18 @@ class PipelineDisplayTests(unittest.TestCase):
         self.assertEqual(code, 0, output.getvalue())
         return json.loads(output.getvalue())
 
+    def test_post_merge_wait_reason_reaches_the_card_board_and_cli_without_an_attempt(self) -> None:
+        self.write([row("sample-1", "post_merge_ci", moved=NOW - HOUR)], {})
+        reason = "waiting for run <777>"
+        watch = {"ref": "sample-1", "merge_sha": "a" * 40, "last_state": reason, "result": None}
+        self.path.write_text(json.dumps({"records": {}, "post_merge_watches": {"sample-1": watch}}))
+        snapshot = self.reads.task_snapshot("sample-1")
+        tile = next(tile for col in self.reads.board_view()["columns"] for tile in col["cards"])
+        for view in (snapshot, tile, self.native()):
+            self.assertEqual(view["pipeline"]["ci"]["reason"], reason)
+        self.assertIn("waiting for run &lt;777&gt;", task_page(snapshot, runs={}))
+        self.assertEqual(validate(snapshot, "web-read", "task"), [])
+
     def test_stage_facts_agree_in_all_consumers_and_render_on_board_and_card(self) -> None:
         sha = "a" * 40
         receipt = mint_gate_receipt(

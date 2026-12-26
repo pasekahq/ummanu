@@ -462,8 +462,10 @@ combined status) and judges it in one place, `post_merge.read_merge_ci`, with th
 `validation.required_checks` when declared. The result is terminal only for a reading that is complete
 and exact: every answer a well-formed JSON object of the expected shape, every check run and the status
 naming the full merge commit, the check runs read across all pages adding up to `total_count`, every
-check run that has not passed belonging to a listed workflow run, and, for `green`, every required check
-present. The watch resolves to exactly one of:
+Actions run named by a check accounted for and, for `green`, every required check present.
+If the list omits a named run, the watch reads `actions/runs/{id}` once for that run in the tick.
+An unreadable run or a mismatch in its id or full `head_sha` keeps the watch pending. Checks of
+`dynamic` runs are excluded whichever way the watch found the run. The watch resolves to exactly one of:
 
 - `green` — every selected check finished successfully and, without `validation.required_checks`, every
   workflow run on the commit except `dynamic` ones has completed;

@@ -45,6 +45,8 @@ in its tooltip. Native `task show` retains its card fields and committed `head_c
 and transport errors. Review is labelled Review, never CI waiting. `green` requires the record's
 `gate_state` plus a valid executed `gate_attestation`; a recorded review commit must match it.
 That receipt describes only its `validated_sha`, not an inspected checkout or a new admission.
+A card with an unresolved Post-merge CI watch shows `pending` with the watch's latest
+`last_state` in `ci.reason` when available, even after the dispatcher retires the attempt.
 Pending/waiting has `sha: null`: a published ref is not a round-bound pending candidate identity.
 Non-code cards have `not_applicable` and keep their own board stage.
 
@@ -680,7 +682,7 @@ and the sprint page draws it as "Waiting on", each entry linking its card and an
 | `blocked` | the production state | the current card stands in an active column with no worker the dispatcher can name |
 | `waiting` | the production state | the dispatcher holds no record for a card in an active column |
 | `working` | the production state | the dispatcher's record for the current card, and the state it is in |
-| `waiting` | the production state | the current card is merged and the dispatcher still watches its post-merge CI |
+| `waiting` | the production state | the current card is merged and the dispatcher still watches its post-merge CI, with the watch’s `last_state` when available |
 | `waiting` | the journal | the current card stands in Post-merge CI and the release merge its last transition records has a committed `red`, `absent` or `timeout` result: it waits for a manual disposition (`task dispose-post-merge`) |
 | `waiting` | the Pipeline listing | the current card stands in Post-merge CI with no such result: it waits for its exact green merge CI |
 | `unknown` | the production state | the card is in an active column and the production state could not be read — the reason still names the column, because that much *was* established |

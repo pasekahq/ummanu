@@ -181,9 +181,9 @@ class SourceBoundaryTests(unittest.TestCase):
         self.assertEqual(source.state, "unavailable")
 
     def test_document_assembly_errors_propagate_after_a_successful_read(self) -> None:
+        self.state.write_text(json.dumps({"records": {"ummanu-9": {}}}))
         layer = ReadLayer(self.data)
         with (
-            mock.patch.object(layer, "_records", return_value={"ummanu-9": object()}),
             mock.patch(
                 "ummanu.webproto.reads.agent_reads.agent_rows", side_effect=RuntimeError("bad assembly")
             ),

@@ -2,34 +2,49 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
 from ummanu.board.legacy_codec import TASK_STATE_BY_COLUMN
 from ummanu.board.models import CardState
 from ummanu.dispatch.gate_receipt import is_exact_sha
+from ummanu.dispatch.post_merge import WATCHES_KEY
 from ummanu.dispatch.state import REVIEW_REJECTION_REASON, DispatcherRecord
 from ummanu.webproto import sources
 
 STAGE_LABELS = {state: title for title, state in TASK_STATE_BY_COLUMN.items()}
 
 
-def records_from(payload: Any) -> dict[str, DispatcherRecord]:
+@dataclass(frozen=True)
+class PipelineRecords:
+    attempts: dict[str, DispatcherRecord]
+    watches: dict[str, Any]
+
+
+def records_from(payload: Any) -> PipelineRecords:
     """Decode the production records without migration, recovery or runtime probes."""
     records = payload.get("records") if isinstance(payload, dict) else None
     if not isinstance(records, dict):
         raise TypeError("the dispatcher production state carries no records object")
     if any(not isinstance(ref, str) or not isinstance(record, dict) for ref, record in records.items()):
         raise TypeError("the dispatcher production state carries an unreadable record")
-    return {reference: DispatcherRecord.from_json(record) for reference, record in sorted(records.items())}
+    watches = payload.get(WATCHES_KEY)
+    return PipelineRecords(
+        {reference: DispatcherRecord.from_json(record) for reference, record in sorted(records.items())},
+        watches if isinstance(watches, dict) else {},
+    )
 
 
 def pipeline_summary(
     card: dict[str, Any] | None,
-    record: DispatcherRecord | None,
+    records: PipelineRecords | None,
     source: sources.Source,
 ) -> dict[str, Any]:
     """Display recorded facts; a receipt describes its SHA and grants no admission authority."""
     card = card or {}
+    reference = str(card.get("ref") or "")
+    record = records.attempts.get(reference) if records else None
+    watch = records.watches.get(reference) if records else None
     stage = card.get("state")
     label = STAGE_LABELS.get(stage, "Stage unknown")
     ci = {"status": "unknown", "sha": None, "reason": None}
@@ -48,6 +63,9 @@ def pipeline_summary(
         ci["reason"] = "The card type is unknown"
     elif source.state != sources.AVAILABLE:
         ci["reason"] = source.reason
+    elif stage == CardState.POST_MERGE_CI and isinstance(watch, dict) and not watch.get("result"):
+        reason = watch.get("last_state")
+        ci.update(status="pending", reason=reason if isinstance(reason, str) and reason else None)
     elif record is None:
         ci["reason"] = "No dispatcher attempt is recorded"
     else:

@@ -46,7 +46,7 @@ from ummanu.webproto.errors import (
 )
 from ummanu.webproto.journal import DEFAULT_LIMIT, CommittedAudit, EventPage
 from ummanu.webproto.layer import InstallationLayer
-from ummanu.webproto.pipeline import pipeline_summary, records_from
+from ummanu.webproto.pipeline import PipelineRecords, pipeline_summary, records_from
 from ummanu.webproto.section import Reading, read_source
 
 SCHEMA_VERSION = 1
@@ -196,7 +196,8 @@ class ReadLayer(InstallationLayer):
         data_dir = self.data_dir(report)
         card, card_source = self._card(reference, data_dir, now=now)
         page, history = self._tail(reference, data_dir, limit=events, now=now)
-        attempt, record, attempt_source = self._attempt(reference, data_dir, now=now)
+        attempt, records, attempt_source = self._attempt(reference, data_dir, now=now)
+        record = records.attempts.get(reference) if records else None
         rows = agent_reads.agent_rows(record, reference) if record is not None else []
         heads = self._heads(reference, data_dir, record, attempt_source, page.source, history, now=now)
         project = _text(card.get("project")) if card else None
@@ -210,7 +211,7 @@ class ReadLayer(InstallationLayer):
             "card": {"source": card_source.to_json(), "value": _card_value(card)},
             "project": self._project_of(report, project),
             "attempt": {"source": attempt_source.to_json(), "value": attempt},
-            "pipeline": pipeline_summary(card, record, attempt_source),
+            "pipeline": pipeline_summary(card, records, attempt_source),
             "agents": {"source": attempt_source.to_json(), "items": rows},
             "heads": heads,
             "work": _work(card),
@@ -399,7 +400,7 @@ class ReadLayer(InstallationLayer):
                 f"this card's history could not be read, so its head runs are not known: {_reason(exc)}"
             ) from None
         try:
-            record = self._records(data_dir).get(reference)
+            record = self._records(data_dir).attempts.get(reference)
         except Exception as exc:  # noqa: BLE001 -- confined to this source read
             raise InstallationUnavailable(
                 f"the dispatcher production state could not be read: {_reason(exc)}"
@@ -612,7 +613,7 @@ class ReadLayer(InstallationLayer):
             }
         return {"source": sources.available(now).to_json(), "items": [_task_row(row) for row in rows]}
 
-    def _records(self, data_dir: Path) -> dict[str, DispatcherRecord]:
+    def _records(self, data_dir: Path) -> PipelineRecords:
         payload = json.loads(self._production_path(data_dir).read_text(encoding="utf-8"))
         return records_from(payload)
 
@@ -634,7 +635,7 @@ class ReadLayer(InstallationLayer):
                 "items": [],
             }
         items: list[dict[str, Any]] = []
-        for reference, record in reading.value.items():
+        for reference, record in reading.value.attempts.items():
             for row in agent_reads.agent_rows(record, reference):
                 row["project"] = projects_by_ref.get(reference)
                 items.append(row)
@@ -660,20 +661,20 @@ class ReadLayer(InstallationLayer):
 
     def _attempt(
         self, ref: str, data_dir: Path, *, now: float
-    ) -> tuple[dict[str, Any] | None, DispatcherRecord | None, sources.Source]:
+    ) -> tuple[dict[str, Any] | None, PipelineRecords | None, sources.Source]:
         """What the dispatcher durably holds for this card, if it holds anything."""
         reading = read_source(
             "attempt",
-            lambda: self._records(data_dir).get(ref),
+            lambda: self._records(data_dir),
             refusal=lambda exc: f"the dispatcher production state could not be read: {exc}",
             now=now,
             evidence=self._production_path(data_dir),
         )
         if not reading.answered:
             return None, None, reading.source
-        record = reading.value
+        record = reading.value.attempts.get(ref)
         if record is None:
-            return None, None, sources.available(now)
+            return None, reading.value, reading.source
         return (
             {
                 "state": record.state or None,
@@ -689,8 +690,8 @@ class ReadLayer(InstallationLayer):
                     "reviewer": record.paused_reviewer_at > 0,
                 },
             },
-            record,
-            sources.available(now),
+            reading.value,
+            reading.source,
         )
 
 

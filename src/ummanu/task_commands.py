@@ -565,11 +565,10 @@ def _show_with_head_changes(
         now=time.time(),
         evidence=None,
     )
-    record = records.value.get(reference) if records.answered else None
     return {
         **card,
         "head_changes": head_changes(events),
-        "pipeline": pipeline_summary(card, record, records.source),
+        "pipeline": pipeline_summary(card, records.value, records.source),
     }
 
 

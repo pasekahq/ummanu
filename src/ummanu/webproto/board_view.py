@@ -82,8 +82,7 @@ def board_document(
         if state not in placed:
             raise ValueError(f"card {row.get('ref')!r} is in state {state!r}, which no board column shows")
         tile = _tile(row, state, now=now)
-        record = records.value.get(row.get("ref")) if records.answered else None
-        tile["pipeline"] = pipeline_summary(row, record, records.source)
+        tile["pipeline"] = pipeline_summary(row, records.value, records.source)
         tile["ready_skip"] = (
             skips.value.get(row.get("ref")) if state == CardState.READY and skips.answered else None
         )

@@ -183,13 +183,23 @@ class _GhHost:
     completed push run or, for the ids in `dynamic_runs`, a `dynamic` one.
     """
 
-    def __init__(self, *, check_runs: Any = (), status: Any = (), logs: dict[str, str] | None = None,
-                 required: list[str] | None = None, merge_commit: str = SHA, dynamic_runs: Any = (),
-                 workflow_runs: Any = None) -> None:
+    def __init__(
+        self,
+        *,
+        check_runs: Any = (),
+        status: Any = (),
+        logs: dict[str, str] | None = None,
+        required: list[str] | None = None,
+        merge_commit: str = SHA,
+        dynamic_runs: Any = (),
+        workflow_runs: Any = None,
+        by_id: dict[str, Any] | None = None,
+    ) -> None:
         self.check_runs = check_runs
         self.status = status
         self.dynamic_runs = dynamic_runs
         self.workflow_runs = workflow_runs
+        self.by_id = by_id or {}
         self.logs = logs or {}
         self.merge_commit = merge_commit
         self.calls: list[list[str]] = []
@@ -232,6 +242,8 @@ class _GhHost:
         if args[:2] == ["gh", "api"]:
             path, _, raw_query = args[2].partition("?")
             query = dict(part.split("=", 1) for part in raw_query.split("&") if "=" in part)
+            if path.startswith(f"repos/{REPO}/actions/runs/"):
+                return self._answer(self.by_id.get(path.split("/")[-1], _completed(returncode=1)))
             if path.endswith("/check-runs"):
                 return self._answer(self._check_runs_page(query))
             if path.endswith("/status"):
@@ -1235,6 +1247,53 @@ class ResolutionTests(unittest.TestCase):
             ["green"],
         )
 
+    def test_an_unlisted_run_is_read_once_and_only_for_the_merge_commit(self) -> None:
+        listed = [{"id": 501, "event": "push", "status": "completed"}]
+        missing = {
+            "id": 777,
+            "head_sha": SHA,
+            "event": "push",
+            "status": "completed",
+            "conclusion": "failure",
+        }
+        checks = [
+            _check("unit"),
+            _check("lint", run="777", conclusion="failure"),
+            _check("build", run="777", conclusion="failure"),
+        ]
+        for detail, expected in (
+            (missing, "red"),
+            ({**missing, "event": "dynamic"}, "green"),
+            ({**missing, "head_sha": OTHER_SHA}, None),
+            ({**missing, "id": 778}, None),
+            ({**missing, "event": None}, None),
+            (_completed(returncode=1), None),
+        ):
+            with self.subTest(detail=detail):
+                host = _GhHost(check_runs=checks, workflow_runs=listed, by_id={"777": detail})
+                watch = _watch({}, workspace=_workspace(self.root, PUSH_MAIN))
+                result = post_merge.resolve(_runtime(host), watch, now=1001.0)
+                self.assertEqual(result and result["result"], expected)
+                self.assertEqual(host.calls.count(["gh", "api", f"repos/{REPO}/actions/runs/777"]), 1)
+                if expected is None:
+                    self.assertIn("777", watch["last_state"])
+                elif expected == "red":
+                    self.assertEqual(result["failed_checks"], ["build", "lint"])
+                else:
+                    self.assertEqual([run["id"] for run in result["runs"]], ["501"])
+
+    def test_an_unlisted_passing_dynamic_run_cannot_supply_the_only_green(self) -> None:
+        detail = {
+            "id": 777,
+            "head_sha": SHA,
+            "event": "dynamic",
+            "status": "completed",
+            "conclusion": "success",
+        }
+        host = _GhHost(check_runs=[_check("bot", run="777")], workflow_runs=[], by_id={"777": detail})
+        watch = _watch({}, workspace=_workspace(self.root, PUSH_MAIN))
+        self.assertIsNone(post_merge.resolve(_runtime(host), watch, now=1001.0))
+
     def test_a_dynamic_workflow_run_is_not_a_check_of_the_merge(self) -> None:
         """A failed Dependabot Updates job beside a green push CI is green; an unreadable list of the
         workflow runs holds the reading."""
@@ -1272,7 +1331,6 @@ class ResolutionTests(unittest.TestCase):
         self.assertEqual(result([dispatch], stopped), "pending")
         self.assertEqual(
             result([dispatch, run(7, "success")], _check("unit", conclusion="failure", run="8"), green), "red")
-        # A failure of a run created after the runs were listed is not judged until it is listed.
         self.assertEqual(result([run(7, "success")], green, _check("bot", conclusion="failure", run="9")), "pending")
 
     def test_without_a_required_list_an_unfinished_run_holds_the_green(self) -> None:
