@@ -57,7 +57,6 @@ class PoDocuments(unittest.TestCase):
         (self.data / "po").mkdir()
         self.store = FakePoStore()
         self.ended = threading.Event()
-        self.addCleanup(self.ended.set)
         self.answer = {
             "type": "result",
             "result": "done",
@@ -75,9 +74,10 @@ class PoDocuments(unittest.TestCase):
             self.instance, data_dir=self.data, store=self.store, client=self.service, models=MODELS
         )
 
-    def launch(self, session, _seq, _argv, files, _environment, _spec) -> StandInProcess:
+    def launch(self, session, seq, _argv, files, _environment, _spec) -> StandInProcess:
         files.stdout.write_text(json.dumps({**self.answer, "session_id": session.cli_session_id}))
         files.stderr.write_text("")
+        self.addCleanup(self.finish, session.session_id, seq)
         return StandInProcess(self.ended)
 
     def valid(self, document: dict[str, Any], kind: str) -> dict[str, Any]:
