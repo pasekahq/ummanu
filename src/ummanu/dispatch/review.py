@@ -143,7 +143,7 @@ def prompt_review_verdict(
             record.attempt_id or attempt_id,
             "review-verdict-prompt",
             ref,
-            f"{record.review_baseline}-{record.review_respawns}",
+            run_id,
         ),
     )
     return {
@@ -1026,14 +1026,14 @@ def _review_chain_switch(
         actor=runtime.owner,
         reference=ref,
         body=(
-            f"Reviewer head: {choice.head} instead of {previous} ({choice.reason})."
+            f"Reviewer head: {choice.head} instead of {previous}."
             + (same_family_review_note(runtime, record, choice.head) if choice.substituted else "")
         ),
         request_id=_attempt_request_id(
             record.attempt_id or attempt_id,
             "review-head-chain",
             ref,
-            f"{choice.head}-{record.review_baseline}",
+            f"{previous}-to-{choice.head}-{record.review_baseline}",
         ),
     )
     return choice.readiness
