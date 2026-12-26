@@ -449,9 +449,12 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
             self._validate_resumable_workspace(task, workspace)
             if self.mode != "noop":
                 base_sync = self._sync_worker_base(Path(workspace), base, project=project)
-            missing_environment = not self._workspace_environment_ready(workspace)
+            setup_complete = (
+                self._workspace_environment_ready(workspace)
+                and self._workspace_setup_ready_file(workspace).is_file()
+            )
             self._prepare_workspace_environment(workspace, project=project)
-            if missing_environment:
+            if not setup_complete:
                 self._run_setup(project, workspace)
         else:
             if require_existing_workspace:
