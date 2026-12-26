@@ -120,7 +120,7 @@ def auto_resume_status(state: PauseState, *, now: float | None = None) -> AutoRe
     if actor not in auto_resume_actors():
         out["reason"] = "manual-or-unknown-actor"
         return out
-    since = _parse_since(state.get("since"))
+    since = pause_timestamp(state.get("since"))
     if since is None:
         out["eligible"] = True
         out["reason"] = "missing-or-invalid-since"
@@ -135,7 +135,7 @@ def auto_resume_status(state: PauseState, *, now: float | None = None) -> AutoRe
     return out
 
 
-def _parse_since(value: str | None) -> float | None:
+def pause_timestamp(value: str | None) -> float | None:
     if not isinstance(value, str) or not value.strip():
         return None
     text = value.strip()

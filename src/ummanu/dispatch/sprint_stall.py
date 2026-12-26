@@ -19,6 +19,7 @@ from ummanu.board.sql_rows import parse_rfc3339, rfc3339
 from ummanu.board.task_protocol.rows import is_significant_observer_event, recorded_card_transition
 from ummanu.board.tick_snapshot import select_sprints
 from ummanu.dispatch.observer_state import ObserverRecord, load_observers
+from ummanu.dispatch.pause import pause_timestamp
 from ummanu.dispatch.ready_skips import ready_skip_reasons
 
 #: Longer than a routine gate wait.
@@ -63,13 +64,14 @@ def notice_stalled_sprints(runtime: Any, payload: dict[str, Any], *, pause_mode:
     skips = ready_skip_reasons(payload)
     held: dict[str, str] = dict(payload.get(STALLS_KEY) or {})
     now = time.time()
+    resumed_at = pause_timestamp(payload.get("resumed_at")) or 0.0
     outcomes: list[dict[str, Any]] = []
     for ref in refs:
         record = observers.get(ref)
         if record is not None and record.paused_at > 0:
             continue
         try:
-            outcome = _judge(runtime, ref, record, skips, held, now)
+            outcome = _judge(runtime, ref, record, skips, held, now, resumed_at)
         except Exception as exc:  # noqa: BLE001 - one sprint's failure never hides another's stall
             outcome = _degraded(ref, exc)
         if outcome is not None:
@@ -94,6 +96,7 @@ def _judge(
     skips: dict[str, dict[str, str]],
     held: dict[str, str],
     now: float,
+    resumed_at: float,
 ) -> dict[str, Any] | None:
     sprint = runtime.sprints.show(ref, include_resume_freshness=False)
     cards = sprint["cards"]
@@ -108,7 +111,7 @@ def _judge(
     if ref in held and held[ref] != key:
         settled = owner_events.settle_kind(ref, owner_events.SPRINT_STALLED, to=runtime.reader.client)
         del held[ref]
-    quiet = now - last.timestamp()
+    quiet = now - max(last.timestamp(), resumed_at)
     if quiet < STALL_THRESHOLD_SECONDS:
         return _settled(ref) if settled else None
     minutes = int(quiet // 60)

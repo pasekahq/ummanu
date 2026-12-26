@@ -44,6 +44,7 @@ from ummanu.dispatch.pause import (
     normalize_pause_mode,
     on_resume_text,
     pause_payload,
+    pause_timestamp,
     write_legacy_mirror,
 )
 from ummanu.dispatch.review import end_review_pane, start_review
@@ -321,21 +322,21 @@ def _resume_under_lock(runtime: Any, *, actor: str) -> tuple[dict[str, Any], dic
         return {"step": "resume", "action": "noop"}, {}, []
     buckets: dict[str, list[str]] = {"relaunched": [], "parked": [], "skipped": []}
     warnings: list[str] = []
-    if mode == "freeze":
-        payload = runtime.production_state.load()
-        if _state_unreadable(payload):
-            warnings.append("production state is unreadable: the pause is lifted but no head was relaunched")
-        else:
+    payload = runtime.production_state.load()
+    if _state_unreadable(payload):
+        warnings.append("production state is unreadable: the pause is lifted but no head was relaunched")
+    else:
+        if mode == "freeze":
             records = runtime.production_state.records(payload)
             buckets = _resume_heads(runtime, state, records, payload)
             # Clearing their freeze marks hands observers back to the tick's reconciliation, the one
             # bring-up path, which already tells a dead head from a live one.
             buckets["observers_resumed"] = resume_observers(payload)
-            _refresh_watchdog_windows(records)
+            _refresh_watchdog_windows(records, pause_timestamp(state.get("since")))
             runtime.production_state.put_records(payload, records)
-            payload["resumed_at"] = now_rfc3339()
-            payload["resumed_by"] = actor or runtime.owner
-            runtime.production_state.save(payload)
+        payload["resumed_at"] = now_rfc3339()
+        payload["resumed_by"] = actor or runtime.owner
+        runtime.production_state.save(payload)
     mirror = clear_legacy_mirror(state)
     runtime.pause.clear()
     return (
@@ -659,10 +660,16 @@ def _resume_heads(
     return {"relaunched": relaunched, "parked": parked, "skipped": skipped}
 
 
-def _refresh_watchdog_windows(records: dict[str, DispatcherRecord]) -> None:
+def _refresh_watchdog_windows(records: dict[str, DispatcherRecord], frozen_at: float | None) -> None:
     """Restart every open wait clock at resume, or the first tick would read the freeze as silence."""
     now = time.time()
     for record in records.values():
+        marker = record.worker_stale_round
+        if marker.started_at and not marker.fact:
+            # A retry after saving the records but before clearing the pause must not shift twice.
+            if frozen_at is not None:
+                marker.started_at += max(0.0, now - max(frozen_at, marker.resumed_at, marker.started_at))
+            marker.resumed_at = now
         if record.worker_waiting_since:
             record.worker_waiting_since = now
             record.worker_progress_at = now

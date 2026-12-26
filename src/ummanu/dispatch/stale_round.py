@@ -71,19 +71,19 @@ def quiet_seconds() -> int:
 def round_facts(record: DispatcherRecord, reading: WorkspaceReading, now: float) -> RoundFacts:
     """The round's facts from its record, its workspace reading and the clock.
 
-    Quiet is measured from the newest change, never from before the round opened.
+    Quiet starts at the latest of the round opening, the last change and the last freeze lifting.
     """
-    started_at = record.worker_stale_round.started_at
+    marker = record.worker_stale_round
     last_change_at = max(reading.newest_commit_at, reading.newest_file_at)
     return RoundFacts(
-        elapsed_seconds=max(0.0, now - started_at),
+        elapsed_seconds=max(0.0, now - marker.started_at),
         commits=reading.commits,
         newest_commit_at=reading.newest_commit_at,
         files_changed=reading.files_changed,
         lines_added=reading.lines_added,
         lines_removed=reading.lines_removed,
         last_change_at=last_change_at,
-        quiet_seconds=max(0.0, now - max(last_change_at, started_at)),
+        quiet_seconds=max(0.0, now - max(last_change_at, marker.started_at, marker.resumed_at)),
         unknown=reading.unknown,
     )
 
