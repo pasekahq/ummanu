@@ -44,6 +44,7 @@ from ummanu.dispatch.po_delivery import deliver, open_successor
 from ummanu.dispatch.state import (
     DispatcherRecord,
     attempt_request_id as _attempt_request_id,
+    latest_claim_attempt,
     new_attempt_id as _new_attempt_id,
     record_attempt as _record_attempt,
     request_token,
@@ -472,15 +473,16 @@ def _deliver(
     reached = outcome == TARGET_REACHED
     closed = reached or outcome == CANCELLED
     record = render_outcome_record(ref, spec, state)
+    # Later ticks adopt the card under a fixed ID shared by all its claims.
+    claim_attempt = latest_claim_attempt(runtime.audit.events(ref), ref) or attempt_id
     runtime.writer.move(
         role="dispatcher",
         actor=runtime.owner,
         reference=ref,
         target=CardState.DONE if closed else CardState.BLOCKED,
         reason=record,
-        # A manual return to Ready keeps the deliveries, but each claim needs its own terminal move.
         request_id=_attempt_request_id(
-            attempt_id, f"wait-{TERMINAL_MOVE}", ref, str(result.get("key") or "")
+            claim_attempt, f"wait-{TERMINAL_MOVE}", ref, str(result.get("key") or "")
         ),
         **(
             {}

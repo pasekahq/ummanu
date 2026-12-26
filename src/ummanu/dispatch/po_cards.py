@@ -54,6 +54,7 @@ from ummanu.dispatch.state import (
     DispatcherRecord,
     PoSubmission,
     attempt_request_id as _attempt_request_id,
+    latest_claim_attempt,
     new_attempt_id as _new_attempt_id,
     record_attempt as _record_attempt,
     request_token,
@@ -524,16 +525,7 @@ def _recovered_record(runtime: Any, task: dict[str, Any]) -> DispatcherRecord | 
     the lost one's requests.
     """
     ref = task["ref"]
-    prefix, suffix = "dispatcher-", f"-claim-{request_token(ref)}"
-    attempt = ""
-    for event in runtime.audit.events(ref):
-        request_id = str(event.get("request_id") or "")
-        if (
-            request_id.startswith(prefix)
-            and request_id.endswith(suffix)
-            and len(request_id) > len(prefix + suffix)
-        ):
-            attempt = request_id[len(prefix) : -len(suffix)]
+    attempt = latest_claim_attempt(runtime.audit.events(ref), ref)
     if not attempt:
         return None
     worker = str((task.get("claim") or {}).get("worker") or "")

@@ -50,6 +50,7 @@ from ummanu.dispatch.production import (
     _budget_event_type,
     _probe_runtime,
     _production_claim_ready,
+    production_adopt_attempt_id,
 )
 from ummanu.dispatch.runtime import DispatcherRuntime
 from ummanu.dispatch.state import new_attempt_id
@@ -1127,6 +1128,31 @@ class OtherOutcomeTests(DispatcherCase):
         self.assertEqual([move["to"] for move in self.board.moves(WAIT)], ["blocked", "blocked"])
         self.assertEqual(self.board.wait_state(), frozen)
         self.assertEqual(len(self.github.calls), 1)
+        self.assertEqual(len(self.po.submits), 1)
+        self.assertEqual(len(self.board.moves(DEPENDENT)), 1)
+
+    def test_a_later_tick_finishes_the_current_claim_after_an_interrupted_reclaim(self) -> None:
+        self.arrange_all(spec(returns=self.RETURNS, deadline="30m"))
+        self.assertEqual(self.claim()["action"], "wait-waiting")
+        self.clock.at(minutes=30)
+        adopted = production_adopt_attempt_id(WAIT)
+        advance_wait_card(self.runtime(), self.board.show(WAIT), {}, {}, adopted)
+        self.assertDeliveredEverywhere(DEADLINE_PASSED)
+        frozen = self.board.wait_state()
+
+        self.board.transition(WAIT, "ready", "2026-09-27T13:00:00Z")
+        with (
+            mock.patch.object(self.board, "move", side_effect=SimulatedCrash) as interrupted,
+            self.assertRaises(SimulatedCrash),
+        ):
+            self.claim()
+        self.assertEqual(self.board.show(WAIT)["state"], "in_progress")
+
+        advance_wait_card(self.runtime(), self.board.show(WAIT), {}, {}, adopted)
+        self.assertEqual(self.board.show(WAIT)["state"], "blocked")
+        self.assertEqual([move["to"] for move in self.board.moves(WAIT)], ["blocked", "blocked"])
+        self.assertEqual(self.board.moves(WAIT)[-1]["request_id"], interrupted.call_args.kwargs["request_id"])
+        self.assertEqual(self.board.wait_state(), frozen)
         self.assertEqual(len(self.po.submits), 1)
         self.assertEqual(len(self.board.moves(DEPENDENT)), 1)
 

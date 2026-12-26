@@ -654,9 +654,9 @@ taken) and `cancel`. `state` is `waiting` (nothing frozen), `result_ready` (`tar
 frozen, delivery not complete), `delivered` (every address accepted), or the outcome itself:
 `cancelled`, `deadline_passed`, `source_unreachable`.
 
-Moving a wait card back to Ready by hand gives it a new claim. The dispatcher repeats the terminal
-move under the new attempt ID and keeps the frozen result and delivery records. No recipient gets a
-second copy. To start a fresh wait, create a new card.
+Moving a wait card back to Ready by hand gives it a new claim. The terminal move uses the attempt ID
+of that claim, even when a later tick finishes the move. The frozen result and delivery records stay
+on the card, so no recipient gets a second copy. To start a fresh wait, create a new card.
 
 ### Cards outside a sprint
 
