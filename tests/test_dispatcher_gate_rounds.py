@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import unittest
+from unittest import mock
 
 from tests.dispatcher_runtime_fixtures import DispatcherRuntimeCase
 from tests.integration_setup import require_disposable_board_fixture
@@ -333,6 +334,44 @@ class DispatcherGateRoundTests(DispatcherRuntimeCase, unittest.TestCase):
         self.assertEqual(result["to"], "ci")
         record = self.runtime.production_state.load()["records"]["ummanu-510"]
         self.assertEqual(record["rejected_done_reports"], 0)
+
+    def test_each_rejected_commit_gets_a_rework_round_in_one_attempt(self) -> None:
+        self.start_dispatcher()
+        self.host.gate_results = [GateResult("red", "tests failed"), GateResult("red", "tests failed")]
+        self._run_worker_to_validate()
+        self.assertEqual(self.tick()["action"], "gate-red-rework")
+        self._report_done("still on the first commit")
+        self.assertEqual(self.tick()["action"], "stale-done-rework")
+        self.host.commit = "b" * 40
+        self._report_done("new work")
+        self.assertEqual(self.tick()["to"], "ci")
+        self.assertEqual(self.tick()["action"], "gate-red-rework")
+        self._report_done("still on the second commit")
+
+        result = self.runtime.production_tick()
+
+        self.assertEqual(result["errors"], [])
+        self.assertIn("stale-done-rework", [item.get("action") for item in result["actions"]])
+        card = self.reader.show("ummanu-510")
+        self.assertEqual(card["state"], "in_progress")
+        self.assertIn(self.host.commit, card["comments"][-1]["body"])
+
+    def test_a_failed_rework_comment_does_not_count_as_another_done_report(self) -> None:
+        self.start_dispatcher()
+        self.host.gate_results = [GateResult("red", "tests failed")]
+        self._run_worker_to_validate()
+        self.assertEqual(self.tick()["action"], "gate-red-rework")
+        self._report_done("unchanged")
+        with mock.patch.object(self.writer, "comment", side_effect=OSError("board unavailable")):
+            failed = self.runtime.production_tick()
+        self.assertEqual(failed["errors"][0]["ref"], "ummanu-510")
+
+        retried = self.runtime.production_tick()
+
+        self.assertIn("stale-done-rework", [item.get("action") for item in retried["actions"]])
+        self.assertEqual(self.reader.show("ummanu-510")["state"], "in_progress")
+        self._report_done("unchanged again")
+        self.assertEqual(self.tick()["reason"], "worker repeatedly reported rejected SHA")
 
     def test_second_done_at_a_rejected_sha_blocks_the_card(self) -> None:
         self.start_dispatcher()

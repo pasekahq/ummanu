@@ -12,11 +12,13 @@ move. Events without the key reject nothing.
 
 A `done` report on a rejected SHA does not move to CI, including the first report of a new
 attempt after Blocked: the first sends the worker back to rework in the same workspace (a new commit is
-required) with a comment naming the rejecting verdict or gate event; the second in the same attempt
-moves the card to Blocked. A card that reaches CI or Review on a rejected SHA by any other path (a kept
-record whose gate was green, an adopted lost record, a gate or review stage resumed from Blocked) is
-Blocked before the gate runs or a
-review launches, so it is never gated or reviewed again.
+required) with a comment naming the rejecting verdict or gate event. If the comment fails, the same
+report can be retried without using up that rework round. A second consecutive `done` on a rejected
+SHA in that attempt moves the card to Blocked. An accepted new candidate resets the count.
+
+A card that reaches CI or Review on a rejected SHA by any other path (a kept record whose gate was
+green, an adopted lost record, a gate or review stage resumed from Blocked) is Blocked before the
+gate runs or a review launches, so it is never gated or reviewed again.
 A gate that never reached CI (`publication`) judged no code: its SHA is refused only within the attempt.
 If the code deliberately does not change for a substantive rejection (e.g. the defect is in a test or
 the gate), the worker reports `--kind blocked` with the analysis.

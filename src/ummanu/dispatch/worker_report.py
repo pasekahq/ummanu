@@ -527,11 +527,6 @@ def _reject_stale_done(
     unconfirmed = runtime._stop_worker_confirmed(record, ref, step="advance", attempt_id=attempt_id)
     if unconfirmed is not None:
         return unconfirmed
-    # Counted only once the bounce happens; a tick stopped at the refusal rejected nothing.
-    record.rejected_done_reports = rejected
-    # The worker now owes an answer: a turn that ends without one is an explicit stall signal to the
-    # vitality reduction.
-    record.worker_answer_owed_since = time.time()
     runtime.writer.comment(
         role="dispatcher",
         actor=runtime.owner,
@@ -543,10 +538,14 @@ def _reject_stale_done(
             "report --kind blocked; another done on this SHA moves the card to Blocked."
         ),
         request_id=_attempt_request_id(
-            record.attempt_id or attempt_id, "stale-done-rework", ref, str(record.rejected_done_reports)
+            record.attempt_id or attempt_id, "stale-done-rework", ref, str(record.report_generation)
         ),
     )
-    record.comment_baseline = len(runtime.reader.show(ref).get("comments") or [])
+    moved = runtime.reader.show(ref)
+    # A failed write or read must leave the same report eligible for its first bounce.
+    record.rejected_done_reports = rejected
+    record.worker_answer_owed_since = time.time()
+    record.comment_baseline = len(moved.get("comments") or [])
     record.review_baseline = record.comment_baseline
     # The bounce is a new report round: without a new generation the next done report would be deduped
     # against the one just rejected. The routing round does not move, so this cannot be `attempt_round`.
@@ -558,7 +557,6 @@ def _reject_stale_done(
     record.report_protocol_prerequisites = ()
     _reset_wait(record, "worker")
     _reset_wait(record, "review")
-    moved = runtime.reader.show(ref)
     failure = _write_worker_relaunch_intent(
         runtime, payload, records, ref, record, action="stale-done-rework", task=moved
     )
