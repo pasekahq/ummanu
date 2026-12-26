@@ -1412,6 +1412,31 @@ class LaunchIntentTests(unittest.TestCase):
         self.assertEqual(stranded.worker_continuation.stage, WorkerContinuationStage.RED_TRANSITION_PENDING)
         self.assertEqual(stranded.worker_continuation.phase, phase)
 
+    def test_replaying_a_red_continuation_after_its_comment_does_not_resume_twice(self) -> None:
+        self.host.fail_resume_worker_reason = ""
+        self.run_to_validate()
+        self.host.gate_results = [GateResult("red", "tests failed", log="boom")]
+        comment = self.writer.comment
+
+        def crash_after_comment(**kwargs):
+            result = comment(**kwargs)
+            if "gate red continuation: reused" in kwargs["body"]:
+                raise OSError("lost after comment")
+            return result
+
+        with (
+            mock.patch.object(self.writer, "comment", side_effect=crash_after_comment),
+            mock.patch("ummanu.dispatch.state.time", wraps=time) as clock,
+            self.assertRaisesRegex(OSError, "lost after comment"),
+        ):
+            clock.gmtime.return_value = time.gmtime(0)
+            self.tick()
+
+        self.assertEqual(self.tick()["action"], "gate-red-reused-worker")
+        self.assertEqual(self.host.calls.count("resume_worker"), 1)
+        comments = self.reader.show(REF)["comments"]
+        self.assertEqual(sum("gate red continuation: reused" in c["body"] for c in comments), 1)
+
     def test_a_red_gate_intent_before_the_board_move_outranks_a_fresh_green_gate(self) -> None:
         """The recorded red verdict is not up for re-decision by the next tick's rollup.
 

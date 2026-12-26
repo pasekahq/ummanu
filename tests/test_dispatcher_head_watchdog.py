@@ -17,6 +17,7 @@ from tests.integration_setup import require_disposable_board_fixture
 from tests.sql_backend_fixtures import PostgresBoard
 from ummanu.cli import main as task_main
 from ummanu.dispatch.launch import bring_up_failure_class
+from ummanu.dispatch.review import _review_chain_switch, prompt_review_verdict
 from ummanu.dispatch.types import STOPPED_BY_WATCHDOG, HostError
 from ummanu.dispatch.watchdog import INITIAL_OUTPUT_STALL_DEFAULT, idle_stall_seconds, stall_seconds
 from ummanu.web.page_card import _timeline
@@ -88,6 +89,63 @@ class DispatcherHeadWatchdogTests(DispatcherRuntimeCase, unittest.TestCase):
         self.assertEqual(parked["to"], "assessment")
         self.assertEqual(self.host.reviews, ["ummanu-510"], "a verdict after the reminder needs no respawn")
         self.assertEqual(len(self.host.verdict_prompts), 1)
+
+    def test_replacement_reviewer_can_record_its_own_verdict_reminder(self) -> None:
+        self.assertEqual(self._remind_quiet_reviewer()["action"], "review-verdict-prompted")
+        ref = "ummanu-510"
+        payload = self.runtime.production_state.load()
+        records = self.runtime.production_state.records(payload)
+        record = records[ref]
+        record.review_head_run["run_id"] = "fallback-run"
+        task = self.reader.show(ref)
+
+        for trigger in ("replacement went quiet", "still quiet"):
+            prompt_review_verdict(
+                self.runtime, task, record, records, payload, record.attempt_id, trigger=trigger
+            )
+
+        reminders = [c for c in self.reader.show(ref)["comments"] if "was asked once" in c["body"]]
+        self.assertEqual(len(self.host.verdict_prompts), 2)
+        self.assertEqual(len(reminders), 2)
+
+    def test_replaying_a_reviewer_switch_with_a_new_probe_reason_records_one_switch(self) -> None:
+        self.start_dispatcher()
+        self._run_worker_to_validate()
+        self.catalog.profiles["codex-reviewer"]["fallback"] = ["claude-opus"]
+        task = self.reader.show("ummanu-510")
+        for reason in ("quota spent", "quota resets tomorrow"):
+            self.runtime.head_readiness = self.readiness_by_resource({"openai-sub": ("exhausted", reason)})
+            record = self._record_of()
+            readiness = self.runtime.head_readiness(record.review_head)
+            _review_chain_switch(self.runtime, task, record, record.attempt_id, readiness)
+            self.assertEqual(record.review_head, "claude-opus")
+
+        [switch] = self._reviewer_switches()
+        self.assertIn("claude-opus instead of codex-reviewer", switch)
+        self.assertIn("quota spent", switch)
+        self.assertNotIn("quota resets tomorrow", switch)
+
+    def test_repeated_switch_after_another_reviewer_run_gets_its_own_comment(self) -> None:
+        self.start_dispatcher()
+        self._run_worker_to_validate()
+        self.catalog.profiles["codex-reviewer"]["fallback"] = ["claude-opus"]
+        task = self.reader.show("ummanu-510")
+        record = self._record_of()
+        exhausted = {"openai-sub": ("exhausted", "quota spent")}
+        for resources in (exhausted, {}, exhausted):
+            self.runtime.head_readiness = self.readiness_by_resource(resources)
+            readiness = self.runtime.head_readiness(record.review_head)
+            _review_chain_switch(self.runtime, task, record, record.attempt_id, readiness)
+            record.review_head_run = self.host.start_review(task, record).head_run
+
+        first, second, third = self._reviewer_switches()
+        self.assertIn("claude-opus instead of codex-reviewer", first)
+        self.assertIn("codex-reviewer instead of claude-opus", second)
+        self.assertEqual(third, first)
+
+    def _reviewer_switches(self) -> list[str]:
+        comments = self.reader.show("ummanu-510")["comments"]
+        return [c["body"] for c in comments if "Reviewer head:" in c["body"]]
 
     def test_reviewer_still_quiet_after_its_reminder_takes_the_respawn_path(self) -> None:
         self.assertEqual(self._remind_quiet_reviewer()["action"], "review-verdict-prompted")

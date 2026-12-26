@@ -1980,7 +1980,13 @@ per review head run (`review_verdict_prompted_run`): a reminder with the verdict
 green and red `task verdict` commands (`review-verdict-prompted`, degraded), recorded as a
 dispatcher comment on the card. A verdict on the next turn ends the wait. Under a confirmed stall, a
 spent reminder, a reviewer that cannot take input (exec profile, suspended) or a refused send takes
-respawn, then Blocked; the respawned head has its own reminder.
+respawn, then Blocked. A replacement reviewer gets its own reminder and card comment even when
+the respawn count stays the same.
+
+The card records each reviewer switch and its reason. Replaying a switch before launch keeps
+the first reason, even if a later probe gives another answer. After another reviewer run, switching
+between the same heads again gets a new comment. A red continuation uses the board's comment
+time so a later retry can record the same decision once.
 
 This idle bounce is a degraded tick and turns `ummanu automations health` red until a healthy tick follows.
 The Blocked move after it is not degraded; the steward reports it as `new_blocked`. Every respawn writes a

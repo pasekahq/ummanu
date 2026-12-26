@@ -37,7 +37,6 @@ from ummanu.dispatch.state import (
     PersistedDeliveryEvidence,
     PersistedGateReceipt,
     attempt_request_id as _attempt_request_id,
-    now_rfc3339,
 )
 from ummanu.dispatch.tui import (
     READINESS_BUSY,
@@ -1249,7 +1248,7 @@ def _record_worker_continuation(
     evidence = record.worker_delivery_evidence
     source_state = str(evidence.get("provider_source_state") or "")
     provider_note = (
-        f"provider bound: {bool(evidence.get('provider_bound'))}; source state: {source_state}; "
+        f"; provider bound: {bool(evidence.get('provider_bound'))}; source state: {source_state}"
         if mode == "reused" and source_state
         else ""
     )
@@ -1260,7 +1259,7 @@ def _record_worker_continuation(
         body=(
             f"Dispatcher {phase} red continuation: {mode}; worker profile {run.get('head') or record.head}, "
             f"model {run.get('model') or 'unknown'}, effort {run.get('effort') or 'default'}; "
-            f"reason: {reason}; {provider_note}timestamp: {now_rfc3339()}."
+            f"reason: {reason}{provider_note}."
         ),
         request_id=_attempt_request_id(
             record.attempt_id, f"{phase}-red-continuation", ref, str(record.attempt_round)
