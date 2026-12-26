@@ -805,15 +805,18 @@ def _exact_sha(value: str, label: str) -> str:
 
 
 def _suite_coverage_data(coverage_dir: Path, candidate_sha: str, suites=SUITES) -> list[Path]:
+    """One datum per suite, bound to the SHA by its parent directory at any download depth."""
+    actual = sorted(coverage_dir.rglob("coverage.*")) if coverage_dir.is_dir() else []
+    found = ", ".join(str(path.relative_to(coverage_dir)) for path in actual) or "none"
     paths: list[Path] = []
     for suite in suites:
-        path = coverage_dir / f"ci-coverage-{suite}-{candidate_sha}" / f"{COVERAGE_RAW_PREFIX}{suite}"
-        if not path.is_file() or path.stat().st_size == 0:
-            raise CoverageError(f"missing or empty raw coverage datum for {suite} at {path}")
-        paths.append(path)
-    actual = set(coverage_dir.rglob("coverage.*")) if coverage_dir.is_dir() else set()
-    if actual != set(paths):
-        raise CoverageError("foreign or duplicate raw coverage data")
+        datum = Path(f"ci-coverage-{suite}-{candidate_sha}") / f"{COVERAGE_RAW_PREFIX}{suite}"
+        matches = [path for path in actual if path.parts[-2:] == datum.parts]
+        if not matches or not matches[0].is_file() or matches[0].stat().st_size == 0:
+            raise CoverageError(f"missing or empty raw coverage datum for {suite}: want {datum}, found {found}")
+        paths.append(matches[0])
+    if actual != sorted(paths):
+        raise CoverageError(f"foreign or duplicate raw coverage data: found {found}")
     return paths
 
 
