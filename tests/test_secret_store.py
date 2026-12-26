@@ -354,6 +354,43 @@ class RoundTripCase(SecretStoreCase):
         )
         self.assertEqual(read_secret(self.instance_dir, "openrouter.api-token"), b"sk-live-value")
 
+    def test_setting_an_env_bound_secret_refuses_a_value_with_a_newline(self) -> None:
+        before = self.store_state()
+        for materialize in ({"target": "runtime-env"}, {"target": "file", "path": "services.env"}):
+            with self.subTest(materialize=materialize):
+                with self.assertRaises(SecretStoreValidationError) as caught:
+                    set_secret(
+                        self.instance_dir,
+                        secret_id="service.token",
+                        value=b"token-value\n",
+                        scope="installation",
+                        purpose="service credential",
+                        actor="tester",
+                        environment="SERVICE_TOKEN",
+                        materialize=materialize,
+                    )
+                # The refusal names the likely cause and the way to write the value without it.
+                self.assertIn("contains a newline", str(caught.exception))
+                self.assertIn("printf '%s'", str(caught.exception))
+        # Nothing was stored by either refused request.
+        self.assertEqual(self.changed_since(before), [])
+        self.assertEqual(list_secrets(self.instance_dir), ())
+
+    def test_an_env_bound_secret_keeps_refusing_the_newline_across_value_kinds(self) -> None:
+        for value in (b"value\n", b"line-one\nline-two", b"carriage\r-return", b"nul\x00byte"):
+            with self.subTest(value=value), self.assertRaises(SecretStoreValidationError):
+                    set_secret(
+                        self.instance_dir,
+                        secret_id="service.token",
+                        value=value,
+                        scope="installation",
+                        purpose="service credential",
+                        actor="tester",
+                        environment="SERVICE_TOKEN",
+                        materialize={"target": "runtime-env"},
+                    )
+        self.assertEqual(list_secrets(self.instance_dir), ())
+
     def test_multiline_and_binary_values_survive_unchanged(self) -> None:
         multiline = b"-----BEGIN CERTIFICATE-----\nline one\r\nline two\n\n  trailing spaces   \n"
         binary = bytes(range(256)) * 4
@@ -842,15 +879,11 @@ class RuntimeEnvRoundTripTests(EnvStoreCase):
         self.do_import()
         secret_store.materialize_secrets(self.instance_dir)
         before = self.target.read_bytes()
-        secret_store.set_secret(
-            self.instance_dir,
-            secret_id="example_url",
-            value=b'"unclosed-sentinel',
-            scope="installation",
-            purpose="synthetic configuration",
-            environment="EXAMPLE_URL",
-            materialize={"target": "runtime-env", "order": 0},
-            actor="tester",
+        # A value `set` would refuse today, sealed into a store from before that check.
+        key = load_installation_key(self.instance_dir)
+        envelope = secret_store.seal_value(key, "example_url", b'"unclosed-sentinel')
+        secret_store.value_path(self.instance_dir, "example_url").write_text(
+            json.dumps(envelope, indent=2, sort_keys=True) + "\n", encoding="utf-8"
         )
         with self.assertRaises(secret_store.SecretStoreValidationError) as caught:
             secret_store.materialize_secrets(self.instance_dir)
@@ -1259,6 +1292,23 @@ class MaterializeCase(EnvStoreCase):
         )
 
     def test_a_value_with_a_newline_never_becomes_an_env_line(self) -> None:
+        # `set` refuses the combination up front, naming the likely cause.
+        with self.assertRaises(SecretStoreValidationError) as refused:
+            set_secret(
+                self.instance_dir,
+                secret_id="app.key",
+                value=b"-----BEGIN KEY-----\nbody\n",
+                scope="installation",
+                purpose="pem body",
+                environment="APP_KEY",
+                materialize={"target": "runtime-env"},
+                actor="tester",
+            )
+        self.assertIn("newline", str(refused.exception))
+        self.assertFalse(self.target.exists())
+
+        # A store from before that check — the value held with no binding, the binding added
+        # later — is still refused at materialization time, and the file is never written.
         set_secret(
             self.instance_dir,
             secret_id="app.key",
@@ -1266,8 +1316,20 @@ class MaterializeCase(EnvStoreCase):
             scope="installation",
             purpose="pem body",
             environment="APP_KEY",
-            materialize={"target": "runtime-env"},
             actor="tester",
+        )
+        catalog = self.catalog()
+        used_orders = [
+            entry["materialize"]["order"]
+            for entry in catalog["secrets"]
+            if entry.get("materialize")
+        ]
+        for entry in catalog["secrets"]:
+            if entry["id"] == "app.key":
+                entry["materialize"] = {"target": "runtime-env", "order": max(used_orders, default=-1) + 1}
+        (self.instance_dir / "secrets" / CATALOG_NAME).write_text(
+            yaml.safe_dump(catalog, sort_keys=True, allow_unicode=True, default_flow_style=False),
+            encoding="utf-8",
         )
         with self.assertRaises(SecretStoreValidationError) as caught:
             materialize_secrets(self.instance_dir)
