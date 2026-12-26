@@ -618,6 +618,65 @@ class DispatcherHeadWatchdogTests(DispatcherRuntimeCase, unittest.TestCase):
         self._rewind_wait("review", seconds=stall_seconds("review") + 60)
         self.assertEqual(self.tick()["to"], "blocked")
 
+    def test_unreadable_runtime_does_not_treat_the_launch_as_output(self) -> None:
+        self.start_dispatcher()
+        self.tick()
+        self.tick()
+        payload = self.runtime.production_state.load()
+        record = payload["records"]["ummanu-510"]
+        record["worker_progress_at"] -= stall_seconds("worker") + 60
+        self.runtime.production_state.save(payload)
+        self.host.worker_status_error = HostError("terminal list unavailable")
+        self.assertEqual(self.tick()["action"], "worker-runtime-unavailable")
+
+        self._rewind_wait("worker", seconds=stall_seconds("worker") + 60)
+        self.assertEqual(self.tick()["action"], "worker-unobserved-wait-escalated")
+        self._rewind_wait("worker", seconds=60)
+        self.host.worker_status_error = HostError("another inventory failure")
+        self.assertEqual(self.tick()["action"], "worker-unobserved-wait-escalated")
+        comments = self.reader.show("ummanu-510")["comments"]
+        self.assertEqual(sum("NOT stopped or replaced" in row["body"] for row in comments), 1)
+
+    def test_worker_mismatch_checks_the_journal_and_escalates_once(self) -> None:
+        self.start_dispatcher()
+        self.tick()
+        self._check_mismatched_head("worker")
+
+    def test_reviewer_mismatch_checks_the_journal_and_escalates_once(self) -> None:
+        self.start_dispatcher()
+        self._run_worker_to_validate()
+        self.assertEqual(self.tick()["action"], "review-started")
+        self._check_mismatched_head("review")
+
+    def _check_mismatched_head(self, kind: str) -> None:
+        from ummanu.runtime.head.local_pty import journal
+
+        self.tick()
+        calls = len(self.host.calls)
+        status = {"identity_mismatch": True, "known": True, "live": True}
+        setattr(self.host, f"{kind}_status_result", status)
+        self.assertEqual(self.tick()["action"], f"{kind}-heartbeat-identity-mismatch")
+        self._rewind_wait(kind, seconds=stall_seconds(kind) + 60)
+        for _ in range(2):
+            self.assertEqual(self.tick()["action"], f"{kind}-unobserved-wait-escalated")
+            self._rewind_wait(kind, seconds=60)
+        comments = self.reader.show("ummanu-510")["comments"]
+        self.assertEqual(sum("NOT stopped or replaced" in row["body"] for row in comments), 1)
+
+        record = self.runtime.production_state.load()["records"]["ummanu-510"]
+        run_id = record[f"{kind}_head_run"]["run_id"]
+        path = self.host._local_pty_root() / run_id / "journal.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with journal.JournalWriter(path, run_id) as writer:
+            writer.append(journal.RUN_STARTED, head_pid=os.getpid())
+            writer.append(journal.RUN_EXITED, signal=15, exit_code=None)
+        self.assertIn("run-exited", self.tick()["reason"])
+        record = self.runtime.production_state.load()["records"]["ummanu-510"]
+        self.assertEqual(record[f"{kind}_vitality_episode"]["verdict"], "dead")
+        self.assertEqual(record[f"{kind}_head_run"]["run_id"], run_id)
+        for call in self.host.calls[calls:]:
+            self.assertFalse(call.startswith(("stop", "restart", "launch", "nudge")), call)
+
     def test_runtime_inventory_failure_is_degraded_not_a_head_death(self) -> None:
         self.start_dispatcher()
         self.tick()

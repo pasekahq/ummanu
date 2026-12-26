@@ -660,7 +660,7 @@ class CardStageTests(unittest.TestCase):
 
         def record(workspace):
             return SimpleNamespace(workspace=workspace, worker="worker-1", attempt_id="a-1", paused_worker_at=None,
-                                   worker_progress_at=0.0, activation_recovery=None, worker_head_run={},
+                                   worker_progress_at=0.0, activation_recovery=None, role_head_run=lambda kind: {},
                                    worker_launch_boot="", to_json=lambda: {"attempt_id": "a-1"})
 
         records = {"slow-1": record("/w/slow-1"), "fail-2": record("/w/fail-2"), "quick-3": record("")}
