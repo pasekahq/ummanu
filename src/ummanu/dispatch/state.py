@@ -30,6 +30,7 @@ if TYPE_CHECKING:
     from ummanu.dispatch.head_vitality_episode import VitalityEpisode
 
 # Claim skips: the pass records one for a Ready card and goes on to the next.
+CLAIM_SKIP_HEAD_UNAVAILABLE = "head-unavailable"
 CLAIM_SKIP_RESOURCE_NOT_READY = "resource-not-ready"
 CLAIM_SKIP_FAILOVER_COLLAPSE = "failover-collapses-roles"
 # The project's remote did not answer the bounded Git access preflight. That proves nothing about the
@@ -42,6 +43,7 @@ CLAIM_SKIP_SPRINT_RESERVATION_UNVERIFIABLE = "sprint-reservation-unverifiable"
 CLAIM_SKIP_OLD_HEAD_STOP_UNCONFIRMED = "old-head-stop-unconfirmed"
 CLAIM_SKIP_ACTIONS = frozenset(
     {
+        CLAIM_SKIP_HEAD_UNAVAILABLE,
         CLAIM_SKIP_RESOURCE_NOT_READY,
         CLAIM_SKIP_FAILOVER_COLLAPSE,
         CLAIM_SKIP_GIT_ACCESS_UNREACHABLE,

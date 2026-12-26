@@ -17,6 +17,7 @@ from tests.sql_backend_fixtures import PostgresBoard
 from ummanu._fsutil import try_file_lock, write_json
 from ummanu.checkpoint import CheckpointResult
 from ummanu.dispatch.gate import GateResult
+from ummanu.dispatch.host_runtime.catalog import InstanceCatalog
 from ummanu.dispatch.state import attempt_request_id as _attempt_request_id
 from ummanu.dispatch.watchdog import pid_file_path, stall_seconds
 from ummanu.head_health import HeadReadiness
@@ -894,6 +895,33 @@ class DispatcherProductionTickTests(DispatcherRuntimeCase, unittest.TestCase):
             "worker and reviewer on the same head claude-opus",
             claimed["skipped_ready"][0]["reason"],
         )
+
+    def test_unknown_worker_does_not_stop_the_ready_scan(self) -> None:
+        self.board.save_metadata(12, head="retired-worker")
+        self._assert_unknown_head_skipped("retired-worker")
+
+    def test_unknown_reviewer_does_not_stop_the_ready_scan(self) -> None:
+        self.board.save_metadata(12, review_head="retired-reviewer")
+        self._assert_unknown_head_skipped("retired-reviewer")
+
+    def _assert_unknown_head_skipped(self, missing: str) -> None:
+        # Unlike the fixture catalogue, the installed catalogue resolves overrides against its profiles.
+        catalog = object.__new__(InstanceCatalog)
+        catalog._heads = {"profiles": self.catalog.profiles, "role_defaults": self.catalog.role_defaults}
+        self.catalog.worker_head = catalog.worker_head
+        self.catalog.review_head = catalog.review_head
+
+        result = self.runtime.production_tick()
+
+        claims = [action for action in result["actions"] if action.get("step") == "claim"]
+        self.assertEqual(result["status"], "ok", result)
+        self.assertEqual(len(claims), 1, result)
+        claimed = claims[0]
+        self.assertEqual(claimed["pilot_ref"], "ummanu-511")
+        self.assertEqual(self.reader.show("ummanu-510")["state"], "ready")
+        self.assertEqual(self.reader.show("ummanu-511")["state"], "in_progress")
+        self.assertEqual([skip["ref"] for skip in claimed["skipped_ready"]], ["ummanu-510"])
+        self.assertIn(missing, claimed["skipped_ready"][0]["reason"])
 
     def test_production_scan_continues_after_a_dead_chain(self) -> None:
         """The other claim-skip, at the same level: nothing launchable anywhere for the first card

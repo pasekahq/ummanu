@@ -35,6 +35,7 @@ from ummanu.dispatch.po_cards import claim_po_card
 from ummanu.dispatch.state import (
     CLAIM_SKIP_FAILOVER_COLLAPSE,
     CLAIM_SKIP_GIT_ACCESS_UNREACHABLE,
+    CLAIM_SKIP_HEAD_UNAVAILABLE,
     CLAIM_SKIP_OLD_HEAD_STOP_UNCONFIRMED,
     CLAIM_SKIP_RESOURCE_NOT_READY,
     CLAIM_SKIP_SPRINT_RESERVATION_UNVERIFIABLE,
@@ -619,7 +620,18 @@ def _prepare_claim(
     ref = task["ref"]
     # Both heads are decided before anything is claimed. A walk that ends with nothing launchable is a
     # claim-skip that names the dead resource.
-    worker_choice = resolve_head(runtime, runtime.catalog.worker_head(task))
+    try:
+        preferred_worker_head = runtime.catalog.worker_head(task)
+        preferred_review_head = runtime.catalog.review_head(task)
+    except HostError as exc:
+        return {
+            "status": "skipped",
+            "step": "head-preflight",
+            "action": CLAIM_SKIP_HEAD_UNAVAILABLE,
+            "pilot_ref": ref,
+            "reason": scrub_host_output(str(exc)),
+        }
+    worker_choice = resolve_head(runtime, preferred_worker_head)
     if not worker_choice.resolved:
         return {
             "status": "skipped",
@@ -633,7 +645,6 @@ def _prepare_claim(
         }
     # A skipped review launches no reviewer: its chain is not walked, so a dead reviewer resource
     # cannot collapse the roles, and the card's routing keeps the canon head.
-    preferred_review_head = runtime.catalog.review_head(task)
     review_choice = resolve_head(runtime, preferred_review_head) if review_required(task) else None
     collapse = None if review_choice is None else _failover_collapse(runtime, worker_choice, review_choice)
     if collapse is not None:
