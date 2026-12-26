@@ -59,6 +59,7 @@ PO_SUCCESSOR = "po-successor"
 DEPENDENT_COMMENT = "dependent-comment"
 DEPENDENT_BLOCKED = "dependent-blocked"
 CARD_COMMENT = "card-comment"
+
 TERMINAL_MOVE = "terminal"
 WAIT_MALFORMED_ACTION = "wait-malformed-blocked"
 #: The fields of a run the wait reads, and the one status that ends it.
@@ -477,7 +478,10 @@ def _deliver(
         reference=ref,
         target=CardState.DONE if closed else CardState.BLOCKED,
         reason=record,
-        request_id=delivery_request_id(ref, TERMINAL_MOVE, wait_card.OBSERVER, str(result.get("key") or "")),
+        # A manual return to Ready keeps the deliveries, but each claim needs its own terminal move.
+        request_id=_attempt_request_id(
+            attempt_id, f"wait-{TERMINAL_MOVE}", ref, str(result.get("key") or "")
+        ),
         **(
             {}
             if closed

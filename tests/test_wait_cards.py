@@ -1109,6 +1109,27 @@ class OtherOutcomeTests(DispatcherCase):
         self.assertDeliveredEverywhere(DEADLINE_PASSED)
         self.assertIn("last observation: run", self.board.wait_state().result["summary"])
 
+    def test_reclaiming_a_blocked_wait_moves_it_again_without_redelivering(self) -> None:
+        self.arrange_all(
+            spec(returns=self.RETURNS), github=ReadOnlyGitHub(("http", "gh: Not Found (HTTP 404)"))
+        )
+        first = self.claim()
+        self.assertDeliveredEverywhere(SOURCE_UNREACHABLE)
+        frozen = self.board.wait_state()
+        self.board.transition(WAIT, "ready", "2026-09-27T13:00:00Z")
+
+        again = advance_wait_card(
+            self.runtime(), self.board.show(WAIT), self.records, self.payload, first["attempt_id"]
+        )
+
+        self.assertNotEqual(again["attempt_id"], first["attempt_id"])
+        self.assertEqual(self.board.show(WAIT)["state"], "blocked")
+        self.assertEqual([move["to"] for move in self.board.moves(WAIT)], ["blocked", "blocked"])
+        self.assertEqual(self.board.wait_state(), frozen)
+        self.assertEqual(len(self.github.calls), 1)
+        self.assertEqual(len(self.po.submits), 1)
+        self.assertEqual(len(self.board.moves(DEPENDENT)), 1)
+
     def test_a_definitive_404_is_source_unreachable_at_once(self) -> None:
         self.arrange_all(
             spec(returns=self.RETURNS), github=ReadOnlyGitHub(("http", "gh: Not Found (HTTP 404)"))
