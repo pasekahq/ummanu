@@ -20,10 +20,12 @@ Every real mechanical gate result produces a receipt bound to one checkout with 
 `command_or_check_set_digest` (local gate: the configured command's digest; GitHub: a stable
 required-check-set identity, not a workflow or run digest). Both object IDs are full 40-character
 SHA-1 or 64-character SHA-256; abbreviations are not evidence. A local gate captures HEAD before and
-after its command and fails closed if the command moves it. A green gate's evidence is exactly one
-of three classes (`dispatch/gate_receipt.py`): an AttestedReceipt, which only `local` and `github`
-carry; PolicyReceiptless, for `none` and noop without a receipt and only at the reviewed SHA; and
-InvalidAttestation for anything else, including an unknown mode. InvalidAttestation is never a pass.
+after its command and fails closed if the command moves it. The gate replaces undecodable bytes in
+the command's log so they cannot mask an exit code or a timeout. Unreadable Git data raises a host
+error. A green gate's evidence is exactly one of three classes (`dispatch/gate_receipt.py`):
+an AttestedReceipt, which only `local` and `github` carry; PolicyReceiptless, for `none` and noop without
+a receipt and only at the reviewed SHA; and InvalidAttestation for anything else, including an unknown
+mode. InvalidAttestation is never a pass.
 
 The dispatcher persists the receipt with the active card, renders it into the reviewer's task
 document, replaces it with the fresh post-review receipt in the Assessment delivery, and writes the
