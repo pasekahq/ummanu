@@ -375,7 +375,9 @@ dispatcher verdict; `--offline` reports only what is recorded.
 For a card in Ready, a forbidden verdict walks the registry's fallback chain to the first head whose resource
 allows a launch; the tick, a card comment and the reviewer's document name the substitution. No launchable
 head, or a fallback that would make worker and reviewer the same head, leaves the card in Ready with the
-reason under `skipped_ready`, and the scan continues with the next card.
+reason under `skipped_ready`, and the scan continues with the next card. If the registry cannot resolve
+the worker or reviewer profile, the same scan skips that card and reports the lookup error under
+`skipped_ready`. Correct the override or restore the missing profile to let a later tick claim it.
 
 - `unauthenticated`: re-authenticate that runtime's CLI in the profile's runtime home, then wait for the TTL.
 - `unavailable`: do not restart cards; check provider status and re-read after the TTL.
