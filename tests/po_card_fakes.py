@@ -6,11 +6,9 @@ secretary-1761), so neither test module imports the other.
 
 from __future__ import annotations
 
-import contextlib
 import copy
 import json
 import os
-import signal
 import stat
 import tempfile
 import threading
@@ -20,7 +18,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from tests.po_cli_fakes import FAKE_CLAUDE, eventually, unscoped_test_launch
+from tests.po_cli_fakes import FAKE_CLAUDE, eventually, join_thread, kill_live_turns, unscoped_test_launch
 from tests.po_fake_store import FakeBoard, FakePoStore, FakeSprints
 from ummanu.board.completion_evidence import po_completion_fields, render_po_completion_record
 from ummanu.board.owner_handover import (
@@ -220,7 +218,7 @@ class DispatcherFixture(unittest.TestCase):
         service.start()
         thread = threading.Thread(target=service.run, kwargs={"tick": 0.05, "say": lambda _line: None})
         thread.start()
-        self.addCleanup(thread.join, 10)
+        self.addCleanup(join_thread, thread)
         self.addCleanup(service.stop)
         if listen:
             self.enterContext(listening(service))
@@ -230,9 +228,7 @@ class DispatcherFixture(unittest.TestCase):
         self.gate.touch()
         for service in self.services:
             service.stop()
-            for live in list(service.runner._live.values()):
-                with contextlib.suppress(ProcessLookupError, PermissionError):
-                    os.killpg(live.process.pid, signal.SIGKILL)
+        kill_live_turns(*(service.runner for service in self.services))
 
     def session(self, service: PoService) -> str:
         return service.create_session(cli="claude", model="opus", effort="high", request_id="c-owner")[
