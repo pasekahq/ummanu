@@ -14,9 +14,10 @@ from unittest import mock
 from tests.owner_event_fakes import FakeOwnerEvents
 from ummanu.board.audit_contract import PROTOCOL_EVENT_RECORD_TYPE
 from ummanu.board.owner_events import STALL, OwnerEventsUnavailable
-from ummanu.dispatch import production, sprint_stall
+from ummanu.dispatch import pause_ops, production, sprint_stall
 from ummanu.dispatch.host import CommandHostRuntime
 from ummanu.dispatch.observer_state import ObserverDelivery, ObserverRecord, put_observers
+from ummanu.dispatch.pause import ProductionPause
 from ummanu.dispatch.ready_skips import READY_SKIPS_KEY
 from ummanu.dispatch.sprint_stall import STALL_THRESHOLD_SECONDS, notice_stalled_sprints
 from ummanu.kernel.errors import TaskError
@@ -201,6 +202,23 @@ class StalledSprintTests(unittest.TestCase):
     def test_a_paused_dispatcher_records_nothing(self) -> None:
         self.assertEqual(self.tick(MOVED + timedelta(hours=2), pause_mode="drain"), [])
         self.assertEqual(self.stalls(), [])
+
+    def test_resuming_restarts_the_stall_clock_without_counting_as_movement(self) -> None:
+        resumed = MOVED + timedelta(hours=2)
+        for mode in ("drain", "freeze"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as root:
+                self.store = self.runtime.reader.client = FakeOwnerEvents()
+                self.runtime.production_state = production.ProductionState(Path(root))
+                self.runtime.pause = ProductionPause(Path(root))
+                self.runtime.pause.save({"mode": mode, "since": _at(MOVED)})
+                with mock.patch.object(pause_ops, "now_rfc3339", return_value=_at(resumed)):
+                    pause_ops.resume(self.runtime, actor="operator")
+                self.payload = self.runtime.production_state.load()
+                self.assertEqual(self.tick(resumed + THRESHOLD - timedelta(seconds=1)), [])
+                [outcome] = self.tick(resumed + THRESHOLD)
+                self.assertEqual(outcome["minutes"], 30)
+                [stall] = self.stalls()
+                self.assertEqual(stall.dedup_key, f"sprint_stalled:{SPRINT}:{_at(MOVED)}")
 
     def test_a_paused_observer_records_nothing(self) -> None:
         self.observe(ObserverRecord(sprint=SPRINT, state="stopped-by-pause", paused_at=MOVED.timestamp()))

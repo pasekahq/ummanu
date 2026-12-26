@@ -165,13 +165,15 @@ included), a successful event of the worker, reviewer, observer, PO or steward r
 decisions, created cards, comments, the observer's resume, current-task and DoD writes), or an
 observer wake (`is_significant_observer_event`: post-merge CI results, stale rounds, hotfix cards,
 budget events). Other dispatcher comments (vitality, claim announcements, gate telemetry) are not
-movement. With no movement, the sprint's creation counts. When that is older than `STALL_THRESHOLD_SECONDS` (30 minutes;
-a routine gate wait reaches 14), the step records `sprint_stalled` under the dedup key
+movement. With no movement, the sprint's creation counts. The quiet window starts at the later of
+that movement and the last pipeline resume from a drain or freeze. A resume does not settle a stall
+or change its key. After `STALL_THRESHOLD_SECONDS` (30 minutes), the step records `sprint_stalled` under
+the dedup key
 `sprint_stalled:<sprint>:<last movement time, RFC 3339 UTC>`, so repeated ticks over one stall record
 one event. A live observer is no reason to stay silent. A paused dispatcher (any pause mode) and a
 sprint whose observer record is paused record nothing. The text names the sprint, every card not in
 Done with its state, each Blocked card, each card's current ready-skip reason, the last movement time
-and the minutes since, and the observer record's launch state, `idle_since`, `wake_attempts` and
+and the quiet minutes, and the observer record's launch state, `idle_since`, `wake_attempts` and
 `wake_failures`. The production state keeps each sprint's open stall key (`sprint_stalls`); a later
 movement changes the key, and the step then marks that sprint's unread `sprint_stalled` events read
 (`settle_kind`), so the next stall is a new event under its own key. A sprint that leaves `open`

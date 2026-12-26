@@ -15,7 +15,7 @@ from tests.dispatcher_fixtures import CARD_REF, STOPPED_STATUS, DispatcherRuntim
 from ummanu.board.estimate import DEFAULT_ESTIMATE_MINUTES
 from ummanu.board.owner_events import OwnerEventStore
 from ummanu.board.task_protocol.rows import is_significant_card_event, stale_round_fact
-from ummanu.dispatch import wait_vitality, worker_continuation
+from ummanu.dispatch import pause_ops, wait_vitality, worker_continuation
 from ummanu.dispatch.stale_round import (
     DEFAULT_QUIET_MINUTES,
     ESTIMATE_FACTOR,
@@ -131,6 +131,27 @@ class StaleRoundTests(DispatcherRuntimeFixture, unittest.TestCase):
                 )
             ],
         )
+
+    def test_a_freeze_preserves_work_done_but_restarts_the_quiet_window(self) -> None:
+        frozen = self.start + 60
+        resumed = frozen + 5 * 3600
+        clock = mock.Mock(wraps=time)
+        clock.time.return_value = resumed
+        with (
+            mock.patch.dict(os.environ, {"UMMANU_LEGACY_PAUSE_FILE": str(self.data_dir / "legacy.json")}),
+            mock.patch.object(pause_ops, "now_rfc3339", side_effect=[_utc(frozen), _utc(resumed)]),
+            mock.patch.object(pause_ops, "time", clock),
+        ):
+            self.runtime.pause_pipeline(mode="freeze", actor="operator", reason="maintenance")
+            self.runtime.resume_pipeline(actor="operator")
+
+        self._tick_at(resumed, busy=False)
+        self._walk_to(resumed + QUIET_SECONDS - 1, busy=False)
+        self.assertEqual(self._stale_comments(), [])
+        self._tick_at(resumed + QUIET_SECONDS, busy=False)
+        [comment] = self._stale_comments()
+        self.assertIn("rule quiet", comment)
+        self.assertIn(f"Elapsed {DEFAULT_QUIET_MINUTES + 1} min", comment)
 
     def test_the_quiet_threshold_reads_its_minutes_from_the_environment(self) -> None:
         minutes = DEFAULT_QUIET_MINUTES // 3

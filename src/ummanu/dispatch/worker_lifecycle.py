@@ -623,11 +623,13 @@ class StaleRound:
     body: str = ""
     fact: dict[str, Any] = field(default_factory=dict)
     recorded: bool = False
+    resumed_at: float = 0.0
 
     def to_json(self) -> dict[str, Any]:
         return {
             "generation": self.generation,
             "started_at": self.started_at,
+            **({"resumed_at": self.resumed_at} if self.resumed_at else {}),
             "body": self.body,
             **({"fact": dict(self.fact)} if self.fact else {}),
             "recorded": self.recorded,
@@ -640,6 +642,7 @@ class StaleRound:
         return cls(
             generation=int(value.get("generation") or 0),
             started_at=float(value.get("started_at") or 0.0),
+            resumed_at=float(value.get("resumed_at") or 0.0),
             body=str(value.get("body") or ""),
             fact=dict(value.get("fact") or {}),
             recorded=bool(value.get("recorded")),

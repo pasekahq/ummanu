@@ -439,7 +439,10 @@ The round is stale when either rule holds:
 - `estimate`: elapsed exceeds `ESTIMATE_FACTOR` (2) times the card's effective estimate;
 - `quiet`: the checkout is readable, the verdict is `HealthyActive`, `HealthyQuiet` or `SuspectedStall`,
   and nothing changed (commit or file) for `UMMANU_STALE_ROUND_QUIET_MINUTES` (default 30), counted no
-  earlier than the round start.
+  earlier than the round start or the latest resume from a freeze.
+
+A freeze stops the elapsed clock and restarts the quiet window on resume. Work before the freeze still
+counts against the estimate. A drain lets the worker continue, so both clocks keep running.
 
 The first stale tick of a round writes one dispatcher comment starting `Stale round:` with the rule,
 elapsed time, estimate, commits, diff size and last change, through `TaskWriter.stale_round`. The same
