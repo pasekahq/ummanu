@@ -395,8 +395,11 @@ with no batch; a standing automation at the start of its next tick.
    automation resumes from its watermark. A PO turn is given again, in a new conversation with the
    session's recent feed, on the next ready account of its own CLI when the refusal is the account's
    (auth, plan, quota) or its resource was already held red, else on the other CLI's first model in
-   `po.models` (same effort when offered). A PO turn launches on the first account of its CLI not held
-   red and keeps its conversation; the resource recorded red is the account the turn ran on.
+   `po.models` (same effort when offered). The new conversation receives the most recent 24 messages
+   in chronological order within 24,000 UTF-8 bytes, including labels and separators. If needed, the
+   runner shortens longer messages oldest first and marks each excerpt `[message truncated]`.
+   A PO turn launches on the first account of its CLI not held red and keeps its conversation.
+   The resource recorded red is the account the turn ran on.
    The summary is the CLI's final error, not a retry notice before it.
 4. One card comment and the tick outcome (`worker-provider-fallback` / `review-provider-fallback`) name
    the head, the resource, the error summary (secrets and request identifiers removed), when the resource

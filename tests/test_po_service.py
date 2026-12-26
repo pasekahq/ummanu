@@ -2749,6 +2749,29 @@ class ProviderFallbackTests(ServiceFixture):
         self.assertLessEqual(health["until"], codex_quota_wall(after).timestamp())
         self.assertEqual([call["cli"] for call in self.calls()], ["codex", "codex", "claude"])
 
+    def test_fallback_keeps_recent_messages_and_marks_a_shortened_last_answer(self) -> None:
+        service = self.service(models=MODELS)
+        session_id = self.session(service, "codex", "gpt-5.6-sol")
+        answer = "Verdict: " + "界🛰" * 3700
+        for question, reply in (("Which branch?", "Blue."), ("Review?", answer)):
+            turn, _ = service.store.claim_turn(session_id, question, lambda seq: "/unused")
+            service.store.complete_turn(session_id, turn.seq, reply)
+        Path(str(self.log) + ".quota-codex").touch()
+
+        service.submit(session_id=session_id, text="What next?", request_id="follow-up")
+        self.assertEqual(self.settled(session_id, 3).state, po_store.COMPLETED)
+
+        retry = self.calls()[-1]
+        self.assertEqual(retry["cli"], "claude")
+        context = retry["prompt"].partition("--- session history ---\n")[2]
+        history, _, current = context.partition("\n--- end of history ---")
+        self.assertLessEqual(len(history.encode("utf-8")), po_runner.FALLBACK_CONTEXT_BYTES)
+        prefix = "[owner 1] Which branch?\n\n[agent 1] Blue.\n\n[owner 2] Review?\n\n[agent 2] "
+        self.assertTrue(history.startswith(prefix + "Verdict: 界🛰"))
+        self.assertTrue(history.endswith("[message truncated]"))
+        self.assertTrue(answer.startswith(history.removeprefix(prefix).removesuffix("\n[message truncated]")))
+        self.assertEqual(current.strip(), "What next?")
+
     def test_the_fake_codex_reset_stays_ahead_of_any_day_it_refuses_on(self) -> None:
         # ummanu-159: a fixed "Oct 9th, 2026 9:11 PM" was less than a day ahead after Oct 8 21:11
         # and in the past after Oct 9 21:11. The reset is local wall time, as the parser reads it.
