@@ -121,7 +121,8 @@ def run_host_operations(data_dir: Path) -> dict[str, tuple[Any, LockProbes]]:
         ),
         "restart_worker": (
             {"_require_cleanup_admission": None, "_require_project_available": None,
-             "_refuse_legacy_record": None, "_prepare_workspace_environment": None,
+             "_refuse_legacy_record": None, "_validate_resumable_workspace": None,
+             "_prepare_workspace_environment": None,
              "_require_workspace_environment": None, "_sync_worker_base": {"behind": 0, "action": "unchanged"},
              **launch},
             lambda host: host.restart_worker(task, _record(workspace)),

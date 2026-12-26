@@ -1,12 +1,13 @@
 """A relaunched worker starts on the current integration base, through `restart_worker` on real Git.
 
-The origin, the clone the worker works in and the commits are throwaway local repositories; only the
+The origin, the clone, its linked worktree and the commits are throwaway local repositories; only the
 head's backend is faked, so the fetch, the lag, the rebase and its abort run for real.
 """
 
 from __future__ import annotations
 
 import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -18,7 +19,7 @@ from tests.support.git import git
 from ummanu.dispatch.host import CommandHostRuntime
 from ummanu.dispatch.runtime_provenance import ProductionRuntime
 from ummanu.dispatch.state import DispatcherRecord
-from ummanu.dispatch.types import WorkerBaseSyncRefused
+from ummanu.dispatch.types import HostError, WorkerBaseSyncRefused
 
 REF = "sample-17"
 
@@ -27,6 +28,7 @@ class GitWorkerHost(RecordingReviewHost):
     """The recording host with its Git calls running for real against the test's repositories."""
 
     _run = CommandHostRuntime._run
+    _validate_resumable_workspace = CommandHostRuntime._validate_resumable_workspace
     _remote_git_checked = CommandHostRuntime._remote_git_checked
 
 
@@ -54,9 +56,10 @@ class RestartWorkerBaseSyncTests(unittest.TestCase):
         _configure(self.origin)
         _commit(self.origin, "shared.txt", "one\ntwo\nthree\n", "base")
         self.workspace = self.root / "ws"
-        git(self.root, "clone", "-q", str(self.origin), str(self.workspace))
-        _configure(self.workspace)
-        git(self.workspace, "checkout", "-qb", f"pipeline/{REF}")
+        repo = self.root / "project"
+        git(self.root, "clone", "-q", str(self.origin), str(repo))
+        _configure(repo)
+        git(repo, "worktree", "add", "-q", "-b", f"pipeline/{REF}", str(self.workspace))
         _clear_env(self, "UMMANU_DISPATCHER_WORKER_COMMAND")
         os.environ["UMMANU_DISPATCHER_BODY_DIR"] = str(self.root / "bodies")
         os.environ["UMMANU_CODEX_SESSIONS"] = str(self.root / "sessions")
@@ -64,6 +67,7 @@ class RestartWorkerBaseSyncTests(unittest.TestCase):
         self.addCleanup(os.environ.pop, "UMMANU_CODEX_SESSIONS", None)
         self.addCleanup(os.environ.pop, "UMMANU_CLAUDE_PROJECTS", None)
         self.host = GitWorkerHost(self.root, catalog=PromptAfterStartCatalog())
+        self.enterContext(mock.patch.object(self.host.catalog, "binding", return_value={"repo": str(repo)}))
         self.host.audit = SimpleNamespace(events=lambda *_args, **_kwargs: [])
         self.host.production_runtime = ProductionRuntime.current(
             Path(__file__).resolve().parents[1], git_workspaces_root=self.root / "workspaces"
@@ -111,6 +115,35 @@ class RestartWorkerBaseSyncTests(unittest.TestCase):
         self.assertEqual((self.workspace / "upstream.txt").read_text(), "landed\n")
         self.assertEqual(git(self.workspace, "status", "--porcelain", "--untracked-files=no"), "")
         self.assertEqual(len(self.host.backend.starts), 1)
+
+    def test_an_interrupted_rebase_never_launches_a_partial_branch(self) -> None:
+        _commit(self.workspace, "first.txt", "one", "first")
+        tip = _commit(self.workspace, "second.txt", "two", "second")
+        base = _commit(self.origin, "upstream.txt", "landed", "upstream")
+        git(self.workspace, "fetch", "origin", "main")
+        with self.assertRaises(subprocess.CalledProcessError):
+            git(self.workspace, "rebase", "--exec", "false", "origin/main")
+        partial = git(self.workspace, "rev-parse", "HEAD")
+        self.assertEqual(git(self.workspace, "rev-parse", "HEAD^"), base)
+        self.assertEqual(git(self.workspace, "branch", "--show-current"), "")
+        self.assertFalse((self.workspace / "second.txt").exists())
+
+        with self.assertRaises(HostError) as refused:
+            self.host.restart_worker(self.task, self.record())
+
+        self.assertEqual(refused.exception.bring_up_cause, "workspace_contract")
+        self.assertEqual(self.host.backend.starts, [])
+        self.assertEqual(git(self.workspace, "rev-parse", "HEAD"), partial)
+        self.assertIn("detached", str(refused.exception))
+
+        # Checking out the branch by hand does not end the unfinished rebase.
+        git(self.workspace, "checkout", f"pipeline/{REF}")
+        with self.assertRaisesRegex(HostError, "rebase") as pending:
+            self.host.restart_worker(self.task, self.record())
+        self.assertEqual(pending.exception.bring_up_cause, "workspace_contract")
+        self.assertEqual(self.host.backend.starts, [])
+        git(self.workspace, "rebase", "--abort")
+        self.assertEqual(git(self.workspace, "rev-parse", "HEAD"), tip)
 
     def test_a_conflicting_rebase_is_aborted_and_refuses_the_launch_with_its_paths(self) -> None:
         head = _commit(self.workspace, "shared.txt", "one\nworker\nthree\n", "worker edit")

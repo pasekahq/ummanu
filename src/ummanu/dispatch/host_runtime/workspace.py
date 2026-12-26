@@ -112,6 +112,13 @@ class WorkspaceEnvironmentMixin:
                 f"resume workspace is on branch {branch or '(detached)'}, expected {expected_branch}",
                 bring_up_cause=CAUSE_WORKSPACE_CONTRACT,
             )
+        git_dir = self._run(
+            ["git", "-C", workspace, "rev-parse", "--absolute-git-dir"], "resume workspace Git directory"
+        ).stdout.strip()
+        if any((Path(git_dir) / name).is_dir() for name in ("rebase-merge", "rebase-apply")):
+            raise HostError(
+                "resume workspace has a rebase in progress", bring_up_cause=CAUSE_WORKSPACE_CONTRACT
+            )
         repo = Path(str(self.catalog.binding(task["project"])["repo"])).expanduser()
         if not repo.is_dir():
             raise HostError("resume project repo is unavailable")
