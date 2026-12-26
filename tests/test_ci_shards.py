@@ -3,6 +3,8 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -12,6 +14,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 from unittest.mock import patch
 from xml.etree import ElementTree
 
@@ -919,10 +922,10 @@ class CiTestSuiteManifestTests(unittest.TestCase):
         id: run_suite
         continue-on-error: true
         run: >-
-          mkdir -p "$RUNNER_TEMP/ci-coverage/${{{{ matrix.suite }}}}"
+          mkdir -p "$RUNNER_TEMP/ci-coverage/${{{{ matrix.suite }}}}/ci-coverage-${{{{ matrix.suite }}}}-{candidate_sha}"
           &&
           python3 -m coverage run
-          --data-file "$RUNNER_TEMP/ci-coverage/${{{{ matrix.suite }}}}/coverage.${{{{ matrix.suite }}}}"
+          --data-file "$RUNNER_TEMP/ci-coverage/${{{{ matrix.suite }}}}/ci-coverage-${{{{ matrix.suite }}}}-{candidate_sha}/coverage.${{{{ matrix.suite }}}}"
           scripts/ci_test_shards.py --suite "${{{{ matrix.suite }}}}"
           --report-dir "$RUNNER_TEMP/ci-evidence/${{{{ matrix.suite }}}}"
           --candidate-sha "{candidate_sha}""",
@@ -968,7 +971,8 @@ class CiTestSuiteManifestTests(unittest.TestCase):
         with:
           name: ci-coverage-${{{{ matrix.suite }}}}-{candidate_sha}
           overwrite: true
-          path: ${{{{ runner.temp }}}}/ci-coverage/${{{{ matrix.suite }}}}/coverage.${{{{ matrix.suite }}}}
+          # The directory inside the artifact keeps its name when a lone artifact is unpacked flat.
+          path: ${{{{ runner.temp }}}}/ci-coverage/${{{{ matrix.suite }}}}
           if-no-files-found: error""",
             workflow,
         )
@@ -1020,6 +1024,7 @@ class CiTestSuiteManifestTests(unittest.TestCase):
         continue-on-error: true
         env:
           SUITES_RESULT: ${{ needs.test_suites.result }}
+        shell: bash
         run: >-
           python3 scripts/ci_test_shards.py --aggregate
           --evidence-dir "$RUNNER_TEMP/ci-evidence"
@@ -1028,7 +1033,7 @@ class CiTestSuiteManifestTests(unittest.TestCase):
           --candidate-sha "${{ github.event.pull_request.head.sha || github.sha }}"
           --base-sha "${{ github.event.pull_request.base.sha }}"
           --event "$GITHUB_EVENT_NAME" --event-ref "$GITHUB_REF"
-          >> "$GITHUB_STEP_SUMMARY""",
+          | tee -a "$GITHUB_STEP_SUMMARY""",
             workflow,
         )
         self.assertIn("pattern: ci-coverage-*", workflow)
@@ -1179,6 +1184,98 @@ class CiTestSuiteManifestTests(unittest.TestCase):
         raw_paths = [Path(path) for path in combine[-len(SUITES) :]]
         self.assertEqual({path.name for path in raw_paths}, {f"coverage.{suite}" for suite in SUITES})
         self.assertTrue(all(path.name.startswith(f"{data_file.name}.") for path in raw_paths))
+
+    def _workflow_step(self, job: str, name: str) -> dict[str, Any]:
+        root = Path(__file__).resolve().parents[1]
+        workflow = yaml.safe_load((root / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+        return next(step for step in workflow["jobs"][job]["steps"] if step.get("name") == name)
+
+    def _raw_coverage_artifact(self, suite: str, sha: str, content: bytes = b"data") -> tuple[str, dict[str, bytes]]:
+        """The name and files the workflow uploads for a suite, rooted as actions/upload-artifact roots them."""
+
+        def expand(text: str) -> str:
+            for expression, value in (
+                ("${{ runner.temp }}", "$RUNNER_TEMP"),
+                ("${{ matrix.suite }}", suite),
+                ("${{ github.event.pull_request.head.sha || github.sha }}", sha),
+            ):
+                text = text.replace(expression, value)
+            return text
+
+        command = shlex.split(expand(self._workflow_step("test_suites", "Run reported suite")["run"]))
+        datum = Path(command[command.index("--data-file") + 1])
+        upload = self._workflow_step("test_suites", "Upload raw suite coverage")["with"]
+        path = Path(expand(upload["path"]))
+        root = path.parent if path == datum else path
+        return expand(upload["name"]), {str(datum.relative_to(root)): content}
+
+    def _download(self, target: Path, *artifacts: tuple[str, dict[str, bytes]]) -> Path:
+        """Unpack as actions/download-artifact does for a pattern: a lone artifact gets no directory."""
+        for name, files in artifacts:
+            for relative, content in files.items():
+                path = (target if len(artifacts) == 1 else target / name) / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(content)
+        return target
+
+    def test_uploaded_coverage_is_found_for_one_suite_and_for_several(self) -> None:
+        combined = (f"ci-coverage-combined-{CANDIDATE_SHA}", {COVERAGE_JSON_NAME: b"{}"})
+        unit = self._raw_coverage_artifact("unit", CANDIDATE_SHA)
+        component = self._raw_coverage_artifact("component", CANDIDATE_SHA)
+        for label, artifacts, suites in (
+            ("one suite", [unit], ["unit"]),
+            ("one suite after a rerun", [unit, combined], ["unit"]),
+            ("two suites", [unit, component], ["unit", "component"]),
+        ):
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+                raw = self._download(Path(tmp) / "raw", *artifacts)
+                paths = _suite_coverage_data(raw, CANDIDATE_SHA, suites)
+                self.assertEqual([path.name for path in paths], [f"coverage.{suite}" for suite in suites])
+
+    def test_uploaded_coverage_of_another_suite_or_sha_and_extra_or_empty_data_are_refused(self) -> None:
+        unit = self._raw_coverage_artifact("unit", CANDIDATE_SHA)
+        component = self._raw_coverage_artifact("component", CANDIDATE_SHA)
+        stale = self._raw_coverage_artifact("unit", "b" * 40)
+        for label, artifacts, suites, reason in (
+            ("nothing", [], ["unit"], "missing"),
+            ("lone other suite", [component], ["unit"], "missing"),
+            ("lone other SHA", [stale], ["unit"], "missing"),
+            ("lone file without its SHA", [("any", {"coverage.unit": b"data"})], ["unit"], "missing"),
+            ("lone empty", [self._raw_coverage_artifact("unit", CANDIDATE_SHA, b"")], ["unit"], "empty"),
+            ("one of two", [unit], ["unit", "component"], "missing"),
+            ("extra suite", [unit, component], ["unit"], "foreign"),
+            ("extra SHA", [unit, stale], ["unit"], "foreign"),
+            ("duplicate", [unit, ("ci-coverage-copy", unit[1])], ["unit"], "duplicate"),
+        ):
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+                raw = self._download(Path(tmp) / "raw", *artifacts)
+                with self.assertRaisesRegex(CoverageError, reason):
+                    _suite_coverage_data(raw, CANDIDATE_SHA, suites)
+
+    def test_aggregate_steps_show_the_failure_in_the_job_log_and_stay_failed(self) -> None:
+        for name in ("Combine exact-SHA coverage evidence", "Require and classify every test suite"):
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                stub = root / "python3"
+                stub.write_text("#!/bin/sh\necho 'the reason'\nexit 3\n", encoding="utf-8")
+                stub.chmod(0o755)
+                script = root / "step.sh"
+                step = self._workflow_step("test", name)
+                script.write_text(re.sub(r"\$\{\{.*?\}\}", "value", step["run"]), encoding="utf-8")
+                # The runner's own templates: only an explicit bash shell gets pipefail.
+                options = ["--noprofile", "--norc", "-eo", "pipefail"] if step.get("shell") == "bash" else ["-e"]
+                summary = root / "summary.md"
+                result = subprocess.run(
+                    ["bash", *options, str(script)],
+                    env={"PATH": f"{root}:{os.environ['PATH']}", "GITHUB_STEP_SUMMARY": str(summary)},
+                    check=False,
+                    text=True,
+                    capture_output=True,
+                )
+
+                self.assertEqual(result.returncode, 3, result.stderr)
+                self.assertEqual(result.stdout, "the reason\n")
+                self.assertEqual(summary.read_text(encoding="utf-8"), "the reason\n")
 
     def test_coverage_aggregate_rejects_missing_or_uncombinable_data(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
