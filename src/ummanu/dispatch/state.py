@@ -1280,6 +1280,20 @@ def attempt_request_id(attempt_id: str, action: str, reference: str, suffix: str
     return "-".join(request_token(part) for part in parts)
 
 
+def latest_claim_attempt(events: list[dict[str, Any]], ref: str) -> str | None:
+    """Recover the last dispatcher claim from a card's audit in claim order."""
+    prefix, suffix = "dispatcher-", f"-claim-{request_token(ref)}"
+    for event in reversed(events):
+        request_id = str(event.get("request_id") or "")
+        if (
+            request_id.startswith(prefix)
+            and request_id.endswith(suffix)
+            and len(request_id) > len(prefix + suffix)
+        ):
+            return request_id[len(prefix) : -len(suffix)]
+    return None
+
+
 def request_token(value: str) -> str:
     token = re.sub(r"[^A-Za-z0-9_.-]+", "-", str(value)).strip("-")
     return token or "empty"
