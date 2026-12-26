@@ -11,12 +11,14 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from ummanu.automations.agents.steward import signals as steward_signals
 from ummanu.automations.runtime import health, production_telemetry
 from ummanu.cli import main as ummanu_main
-from ummanu.dispatch.production import record_tick_telemetry
+from ummanu.dispatch.pause import ProductionPause
+from ummanu.dispatch.production import ProductionState, production_tick, record_tick_telemetry
 from ummanu.dispatch.runtime_provenance import ProductionRuntime
 from ummanu.head_registry import generated_pair
 from ummanu.runtime.role_env import runtime_env
@@ -408,6 +410,29 @@ class ProductionRuntimeTests(unittest.TestCase):
                 str(python), str(similarly_named), workspaces_root=str(linked_workspaces)
             ).probe()
             self.assertEqual(wrong.classification, "wrong_root")
+
+    def test_refused_preflight_preserves_unreadable_state_and_leaves_the_tick_blocked(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            python = _venv(root / ".venv")
+            for broken in (b'{"records":{', b"[]", bytes([255])):
+                with self.subTest(broken=broken), tempfile.TemporaryDirectory(dir=root) as data:
+                    data_dir = Path(data)
+                    state = ProductionState(data_dir)
+                    state.path.parent.mkdir()
+                    state.path.write_bytes(broken)
+
+                    refused = _preflight(python, root / "ummanu", data_dir, "/bin/false")
+
+                    self.assertEqual(refused.returncode, 78, refused.stderr)
+                    self.assertEqual(state.path.read_bytes(), broken)
+                    runtime = SimpleNamespace(production_state=state, pause=ProductionPause(data_dir))
+                    tick = production_tick(runtime)
+                    self.assertEqual((tick["status"], tick["phase"]), ("blocked", "unavailable"))
+                    diagnostic = state.path.with_suffix(".preflight.json")
+                    refusal = json.loads(diagnostic.read_text(encoding="utf-8"))["runtime_provenance"]
+                    self.assertEqual(refusal["status"], "refused")
+                    self.assertEqual(refusal["observation"]["classification"], "missing_import")
 
     def test_preflight_refusal_diagnosis_deduplication_and_explicit_recovery_are_all_fixture_bound(self) -> None:
         """The 2026-09 failure sequence, before any candidate package code can execute."""

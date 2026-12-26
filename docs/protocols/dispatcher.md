@@ -104,6 +104,10 @@ incident reducer consume that telemetry, so repeated refusals are one incident a
 healthy tick records one recovery. A valid preflight clears only a prior refusal; it does not claim the
 following tick completed.
 
+If the existing state cannot be read as a JSON object, preflight leaves it untouched. A refusal writes
+the latest diagnostic to `dispatcher/production-state.preflight.json` instead. This file is evidence
+only. The dispatcher stays blocked until the production state is repaired.
+
 `ummanu doctor` reports a failed check as the read-only `production_runtime_provenance` finding with
 the exact target and metadata source. Repair is manual and never automated; see
 [Operations](../OPERATIONS.md#production-interpreter-provenance).
