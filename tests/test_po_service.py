@@ -458,6 +458,21 @@ class CommentDeliveryTests(ServiceFixture):
 
 
 class QueueOrderTests(ServiceFixture):
+    def test_a_nul_is_refused_before_queueing_and_the_corrected_message_runs(self) -> None:
+        service = self.service()
+        session = self.session(service)
+        request = {"op": "submit", "session_id": session, "request_id": "m-1"}
+
+        refused = service.handle({**request, "text": "before\x00after"})
+        self.assertFalse(refused["ok"], refused)
+        self.assertEqual(refused["error"]["code"], "validation")
+        self.assertTrue(refused["error"]["nothing_written"])
+        self.assertEqual(self.queued(), [])
+
+        sent = service.handle({**request, "text": "corrected"})
+        self.assertEqual(sent["result"]["seq"], 1)
+        self.assertEqual(self.settled(session, 1).state, po_store.COMPLETED)
+
     def test_two_inputs_for_one_session_run_one_after_the_other_never_together(self) -> None:
         service = self.service()
         session_id = self.session(service)

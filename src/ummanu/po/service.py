@@ -462,6 +462,8 @@ class PoService:
         session_id = _required(session_id, "session_id")
         if not str(text or "").strip():
             raise Refused("validation", "an empty message starts no turn")
+        if "\x00" in str(text):
+            raise Refused("validation", "a PO message cannot contain a NUL character")
         if source not in SOURCES:
             raise Refused("validation", f"a PO input comes from {' or '.join(SOURCES)}, not {source!r}")
         if card is not None and source != DISPATCHER_SOURCE:

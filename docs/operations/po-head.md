@@ -178,7 +178,9 @@ doctor lists it, and `host.components.po.enabled: false` opts out (then no PO tu
 service takes an exclusive lock, `DATA_DIR/po-service/service.lock`; a second `po-serve` on the same data
 dir refuses to start.
 
-**Queue.** A message is one file in `DATA_DIR/po-queue/` (`<time_ns>-<pid>-<n>.json`: `session_id`,
+**Queue.** The service rejects blank messages and messages containing a NUL character before
+it reserves the request id or writes a queue file. A corrected message can use the same request id.
+A message is one file in `DATA_DIR/po-queue/` (`<time_ns>-<pid>-<n>.json`: `session_id`,
 `text`, `request_id`, `source` — `web`, `dispatcher` or `po-service` — and `queued_at`, plus the
 `card` facts of a dispatcher input and, for an operation card, the service's production rights `note`
 that the turn's prompt ends with), written to a temporary name, fsynced and
