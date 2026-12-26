@@ -44,6 +44,7 @@ def run_isolated(
     env: Mapping[str, str] | None = None,
     timeout: float | None = None,
     cwd: str | Path | None = None,
+    errors: str = "strict",
     pass_fds: Sequence[int] = (),
     within: Callable[[], float] | None = None,
 ) -> subprocess.CompletedProcess[str]:
@@ -65,6 +66,7 @@ def run_isolated(
         env=env,
         cwd=cwd,
         text=True,
+        errors=errors,
         stdin=subprocess.PIPE if input is not None else None,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,

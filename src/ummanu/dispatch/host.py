@@ -2445,7 +2445,7 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
             completed = _run_bounded(args, cwd)
         except subprocess.TimeoutExpired as exc:
             raise HostCommandTimeout(f"{label} failed: {exc}", seconds=exc.timeout) from None
-        except OSError as exc:
+        except (OSError, UnicodeError) as exc:
             raise HostError(f"{label} failed: {exc}") from None
         if completed.returncode != 0:
             text = (completed.stderr or completed.stdout or "").strip()
@@ -2471,7 +2471,7 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
             return _run_bounded(args, cwd, extra_env, timeout)
         except subprocess.TimeoutExpired as exc:
             raise HostCommandTimeout(f"{label} failed: {exc}", seconds=exc.timeout) from None
-        except OSError as exc:
+        except (OSError, UnicodeError) as exc:
             raise HostError(f"{label} failed: {exc}") from None
 
 
@@ -2487,7 +2487,9 @@ def _run_bounded(
     """Run one host child to completion; a timeout ends its whole process group, not just the leader."""
     env = {**os.environ, **extra_env} if extra_env else None
     bound = HOST_COMMAND_TIMEOUT_SECONDS if timeout is None else timeout
-    return _proc.run_isolated(args, cwd=cwd, env=env, timeout=bound)
+    # Project shell output is a log. Git output can carry paths that must survive decoding exactly.
+    errors = "replace" if args[:2] == ["bash", "-lc"] else "strict"
+    return _proc.run_isolated(args, cwd=cwd, env=env, timeout=bound, errors=errors)
 
 
 def _continuation_note(generation: int = 0, decision: str = "") -> str:

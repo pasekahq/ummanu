@@ -89,6 +89,27 @@ class LocalGateTests(unittest.TestCase):
             adapter["broad_check"] = {"module": "tests.broad"}
         return _Host(self.root, adapter, admitted_tree)
 
+    def test_invalid_output_bytes_preserve_the_local_verdict(self):
+        passed = gate_check(self.host(r"printf '\377'"), TASK, self.record)
+        failed = gate_check(self.host(r"printf 'bad: \377' >&2; exit 1"), TASK, self.record)
+
+        self.assertEqual(passed.status, "green")
+        self.assertEqual(failed.status, "red")
+        self.assertIn("bad: \ufffd", failed.log)
+
+    def test_a_timeout_mid_character_still_uses_the_worker_receipt(self):
+        host = self.host(r"printf '\320'; sleep 5", timeout=1, admitted_tree=self.tree)
+        result = gate_check(host, TASK, self.record)
+
+        self.assertEqual((result.status, result.failure_reason), ("red", LOCAL_GATE_TIMEOUT))
+
+    def test_undecodable_git_data_is_a_host_error(self):
+        (self.ws / "work.txt").write_bytes(b"\xff\n")
+        host = self.host("true")
+        for run in (host._run, host.run_capture):
+            with self.subTest(run=run.__name__), self.assertRaisesRegex(HostError, "read diff failed"):
+                run(["git", "diff"], "read diff", cwd=self.ws)
+
     def test_the_projects_timeout_bounds_the_local_gate_and_stays_charged_without_worker_evidence(self):
         started = time.monotonic()
         with self.assertRaises(HostError) as caught:
