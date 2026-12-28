@@ -33,9 +33,11 @@ marker it writes into every copy, or, for copies delivered before the marker exi
 `SKILL.md` is byte for byte a version the manifest's repository shipped under that name. Other
 directories in a shell root are never touched. `audit` lists pending removals under `retired`.
 
-A delivered copy is the whole tree of its source. `audit` compares every file of it except
-`__pycache__` and lists what differs under `drift`; `sync` copies the changed files and deletes the
-ones the source does not have. Behind a skill directory that is a link nothing is deleted.
+A delivered copy is the whole tree of its source. The marker lists the files `sync` wrote. `audit`
+compares their bytes with the source and lists the differences under `drift`: `changed`, and
+`dropped` for a delivered file the source no longer has. `sync` copies the first and deletes the
+second. A file the marker does not list is never reported or deleted, and
+`__pycache__` is ignored. A copy whose marker has no list yet is `drift` until the next `sync`.
 
 Check:
 

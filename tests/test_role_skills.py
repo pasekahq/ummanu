@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
 import shutil
 import stat
@@ -19,6 +20,7 @@ from ummanu.role_skills import (
     MANIFEST,
     MANIFEST_ENV,
     OWNERSHIP_MARKER,
+    OWNERSHIP_MARKER_TEXT,
     PRODUCT_ORIGIN,
     RegistryError,
     audit,
@@ -427,8 +429,8 @@ class DeliveredTreeTests(OverlayFixture):
 
         self.assertFalse(before["ok"])
         self.assertEqual(
-            [(item["changed"], item["extra"]) for item in before["drift"]],
-            [(["references/kept.md"], ["references/dropped/old.md"])],
+            [(item["changed"], item["dropped"]) for item in before["drift"]],
+            [([OWNERSHIP_MARKER, "references/kept.md"], ["references/dropped/old.md"])],
         )
         self.assertIn("references/kept.md", text)
         self.assertIn("references/dropped/old.md", text)
@@ -452,17 +454,44 @@ class DeliveredTreeTests(OverlayFixture):
 
         self.assertTrue(audit(instance_path=self.instance)["ok"])
 
-    def test_sync_deletes_nothing_behind_a_linked_skill_directory(self) -> None:
-        elsewhere = self.root / "elsewhere"
-        elsewhere.mkdir()
+    def test_a_file_sync_did_not_deliver_survives_every_sync(self) -> None:
         shutil.rmtree(self.delivered)
-        (elsewhere / "notes.md").write_text("mine\n", encoding="utf-8")
-        self.delivered.symlink_to(elsewhere)
+        (self.delivered / "references").mkdir(parents=True)
+        for name in ("SKILL.md", "notes.md", "references/mine.md"):
+            (self.delivered / name).write_text("mine\n", encoding="utf-8")
 
+        first = sync(instance_path=self.instance)["after"]
+        shutil.rmtree(self.source / "references")
+        second = sync(instance_path=self.instance)["after"]
+
+        self.assertTrue(first["ok"], first)
+        self.assertTrue(second["ok"], second)
+        left = {str(path.relative_to(self.delivered)) for path in self.delivered.rglob("*") if path.is_file()}
+        self.assertEqual(left, {"SKILL.md", "notes.md", "references/mine.md", OWNERSHIP_MARKER})
+
+    def test_a_marker_without_a_file_list_is_renewed(self) -> None:
+        (self.delivered / OWNERSHIP_MARKER).write_text(OWNERSHIP_MARKER_TEXT, encoding="utf-8")
+
+        before = audit(instance_path=self.instance)
         after = sync(instance_path=self.instance)["after"]
 
+        self.assertEqual([item["changed"] for item in before["drift"]], [[OWNERSHIP_MARKER]])
         self.assertTrue(after["ok"], after)
-        self.assertTrue((elsewhere / "notes.md").is_file())
+
+    def test_a_marker_left_in_a_source_does_not_keep_the_audit_red(self) -> None:
+        (self.source / OWNERSHIP_MARKER).write_text(OWNERSHIP_MARKER_TEXT, encoding="utf-8")
+
+        self.assertTrue(sync(instance_path=self.instance)["after"]["ok"])
+
+    def test_a_marker_naming_a_path_outside_the_copy_deletes_nothing_there(self) -> None:
+        outside = self.shell_root / "outside.md"
+        outside.write_text("mine\n", encoding="utf-8")
+        names = json.dumps(["../outside.md", str(outside)])
+        (self.delivered / OWNERSHIP_MARKER).write_text(f"files: {names}\n", encoding="utf-8")
+
+        sync(instance_path=self.instance)
+
+        self.assertTrue(outside.is_file())
 
 
 class UnknownTargetTests(OverlayFixture):

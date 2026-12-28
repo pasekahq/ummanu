@@ -24,6 +24,7 @@ import stat
 import subprocess
 import sys
 import tomllib
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -65,6 +66,8 @@ OWNERSHIP_MARKER_TEXT = (
     "Delivered by `ummanu role-skills sync`, which removes this directory once no manifest\n"
     "declares the skill for this root.\n"
 )
+# Starts the marker line that lists the delivered files, as a JSON array of relative paths.
+MARKER_FILES = "files: "
 # A SKILL.md a manifest's repository has shipped, as `git log --raw` names it.
 SHIPPED_SKILL = re.compile(r"(?:^|/)roles/[^/]+/([^/]+)/SKILL\.md$")
 
@@ -259,59 +262,75 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def _skill_files(root: Path, *, follow_links: bool) -> dict[Path, Path]:
-    """Every file of a skill directory by its relative path, without the sync marker and bytecode caches.
-
-    `follow_links` descends into linked directories, as the copy does. Without it such a link is an entry.
-    """
+def _source_files(root: Path) -> dict[Path, Path]:
+    """Every file the copy of a source skill gets, by its relative path, without bytecode caches and marker."""
 
     def refuse(exc: OSError) -> None:
         raise exc
 
     files: dict[Path, Path] = {}
-    for current, directories, names in os.walk(root, onerror=refuse, followlinks=follow_links):
+    for current, directories, names in os.walk(root, onerror=refuse, followlinks=True):
         directories[:] = [name for name in directories if name != "__pycache__"]
-        links = [] if follow_links else [name for name in directories if (Path(current) / name).is_symlink()]
-        for name in [*names, *links]:
-            path = Path(current) / name
-            files[path.relative_to(root)] = path
+        files.update(
+            (path.relative_to(root), path) for name in names if (path := Path(current) / name).is_file()
+        )
     files.pop(Path(OWNERSHIP_MARKER), None)
     return files
 
 
+def _marker_text(files: Iterable[Path]) -> str:
+    """The marker of a copy that holds these files."""
+    return f"{OWNERSHIP_MARKER_TEXT}{MARKER_FILES}{json.dumps(sorted(str(path) for path in files))}\n"
+
+
+def _delivered_files(dest: Path) -> list[Path]:
+    """The files the last sync wrote into a copy, as its marker lists them; none without a readable list."""
+    try:
+        lines = (dest / OWNERSHIP_MARKER).read_text(encoding="utf-8").splitlines()
+        listed = json.loads(
+            next(line for line in lines if line.startswith(MARKER_FILES))[len(MARKER_FILES) :]
+        )
+    except (OSError, ValueError, StopIteration):
+        return []
+    if not isinstance(listed, list):
+        return []
+    paths = [Path(name) for name in listed if isinstance(name, str)]
+    return [path for path in paths if not path.is_absolute() and ".." not in path.parts]
+
+
 def _changed_files(item: ExpectedSkill) -> list[Path]:
-    """The source's files that a delivered copy lacks or holds with other bytes."""
-    delivered = _skill_files(item.dest, follow_links=False)
-    return sorted(
+    """What a sync would write into a delivered copy, its marker included."""
+    source = _source_files(item.source)
+    changed = [
         relative
-        for relative, path in _skill_files(item.source, follow_links=True).items()
-        if relative not in delivered
-        or not delivered[relative].is_file()
-        or _sha256(delivered[relative]) != _sha256(path)
+        for relative, path in source.items()
+        if not (item.dest / relative).is_file() or _sha256(item.dest / relative) != _sha256(path)
+    ]
+    marker = item.dest / OWNERSHIP_MARKER
+    if not marker.is_file() or marker.read_bytes() != _marker_text(source).encode("utf-8"):
+        changed.append(Path(OWNERSHIP_MARKER))
+    return sorted(changed)
+
+
+def _dropped_files(item: ExpectedSkill) -> list[Path]:
+    """The files an earlier sync delivered that the source no longer has. Anyone else's file is not one."""
+    source = _source_files(item.source)
+    return sorted(
+        path for path in _delivered_files(item.dest) if path not in source and (item.dest / path).is_file()
     )
 
 
-def _extra_files(item: ExpectedSkill) -> list[Path]:
-    """The files of a delivered copy that its source does not have.
-
-    A copy whose directory is a link has none: that tree is somebody else's.
-    """
-    if item.dest.is_symlink() or not item.dest.is_dir():
-        return []
-    source = _skill_files(item.source, follow_links=True)
-    return sorted(_skill_files(item.dest, follow_links=False).keys() - source.keys())
-
-
-def _remove_extra_files(item: ExpectedSkill) -> None:
-    """Delete what the source of a delivered skill does not have, and the directories that leaves empty."""
-    for relative in _extra_files(item):
+def _remove_dropped_files(item: ExpectedSkill) -> None:
+    """Delete the dropped files, and the directories that leaves empty."""
+    for relative in _dropped_files(item):
         (item.dest / relative).unlink()
         for parent in list(relative.parents)[:-1]:
             directory = item.dest / parent
-            shutil.rmtree(directory / "__pycache__", ignore_errors=True)
-            if any(directory.iterdir()):
+            if any(child.name != "__pycache__" for child in directory.iterdir()):
                 break
-            directory.rmdir()
+            if directory.is_symlink():
+                break
+            shutil.rmtree(directory)
 
 
 def _refuse_unknown_targets(registry: SkillRegistry, target_filter: set[str] | None) -> None:
@@ -871,9 +890,9 @@ def audit(
             missing.append(base)
             continue
         changed = [str(path) for path in _changed_files(item)]
-        extra = [str(path) for path in _extra_files(item)]
-        if changed or extra:
-            drift.append(base | {"changed": changed, "extra": extra})
+        dropped = [str(path) for path in _dropped_files(item)]
+        if changed or dropped:
+            drift.append(base | {"changed": changed, "dropped": dropped})
 
     by_target: dict[str, dict[str, int | str]] = {}
     for item in expected:
@@ -965,7 +984,7 @@ def sync(
     """Deliver every expected skill and entry point, or refuse before writing anything.
 
     A half-applied registry is worse than none, because the next audit cannot tell the two apart. A
-    delivered copy ends with the files of its source and no others. Copies no manifest declares for their
+    file an earlier sync delivered and the source dropped is deleted, a file of anyone else is not. Copies no manifest declares for their
     root anymore are removed only when `find_retired` proves them ours.
     """
     registry = load_registry(instance_path, product_manifest=product_manifest)
@@ -984,11 +1003,10 @@ def sync(
     copied: list[dict[str, str]] = []
     for item in expected:
         item.dest.parent.mkdir(parents=True, exist_ok=True)
-        _remove_extra_files(item)
-        shutil.copytree(item.source, item.dest, dirs_exist_ok=True)
+        _remove_dropped_files(item)
+        shutil.copytree(item.source, item.dest, dirs_exist_ok=True, ignore_dangling_symlinks=True)
         marker = item.dest / OWNERSHIP_MARKER
-        if not marker.is_file() or marker.read_text(encoding="utf-8") != OWNERSHIP_MARKER_TEXT:
-            marker.write_text(OWNERSHIP_MARKER_TEXT, encoding="utf-8")
+        marker.write_text(_marker_text(_source_files(item.source)), encoding="utf-8")
         copied.append(
             {
                 "target": item.target,
@@ -1055,7 +1073,7 @@ def render_markdown(result: dict[str, Any]) -> str:
                     f" -> {item['dest']}"
                 )
                 lines.extend(f"  - {name}: missing or different" for name in item.get("changed", []))
-                lines.extend(f"  - {name}: not in the source" for name in item.get("extra", []))
+                lines.extend(f"  - {name}: dropped by the source" for name in item.get("dropped", []))
     if result.get("entry_points"):
         lines.extend(["", "Command entry points:"])
         for item in result["entry_points"]:

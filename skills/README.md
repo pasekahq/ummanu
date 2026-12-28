@@ -41,7 +41,8 @@ role's tree, so a shared skill keeps one source.
 Sync writes a `.ummanu-role-skill` marker into every copy and removes a marked copy once no
 manifest declares that skill for its root. A copy delivered before markers existed is removed only
 when its `SKILL.md` is byte for byte a version the manifest's repository shipped under that name.
-Nothing else in a shell root is touched.
+In a copy, sync also deletes a file it delivered earlier that the source no longer has; the marker lists
+the delivered files. Nothing else in a shell root is touched.
 
 `--product-root <checkout>` reads the manifest of another checkout instead of the one this command
 was installed from. `ummanu upgrade --product-root` passes it for you, so an upgrade delivers the
