@@ -747,7 +747,7 @@ def release_effect(
                     "attempt_id": attempt_id,
                     "action": "release-merge-unanswered",
                     "reason": (
-                        f"GitHub did not answer the merge (attempt {attempts}/{GATE_TRANSPORT_MAX_ATTEMPTS}): "
+                        f"GitHub did not answer a step of the merge (attempt {attempts}/{GATE_TRANSPORT_MAX_ATTEMPTS}): "
                         f"{detail}; the next tick asks whether it landed before anything else"
                     ),
                 }
@@ -760,7 +760,7 @@ def release_effect(
                 attempt_id,
                 blocked_reason="gate",
                 action="merge-unanswered-blocked",
-                reason=f"GitHub never said whether the merge landed, after {attempts} attempts: {detail}",
+                reason=f"GitHub did not answer the merge steps in {attempts} attempts: {detail}",
                 step=step,
                 outcome="merge unanswered",
             )

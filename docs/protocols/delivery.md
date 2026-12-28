@@ -307,8 +307,9 @@ failed-job log — goes through one helper, and only that helper raises the tran
 validation command that hangs past its ceiling is a determinate answer and blocks the card
 immediately. A probe never turns silence into a fact (an unanswered open-PR probe is not "no PR").
 Inside the helper, an answer is recognised positively: an HTTP status the tool quotes (except a 5xx
-or a rate limit), a GraphQL error or parsed response body, or git's push report from the remote. Anything
-else is silence and the card waits.
+or a rate limit), a GraphQL error or parsed response body, git's push report from the remote, or `gh pr`
+saying that the branch has no pull request or that the pull request is not mergeable. Anything else is
+silence and the card waits. The merge steps of a release use the same rule.
 
 ### Review infrastructure retries
 
