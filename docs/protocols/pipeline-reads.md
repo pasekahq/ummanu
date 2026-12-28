@@ -732,8 +732,8 @@ source nobody could read. The journal is walked once for the whole document, as 
 
 **`head_profiles`** is `{observer, worker, reviewer}`, each `{profile, via, registered, label, adapter,
 model, effort}` joined against the installed head registry, so a page never joins a sprint against the
-registry itself. The observer's profile is the head its dispatcher record names (`via: launched`), else
-the row's declaration (`declared`; `none` for a sprint without one, `undeclared` when the row names no
+registry itself. The observer's profile is the head its dispatcher record runs (`via: launched`): the
+fallback head when the dispatcher launched one, as in `observer.launch.record.head`. Without a record it is the row's declaration (`declared`; `none` for a sprint without one, `undeclared` when the row names no
 profile). A worker or reviewer is the row's executor pin (`pinned`); an unpinned role has no profile and
 `via: unset` (or `malformed`), because the dispatcher then chooses per card and that choice belongs to the
 card (`web-read task` `heads`). A profile the registry no longer describes keeps its id with `registered:

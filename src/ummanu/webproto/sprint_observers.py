@@ -216,6 +216,11 @@ def _declared_observer(sprint: dict[str, Any] | None) -> dict[str, Any]:
     }
 
 
+def running_head(row: dict[str, Any]) -> str:
+    """The profile the dispatcher's observer row runs: its fallback when one was launched, else its head."""
+    return str(row.get("fallback_head") or row.get("head") or "")
+
+
 def _launch_state(declared: dict[str, Any], row: dict[str, Any] | None, status: str) -> tuple[str, str]:
     """The observer's launch state, from the declaration, the sprint's status and the record.
 
@@ -237,7 +242,9 @@ def _launch_state(declared: dict[str, Any], row: dict[str, Any] | None, status: 
             "the sprint is saved and the production tick holds no observer for it yet",
         )
     if bool(row.get("alive")):
-        return OBSERVER_RUNNING, f"an observer head is up on {row.get('head') or 'an unnamed profile'}"
+        running = running_head(row) or "an unnamed profile"
+        fallback = f", a fallback of {row.get('head')}" if row.get("fallback_head") else ""
+        return OBSERVER_RUNNING, f"an observer head is up on {running}{fallback}"
     return (
         OBSERVER_STOPPED,
         "the dispatcher holds an observer record whose head is not alive: "
@@ -253,7 +260,7 @@ def _observer_record(row: dict[str, Any]) -> dict[str, Any]:
     """
     delivery = row.get("delivery")
     return {
-        "head": str(row.get("head") or "") or None,
+        "head": running_head(row) or None,
         "delivery": delivery if isinstance(delivery, dict) else None,
         "deferred_reason": str(row.get("deferred_reason") or "") or None,
         "idle_since": row.get("idle_since") or None,

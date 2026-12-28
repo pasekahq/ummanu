@@ -484,7 +484,7 @@ class OptionsTests(SprintProtocolFixture):
 class SprintStateTests(SprintProtocolFixture):
     """Criterion 6: enough of one sprint to watch it, and three launch states told apart."""
 
-    def _observer_record(self, reference: str, *, alive: bool) -> None:
+    def _observer_record(self, reference: str, *, alive: bool, fallback_head: str = "") -> None:
         run_id = "obs-run-1"
         pid_file = self.data_dir / "dispatcher" / "observer.pid"
         publish_heartbeat(
@@ -506,6 +506,7 @@ class SprintStateTests(SprintProtocolFixture):
                     "launched_at": 1.0,
                     "launches": 1,
                     "bound": True,
+                    "fallback_head": fallback_head,
                 }
             }
         )
@@ -568,6 +569,21 @@ class SprintStateTests(SprintProtocolFixture):
         observer = self.reads().sprint_state(reference)["work"]["head_profiles"]["observer"]
 
         self.assertEqual((observer["profile"], observer["via"]), (OBSERVER_PROFILE, "launched"))
+
+    def test_an_observer_on_a_fallback_head_is_named_by_the_head_that_runs(self) -> None:
+        reference = self.reference_of(self.create())
+        self._observer_record(reference, alive=True, fallback_head=WORKER_PROFILE)
+
+        document = self.reads().sprint_state(reference)
+
+        observer, launch = document["work"]["head_profiles"]["observer"], document["observer"]["launch"]
+        self.assertEqual(
+            (observer["profile"], observer["via"], observer["model"]), (WORKER_PROFILE, "launched", "opus")
+        )
+        self.assertEqual(launch["record"]["head"], WORKER_PROFILE)
+        self.assertIn(WORKER_PROFILE, launch["reason"])
+        self.assertIn(f"a fallback of {OBSERVER_PROFILE}", launch["reason"])
+        self.assertEqual(document["observer"]["declared"]["profile"], OBSERVER_PROFILE)
 
     def test_a_head_registry_nobody_can_read_blanks_only_the_profiles(self) -> None:
         reference = self.reference_of(self.create())

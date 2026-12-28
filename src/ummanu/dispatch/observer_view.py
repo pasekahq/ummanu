@@ -23,6 +23,8 @@ def observer_snapshot(payload: dict[str, Any]) -> list[dict[str, Any]]:
             {
                 "sprint": ref,
                 "head": record.head,
+                # The fallback profile actually running; empty when the declared `head` itself runs.
+                "fallback_head": record.fallback_head,
                 "state": record.state,
                 "state_reason": idle_reason or record.state_reason,
                 "workspace": record.workspace,
