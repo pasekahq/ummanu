@@ -769,7 +769,10 @@ class EnvStoreCase(SecretStoreCase):
         self.source.write_text(LIVE_RUNTIME_ENV, encoding="utf-8")
         os.chmod(self.source, 0o600)
         self.target = Path(self.tmpdir.name) / "materialized" / "runtime.env"
-        override = mock.patch.dict(os.environ, {"UMMANU_RUNTIME_ENV_FILE": str(self.target)})
+        override = mock.patch.dict(
+            os.environ,
+            {"UMMANU_INSTANCE": str(self.instance_dir), "UMMANU_RUNTIME_ENV_FILE": str(self.target)},
+        )
         override.start()
         self.addCleanup(override.stop)
 
@@ -1121,13 +1124,40 @@ class MaterializeCase(EnvStoreCase):
         self.assertEqual(moved.read_text(encoding="utf-8"), LIVE_RUNTIME_ENV)
         self.assertFalse(self.target.exists())
 
+    def test_without_an_override_the_named_installation_gets_its_own_file(self) -> None:
+        with mock.patch.dict(os.environ, {"HOME": self.tmpdir.name}):
+            for name in ("UMMANU_INSTANCE", "UMMANU_RUNTIME_ENV_FILE"):
+                os.environ.pop(name)
+            results = materialize_secrets(self.instance_dir)
+
+        self.assertEqual([result.path for result in results], [self.instance_dir / "runtime.env"])
+        self.assertEqual(results[0].path.read_text(encoding="utf-8"), LIVE_RUNTIME_ENV)
+
+    def test_the_env_file_of_another_installation_is_refused_and_left_alone(self) -> None:
+        other = Path(self.tmpdir.name) / "other"
+        other.mkdir()
+        live = other / "runtime.env"
+        live.write_text("ONLY_HERE=value\n", encoding="utf-8")
+        for bound in ({"UMMANU_INSTANCE": str(other)}, {"UMMANU_INSTANCE": ""}):
+            with (
+                self.subTest(bound=bound),
+                mock.patch.dict(os.environ, {**bound, "UMMANU_RUNTIME_ENV_FILE": str(live)}),
+                self.assertRaisesRegex(SecretStoreStateError, "does not bind this environment"),
+            ):
+                materialize_secrets(self.instance_dir)
+
+        self.assertEqual(live.read_text(encoding="utf-8"), "ONLY_HERE=value\n")
+        self.assertFalse((self.instance_dir / "runtime.env").exists())
+
     def test_ummanu_runtime_env_pin_beats_an_ambient_ta_override(self) -> None:
         pinned = Path(self.tmpdir.name) / "recovery" / "runtime.env"
         ambient = Path(self.tmpdir.name) / "live" / "runtime.env"
         entry = {"materialize": {"target": "runtime-env"}}
         with (
             mock.patch.dict(os.environ, {"UMMANU_RUNTIME_ENV_FILE": str(ambient)}, clear=True),
-            installation_credentials._runtime_environment({"UMMANU_RUNTIME_ENV_FILE": str(pinned)}),
+            installation_credentials._runtime_environment(
+                {"UMMANU_INSTANCE": str(self.instance_dir), "UMMANU_RUNTIME_ENV_FILE": str(pinned)}
+            ),
         ):
             self.assertEqual(secret_store.materialize_path(self.instance_dir, entry), pinned)
 
@@ -1882,7 +1912,8 @@ class SecretCliCase(SecretStoreCase):
         self.assertNotIn("1f2e3d4c5b6a", out)
         self.assertNotIn("secretary-instance/secrets/values", out)
 
-        with mock.patch.dict(os.environ, {"UMMANU_RUNTIME_ENV_FILE": str(target)}):
+        bound = {"UMMANU_INSTANCE": str(self.instance_dir), "UMMANU_RUNTIME_ENV_FILE": str(target)}
+        with mock.patch.dict(os.environ, bound):
             code, out, _ = self.run_cli(["secret", "materialize", "--instance", str(self.instance_dir)])
         self.assertEqual(code, 0)
         self.assertEqual(json.loads(out)["targets"][0]["path"], str(target))

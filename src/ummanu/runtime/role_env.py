@@ -21,8 +21,15 @@ from pathlib import Path
 from ummanu import _proc
 from ummanu.board.local_run import parse_local_run_policy
 from ummanu.runtime import docker_guard, git_hooks, test_guard
-from ummanu.runtime.paths import PRODUCT_ENV, default_instance_path, env_value, legacy_name
-from ummanu.runtime_env import RuntimeEnvError, parse_runtime_env
+from ummanu.runtime.paths import (
+    INSTANCE_CONFIG_NAME,
+    INSTANCE_ENV,
+    PRODUCT_ENV,
+    default_instance_path,
+    env_value,
+    legacy_name,
+)
+from ummanu.runtime_env import RuntimeEnvError, instance_runtime_env_path, parse_runtime_env
 
 # The one module every launcher runs as `python3 -P -m <this> exec --role ...`.
 ENTRY_POINT = "ummanu.runtime.role_env"
@@ -37,6 +44,24 @@ RUNTIME_ENV_DEFAULT = str(default_instance_path() / "runtime.env")
 def runtime_env_path() -> Path:
     """The runtime env file, resolved per call so a process moved onto another installation follows."""
     return Path(env_value(RUNTIME_ENV_FILE_ENV, RUNTIME_ENV_DEFAULT, nonempty=True))
+
+
+def environment_is_bound(instance_dir: Path) -> bool:
+    """Whether `UMMANU_INSTANCE` names this installation, by its directory or its `instance.yaml`."""
+    bound = os.environ.get(INSTANCE_ENV)
+    try:
+        return bool(bound) and Path(str(bound)).expanduser().resolve(strict=False) in {
+            instance_dir.resolve(strict=False),
+            (instance_dir / INSTANCE_CONFIG_NAME).resolve(strict=False),
+        }
+    except OSError:
+        return False
+
+
+def installation_runtime_env_path(instance_dir: Path) -> Path:
+    """This installation's runtime env file; the override counts only in an environment bound to it."""
+    override = env_value(RUNTIME_ENV_FILE_ENV, nonempty=True) if environment_is_bound(instance_dir) else None
+    return instance_runtime_env_path(instance_dir, override)
 
 
 # For ummanu.session's launch error: the file selected at import.

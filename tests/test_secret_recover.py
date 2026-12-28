@@ -422,7 +422,8 @@ class ReportCase(RecoveryCase):
             capture_output=True,
             text=True,
         )
-        with mock.patch.dict(os.environ, {"UMMANU_RUNTIME_ENV_FILE": str(self.restored)}):
+        bound = {"UMMANU_INSTANCE": str(self.target), "UMMANU_RUNTIME_ENV_FILE": str(self.restored)}
+        with mock.patch.dict(os.environ, bound):
             locked = secret_recover.recover_secrets(self.target)
             opened = secret_recover.recover_secrets(self.target, phrase=PHRASE)
 

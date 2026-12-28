@@ -53,6 +53,7 @@ from ummanu.config import _safe_yaml_error, validate
 from ummanu.infra.export_allowlist import is_exported
 from ummanu.memory.canon import CanonTransaction, canon_transaction, recover_canon_undo
 from ummanu.runtime import role_env
+from ummanu.runtime.paths import INSTANCE_ENV, env_value
 from ummanu.runtime.redact import looks_like_credential, redact
 from ummanu.runtime_env import RuntimeEnvError, parse_env_value
 from ummanu.secret_words import RECOVERY_WORDS
@@ -99,7 +100,7 @@ INSTALLATION_SCOPE = "installation"
 PROJECT_SCOPE_PREFIX = "project:"
 
 # Where a value is materialized: `runtime-env` is the installation's env file, whose path only
-# `role_env.runtime_env_path()` answers; `file` is any other env file, with its path in the catalog.
+# `role_env.installation_runtime_env_path()` answers; `file` is any other env file, with its path in the catalog.
 MATERIALIZE_RUNTIME_ENV = "runtime-env"
 MATERIALIZE_FILE = "file"
 MATERIALIZE_TARGETS = (MATERIALIZE_RUNTIME_ENV, MATERIALIZE_FILE)
@@ -951,13 +952,22 @@ def materialize_secrets(
 def materialize_path(instance_dir: Path, entry: dict[str, Any]) -> Path:
     """Resolve one catalog entry's materialization target to a path.
 
-    `runtime-env` never carries a path: `role_env` answers it, override included, so the store and a
-    launched head mean the same file.
+    `runtime-env` never carries a path: `role_env` answers it for this installation, so the store and a
+    launched head mean the same file. An override that is not bound to this installation is refused: it
+    may be the file of another one, which the write would replace whole.
     """
     instruction = entry.get("materialize") or {}
     target = instruction.get("target")
     if target == MATERIALIZE_RUNTIME_ENV:
-        return role_env.runtime_env_path()
+        path = role_env.installation_runtime_env_path(instance_dir)
+        ambient = env_value(role_env.RUNTIME_ENV_FILE_ENV, nonempty=True)
+        if ambient and Path(ambient).expanduser().resolve() != path.resolve():
+            raise SecretStoreStateError(
+                f"{role_env.RUNTIME_ENV_FILE_ENV} names {ambient}, but {INSTANCE_ENV} does not bind this "
+                f"environment to {instance_dir}: unset it to use {path}, or set {INSTANCE_ENV} to this "
+                "installation to use the override"
+            )
+        return path
     if target == MATERIALIZE_FILE:
         path = Path(str(instruction.get("path", ""))).expanduser()
         if not str(path):

@@ -22,7 +22,7 @@ from ummanu.infra.github_credential import (
 )
 from ummanu.runtime.paths import configured_product_root, env_value, legacy_name
 from ummanu.runtime.resource_probe import openrouter_env_file
-from ummanu.runtime.role_env import RUNTIME_ENV_FILE_ENVS
+from ummanu.runtime.role_env import RUNTIME_ENV_FILE_ENVS, installation_runtime_env_path
 from ummanu.secret_store import (
     MATERIALIZE_FILE,
     SecretStoreError,
@@ -665,7 +665,9 @@ def _materialization_rows(
     """One row per target file: its presence and mode, and what materialize would change in it."""
     try:
         targets = materialize_reconciliation(
-            instance_dir, runtime_env=_runtime_env_target(instance_dir), compare_values=compare_values
+            instance_dir,
+            runtime_env=installation_runtime_env_path(instance_dir),
+            compare_values=compare_values,
         )
     except SecretStoreError as exc:
         return [], f"materialization targets are unavailable: {exc}"
@@ -711,23 +713,6 @@ def _materialization_rows(
             }
         )
     return rows, None
-
-
-def _runtime_env_target(instance_dir: Path) -> Path:
-    """The installation runtime.env, or the runtime-env override bound to this instance."""
-    bound = os.environ.get("UMMANU_INSTANCE")
-    try:
-        environment_is_bound = bool(bound) and Path(str(bound)).expanduser().resolve(strict=False) in {
-            instance_dir.resolve(strict=False),
-            (instance_dir / "instance.yaml").resolve(strict=False),
-        }
-    except OSError:
-        environment_is_bound = False
-    override = next(
-        (os.environ[name] for name in RUNTIME_ENV_FILE_ENVS if environment_is_bound and os.environ.get(name)),
-        None,
-    )
-    return Path(override).expanduser() if override else instance_dir / "runtime.env"
 
 
 def _credential_file_rows(

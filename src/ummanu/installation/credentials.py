@@ -118,7 +118,9 @@ def _open_secret_store(
     write, which keeps a recovery drill off a live installation's env file.
     """
     try:
-        with _runtime_environment({"UMMANU_RUNTIME_ENV_FILE": str(runtime_env)}):
+        with _runtime_environment(
+            {"UMMANU_INSTANCE": str(instance_dir), "UMMANU_RUNTIME_ENV_FILE": str(runtime_env)}
+        ):
             return recover_secrets(instance_dir, phrase=phrase, dry_run=dry_run)
     except (SecretStoreError, StateRepoError) as exc:
         raise InstallError(f"secret store: {exc}") from None
