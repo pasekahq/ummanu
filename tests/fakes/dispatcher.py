@@ -26,7 +26,7 @@ from ummanu.dispatch.host import (
     _report_nudge_prompt,
     _verdict_nudge_prompt,
 )
-from ummanu.dispatch.launch import CAUSE_BASE_BRANCH_CONTRACT
+from ummanu.dispatch.launch import CAUSE_BASE_BRANCH_CONTRACT, CAUSE_WORKSPACE_CONTRACT
 from ummanu.dispatch.launcher import claude_launch_model, role_launch_env
 from ummanu.dispatch.stale_round import WorkspaceReading
 from ummanu.dispatch.types import (
@@ -913,6 +913,8 @@ class FakeHost:
         if self.fail_prepare_reason:
             raise HostError(self.fail_prepare_reason)
         workspace = self.root / worker_id
+        if require_existing_workspace and not workspace.is_dir():
+            raise HostError("resume workspace is missing", bring_up_cause=CAUSE_WORKSPACE_CONTRACT)
         workspace.mkdir(parents=True, exist_ok=True)
         self._write_task_doc(
             task,

@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import shutil
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from tests.dispatcher_fixtures import CARD_REF
 from tests.dispatcher_runtime_fixtures import DispatcherRuntimeCase
 from tests.integration_setup import require_disposable_board_fixture
 from tests.sql_backend_fixtures import PostgresBoard
 from ummanu.board.sprint_read import BUDGET_UNCHARGED_INFRASTRUCTURE
+from ummanu.dispatch import claim
 from ummanu.dispatch.launch import (
     BRING_UP_CAUSE_CLASSES,
     CAUSE_HOST_UNAVAILABLE,
@@ -52,6 +55,52 @@ class DispatcherBringupTests(DispatcherRuntimeCase, unittest.TestCase):
         self.assertIn(
             "dispatcher bring-up failed", self.reader.show("ummanu-510")["comments"][-1]["body"]
         )
+
+    def test_a_card_whose_first_bringup_failed_before_its_checkout_starts_once_the_cause_is_repaired(self) -> None:
+        self.start_dispatcher()
+        self.host.fail_prepare_reason = "git fetch failed: could not read from remote repository"
+        self.assertEqual(self.tick()["status"], "blocked")
+        self.host.fail_prepare_reason = ""
+        self._return_to_ready("return-after-the-remote-came-back")
+
+        started = self.tick()
+
+        self.assertEqual(started["status"], "ok", started)
+        self.assertEqual(self.host.prepared, ["ummanu-510"])
+
+    def test_a_launched_checkout_that_is_lost_is_not_replaced_by_a_new_one(self) -> None:
+        self.start_dispatcher()
+        self.assertEqual(self.tick()["status"], "ok")
+        self.host.stop_head(self._record_of(), "worker", "test")
+        shutil.rmtree(self._record_of().workspace)
+        self._drop_records_and_restart_attempt()
+        self.host.retained_workspace_reason = "workspace_missing"
+        self.assertEqual(self.tick()["recovery_error"], "workspace_missing")
+        self._return_to_ready("return-with-a-lost-checkout")
+
+        refused = self.tick()
+
+        self.assertEqual(refused["status"], "blocked", refused)
+        self.assertEqual(refused["failure_cause"], CAUSE_WORKSPACE_CONTRACT)
+        self.assertEqual(self.host.prepared, [CARD_REF])
+
+    def test_a_tick_that_died_right_after_the_claim_leaves_a_card_the_next_claim_can_start(self) -> None:
+        self.start_dispatcher()
+        payload = self.runtime.production_state.load()
+        with (
+            mock.patch.object(self.runtime, "open_worker_round", side_effect=KeyboardInterrupt),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            claim.claim_ready_task(self.runtime, self.reader.show(CARD_REF), {}, payload, "attempt-died")
+        self.assertEqual(self.reader.show(CARD_REF)["state"], "in_progress")
+        self.host.retained_workspace_reason = "workspace_missing"
+        self.assertEqual(self.tick()["recovery_error"], "workspace_missing")
+        self._return_to_ready("return-after-a-died-claim")
+
+        started = self.tick()
+
+        self.assertEqual(started["status"], "ok", started)
+        self.assertEqual(self.host.prepared, [CARD_REF])
 
     # --- secretary-1456: one classification of a bring-up that produced no head -----------------
 

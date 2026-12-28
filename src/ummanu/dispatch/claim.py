@@ -87,6 +87,12 @@ _NO_CHECKOUT_ACTIONS = _blocked_actions_and_their_infrastructure_twins(
     "git-access-preflight-blocked",
     "codex-fanout-blocked",
 )
+#: Worker-stage Blocked actions that can come before the card ever had a checkout: the bring-up failed, or
+#: the tick died between the claim and its first record.
+_UNPROVEN_CHECKOUT_ACTIONS = (
+    *_blocked_actions_and_their_infrastructure_twins("bringup-blocked"),
+    "headless-recovery-workspace_missing",
+)
 #: Blocked actions out of Validate or Assessment that judged the candidate itself: only new work
 #: continues the card.
 _WORKER_ACTIONS = (
@@ -921,9 +927,12 @@ def resume_point(runtime: Any, task: dict[str, Any]) -> ResumePoint:
     The interrupted round is the one the last dispatcher Blocked move ended, unless a worker round
     opened since; it keeps the rework decision that opened it, except out of Assessment. A rework
     decided on the Blocked card replaces that decision and resumes at the worker stage.
+
+    The checkout is required once the audit proves that a worker was launched on the card.
     """
     ref = str(task["ref"])
     token = re.escape(request_token(ref))
+    launched = re.compile(rf"-claimed-comment-{token}$")
     reports = re.compile(rf"-({'|'.join(map(re.escape, _REPORT_ACTIONS))})-{token}-(\d+)$")
     bounce = re.compile(rf"-stale-done-rework-{token}-\d+$")
     events = runtime.audit.events(ref)
@@ -934,12 +943,16 @@ def resume_point(runtime: Any, task: dict[str, Any]) -> ResumePoint:
     # The round's last worker report, and the one the interrupted round left.
     last_report: tuple[dict[str, Any], str, int] | None = None
     stage_report: tuple[dict[str, Any], str, int] | None = None
+    had_checkout = False
     for index, event in enumerate(events):
         request_id = str(event.get("request_id") or "")
         if match := reports.search(request_id):
             generation = max(generation, int(match[2]))
             last_report = (event, match[1], int(match[2]))
+            had_checkout = True
         dispatcher = _actor_role(event) == "dispatcher"
+        if dispatcher and launched.search(request_id):
+            had_checkout = True
         if dispatcher and bounce.search(request_id):
             decision = None
         transition = card_transition_of(event)
@@ -976,6 +989,8 @@ def resume_point(runtime: Any, task: dict[str, Any]) -> ResumePoint:
             stage = _interrupted_stage(request_id, token, source)
             stage_decision = None if source == CardState.ASSESSMENT else decision
             stage_report = last_report
+            if stage != STAGE_ADMISSION and not _names(request_id, token, _UNPROVEN_CHECKOUT_ACTIONS):
+                had_checkout = True
     _visit, reworked = blocked_rework(events)
     if reworked is not None:
         # Only new work answers the observer's rework.
@@ -991,7 +1006,7 @@ def resume_point(runtime: Any, task: dict[str, Any]) -> ResumePoint:
         admitted_check(_event_payload(report).get("worker_check")) if action == "worker-report-done" else None
     )
     return ResumePoint(
-        require_existing_workspace=stage not in {"", STAGE_ADMISSION},
+        require_existing_workspace=had_checkout and stage not in {"", STAGE_ADMISSION},
         stage=stage,
         decision_id=str(stage_decision.get("event_id") or "") if body and stage_decision else "",
         decision=body,
@@ -1008,17 +1023,18 @@ def _actor_role(event: dict[str, Any]) -> str:
     return str(actor.get("role") or "") if isinstance(actor, dict) else ""
 
 
+def _names(request_id: str, token: str, actions: tuple[str, ...]) -> bool:
+    """Whether `request_id` carries one of `actions` for the card of `token`."""
+    return any(re.search(rf"-{re.escape(action)}-{token}(?:-|$)", request_id) for action in actions)
+
+
 def _interrupted_stage(request_id: str, token: str, source: str) -> str:
     """The stage a dispatcher Blocked move out of `source` stopped its attempt at."""
-
-    def names(actions: tuple[str, ...]) -> bool:
-        return any(re.search(rf"-{re.escape(action)}-{token}(?:-|$)", request_id) for action in actions)
-
-    if names(_NO_CHECKOUT_ACTIONS):
+    if _names(request_id, token, _NO_CHECKOUT_ACTIONS):
         return STAGE_ADMISSION
-    if source == CardState.IN_PROGRESS or names(_WORKER_ACTIONS):
+    if source == CardState.IN_PROGRESS or _names(request_id, token, _WORKER_ACTIONS):
         return STAGE_WORKER
-    return STAGE_GATE if names(_GATE_ACTIONS) else STAGE_REVIEW
+    return STAGE_GATE if _names(request_id, token, _GATE_ACTIONS) else STAGE_REVIEW
 
 
 def claim_ready_task(
