@@ -890,6 +890,24 @@ class CleanupJournal:
             self.save(value)
 
     @journal_mutation
+    def adopt_tip(self, key: str, intent: dict[str, Any], tip: str) -> None:
+        """Record a new tip in the identity of an obligation that is otherwise still the caller's.
+
+        `commit_intent` refuses any identity change, so this is the one way a requested obligation's
+        recorded tip moves.
+        """
+        value = self._single(key)
+        stored = value["intents"].get(key)
+        if stored is None or any(
+            stored.get(field) != intent.get(field) for field in ("identity", "record", "disposition")
+        ):
+            raise HostError("cleanup intent ownership changed while work was unlocked")
+        stored["identity"] = {**stored["identity"], "tip": tip}
+        stored.pop("commit_proof", None)
+        with self.targeted({key}):
+            self.save(value)
+
+    @journal_mutation
     def defer_intent(self, key: str, attempted: dict[str, Any], reason: str) -> dict[str, Any]:
         """Keep a failed replay pending with its reason, without reverting a concurrent owner's
         update.

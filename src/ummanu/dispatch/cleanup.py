@@ -1589,6 +1589,43 @@ class CleanupOwner:
             + "; the obligation and the claim are retained"
         )
 
+    def _adopt_tip(self, key: str, intent: dict[str, Any], repo: Path) -> None:
+        """Take a commit made after the tip was recorded into the obligation, once its heads are stopped.
+
+        A worker may commit between the settlement request and its stop. Only the tip may differ: any other
+        change of the workspace, its registration or its branch stays the refusal of `_remove_workspace`.
+        The work checks then run on the new tip. An admitted removal keeps the tip its proof names.
+        """
+        identity = intent["identity"]
+        workspace, branch = identity.get("workspace"), identity.get("branch")
+        if (
+            not workspace
+            or not branch
+            or intent["progress"].get("removal_started")
+            or not Path(workspace).exists()
+            or _ref_tip(repo, branch) in {"", identity["tip"]}
+        ):
+            return
+        with self.admission(intent["task"], intent=intent):
+            fresh = _identity(repo, workspace, branch.removeprefix("refs/heads/"))
+            if fresh != {**identity, "tip": fresh["tip"]}:
+                return
+            if self._reviewed is not None and self._planned is None:
+                # A targeted replay removes only the workspace at the tip its operator reviewed.
+                reviewed = [
+                    effect["identity"]["tip"]
+                    for effect in self._reviewed["effects"]
+                    if effect["effect"] == "remove-worktree"
+                ]
+                if reviewed and reviewed != [fresh["tip"]]:
+                    raise HostError(
+                        "cleanup workspace tip differs from the reviewed manifest; nothing was removed"
+                    )
+            if self._planned is None:
+                self.journal.adopt_tip(key, intent, fresh["tip"])
+            intent["identity"] = fresh
+            intent.pop("commit_proof", None)
+
     def _remove_workspace(self, intent: dict[str, Any], repo: Path) -> None:
         self._provenance("cleanup-before-worktree-remove")
         identity = intent["identity"]
@@ -1964,6 +2001,7 @@ class CleanupOwner:
                 repo, base = self._binding(intent)
                 if not intent["identity"].get("workspace"):
                     self._verify_commits(intent, repo)
+                self._adopt_tip(key, intent, repo)
                 self._remove_workspace(intent, repo)
                 intent["progress"]["workspace_removed"] = True
                 self._save(value)
