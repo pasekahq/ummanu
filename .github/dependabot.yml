@@ -11,6 +11,10 @@ updates:
       python:
         patterns: ["*"]
         update-types: [minor, patch]
+    ignore:
+      # The released fastembed requires tokenizers<1.0. Drop this once the pinned fastembed allows 1.x.
+      - dependency-name: tokenizers
+        update-types: ["version-update:semver-major"]
     commit-message:
       prefix: "deps"
     labels: [dependencies]
