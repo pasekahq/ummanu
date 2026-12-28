@@ -207,6 +207,53 @@ class GitHubIssueClaimTests(unittest.TestCase):
         self.assertEqual(self.github.assigned, {12})
         self.assertIn(SPRINT, self.payload[CLAIMS_KEY])
 
+    def assert_the_second_sprint_holds_the_issue_until_it_closes(self) -> None:
+        self.assertEqual(self.github.assigned, {12})
+        self.assertFalse(any(body.startswith("Released:") for body in self.github.comments[12]))
+        self.assertEqual(set(self.payload[CLAIMS_KEY]), {"sprint:8"})
+        self.sprints.rows["sprint:8"]["status"] = "closed"
+
+        [outcome] = self.tick()
+
+        self.assertEqual((outcome["action"], outcome["sprint"]), ("released", "sprint:8"))
+        self.assertEqual(self.github.assigned, set())
+
+    def test_closing_a_stopped_sprint_keeps_an_issue_a_later_sprint_holds(self) -> None:
+        self.tick()
+        self.close("stopped")
+        self.sprints.add("sprint:8", [ISSUE], reservations=["widgets"])
+        self.tick()
+        self.close()
+
+        self.assertEqual(self.tick(), [])
+
+        self.assert_the_second_sprint_holds_the_issue_until_it_closes()
+
+    def test_a_sprint_closed_and_another_opened_between_two_ticks_keep_the_issue(self) -> None:
+        for newest_first in (False, True):
+            with self.subTest(newest_first=newest_first):
+                self.setUp()
+                self.tick()
+                self.close()
+                self.sprints.add("sprint:8", [ISSUE], reservations=["widgets"])
+                if newest_first:
+                    self.sprints.rows = dict(reversed(self.sprints.rows.items()))
+
+                [outcome] = self.tick()
+
+                self.assertEqual((outcome["action"], outcome["sprint"]), ("claimed", "sprint:8"))
+                self.assert_the_second_sprint_holds_the_issue_until_it_closes()
+
+    def test_closing_a_sprint_keeps_an_issue_a_stopped_sprint_holds(self) -> None:
+        self.sprints.add("sprint:8", [ISSUE], reservations=["widgets"])
+        self.tick()
+        self.sprints.rows["sprint:8"]["status"] = "stopped"
+        self.close()
+
+        self.assertEqual(self.tick(), [])
+
+        self.assert_the_second_sprint_holds_the_issue_until_it_closes()
+
     def test_a_gh_refusal_degrades_naming_the_issue_and_a_later_tick_completes_the_claim(self) -> None:
         self.issues.add("issue:bb22", "acme/widgets#13")
         self.sprints.rows[SPRINT]["issues"] = [ISSUE, "issue:bb22"]

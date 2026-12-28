@@ -1200,8 +1200,9 @@ whose binding sets the field. Nothing else makes a `gh` call.
   and one comment `In progress in sprint sprint:ID (agent factory); please pick another issue.`
 - A closed sprint releases each Issue it claimed unless a Done card of the sprint names it in
   `closes_issues` (`task create --closes-issue`): `--remove-assignee @me` and one comment `Released:
-  sprint sprint:ID closed without a fix; this issue is free again.` Once its Issues are settled, the
-  sprint costs no further calls.
+  sprint sprint:ID closed without a fix; this issue is free again.` An issue that another open or
+  stopped sprint also claims stays taken, without a comment, until the last of them closes. Once its
+  Issues are settled, the sprint costs no further calls.
 - A stopped sprint keeps its claims.
 
 Each comment carries a hidden marker naming the sprint, and the step reads the issue's comments before

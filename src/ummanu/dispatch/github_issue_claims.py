@@ -2,7 +2,8 @@
 
 An open sprint assigns the issue to the account `gh` is authenticated as and posts one claim comment; a
 sprint closed without a Done card closing the Issue undoes the assignment and posts one release comment.
-A stopped sprint keeps its claims. A hidden marker naming the sprint keeps each comment single.
+A stopped sprint keeps its claims, and an issue that a sprint not yet closed also claims is not released.
+A hidden marker naming the sprint keeps each comment single.
 """
 
 from __future__ import annotations
@@ -28,7 +29,8 @@ RELEASE_ACTIONS = (("unassigned", "--remove-assignee"), ("release_comment", "rel
 def reconcile_github_issue_claims(runtime: Any, payload: dict[str, Any]) -> list[dict[str, Any]]:
     """Claim the GitHub issues of open sprints and release those of sprints closed without their fix.
 
-    One Issue's failure is a degraded outcome and leaves its action for a later tick.
+    Claims run first, so a release sees every claim of this tick. One Issue's failure is a degraded
+    outcome and leaves its action for a later tick.
     """
     try:
         sprints = select_sprints(runtime.sprints, statuses={"open", "closed"})
@@ -37,13 +39,14 @@ def reconcile_github_issue_claims(runtime: Any, payload: dict[str, Any]) -> list
     held: dict[str, dict[str, dict[str, Any]]] = dict(payload.get(CLAIMS_KEY) or {})
     repositories: dict[str, str] = {}
     outcomes: list[dict[str, Any]] = []
-    for sprint in sprints:
+    closed = {str(sprint["ref"]) for sprint in sprints if sprint["status"] == "closed"}
+    for sprint in sorted(sprints, key=lambda sprint: sprint["status"] == "closed"):
         ref = str(sprint["ref"])
         try:
-            if sprint["status"] == "open":
+            if ref not in closed:
                 outcomes += _claim(runtime, sprint, held, repositories)
             elif ref in held:
-                outcomes += _release(runtime, ref, held)
+                outcomes += _release(runtime, ref, held, closed)
         except Exception as exc:  # noqa: BLE001 - one sprint's failure never hides another's claims
             outcomes.append(_degraded(ref, "", exc))
     payload[CLAIMS_KEY] = held
@@ -107,16 +110,25 @@ def _claim_issue(
     return {"status": "ok", "step": STEP, "sprint": ref, "issue": issue_ref, "action": "claimed"}
 
 
-def _release(runtime: Any, ref: str, held: dict[str, dict[str, dict[str, Any]]]) -> list[dict[str, Any]]:
+def _release(
+    runtime: Any, ref: str, held: dict[str, dict[str, dict[str, Any]]], closed: set[str]
+) -> list[dict[str, Any]]:
     entries = held[ref]
+    kept = {
+        entry["link"]
+        for other, claims in held.items()
+        if other not in closed
+        for entry in claims.values()
+        if "outside" not in entry
+    }
     claimed = [issue_ref for issue_ref, entry in entries.items() if entry.get("assigned")]
     fixed = _fixed_issues(runtime, ref) if claimed else set()
     outcomes: list[dict[str, Any]] = []
     for issue_ref in list(entries):
-        if issue_ref not in claimed or issue_ref in fixed:
+        entry = entries[issue_ref]
+        if issue_ref not in claimed or issue_ref in fixed or entry["link"] in kept:
             del entries[issue_ref]
             continue
-        entry = entries[issue_ref]
         try:
             _settle(
                 runtime.host, ref, GitHubIssueLink.parse(entry["link"]), entry, RELEASE_ACTIONS, RELEASE_TEXT
