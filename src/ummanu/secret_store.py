@@ -972,8 +972,8 @@ def materialize_path(instance_dir: Path, entry: dict[str, Any]) -> Path:
             )
         if override.parent != instance_dir.resolve() and (override.parent / INSTANCE_CONFIG_NAME).exists():
             raise SecretStoreStateError(
-                f"{names} names {ambient}, the file of another installation: unset the override to use "
-                f"{instance_dir / 'runtime.env'}"
+                f"{names} names {ambient}, the file of another installation: unset the override, or "
+                f"drop --runtime-env, to use {instance_dir / 'runtime.env'}"
             )
         return path
     if target == MATERIALIZE_FILE:
