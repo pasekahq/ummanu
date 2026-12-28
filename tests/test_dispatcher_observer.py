@@ -922,6 +922,39 @@ class ObserverLifecycleTests(TwoOpenSprintAdmission, unittest.TestCase):
         self.assertNotIn("observer-stopped", [row["action"] for row in self.actions(after)])
         self.assertEqual(self.observers()["sprint:1"].fallback_head, "claude-opus")
 
+    def test_a_refusal_no_head_can_replace_lets_the_provider_come_back_after_its_reset(self) -> None:
+        self.open_sprint()
+        self.board.save_metadata(12, sprint_ref="sprint:1")
+        self.runtime.production_tick()
+        first_run = str(self.observers()["sprint:1"].head_run.get("run_id") or "")
+        start = time.time()
+        refused = ProviderError(KIND_QUOTA, None, "You've hit your usage limit", reset_at=start + 3600, at=start)
+        self.host.observer_provider_failure = lambda record: (  # type: ignore[attr-defined]
+            {
+                "state": "failed",
+                "run_id": first_run,
+                "head": record.head,
+                "resource": "openai-sub",
+                "error": refused.to_json(),
+            }
+            if record.head_run.get("run_id") == first_run
+            else {"state": "none"}
+        )
+        for minutes in (0, 10, 59):
+            with mock.patch("time.time", return_value=start + minutes * 60):
+                held = self.runtime.production_tick()
+                readiness = self.runtime.head_health.check("codex-observer")
+            self.assertEqual([row["action"] for row in self.actions(held)], ["observer-launch-deferred"])
+            self.assertEqual((readiness.status, readiness.until), ("exhausted", start + 3600))
+
+        with mock.patch("time.time", return_value=start + 3601):
+            back = self.runtime.production_tick()
+            readiness = self.runtime.head_health.check("codex-observer")
+
+        self.assertEqual(readiness.status, "ready")
+        self.assertEqual([row["action"] for row in self.actions(back)], ["observer-relaunched"])
+        self.assertNotEqual(self.observers()["sprint:1"].head_run.get("run_id"), first_run)
+
     def test_an_observer_held_on_its_login_screen_from_launch_is_replaced_on_the_other_family(self) -> None:
         """The launch carried no batch and the head never took a turn: nothing is pending to wake it.
 

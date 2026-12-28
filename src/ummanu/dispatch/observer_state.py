@@ -200,11 +200,16 @@ class ObserverRecord:
     retired_wake_liveness: dict[str, Any] = field(default_factory=dict)
     # The fallback profile actually running; empty when the declared `head` itself runs.
     fallback_head: str = ""
+    # The provider refusal already recorded on its resource, as `run_id`, `at` and the resource's `until`. A
+    # refused head can outlive its refusal for many ticks, and each one reads the same last turn.
+    recorded_refusal: dict[str, Any] = field(default_factory=dict)
 
     def to_json(self) -> dict[str, Any]:
         value = self._json()
         if self.fallback_head:
             value["fallback_head"] = self.fallback_head
+        if self.recorded_refusal:
+            value["recorded_refusal"] = dict(self.recorded_refusal)
         return value
 
     def _json(self) -> dict[str, Any]:
@@ -287,6 +292,9 @@ class ObserverRecord:
                 else {}
             ),
             fallback_head=str(payload.get("fallback_head") or ""),
+            recorded_refusal=(
+                dict(payload["recorded_refusal"]) if isinstance(payload.get("recorded_refusal"), dict) else {}
+            ),
         )
 
 

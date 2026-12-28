@@ -428,7 +428,9 @@ its status and its reset time in the reason; the candidate, gate receipt and wor
 turn with no ready account left settles `failed`; when every account it could use is held red, the owner
 gets one `po_session_moved_account` naming each resource and its reset time, and again only when that set
 or a reset time changes. A turn that carried a card's result or a wait's outcome gets its own, naming the
-card, because the dispatcher does not send that input again.
+card, because the dispatcher does not send that input again. An observer's refused head stays up, and every
+tick reads its refusal again. The refusal is recorded once (`recorded_refusal` on the observer record), so
+`until` does not move, and the observer is relaunched on the first tick that finds a launchable head.
 
 **Configuration.** `ummanu config check` and `ummanu doctor` fail, naming the profile, when a `claude` or
 `codex` profile's chain reaches no profile of the other family on another resource at the same effort

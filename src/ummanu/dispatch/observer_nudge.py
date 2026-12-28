@@ -135,10 +135,11 @@ def _replace_observer_for_provider_failure(
     event: dict[str, Any] | None,
     reading: dict[str, Any],
 ) -> dict[str, Any]:
-    """Record the refusing resource red, then replace the observer through the emergency path.
+    """Record the refusing resource red once, then replace the observer through the emergency path.
 
     The launch walks the declared profile's fallback chain, so it avoids the red resource, and it carries the
-    same pending batch, if any.
+    same pending batch, if any. While no head of the chain can launch, the refused head stays and each tick
+    reads the same refusal: the resource keeps the expiry of the first reading, so a probe can clear it.
     """
     from ummanu.head_health import failure_status, failure_until, until_text
 
@@ -146,25 +147,34 @@ def _replace_observer_for_provider_failure(
     kind = str(error.get("kind") or "")
     summary = " ".join(str(error.get("summary") or kind or "provider error").split())[:200]
     resource = str(reading.get("resource") or "")
-    now = time.time()
-    until = failure_until(kind, float(error.get("reset_at") or 0.0), now, at=float(error.get("at") or 0.0))
-    if resource:
-        try:
-            runtime.head_health.record(
-                resource,
-                failure_status(kind),
-                f"provider error in a turn of observer head {reading.get('head') or record.head}: {summary}",
-                now=now,
-                until=until,
-            )
-        except Exception as exc:  # noqa: BLE001 - the cache writer has no narrower contract
-            return reconcile_outcome(
-                "degraded",
-                ref,
-                "observer-provider-failure-unrecorded",
-                head=record.head,
-                reason=f"resource health could not be written ({type(exc).__name__}); retried next tick",
-            )
+    refusal = {
+        "run_id": str(record.head_run.get("run_id") or ""),
+        "at": float(error.get("at") or 0.0),
+    }
+    recorded = record.recorded_refusal
+    if {name: recorded.get(name) for name in refusal} == refusal:
+        until = float(recorded.get("until") or 0.0)
+    else:
+        now = time.time()
+        until = failure_until(kind, float(error.get("reset_at") or 0.0), now, at=refusal["at"])
+        if resource:
+            try:
+                runtime.head_health.record(
+                    resource,
+                    failure_status(kind),
+                    f"provider error in a turn of observer head {reading.get('head') or record.head}: {summary}",
+                    now=now,
+                    until=until,
+                )
+            except Exception as exc:  # noqa: BLE001 - the cache writer has no narrower contract
+                return reconcile_outcome(
+                    "degraded",
+                    ref,
+                    "observer-provider-failure-unrecorded",
+                    head=record.head,
+                    reason=f"resource health could not be written ({type(exc).__name__}); retried next tick",
+                )
+        record.recorded_refusal = {**refusal, "until": until}
     replaced = _replace_observer_for_no_progress(
         runtime,
         payload,
