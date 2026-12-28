@@ -939,6 +939,41 @@ class SettlingTests(ProductRuntimeFixture):
         self.assertEqual(again["state"]["value"], first["state"]["value"])
         self.assertEqual(again["state"]["reason"], first["state"]["reason"])
 
+    def test_a_result_the_board_store_refuses_fails_no_read_of_the_card(self) -> None:
+        results = {
+            "a NUL character": b'{"summary": "a \\u0000 b"}',
+            "half of a surrogate pair": b'{"nested": [{"\\ud83d": 1}]}',
+            "a number that is not finite": b'{"cost": NaN}',
+            "not JSON": b"\xff",
+        }
+        for number, (reason, raw) in enumerate(results.items(), start=11):
+            with self.subTest(reason=reason):
+                ref = f"ummanu-run-{number}"
+                self._backlog_card(ref)
+                run = self.start(request_id=f"req-{number}", ref=ref)["run"]
+                Path(run["result_path"]).write_bytes(raw)
+                state = self.layer().run_state(run["run_id"])["state"]
+                self.assertEqual(state["value"], "finished")
+                self.assertIsNone(state["result"]["value"])
+                self.assertIn(reason, state["result"]["reason"])
+                review = self.layer().run_review(
+                    request_id=f"rev-{number}", profile=REVIEWER_PROFILE, worker_run_id=run["run_id"]
+                )
+                self.assertIn(reason, review["worker"]["state"]["result"]["reason"])
+                listed = [item["run"]["run_id"] for item in self.layer().run_list(ref)["items"]]
+                self.assertCountEqual(listed, [run["run_id"], review["review"]["run"]["run_id"]])
+
+    def test_a_refused_result_already_recorded_with_an_ending_is_read_again(self) -> None:
+        run = self.start()["run"]
+        Path(run["result_path"]).write_text('{"cost": NaN}', encoding="utf-8")
+        with (
+            mock.patch.object(run_state, "_refused_result", return_value=None),
+            self.assertRaises(RuntimeUnavailable),
+        ):
+            self.layer().run_state(run["run_id"])
+        state = self.layer().run_state(run["run_id"])["state"]
+        self.assertIn("not finite", state["result"]["reason"])
+
     def test_an_unknown_run_is_a_typed_not_found(self) -> None:
         with self.assertRaises(RunNotFound):
             self.layer().run_state("pr-nothing")

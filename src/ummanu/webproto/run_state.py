@@ -17,6 +17,7 @@ Settling a run is :meth:`ummanu.webproto.runs.RunStore.settle`, called by the op
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -139,7 +140,7 @@ def settled_result(run: ProductRun) -> dict[str, Any]:
     """The result recorded with this run's ending, or "there was none"."""
     recorded = run.settled_result
     if isinstance(recorded, dict) and recorded:
-        return dict(recorded)
+        return _refused_result(recorded.get("value")) or dict(recorded)
     return {"present": False, "value": None, "reason": None}
 
 
@@ -258,22 +259,53 @@ def _empty_exit() -> dict[str, Any]:
 def _result(run: ProductRun) -> dict[str, Any]:
     """The head's own result document, when it wrote one.
 
-    A result that is not JSON is present with a null value and a reason, unlike no result at all.
+    A result that is not JSON, or that the board store cannot keep, is present with a null value and a
+    reason, unlike no result at all.
     """
     if not run.result_path:
         return {"present": False, "value": None, "reason": "this run declares no result path"}
     path = Path(run.result_path)
     try:
-        raw = path.read_text(encoding="utf-8")
+        raw = path.read_bytes()
     except FileNotFoundError:
         return {"present": False, "value": None, "reason": None}
     except OSError as exc:
         return {"present": False, "value": None, "reason": f"the result file could not be read: {exc}"}
     try:
-        value = json.loads(raw)
+        value = json.loads(raw.decode("utf-8"))
     except ValueError as exc:
         return {"present": True, "value": None, "reason": f"the result file is not JSON: {exc}"}
-    return {"present": True, "value": value if isinstance(value, dict) else {"value": value}, "reason": None}
+    return _refused_result(value) or {
+        "present": True,
+        "value": value if isinstance(value, dict) else {"value": value},
+        "reason": None,
+    }
+
+
+def _refused_result(value: Any) -> dict[str, Any] | None:
+    """The result document in place of a parsed value PostgreSQL's `jsonb` refuses, or None."""
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        found = ""
+        if isinstance(item, dict):
+            pending += [*item, *item.values()]
+        elif isinstance(item, list):
+            pending += item
+        elif isinstance(item, str):
+            if "\x00" in item:
+                found = "a NUL character"
+            elif any("\ud800" <= char <= "\udfff" for char in item):
+                found = "half of a surrogate pair"
+        elif isinstance(item, float) and not math.isfinite(item):
+            found = "a number that is not finite"
+        if found:
+            return {
+                "present": True,
+                "value": None,
+                "reason": f"the result file holds {found}, which the board store cannot keep",
+            }
+    return None
 
 
 def verdict_of(result: dict[str, Any]) -> str | None:

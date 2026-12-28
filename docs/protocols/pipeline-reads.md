@@ -324,7 +324,9 @@ whether the run is over and is never derived from the value.
 A settled run is over whatever value it carries.
 
 Evidence is the launch-identity heartbeat, the supervisor journal and the result file; a window or
-terminal screen is never evidence. The first observation of an ended run settles it, recording state,
+terminal screen is never evidence. A result file that is not JSON, or that holds a value PostgreSQL's
+`jsonb` refuses (a NUL character, half of a surrogate pair, a number that is not finite), counts as
+published: `state.result.value` is null and `state.result.reason` says why. The first observation of an ended run settles it, recording state,
 reason, exit status and result together, and a settled run answers the same forever, even after its run
 directory is swept. A failed bring-up settles `process_failed` with its named cause.
 
