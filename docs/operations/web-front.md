@@ -280,7 +280,8 @@ ummanu upgrade --instance INSTANCE --no-pull
   memory service when its revision, code, dependencies, model or pack differ. The `web` step restarts the
   transport through its own receipt. Do not install `[dev]` or restart units by hand.
 - The rollback does not downgrade the board store. When the newer release migrated it, the `board-store` step
-  answers `unchanged`, names the store's revision and applies nothing.
+  answers `unchanged`, names the store's revision and applies nothing. The older release then reads the newer
+  schema, which works only if the migration was additive; it is not checked here.
 - An `upgrade` that ends `status: failed` did only the steps printed before the failure; it rolls nothing
   back.
 
