@@ -1238,6 +1238,20 @@ class OwnedCleanupTests(unittest.TestCase):
         self.assertEqual(git(self.repo, "rev-parse", "pipeline/sample-1"), tip)
         self.assertEqual(self.owner._unsettled_cards("sprint:1"), [])
 
+    def test_a_branch_reset_off_an_unpublished_commit_keeps_the_workspace(self):
+        (self.workspace / "file").write_text("only here")
+        git(self.workspace, "commit", "-am", "only here")
+        recorded = git(self.workspace, "rev-parse", "HEAD")
+        key = self.request()
+        git(self.workspace, "reset", "--hard", self.base)
+        result = self.owner.replay_one(key)
+        self.assertEqual(result["status"], "preserved", result["reason"])
+        self.assertIn(recorded, result["reason"])
+        self.assertTrue(self.workspace.exists())
+        # Once a published ref holds that commit, the branch may leave it behind.
+        git(self.repo, "update-ref", "refs/remotes/origin/saved", recorded)
+        self.assertEqual(self.owner.replay_one(key)["status"], "completed")
+
     def test_a_new_tip_never_excuses_another_change_of_the_workspace(self):
         key, _tip = self.commit_after_a_refused_stop(publish=True)
         with self.subTest("uncommitted work"):
@@ -1272,6 +1286,24 @@ class OwnedCleanupTests(unittest.TestCase):
 
         def stop(run, initiator):
             commit("while the head stops")
+            return self.stop(run, initiator)
+
+        self.backend.stop = stop
+        (result,) = self.owner.replay_targets("sample", [(key, entry["digest"])])
+        self.assertEqual(result["status"], "pending", result["reason"])
+        self.assertIn("differs from the reviewed manifest", result["reason"])
+        self.assertTrue(self.workspace.exists())
+
+    def test_a_reviewed_replay_that_named_no_removal_removes_nothing(self):
+        self.head()
+        key = self.request()
+        (self.workspace / "file").write_text("dirty at the review")
+        entry = self.entry(self.owner.inventory(project="sample"), key)
+        self.assertEqual(entry["outcome"], "preserved", entry["reason"])
+
+        def stop(run, initiator):
+            git(self.workspace, "commit", "-am", "published while the head stops")
+            git(self.repo, "update-ref", "refs/remotes/origin/pipeline/sample-1", "pipeline/sample-1")
             return self.stop(run, initiator)
 
         self.backend.stop = stop
@@ -4179,7 +4211,12 @@ class OwnedCleanupTests(unittest.TestCase):
 
         def changed_head():
             git(self.workspace, "commit", "--quiet", "--allow-empty", "-m", "moved HEAD")
-            return lambda: git(self.workspace, "reset", "--quiet", "--soft", self.base)
+
+            def restore():
+                # The commit the cleanup took over stays published when the branch leaves it.
+                git(self.repo, "update-ref", "refs/remotes/origin/moved", "pipeline/sample-1")
+                git(self.workspace, "reset", "--quiet", "--soft", self.base)
+            return restore
 
         def changed_admin():
             admin = Path(self.owner.journal.intent(key)["identity"]["admin"])
