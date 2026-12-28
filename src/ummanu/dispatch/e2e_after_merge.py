@@ -1301,7 +1301,8 @@ def _hotfix(runtime: Any, project: str, carrier_ref: str, run: E2eRun) -> str:
             f"`main` @ `{run.sha[:12]}`, covering {', '.join(item['ref'] for item in run.covered)}. The hotfix "
             f"card {hotfix} has no open sprint and no PO session to go to; its return route needs assignment."
         )
-        if runtime.reader.show(hotfix).get("state") == CardState.READY:
+        card = runtime.reader.show(hotfix)
+        if card.get("state") == CardState.READY and not card.get("closed"):
             runtime.writer.move(
                 role="dispatcher",
                 actor=runtime.owner,

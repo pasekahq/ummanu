@@ -162,6 +162,7 @@ from ummanu.board.task_protocol.rows import (
     _blocker_refs as _blocker_refs,
     _charge_time as _charge_time,
     _check_execution_record as _check_execution_record,
+    _check_open,
     _CommittedWriteError as _CommittedWriteError,
     _create_metadata as _create_metadata,
     _create_metadata_values as _create_metadata_values,
@@ -1252,6 +1253,7 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
             reason=record,
             request_id=request_id,
             po_session=po_session.strip(),
+            open_card=True,
             finish=self._transition_cleanup(
                 task, source=task["state"], target=CardState.DONE, reason=record, role=role
             ),
@@ -1292,6 +1294,7 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
 
         def payload(task: dict[str, Any]) -> dict[str, Any]:
             _check_execution_record(task)
+            _check_open(task)
             kind = str(task.get("type") or "")
             if not is_po_executed(task):
                 raise TaskError(
@@ -1892,6 +1895,7 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
             release_merge=release_merge,
             wait_outcome=wait_outcome,
             rejected_candidate=rejected_candidate,
+            open_card=existing is None,
             finish=self._transition_cleanup(
                 task,
                 source=source,
@@ -2042,13 +2046,15 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
         wait_outcome: str | None = None,
         po_session: str | None = None,
         rejected_candidate: dict[str, Any] | None = None,
+        open_card: bool = False,
         finish: Callable[[Any], None] | None = None,
     ) -> MutationResult:
         """Run a Card state edge through the typed adapter.
 
         Request staging, the board effect, `finish` and the committed audit share one `_mutation()`:
         PostgreSQL rolls them back together, a client without transactions keeps partial-state recovery. The
-        adapter reads the live sprint binding itself.
+        adapter reads the live sprint binding itself. `open_card` refuses an archived card; a replay leaves
+        it unset.
         """
         try:
             with (
@@ -2060,6 +2066,8 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
                 ),
                 self._mutation(),
             ):
+                if open_card:
+                    _check_open(self.reader.show(reference))
 
                 def finish_with_decline(entity: Any) -> None:
                     if finish is not None:

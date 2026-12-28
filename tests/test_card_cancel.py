@@ -136,6 +136,45 @@ class CardCancelTests(CancelFixture, unittest.TestCase):
         self.assertTrue(self.reader.show(CARD_REF)["closed"])
         self.assertEqual(self.cancelled_event()["payload"]["from"], "assessment")
 
+    def test_a_cancelled_decision_card_takes_no_completion_handover_or_move(self) -> None:
+        self.board.move(12, "in_progress")
+        self.board.save_metadata(12, task_type="decision")
+        self.board.add_card(90, "ummanu-590", metadata={"blocked_by": CARD_REF})
+        po = {"role": "po", "actor": "operator", "reference": CARD_REF}
+        completion = {**po, "kind": "decision", "body": "## Decision\nShip it.\n\n## How to verify\nRead the reviewed diff."}
+        self.cancel("cancel-decision")
+        before = self.writer.audit.events(CARD_REF)
+
+        for name, write in (
+            ("complete", lambda: self.writer.complete(**completion, request_id="late-complete")),
+            ("handover", lambda: self.writer.handover(**po, to="owner", reason="your call", request_id="late-handover")),
+            ("move", lambda: self.writer.move(**po, target="ready", reason="again", request_id="late-move")),
+        ):
+            with self.subTest(name), self.assertRaisesRegex(TaskError, "is archived") as refused:
+                write()
+            self.assertEqual(refused.exception.code, "transition_forbidden")
+
+        card = self.reader.show(CARD_REF)
+        self.assertEqual((card["state"], card["closed"]), ("in_progress", True))
+        self.assertEqual(self.writer.audit.events(CARD_REF), before)
+        with self.assertRaises(TaskError) as blocked:
+            self.writer.claim(role="dispatcher", actor=self.runtime.owner, reference="ummanu-590",
+                              worker="w", cap=5, request_id="claim-dependent")
+        self.assertEqual(blocked.exception.code, "predecessor_open")
+
+    def test_a_completion_committed_before_the_archive_replays(self) -> None:
+        self.board.move(12, "in_progress")
+        self.board.save_metadata(12, task_type="decision")
+        completion = {"role": "po", "actor": "operator", "reference": CARD_REF, "kind": "decision",
+                      "body": "## Decision\nShip it.\n\n## How to verify\nRead the reviewed diff.", "request_id": "complete-once"}
+        first = self.writer.complete(**completion)
+        self.writer.archive(role="po", actor="operator", reference=CARD_REF, reason=REASON)
+
+        again = self.writer.complete(**completion)
+
+        self.assertEqual((again["event_id"], again["replayed"]), (first["event_id"], True))
+        self.assertEqual((again["task"]["state"], again["task"]["closed"]), ("done", True))
+
     def test_the_observer_cancels_only_a_card_of_its_own_sprint_and_other_roles_none(self) -> None:
         self.observed_sprint()
         for role, sprint, code in (("observer", "sprint:other", "observer_sprint_mismatch"),

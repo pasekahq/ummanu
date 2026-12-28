@@ -758,8 +758,9 @@ mode.
 history. PO-only, non-empty reason, append-only audit, idempotent through `--request-id`. Cards in
 In progress, CI, Review, Validate or Assessment, with an active claim, or with live dispatcher work are rejected
 (`live_work`), and the refusal names `task cancel`. A card archived from Done stays a satisfied
-dependency; from any other column it is not Done and unblocks nothing. It cannot close a Product or
-Issue (use `ummanu issue close`).
+dependency; from any other column it is not Done and unblocks nothing. An archived card takes no
+`task complete`, `task handover` or `task move` (`transition_forbidden`); a repeat of one committed
+before the archive still replays. `archive` cannot close a Product or Issue (use `ummanu issue close`).
 
 ```bash
 python3 -P -m ummanu task cancel --role po --ref PROJECT-N --reason-file REASON.md --request-id REQUEST_ID

@@ -15,6 +15,7 @@ from ummanu.board.events import BoardEventPending
 from ummanu.board.host import MarkerComment
 from ummanu.board.legacy_codec import positive_int as _positive_int, text as _text
 from ummanu.board.models import Actor, EventKind
+from ummanu.board.owner_handover import HANDED_TO_OWNER
 from ummanu.board.roles import Role
 from ummanu.board.task_protocol.rows import (
     _CODEX_LAUNCH_MODES,
@@ -449,6 +450,7 @@ class RecoveryMixin:
             "restored",
             "retired",
             "dod_item_bound",
+            HANDED_TO_OWNER,
         }
         with (
             reference_lock(self.data_dir, reference) if ownership_change else contextlib.nullcontext(),
