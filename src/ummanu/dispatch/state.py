@@ -853,6 +853,8 @@ class DispatcherRecord:
     review_waiting_since: float = 0.0
     review_respawns: int = 0
     review_started_at: float = 0.0
+    # The kernel boot the review head was launched in; empty on a record that never stored one.
+    review_launch_boot: str = ""
     review_progress_at: float = 0.0
     review_idle_since: float = 0.0
     review_idle_confirmations: int = 0
@@ -1012,6 +1014,7 @@ class DispatcherRecord:
             "review_progress_at": self.review_progress_at,
             "review_respawns": self.review_respawns,
             "review_started_at": self.review_started_at,
+            **({"review_launch_boot": self.review_launch_boot} if self.review_launch_boot else {}),
             "review_waiting_since": self.review_waiting_since,
             "review_verdict_prompted_run": self.review_verdict_prompted_run,
             "rejected_done_reports": self.rejected_done_reports,
@@ -1225,6 +1228,7 @@ class DispatcherRecord:
             review_waiting_since=float(payload.get("review_waiting_since") or 0.0),
             review_respawns=int(payload.get("review_respawns") or 0),
             review_started_at=float(payload.get("review_started_at") or 0.0),
+            review_launch_boot=str(payload.get("review_launch_boot") or ""),
             review_progress_at=float(payload.get("review_progress_at") or 0.0),
             review_idle_since=float(payload.get("review_idle_since") or 0.0),
             review_idle_confirmations=int(payload.get("review_idle_confirmations") or 0),

@@ -274,9 +274,9 @@ def write_launch_intent(
     record.workspace_settled = False
     # The wait for the new head starts with it, also when a later tick has to finish this launch.
     setattr(record, waiting_field, 0.0)
-    previous_launch_boot = record.worker_launch_boot
-    if role == WORKER_ROLE:
-        record.worker_launch_boot = current_boot_id()
+    boot_field = "review_launch_boot" if role == REVIEW_ROLE else "worker_launch_boot"
+    previous_launch_boot = getattr(record, boot_field)
+    setattr(record, boot_field, current_boot_id())
     record.launch_intent = LaunchIntent(
         role=role,
         action=action,
@@ -302,7 +302,7 @@ def write_launch_intent(
         record.launch_intent = previous
         record.workspace_settled = previous_workspace_settled
         setattr(record, waiting_field, previous_waiting_since)
-        record.worker_launch_boot = previous_launch_boot
+        setattr(record, boot_field, previous_launch_boot)
         setattr(record, snapshot_field, previous_snapshot)
         return f"{type(exc).__name__}: {exc}"
     return None

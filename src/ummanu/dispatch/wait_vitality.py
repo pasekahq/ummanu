@@ -129,18 +129,16 @@ def wait_watchdog(
         # An unavailable runtime proves neither death nor progress: keep the head and the wait ceiling.
         status = {"known": False, "live": True, "reason": "runtime-unavailable"}
         runtime_reason = scrub_host_output(str(exc))
-    end = None
     mismatch = status.get("identity_mismatch")
-    if kind == "worker" or mismatch:
-        pid_status = status.get("pid_status")
-        with tick_stage("observation"):
-            end = runtime.host.head_run_end(
-                record.role_head_run(kind),
-                heartbeat_state=str(pid_status.get("state") or "") if isinstance(pid_status, dict) else "",
-                launched_boot=record.worker_launch_boot if kind == "worker" else "",
-            )
-        if end is not None:
-            status = {**status, "run_end": end}
+    pid_status = status.get("pid_status")
+    with tick_stage("observation"):
+        end = runtime.host.head_run_end(
+            record.role_head_run(kind),
+            heartbeat_state=str(pid_status.get("state") or "") if isinstance(pid_status, dict) else "",
+            launched_boot=getattr(record, f"{kind}_launch_boot"),
+        )
+    if end is not None:
+        status = {**status, "run_end": end}
     if mismatch:
         # The journal belongs to our run. The live process does not, even if our run has ended.
         reason = "the heartbeat names a live process with a mismatching launch identity"

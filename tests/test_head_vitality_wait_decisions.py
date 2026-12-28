@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import time
 import unittest
+from pathlib import Path
 from typing import ClassVar
 from unittest import mock
 
@@ -22,6 +23,8 @@ from ummanu.dispatch.head_vitality_episode import VitalityEpisode, VitalityVerdi
 from ummanu.dispatch.types import HostError
 from ummanu.dispatch.watchdog import idle_stall_seconds, stall_seconds
 from ummanu.dispatch.worker_lifecycle import head_run_binding
+from ummanu.runtime.head.identity import current_boot_id
+from ummanu.runtime.head.local_pty import journal as head_journal
 
 
 def _suspension_comments(case) -> list[str]:
@@ -1121,6 +1124,47 @@ class IdleTurnOwedAnswerWaitTickTests(DispatcherRuntimeFixture, unittest.TestCas
         )
         self.assertEqual(gate_episode.idle_turn_since, 0.0)
         self.assertIsNot(gate_episode.verdict, VitalityVerdict.CONFIRMED_STALL)
+
+
+class LostReviewerPidFileTests(DispatcherRuntimeFixture, unittest.TestCase):
+    """A reviewer whose pid file is gone is replaced once a surviving fact proves its run ended."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.start_dispatcher()
+        self._run_worker_to_validate()
+        self.assertEqual(self.tick()["action"], "review-started")
+        self.reviewer = self._pilot_record()
+        self.assertEqual(self.reviewer["review_launch_boot"], current_boot_id())
+        Path(self.reviewer["review_pid_file"]).unlink()
+
+    def _launched_in_boot(self, boot: str) -> None:
+        payload = self.runtime.production_state.load()
+        payload["records"][CARD_REF]["review_launch_boot"] = boot
+        self.runtime.production_state.save(payload)
+
+    def _assert_replaced(self, outcome: dict) -> None:
+        self.assertEqual(outcome["action"], "review-respawned", outcome)
+        record = self._pilot_record()
+        self.assertEqual(record["review_respawns"], 1)
+        self.assertNotEqual(record["review_head_run"]["run_id"], self.reviewer["review_head_run"]["run_id"])
+
+    def test_a_reviewer_launched_in_an_earlier_boot_is_replaced(self) -> None:
+        self._launched_in_boot("an-earlier-boot")
+        self._assert_replaced(self.tick())
+
+    def test_a_reviewer_whose_journal_records_its_exit_is_replaced(self) -> None:
+        run_id = self.reviewer["review_head_run"]["run_id"]
+        path = Path(self.host._local_pty_root()) / run_id / "journal.jsonl"
+        path.parent.mkdir(parents=True)
+        with head_journal.JournalWriter(path, run_id) as writer:
+            writer.append(head_journal.RUN_STARTED, head_pid=1)
+            writer.append(head_journal.RUN_EXITED, signal=15, exit_code=None)
+        self._assert_replaced(self.tick())
+
+    def test_a_lost_pid_file_alone_replaces_no_reviewer(self) -> None:
+        self.tick()
+        self.assertEqual(self._pilot_record()["review_respawns"], 0)
 
 
 if __name__ == "__main__":  # pragma: no cover
