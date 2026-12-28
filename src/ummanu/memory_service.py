@@ -170,21 +170,22 @@ def search_memory(
     scope = normalize_scope(scope)
     if scope is not None:
         allowed_scopes = frozenset({scope})
-    # sqlite-vec KNN can't push a join filter into MATCH, so with a scope we over-fetch and trim: fine for
-    # hundreds of facts.
-    fetch = max(k * 5, 25) if allowed_scopes is not None else k
+    # The scope is a condition on the vector table's rowid, which sqlite-vec applies before it picks the k
+    # nearest. A condition on the joined table would only trim them.
+    condition, scopes = "", sorted(allowed_scopes or ())
+    if allowed_scopes is not None:
+        placeholders = ",".join("?" for _ in scopes)
+        condition = f"AND v.rowid IN (SELECT id FROM memories WHERE scope IN ({placeholders})) "
     qvec = sqlite_vec.serialize_float32(embed_query(query).tolist())
     with _reindex_lock:  # a rebuild may be swapping tables
         conn = db()
         rows = conn.execute(
             "SELECT v.rowid, v.distance, m.text, m.scope, m.tags, m.source, m.created_at "
             "FROM vec_memories v JOIN memories m ON m.id = v.rowid "
-            "WHERE v.embedding MATCH ? AND k = ? ORDER BY v.distance",
-            (qvec, fetch),
+            f"WHERE v.embedding MATCH ? AND k = ? {condition}ORDER BY v.distance",
+            (qvec, k, *scopes),
         ).fetchall()
         conn.close()
-    if allowed_scopes is not None:
-        rows = [r for r in rows if r[3] in allowed_scopes][:k]
     # unit vectors → L2 distance d relates to cosine: cos = 1 - d^2/2
     return [
         {

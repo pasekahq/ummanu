@@ -336,6 +336,32 @@ class IncrementalMemoryIndexTests(unittest.TestCase):
         self.assertEqual(peak, 1)
         self.assertEqual(len(vectors), callers)
 
+    def test_a_scoped_search_finds_a_permitted_fact_behind_many_nearer_foreign_ones(self):
+        near, far = np.asarray([1, 0, 0, 0], np.float32), np.asarray([0, 1, 0, 0], np.float32)
+        self.write_export([(f"foreign/f{n}", "near") for n in range(30)] + [("global/permitted", "far")])
+        memory_service.incremental_update(
+            self.canon,
+            self.export,
+            self.db,
+            "test-model",
+            4,
+            document_embed=lambda text: far if "far" in text else near,
+        )
+
+        def found(k, **scope):
+            with (
+                mock.patch.object(memory_service, "DB_PATH", str(self.db)),
+                mock.patch.object(memory_service, "embed_query", return_value=near),
+            ):
+                return [(row["scope"], row["text"]) for row in memory_service.search_memory("q", k, **scope)]
+
+        permitted = [("global", "far")]
+        self.assertEqual(found(5, allowed_scopes=frozenset({"global", "product:ummanu"})), permitted)
+        self.assertEqual(found(5, scope="global"), permitted)
+        self.assertEqual(found(5, allowed_scopes=frozenset()), [])
+        self.assertEqual(found(40)[-1:], permitted)
+        self.assertEqual(len(found(3, scope="project:foreign")), 3)
+
     def test_offline_rebuild_fallback_uses_configured_cache_and_thread_limit(self):
         self.write_export([("global/a", "alpha")])
         cache_dir = self.root / "fastembed-cache"
