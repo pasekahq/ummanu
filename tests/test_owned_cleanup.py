@@ -1031,6 +1031,32 @@ class OwnedCleanupTests(unittest.TestCase):
                 else:
                     path.unlink()
 
+    def test_a_file_name_that_is_not_utf8_is_removed_or_preserved_by_name(self):
+        untracked = os.fsencode(self.workspace) + b"/caf\xe9"
+        Path(os.fsdecode(untracked)).write_text("author work")
+        key = self.request()
+        # The direct attempt and the automatic replay run Git through different child runners.
+        for attempt in (lambda: self.owner.replay_one(key), lambda: self.owner.replay(limit=1, allowance=30.0)):
+            attempt()
+            intent = self.owner.journal.load_intent(key)
+            self.assertEqual(intent["status"], "preserved", intent["reason"])
+            self.assertIn("?? caf\\xe9", intent["reason"])
+        os.unlink(untracked)
+        (self.repo / ".git" / "info").mkdir(exist_ok=True)
+        (self.repo / ".git" / "info" / "exclude").write_text("*.tmp\n")
+        Path(os.fsdecode(os.fsencode(self.workspace) + b"/caf\xe9.tmp")).write_text("scratch")
+        result = self.owner.replay_one(key)
+        self.assertEqual(result["status"], "completed", result["reason"])
+        self.assertFalse(self.workspace.exists())
+
+    def test_a_parent_directory_that_may_be_entered_but_not_listed_is_no_obstacle(self):
+        parent = self.workspace.parent
+        parent.chmod(0o311)
+        self.addCleanup(parent.chmod, 0o755)
+        result = self.owner.cleanup(self.task, self.record, "done")
+        self.assertEqual(result["status"], "completed", result["reason"])
+        self.assertFalse(self.workspace.exists())
+
     def test_untracked_generated_file_requires_exact_bytes(self):
         path = self.workspace / "generated.txt"
         path.write_text("generated")

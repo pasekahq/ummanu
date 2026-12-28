@@ -106,6 +106,8 @@ def _run_git(
 ) -> subprocess.CompletedProcess[str]:
     """One cleanup Git child, bounded by `GIT_TIMEOUT`.
 
+    Output is decoded like `os.fsdecode`; what is recorded or shown goes through `_shown`.
+
     Under an automatic replay's allowance it runs in its own process group: at the bound SIGTERM lets
     Git remove its own ref lock files, then the group is killed and reaped, so nothing it started acts
     after the deferral.
@@ -117,6 +119,7 @@ def _run_git(
             argv,
             capture_output=True,
             text=True,
+            errors="surrogateescape",
             timeout=GIT_TIMEOUT,
             check=False,
             input=input,
@@ -126,7 +129,13 @@ def _run_git(
     allowance.timeout(GIT_TIMEOUT, what)
     try:
         return _proc.run_isolated(
-            argv, input=input, env=env, pass_fds=pass_fds, timeout=GIT_TIMEOUT, within=allowance.remaining
+            argv,
+            input=input,
+            env=env,
+            errors="surrogateescape",
+            pass_fds=pass_fds,
+            timeout=GIT_TIMEOUT,
+            within=allowance.remaining,
         )
     except subprocess.TimeoutExpired as exc:
         if getattr(exc, "killed", False):
@@ -137,6 +146,11 @@ def _run_git(
         raise allowance.defer(what + " (its process group was ended at the bound)") from exc
 
 
+def _shown(output: str) -> str:
+    """Git output as valid text for a journal, comment or message: bytes that are not UTF-8 as `\\xNN`."""
+    return output.encode("utf-8", "surrogateescape").decode("utf-8", "backslashreplace")
+
+
 def _read_git(repo: Path | str, *args: str) -> subprocess.CompletedProcess[str]:
     """A Git read without optional locks: `status` never refreshes an index, so planning writes nothing."""
     return _run_git(["git", "-C", str(repo), *args], env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"})
@@ -145,7 +159,7 @@ def _read_git(repo: Path | str, *args: str) -> subprocess.CompletedProcess[str]:
 def _git(repo: Path, *args: str, allow: bool = False) -> str:
     result = _read_git(repo, *args)
     if result.returncode and not allow:
-        raise HostError(f"cleanup Git {args[0]} failed: {result.stderr.strip()[:400]}")
+        raise HostError(f"cleanup Git {args[0]} failed: {_shown(result.stderr.strip()[:400])}")
     return result.stdout.strip() if not result.returncode else ""
 
 
@@ -202,11 +216,15 @@ def _no_workspace_attempt(intent: dict[str, Any]) -> bool:
 
 
 def _open_below(root: int, parts: tuple[str, ...]) -> int:
-    """A descriptor of root/parts..., each component a real directory opened without following."""
+    """A readable descriptor of root/parts..., each component a real directory opened without following.
+
+    The parents need search permission only.
+    """
     directory = os.dup(root)
     try:
-        for part in parts:
-            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+        for depth, part in enumerate(parts, 1):
+            access = os.O_RDONLY if depth == len(parts) else os.O_PATH
+            child = os.open(part, access | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
             os.close(directory)
             directory = child
     except BaseException:
@@ -261,7 +279,7 @@ def _entry_parts(name: str) -> tuple[str, ...]:
     """
     parts = tuple(name.removesuffix("/").split("/"))
     if any(part in {"", ".", ".."} for part in parts):
-        raise HostError("cleanup entry is not a plain relative path: " + name)
+        raise HostError("cleanup entry is not a plain relative path: " + _shown(name))
     return parts
 
 
@@ -382,7 +400,7 @@ def _pinned_root(identity: dict[str, Any]) -> Iterator[int]:
     if not path.is_absolute():
         raise HostError("cleanup workspace path is not absolute")
     try:
-        root = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
+        root = os.open("/", os.O_PATH | os.O_DIRECTORY)
         try:
             directory = _open_below(root, path.parts[1:])
         finally:
@@ -1297,7 +1315,7 @@ class CleanupOwner:
     def _dirty(
         self, intent: dict[str, Any], path: Path, root: int | None = None
     ) -> tuple[list[str], list[str]]:
-        """The one dirty predicate of planning, inventory and execution: dirty rows, ignored entries.
+        """The one dirty predicate of planning, inventory and execution: dirty rows to show, ignored entries.
 
         Work is a tracked change, an untracked file other than the prompt producer's exact bytes, or a
         `.ummanu-report/` that differs from its knowledge archive. Other Git-ignored entries are disposable,
@@ -1341,7 +1359,7 @@ class CleanupOwner:
                         and hashlib.sha256(file.read_bytes()).hexdigest() == expected
                     ):
                         continue
-            dirty.append(row)
+            dirty.append(_shown(row))
         return dirty, ignored
 
     def _report_archived(self, intent: dict[str, Any], path: Path) -> bool:
@@ -1401,7 +1419,11 @@ class CleanupOwner:
                 caches = self._build_caches(intent, path, directories, self._dirty(intent, path, root)[1])
             if caches:
                 self._planned.append(
-                    {"effect": "drop-build-caches", "path": identity["workspace"], "entries": caches}
+                    {
+                        "effect": "drop-build-caches",
+                        "path": identity["workspace"],
+                        "entries": [_shown(name) for name in caches],
+                    }
                 )
             return
         allowance = _allowance()
@@ -1797,7 +1819,8 @@ class CleanupOwner:
             if result.returncode:
                 # Git names a lock it found held; cleanup never removes one, whoever left it.
                 raise HostError(
-                    "cleanup ref transaction refused a changed or locked tip: " + result.stderr.strip()[:400]
+                    "cleanup ref transaction refused a changed or locked tip: "
+                    + _shown(result.stderr.strip()[:400])
                 )
 
     def _save(self, value: dict[str, Any]) -> None:
