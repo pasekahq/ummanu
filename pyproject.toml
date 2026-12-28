@@ -185,7 +185,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
-    "ruff==0.17.7",
+    "ruff==0.17.8",
 ]
 ci = [
     "coverage>=7.6",
@@ -193,13 +193,13 @@ ci = [
     "pytest>=9,<10",
 ]
 typecheck = [
-    "mypy==2.4.1",
+    "mypy==2.5.0",
 ]
 memory = [
     "mcp==1.30.0",
     "fastembed==0.10.0",
     "onnxruntime==1.32.0",
-    "huggingface-hub==2.7.0",
+    "huggingface-hub==2.8.0",
     "tokenizers==0.23.3",
     "sqlite-vec==0.1.9",
     "numpy==2.5.5",
