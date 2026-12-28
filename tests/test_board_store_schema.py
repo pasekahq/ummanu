@@ -1638,6 +1638,35 @@ class BoardStoreSchemaTests(unittest.TestCase):
 
         self.assertEqual(self.counts(self.owner_connection()), DOCUMENTED_COUNTS)
 
+    def test_a_rollback_leaves_the_store_of_a_later_release_and_runs_the_next_step(self) -> None:
+        with TemporaryDirectory() as tmp:
+            instance = Path(tmp)
+            self.write_store(instance)
+            upgrade_host.step_board_store(self.context(instance))
+            with self.owner_connection() as connection, connection.begin():
+                connection.exec_driver_sql("UPDATE alembic_version SET version_num = '0099_a_later_release'")
+            restart = mock.Mock(return_value=upgrade_types.StepResult("restart", "changed", "restarted"))
+
+            result = upgrade.run_steps(self.context(instance), steps=(upgrade_host.step_board_store, restart))
+
+        self.assertEqual([step.status for step in result.steps], ["unchanged", "changed"])
+        self.assertIn("0099_a_later_release", result.steps[0].detail)
+        restart.assert_called_once()
+
+    def test_an_alembic_refusal_fails_the_step_with_its_message(self) -> None:
+        """Two rows in the version table of a linear history: Alembic itself refuses to name one revision."""
+        with TemporaryDirectory() as tmp:
+            instance = Path(tmp)
+            self.write_store(instance)
+            upgrade_host.step_board_store(self.context(instance))
+            with self.owner_connection() as connection, connection.begin():
+                connection.exec_driver_sql("INSERT INTO alembic_version VALUES ('0001_initial')")
+
+            result = upgrade_host.step_board_store(self.context(instance))
+
+        self.assertTrue(result.failed)
+        self.assertIn("more than one head", result.detail)
+
     def test_a_store_that_will_not_answer_fails_the_step_with_its_reason(self) -> None:
         with TemporaryDirectory() as tmp:
             instance = Path(tmp)

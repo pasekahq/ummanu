@@ -9,7 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from ummanu import state_repo
-from ummanu.board.migrate import migrate_instance
+from ummanu.board.migrate import SchemaAhead, migrate_instance
 from ummanu.board.provision import (
     provision as provision_board_store,
     verify_roles as verify_board_store_roles,
@@ -333,15 +333,20 @@ def step_board_store(context: UpgradeContext) -> StepResult:
 
     No `board-store.env` means no store to migrate, and the step is skipped. A file that is
     partial, unreadable, not private or on the snapshot export's path, or a store that does not answer,
-    fails the step: later steps restart services on that store.
+    fails the step: later steps restart services on that store. A store a later release migrated is left
+    as it is, so a rollback goes on to realign the services.
     Runs after `step_dependencies`, which installs the driver and Alembic.
     """
     path = store_path(context.instance_path)
     if not path.exists() and not path.is_symlink():
         return StepResult("board-store", "skipped", "no board-store.env; the board store is not configured")
+    current = "board store schema is already current"
     try:
         lifecycle = ensure_ignored(context.instance_path, dry_run=context.dry_run)
-        revisions = migrate_instance(context.instance_path, dry_run=context.dry_run)
+        try:
+            revisions = migrate_instance(context.instance_path, dry_run=context.dry_run)
+        except SchemaAhead as exc:
+            revisions, current = (), str(exc)
     except BoardStoreError as exc:
         return StepResult("board-store", "failed", str(exc))
     prefix = f"{lifecycle.render(dry_run=context.dry_run)}; " if lifecycle.changed else ""
@@ -353,7 +358,7 @@ def step_board_store(context: UpgradeContext) -> StepResult:
             else "changed"
             if lifecycle.changed
             else "unchanged",
-            f"{prefix}board store schema is already current",
+            f"{prefix}{current}",
         )
     listed = ", ".join(revisions)
     if context.dry_run:

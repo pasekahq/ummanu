@@ -57,6 +57,17 @@ class MigrationRefused(BoardStoreError):
         super().__init__(message)
 
 
+class SchemaAhead(BoardStoreError):
+    """The store's revision is outside this release's lineage: a later release migrated it, nothing is owed."""
+
+    def __init__(self, revision: str, head: str) -> None:
+        self.revision = revision
+        super().__init__(
+            f"the board store is at schema revision {revision}, which this release (head {head}) does not "
+            "contain: a later release migrated it, and no migration was applied"
+        )
+
+
 def _first_line(exc: BaseException) -> str:
     """The first line of an exception's text: psycopg appends context lines after it."""
     text = str(getattr(exc, "orig", None) or exc).strip()
@@ -231,8 +242,9 @@ def migrate_instance(
 ) -> tuple[str, ...]:
     """Bring one installation's configured board store to the schema this build ships.
 
-    Returns the revisions applied, or under ``dry_run`` the ones it would apply. Every failure is a
-    `BoardStoreError` with its reason, so `upgrade.py` can report it without importing SQLAlchemy.
+    Returns the revisions applied, or under ``dry_run`` the ones it would apply. A store a later release
+    migrated raises `SchemaAhead`. Every failure is a `BoardStoreError` with its reason, so `upgrade.py`
+    can report it without importing SQLAlchemy.
     """
     config = board_store.resolve(instance_dir)
     try:
@@ -243,7 +255,8 @@ def migrate_instance(
             "product dependencies before migrating"
         ) from exc
     try:
-        import alembic  # noqa: F401
+        from alembic.script.revision import RevisionError
+        from alembic.util import CommandError
     except ImportError as exc:
         raise BoardStoreError(
             "the board store is configured but Alembic is not installed; reinstall the "
@@ -252,13 +265,17 @@ def migrate_instance(
     engine = sa.create_engine(sqlalchemy_url(config.for_role("owner")))
     try:
         with engine.connect() as connection:
+            stored = current_revision(connection)
+            connection.commit()
+            if stored is not None and stored not in lineage():
+                raise SchemaAhead(stored, head_revision())
             return apply(
                 connection,
                 passwords=passwords_for(config),
                 dry_run=dry_run,
                 reuse_existing_roles=reuse_existing_roles,
             )
-    except sa.exc.SQLAlchemyError as exc:
+    except (sa.exc.SQLAlchemyError, CommandError, RevisionError) as exc:
         raise BoardStoreError(f"the board store did not accept the migration run: {exc}") from exc
     finally:
         engine.dispose()
@@ -270,6 +287,7 @@ __all__ = [
     "SCRIPT_LOCATION",
     "MigrationFailed",
     "MigrationRefused",
+    "SchemaAhead",
     "alembic_config",
     "apply",
     "current_revision",
