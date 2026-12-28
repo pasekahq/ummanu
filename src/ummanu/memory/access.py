@@ -233,9 +233,8 @@ def renew_grant(
     resolves. A revoked grant stays revoked, because revoking takes the same lock.
     """
     current = int(time.time() if now is None else now)
-    if not path.parent.is_dir():
-        raise MemoryAccessError("the memory grant no longer exists")
     try:
+        path.stat()  # The lock would create a directory that is gone.
         with directory_lock(path.parent):
             payload = json.loads(path.read_text(encoding="utf-8"))
             if int(payload["expires_at"]) - current > ttl_seconds // 2:
@@ -246,7 +245,7 @@ def renew_grant(
         raise MemoryAccessError("the memory grant no longer exists") from None
     except OSError as exc:
         raise MemoryAccessError(f"the stored memory grant is not accessible: {exc.strerror}") from None
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, TypeError, ValueError, OverflowError):
         raise MemoryAccessError("the stored memory grant is malformed") from None
 
 

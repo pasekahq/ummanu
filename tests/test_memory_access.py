@@ -191,6 +191,11 @@ class MemoryAccessTests(unittest.TestCase):
             memory_access.renew_grant(path, now=later)
         self.assertFalse(path.exists())
 
+        for unusable in (path.parent / "gone" / path.name, Path("/dev/null") / path.name):
+            with self.subTest(path=unusable), self.assertRaises(memory_access.MemoryAccessError):
+                memory_access.renew_grant(unusable, now=later)
+        self.assertFalse((path.parent / "gone").exists())
+
     def test_scheduled_roles_have_explicit_scopes(self) -> None:
         curator = memory_access.issue_grant(
             self.head_run("curator", TaskRef.standing("curator")),
