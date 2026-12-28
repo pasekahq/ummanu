@@ -10,7 +10,7 @@ from typing import Any
 from ummanu._fsutil import held_lock
 from ummanu.board import owner_events, sprint_dod
 from ummanu.board.card_transitions import CardTransitionForbidden, card_transition
-from ummanu.board.models import CardState, IssueKind, IssuePriority
+from ummanu.board.models import CardState, IssueKind, IssuePriority, SprintState
 from ummanu.board.roles import Role
 from ummanu.board.sprint_close import (
     SprintCloseConflict,
@@ -36,6 +36,16 @@ from ummanu.dispatch.cleanup_journal import CleanupJournal
 from ummanu.kernel.errors import TaskError
 from ummanu.sprint_observer import encode_observer
 from ummanu.tasks import TaskReader, TaskWriter
+
+
+def _already_closed(closes: list[dict[str, Any]], reference: str) -> TaskError:
+    """Names the last close on record; a sprint restored without its audit has none to name."""
+    recorded = ""
+    if closes:
+        last = closes[-1]
+        reason = str(last["payload"].get("reason") or "") or "not stated"
+        recorded = f" by {last['actor']['id']} (event {last['event_id']}, reason: {reason})"
+    return TaskError("closed", f"sprint {reference} is already closed{recorded}", 3)
 
 
 class SprintLifecycleMixin:
@@ -117,6 +127,10 @@ class SprintLifecycleMixin:
                 from ummanu.sprint_close import plan_close_decisions
 
                 sprint_document = self.reader.show(reference, include_cards=False)
+                if sprint_document["status"] == SprintState.CLOSED.value:
+                    raise _already_closed(
+                        self.audit.events(reference=reference, kind=SPRINT_CLOSED), reference
+                    )
                 sprint = SprintCloseSnapshot.from_document(sprint_document)
                 targets = self._close_targets(sprint)
                 plan = plan_close_decisions(
@@ -129,7 +143,13 @@ class SprintLifecycleMixin:
                 self._check_close_decisions_are_writable(plan, role=role, states=targets.remaining_state_map)
                 dod_unmet = self._unmet_dod_at_close(sprint_document, role=role)
                 closeout_plan = self._plan_closeout(
-                    sprint, plan, actor=actor, reason=reason, closeout=closeout, dod=sprint_document["dod"]
+                    sprint,
+                    plan,
+                    actor=actor,
+                    reason=reason,
+                    closeout=closeout,
+                    dod=sprint_document["dod"],
+                    request_id=request_id,
                 )
                 event = self._event(
                     SPRINT_CLOSED,
@@ -377,13 +397,14 @@ class SprintLifecycleMixin:
         reason: str,
         closeout: str,
         dod: dict[str, Any],
+        request_id: str,
     ) -> SprintCloseoutPlan | None:
         """Freeze the closeout this close will write, before the transaction opens."""
         if not str(closeout or "").strip():
             return None
         from ummanu.sprint_close import closeout_document, closeout_path
 
-        document = closeout_path(sprint.ref, day=_now()[:10])
+        document = closeout_path(sprint.ref, day=_now()[:10], request_id=request_id)
         text = closeout_document(
             reference=sprint.ref,
             goal=sprint.goal,

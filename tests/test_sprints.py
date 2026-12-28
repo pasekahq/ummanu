@@ -405,7 +405,8 @@ class SprintOwnershipTests(SprintFixture):
                 self.assertFalse(done.wait(timeout=0.3), name)
             worker.join(timeout=10)
             self.assertTrue(done.is_set(), name)
-            self.writer.close(role="po", actor="operator", reference=ref, decisions=KEEP_THE_ISSUE_OPEN)
+            if name == "reopen":
+                self.writer.close(role="po", actor="operator", reference=ref, decisions=KEEP_THE_ISSUE_OPEN)
 
     def test_recovery_reproduces_the_roots_a_closed_row_already_carries(self) -> None:
         """Canonicalization is a rule for declaring a sprint, not for reproducing one.

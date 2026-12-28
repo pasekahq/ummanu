@@ -228,6 +228,9 @@ and writes nothing. Also refused that way: an unknown ref, a ref decided twice, 
 empty reason, an unknown field or section, a non-string key (`1: x`), an unparsable file. `actual` is
 required by the two confirmations and refused on every other decision.
 
+A repeat of a committed close under its request id answers that close. Under any other id a `closed`
+sprint is refused with `closed` (exit 3), naming the close on record; a `stopped` sprint can be closed.
+
 Already archived cards are outside the close's frozen active target set. They remain visible through
 `task list --sprint`, while close and its retries preserve their rows, audit and cleanup obligations.
 
@@ -275,12 +278,13 @@ in Ready. Both are recorded in the close event with their prose.
 #### The closeout a close writes
 
 A close writes one knowledge document as a step of the close, into `state/knowledge` through
-`write_knowledge_document`. Its path, `closeouts/<day>-<sprint-ref>.md`, uses the UTC day of the close.
+`write_knowledge_document`. Its path, `closeouts/<day>-<sprint-ref>-<close>.md`, uses the UTC day of the
+close and a short hash of its request id, so a close after a reopen keeps the earlier closeout.
 
 The step runs under a derived request id like every other terminal step, but the document is a file outside
-the SQL transaction: a close that fails after writing it leaves it there. A retry on the same day replaces
-it; a retry on a later day writes a second document under that day. The step runs before the status, so a
-sprint that reads `closed` has its closeout.
+the SQL transaction: a close that fails after writing it leaves it there. A retry with the same request id
+on the same day replaces it; a retry with another id or on a later day writes a second document. The step
+runs before the status, so a sprint that reads `closed` has its closeout.
 
 The account of what was achieved, what is unfinished and the owner's decision about the remainder is
 supplied by the caller and carried verbatim. The close adds what only it knows: the sprint, who closed

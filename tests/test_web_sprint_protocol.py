@@ -3291,6 +3291,37 @@ class CloseOperationTests(CloseFixture):
         self.assertEqual(self.knowledge_writes(), writes)
         self.assertEqual([event["event_id"] for event in self.audit_events()], events)
 
+    def test_another_close_of_a_closed_sprint_is_refused_and_changes_nothing(self) -> None:
+        first = self.close()
+        writes = self.knowledge_writes()
+        events = [event["event_id"] for event in self.audit_events()]
+        sprint = self.reads().sprint_state(self.reference)["sprint"]["value"]
+
+        with self.assertRaises(OwnerConflict) as refused:
+            self.close(
+                request_id="close-2",
+                reason="another reason",
+                closeout="another account\n",
+                decisions={
+                    "issues": [
+                        {
+                            "ref": "issue:open",
+                            "verdict": "already_closed",
+                            "actual": "resolved",
+                            "reason": "the first close resolved it",
+                        },
+                        {"ref": "issue:second", "verdict": "open", "reason": "still not reached"},
+                    ],
+                    "cards": [],
+                },
+            )
+
+        self.assertIn(first["event_id"], refused.exception.message)
+        self.assertIn(self.REASON, refused.exception.message)
+        self.assertEqual(self.knowledge_writes(), writes)
+        self.assertEqual([event["event_id"] for event in self.audit_events()], events)
+        self.assertEqual(self.reads().sprint_state(self.reference)["sprint"]["value"], sprint)
+
     def test_a_repeat_that_states_another_closeout_is_refused(self) -> None:
         """Compared exactly, and never by containment.
 
@@ -3360,6 +3391,32 @@ class CloseoutTests(CloseFixture):
             committed["payload"]["document"], answered["result"]["close"]["closeout"]["document"]
         )
         self.assertEqual(committed["payload"]["close_request_id"], "close-1")
+
+    def test_a_close_after_a_reopen_on_the_same_day_keeps_the_first_closeout(self) -> None:
+        from ummanu.sprint_observer import head_choice
+        from ummanu.sprints import SprintWriter
+
+        undecided = [
+            {"ref": ref, "verdict": "open", "reason": "not reached"} for ref in ("issue:open", "issue:second")
+        ]
+        first = self.close(decisions=self.decisions(issues=undecided))
+        SprintWriter(self.board, data_dir=self.data_dir, instance=self.instance).reopen(
+            observer=head_choice(OBSERVER_PROFILE), role="po", actor="operator", reference=self.reference
+        )
+        again = {
+            "request_id": "close-2",
+            "closeout": "The second account.\n",
+            "decisions": {"issues": undecided, "cards": []},
+        }
+        second = self.close(**again)
+        repeated = self.close(**again)
+
+        documents = [answer["result"]["close"]["closeout"]["document"] for answer in (first, second)]
+        self.assertEqual(sorted(self.knowledge()), sorted(set(documents)))
+        self.assertEqual(len(set(documents)), 2)
+        self.assertIn(CLOSEOUT_BODY.strip(), self.closeout_text(documents[0]))
+        self.assertIn("The second account.", self.closeout_text(documents[1]))
+        self.assertEqual(repeated["result"]["close"]["closeout"]["document"], documents[1])
 
     def test_a_closeout_this_installation_cannot_write_is_refused_before_anything_is(self) -> None:
         """The preflight: a knowledge path the writer cannot write refuses, and nothing is written.

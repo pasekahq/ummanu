@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -254,9 +255,11 @@ CLOSE_NOT_DONE = (
 CLOSEOUT_DIRECTORY = "closeouts"
 
 
-def closeout_path(reference: str, *, day: str) -> str:
+def closeout_path(reference: str, *, day: str, request_id: str) -> str:
+    """One document per close request, so another close of the same day never replaces it."""
     slug = "".join(character if character.isalnum() else "-" for character in reference).strip("-")
-    return f"{CLOSEOUT_DIRECTORY}/{day}-{slug}.md"
+    close = hashlib.sha256(request_id.encode("utf-8")).hexdigest()[:12]
+    return f"{CLOSEOUT_DIRECTORY}/{day}-{slug}-{close}.md"
 
 
 def closeout_document(

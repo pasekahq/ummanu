@@ -1151,12 +1151,13 @@ and closeout say.
 **`--request-id` is the retry handle.** A close that fails on the store exits `1` and rolls back its
 board writes: run the command again with the same id. If the close had committed, the repeat answers it.
 A repeat of a committed close with other decisions, reason or closeout is
-refused with `validation`, exit `2`.
+refused with `validation`, exit `2`; a close of a closed sprint under another id is refused with exit `3`.
 
 | exit | code | what to do |
 | --- | --- | --- |
 | `2` | `validation` | fix the file the message names and rerun |
 | `3` | `owner_conflict` (`live_work`) | settle the head still running on the disposed card, then repeat |
+| `3` | `owner_conflict` (`closed`) | nothing: the sprint is already closed, and the message names the close on record |
 | `3` | `owner_conflict` (`close_plan_forbidden`) | do what the message names, such as `task decide` or `task dispose-post-merge`, then repeat |
 | `3` | `owner_conflict` (`close_conflict`) | state `already_closed` with the issue's reason, or `already_moved` with `actual: ready`; leave out a card now in Done; repeat |
 | `1` | `backend_unavailable` | repeat the same request id |

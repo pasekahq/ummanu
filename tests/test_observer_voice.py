@@ -475,6 +475,7 @@ class CloseDispositionPlanTests(SprintWriterFixture):
         sprint = {
             "id": "sprint_postgres_1465",
             "ref": SPRINT,
+            "status": "open",
             "goal": "g",
             "issues": ["issue:1"],
             "reservations": ["ummanu"],
