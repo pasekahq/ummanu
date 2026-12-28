@@ -23,7 +23,6 @@ NoNewPrivileges=true
 # bcrypt hash, so it is mode 0600 machine state under the data directory and never a tracked file.
 ExecStartPre=/usr/bin/caddy validate --adapter caddyfile --config {{UMMANU_DATA_DIR}}/webfront/Caddyfile
 ExecStart=/usr/bin/caddy run --adapter caddyfile --config {{UMMANU_DATA_DIR}}/webfront/Caddyfile
-ExecReload=/usr/bin/caddy reload --adapter caddyfile --config {{UMMANU_DATA_DIR}}/webfront/Caddyfile --force
 Restart=always
 RestartSec=3
 

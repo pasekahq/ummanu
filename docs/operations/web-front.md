@@ -118,7 +118,7 @@ grep -E '^https://' ~/ummanu-data/webfront/Caddyfile     # e.g. https://HOST, ht
 
 ```bash
 sudo systemctl status ummanu-web.service ummanu-web-front.service
-sudo systemctl restart ummanu-web-front.service       # after a render
+sudo systemctl restart ummanu-web-front.service       # after a render; the unit has no reload
 sudo systemctl stop ummanu-web-front.service          # off the public interfaces, now
 python3 -P -m ummanu status --instance INSTANCE   # both units, enabled and active
 ```

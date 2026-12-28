@@ -296,9 +296,12 @@ def step_host(context: UpgradeContext) -> StepResult:
         if result.preserved_runtime_scopes
         else ""
     )
-    if not pending and not runtime_pending:
+    if not pending and not runtime_pending and not result.owed_reload:
         return StepResult("host", "unchanged", f"{len(result.changes)} resources reconciled" + preserved)
-    detail = ", ".join(f"{change.action} {change.name}" for change in [*pending, *runtime_pending])
+    actions = [f"{change.action} {change.name}" for change in [*pending, *runtime_pending]]
+    if result.owed_reload:
+        actions.append("daemon-reload")
+    detail = ", ".join(actions)
     if result.runtime_findings:
         detail += "; " + "; ".join(result.runtime_findings)
     detail += preserved

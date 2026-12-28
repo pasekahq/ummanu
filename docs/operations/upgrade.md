@@ -20,7 +20,7 @@ Each step prints `changed`, `unchanged`, `skipped` or `failed`; the first failur
 | `registries` | read the skill manifest, instance overlay, head canon and memory pack; an unreadable or undeliverable registry stops the run before any write |
 | `memory-pack` | materialize the shipped memory pack into the memory canon |
 | `runtime-owner` | after a root-run upgrade, give `runtime.env`, `.gitignore` and `.git` back to the runtime user; a malformed `runtime.env` fails here |
-| `dependencies` | compare the venv with the checkout through the dependency receipt (tracked-manifest digest, extras, venv path); on a mismatch, a snapshot install or a wrong Ruff pin, `pip install -e <root>[dev,…]` with every extra this installation uses, then write the receipt |
+| `dependencies` | compare the venv with the checkout through the dependency receipt (tracked-manifest digest, extras, venv path); on a mismatch, a snapshot install or a wrong Ruff pin, `pip install -e <root>[dev,…]` with every extra this installation uses, then write the receipt. The old receipt is removed before pip starts, so a failed install is repeated |
 | `dependency-provenance` | import `ummanu`, psycopg, SQLAlchemy and Alembic with `-P` from the selected root and venv |
 | `board-store-provision` | no-op before provisioning; otherwise verify/start the pinned `postgres:16` service and volume without rotating credentials; a missing volume is refused |
 | `board-store` | connect as owner and apply Alembic to the shipped head |
@@ -37,7 +37,7 @@ Each step prints `changed`, `unchanged`, `skipped` or `failed`; the first failur
 | `role-skills` | `role_skills sync` into shell skill directories |
 | `po-workspace-owner` | hand the whole PO workspace, delivered skills included, to the runtime user |
 | `web-front-config` | render `DATA_DIR/webfront/Caddyfile` from `host.web_front.sites` before `host` starts the front; with no sites in instance config the existing file is kept byte for byte |
-| `host` | `reconcile apply`: units from `packaging/systemd` |
+| `host` | `reconcile apply`: units from `packaging/systemd`; `daemon-reload` after a change, and also when systemd reports `NeedDaemonReload` for an unchanged unit |
 | `memory` | start a stopped memory service; restart an active one whose process receipt is missing, belongs to another process or binds another revision, source, dependency digest, `MEMORY_MODEL` or pack digest (or whose code, unit or pack this run changed); then a bounded `memory_list` read and a new receipt |
 | `po` | start a stopped `ummanu-po.service`; restart an active one whose process receipt is missing, of another process or bound to another revision or digest, without killing a running PO turn (idle, it restarts now; busy, the restart is reported deferred); skipped when the component is opted out |
 | `web` | for an active transport, verify its process receipt or restart, probe loopback, write the receipt after 200 |

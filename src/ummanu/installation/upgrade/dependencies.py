@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from ummanu import _proc
+from ummanu._fsutil import fsync_directory
 from ummanu.board.store import store_path
 from ummanu.infra import process_receipts
 from ummanu.infra.process_receipts import ReceiptError
@@ -193,6 +194,23 @@ def _write_dependency_receipt(
     )
 
 
+def _remove_dependency_receipt(context: UpgradeContext) -> None:
+    """A venv pip is changing matches no checkout until the install succeeds.
+
+    A directory in the receipt's place is never read as one and is not ours to delete.
+    """
+    path = _upgrade_receipt_path(context, DEPENDENCY_RECEIPT_RELATIVE)
+    if path.is_dir() and not path.is_symlink():
+        return
+    try:
+        path.unlink()
+        fsync_directory(path.parent)
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        raise ReceiptError(f"could not remove dependency receipt {path}: {exc}") from None
+
+
 def step_dependencies(context: UpgradeContext) -> StepResult:
     """Install the product into its venv when the venv does not match the checkout.
 
@@ -235,6 +253,10 @@ def step_dependencies(context: UpgradeContext) -> StepResult:
         return StepResult(
             "dependencies", "changed", f"would reinstall the product into .venv ({compared}): {reason}"
         )
+    try:
+        _remove_dependency_receipt(context)
+    except ReceiptError as exc:
+        return StepResult("dependencies", "failed", f"did not start pip install: {exc}")
     try:
         _proc.run(
             [

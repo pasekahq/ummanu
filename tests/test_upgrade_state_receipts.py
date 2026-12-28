@@ -242,6 +242,25 @@ class DependencyReceiptTests(StateReceiptFixture):
         self.assertEqual(result.status, "failed")
         self.assertFalse(self.dependency_receipt().exists())
 
+    def test_a_failed_install_is_repeated_after_a_return_to_the_earlier_release(self) -> None:
+        real_run = upgrade_checkout._proc.run.side_effect
+        upgrade_dependencies.step_dependencies(self.context())
+        self.move_checkout("pyproject.toml", PYPROJECT.replace("NUMPY", "2.4.7"))
+
+        def run(argv, *args, **kwargs):
+            if list(argv[1:4]) == ["-m", "pip", "install"]:
+                raise subprocess.CalledProcessError(1, argv)
+            return real_run(argv, *args, **kwargs)
+
+        with mock.patch.object(upgrade_checkout._proc, "run", side_effect=run):
+            failed = upgrade_dependencies.step_dependencies(self.context())
+        self._git("reset", "--quiet", "--hard", "HEAD~1")
+        returned = upgrade_dependencies.step_dependencies(self.context())
+
+        self.assertEqual(failed.status, "failed")
+        self.assertEqual(returned.status, "changed", returned.detail)
+        self.assertEqual(len(self.installs), 2)
+
     def test_hostile_receipts_mean_install_never_an_exception(self) -> None:
         venv = str((self.product / ".venv").resolve())
         digest = upgrade_checkout._git_tracked_digest(self.product, upgrade_types.DEPENDENCY_PATHS)

@@ -50,7 +50,7 @@ from ummanu.host import (
     plan_changes,
     strict_manifest,
 )
-from ummanu.host_apply import ApplyInputs, apply_host
+from ummanu.host_apply import ApplyInputs, SystemdUnitInstaller, apply_host
 from ummanu.installation import materialize as installation_materialize
 from ummanu.installation.upgrade import (
     checkout as upgrade_checkout,
@@ -371,6 +371,43 @@ class ApplyHostTests(unittest.TestCase):
         self.assertFalse(result.changed)
         self.assertEqual(units.calls, [])
         self.assertEqual({c.action for c in result.changes}, {"unchanged"})
+
+    def test_a_failed_reload_is_repeated_by_the_next_run_and_only_by_it(self):
+        units = FakeUnitInstaller()
+        units.fail_on.add("daemon-reload")
+
+        def reconcile():
+            installed = HostInventory(units=set(units.files), unit_states=units.unit_states())
+            return apply_host(self.inputs(installed, strict_manifest(self.manifest)[0]), units=units)
+
+        failed = reconcile()
+        units.fail_on.clear()
+        units.calls.clear()
+        repeated = reconcile()
+        calls = list(units.calls)
+        third = reconcile()
+
+        self.assertFalse(failed.ok)
+        self.assertTrue(repeated.ok, repeated.errors)
+        self.assertEqual({change.action for change in repeated.changes}, {"unchanged"})
+        self.assertEqual(calls[0], ("daemon-reload", ""))
+        self.assertEqual([call for call in calls if call[0] == "install"], [])
+        self.assertTrue(repeated.changed)
+        self.assertTrue(any(line.startswith("daemon-reload") for line in repeated.render()))
+        self.assertFalse(third.changed)
+
+    def test_the_owed_reload_is_read_from_the_system_manager(self):
+        installer = SystemdUnitInstaller(sudo=False)
+        for stdout, expected in (
+            ("NeedDaemonReload=no\n\nNeedDaemonReload=yes\n", True),
+            ("NeedDaemonReload=no\n\nNeedDaemonReload=no\n", False),
+        ):
+            answer = subprocess.CompletedProcess([], 0, stdout, "")
+            with (
+                self.subTest(stdout),
+                mock.patch("ummanu.infra.systemd._proc.run", return_value=answer),
+            ):
+                self.assertEqual(installer.needs_daemon_reload(["a.service", "b.timer"]), expected)
 
     def test_an_unowned_name_in_our_namespace_aborts_before_any_write(self):
         units = FakeUnitInstaller(present={"ummanu-example.timer": b"hand written"})
