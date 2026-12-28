@@ -363,7 +363,8 @@ Like the web and memory services, the service is bound to what it was started on
 writes `DATA_DIR/po-service/process-receipt.json` at start, before it removes the
 restart marker and takes the queue: its pid, kernel start ticks and systemd `INVOCATION_ID`, and the
 checkout it runs from — product revision and the sha256 of the tracked product source, dependencies and
-bundled schemas, computed as for the web and memory receipts. It is one private (0600) atomic
+bundled schemas, computed as for the web and memory receipts — and the sha256 of its installed unit file,
+left out when the process cannot read it. It is one private (0600) atomic
 replacement, so a new process generation replaces the previous one's; no backup carries it. The `po`
 step asks for a restart when the receipt is missing (`the PO process receipt is missing`), belongs to
 another generation (`... belongs to a different process generation`), or names another revision or

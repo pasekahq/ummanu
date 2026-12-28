@@ -58,10 +58,11 @@ excluded from backups). A missing, unreadable or malformed receipt means the wor
 Process receipts for memory, web (`DATA_DIR/web/process-receipt.json`) and PO
 (`DATA_DIR/po-service/process-receipt.json`) share the bounded reader and private atomic publisher in
 `ummanu.infra.process_receipts`. Memory and web bind a unit; PO publishes its own process identity
-without a unit field. The inputs also cover the files a service reads only at start, so a restart that an
-interrupted upgrade still owes is made by the next one: the installed unit file (`unit_sha256` for memory
-and PO, `web_units_sha256` for web) and, when `host.web_front.sites` is set, the rendered Caddyfile (also in
-`web_units_sha256`). A receipt without `unit_sha256`, from an earlier release or from a PO service that
+without a unit field. The inputs also cover the files an upgrade writes and a service reads only at start,
+so a restart that an interrupted upgrade still owes is made by the next one: the installed unit file
+(`unit_sha256` for memory and PO, `web_units_sha256` for web) and, when the front is enabled and
+`host.web_front.sites` is set, the rendered Caddyfile (also in `web_units_sha256`). After a render by hand
+the next upgrade therefore restarts the web pair once. A receipt without `unit_sha256`, from an earlier release or from a PO service that
 could not read its unit file, stays valid and is not compared on it. Reads reject
 nonregular files, final symlinks, files over 64 KiB and malformed envelopes, including boolean versions.
 Existing valid receipts need no migration or deletion. Missing or stale receipts are repaired by the

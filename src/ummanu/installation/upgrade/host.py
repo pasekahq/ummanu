@@ -286,7 +286,9 @@ def step_host(context: UpgradeContext) -> StepResult:
         change.kind == "unit" and change.name.startswith(_component_unit_prefix(report, WEB_COMPONENT))
         for change in pending
     )
-    context.po_unit_changed = any(
+    # A PO process that restarted by itself before an owed reload came up on the old definition, while its
+    # receipt names the file on disk.
+    context.po_unit_changed = result.owed_reload or any(
         change.kind == "unit" and change.action == "update" and change.name == _po_unit(report)
         for change in pending
     )

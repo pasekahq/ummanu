@@ -167,8 +167,8 @@ manager/bus connection failure is explicitly unavailable and suppresses inventor
 a native nonzero status carrying `inactive` is an observed inactive state. The historical
 unreachable operator user bus does not establish a user-unit installation or Orca schedule owner.
 Fixture and offline diagnostics retain their no-live-probe behavior. Web, memory and PO process
-receipts still bind the same PID, kernel start ticks, invocation id and process inputs; their
-format and the PO's deferred-until-idle restart are unchanged.
+receipts bind the PID, kernel start ticks, invocation id and process inputs
+([Upgrade](upgrade.md#upgrade)); the PO's deferred-until-idle restart is unchanged.
 
 Restart reasons, from repository-relative changed paths:
 
@@ -277,7 +277,7 @@ ummanu upgrade --instance INSTANCE --no-pull
 - `upgrade --no-pull` compares the venv and the memory service with the moved checkout through the
   dependency and memory process receipts ([Upgrade](upgrade.md#upgrade)), and reconciles both: it reinstalls the
   product with every extra the installation uses when the dependency manifests differ, and restarts the
-  memory service when its revision, code, dependencies, model or pack differ. The `web` step restarts the
+  memory service when its revision, code, dependencies, model, pack or unit file differ. The `web` step restarts the
   transport through its own receipt. Do not install `[dev]` or restart units by hand.
 - The rollback does not downgrade the board store. When the newer release migrated it, the `board-store` step
   answers `unchanged`, names the store's revision and applies nothing. The older release then reads the newer

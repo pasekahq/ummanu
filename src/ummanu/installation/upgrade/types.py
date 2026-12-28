@@ -90,7 +90,8 @@ class UpgradeContext:
     web_unit_changed: bool = False
     # The front's Caddyfile was rewritten; the web pair restarts for it as for a unit.
     web_front_config_changed: bool = False
-    # Reconcile updated `ummanu-po.service`; a unit it created was just started and does not count.
+    # Reconcile updated `ummanu-po.service` or made a reload an earlier run owed; a unit it created was
+    # just started and does not count.
     po_unit_changed: bool = False
     # `load_registry` caches per process, so a regenerated head snapshot is invisible to the running
     # transport until it is replaced.

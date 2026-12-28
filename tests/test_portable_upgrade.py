@@ -572,6 +572,21 @@ class PackagedRuntimeParityTests(PortableFixture):
                     self.assertFalse(self.verify().failed)
                     self.units.calls.clear()
 
+    def test_a_po_unit_whose_reload_failed_still_owes_the_service_a_restart(self):
+        name = "ummanu-po.service"
+        template = self.product / "packaging" / "systemd" / name
+        template.write_bytes(template.read_bytes() + b"\n# changed\n")
+        self.units.fail_on.add("daemon-reload")
+        self.assertTrue(upgrade_host.step_host(self.context()).failed)
+        self.units.fail_on.clear()
+
+        rerun = self.context()
+        self.assertEqual(upgrade_host.step_host(rerun).status, "changed")
+        self.assertTrue(rerun.po_unit_changed)
+        again = self.context()
+        self.assertEqual(upgrade_host.step_host(again).status, "unchanged")
+        self.assertFalse(again.po_unit_changed)
+
     def test_missing_catalog_units_independently_fail_verify_and_doctor(self):
         before = dict(self.units.files)
         for name in before:
