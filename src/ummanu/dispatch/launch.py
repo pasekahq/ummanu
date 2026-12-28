@@ -272,8 +272,9 @@ def write_launch_intent(
         policy_round = record.review_baseline if role == REVIEW_ROLE else record.report_generation
         setattr(record, snapshot_field, snapshot_for_round(task, role, policy_round, previous_snapshot))
     record.workspace_settled = False
-    # The wait for the new head starts with it, also when a later tick has to finish this launch.
-    setattr(record, waiting_field, 0.0)
+    # An open wait restarts with the new head, also when a later tick has to finish this launch.
+    if previous_waiting_since:
+        setattr(record, waiting_field, time.time())
     boot_field = "review_launch_boot" if role == REVIEW_ROLE else "worker_launch_boot"
     previous_launch_boot = getattr(record, boot_field)
     setattr(record, boot_field, current_boot_id())
