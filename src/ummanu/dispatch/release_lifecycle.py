@@ -729,7 +729,13 @@ def release_effect(
             # Its runtime fence, delivery, refresh and landed-commit read are each their own stage.
             landing = None if watch is not None else runtime.host.complete_green(task, record)
         except ProductionActivationRefused as exc:
-            # Delivered to the remote, not activated on production: the PO gets one operation to run.
+            # Delivered to the remote, not activated on production: the PO gets one operation to run. The
+            # merge is watched all the same; the block's first save keeps the watch with its obligation.
+            if exc.landing is not None:
+                with tick_stage("release_landed"):
+                    post_merge.open_watch(
+                        task, payload, exc.landing, workspace=record.workspace, release=release
+                    )
             with tick_stage("release_terminal"):
                 return release_activation.block_refused_activation(
                     runtime, task, record, records, payload, attempt_id, exc, step=step

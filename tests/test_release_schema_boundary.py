@@ -35,7 +35,7 @@ from ummanu.board import migrate, release_migrations, schema_gate
 from ummanu.board.production_rights import ACTIVATION_OPERATION_REQUEST_PREFIX, touches_production
 from ummanu.board.sql_cards import SqlCardClient
 from ummanu.board.store import BoardStoreConfig
-from ummanu.dispatch import release_activation, release_lifecycle
+from ummanu.dispatch import post_merge, release_activation, release_lifecycle
 from ummanu.dispatch.host import CommandHostRuntime
 from ummanu.dispatch.production_checkout import ProductionActivationRefused
 from ummanu.dispatch.runtime import DispatcherRuntime
@@ -1038,6 +1038,24 @@ class RefusedActivationOnTheBoardTests(DispatcherRuntimeFixture, ReleaseFixture,
         self.runtime.production_tick()
         self.assertEqual(len(self.operations()), 1)
         self.assertEqual(git(self.production, "rev-parse", "HEAD"), self.old)
+
+    def test_the_refused_activation_s_merge_is_watched_and_its_red_result_reaches_the_blocked_card(self) -> None:
+        record, records, payload = self.arrange(ci="github")
+
+        outcome = self.release_card(record, records, payload)
+
+        self.assertEqual(outcome["status"], "blocked")
+        watch = post_merge.watches(self.runtime.production_state.load())[CARD_REF]
+        self.assertEqual((watch["merge_sha"], watch["base"], watch["merge_path"]), (self.target, "main", "github-pr"))
+        self.restart()
+        red = {"result": "red", "runs": [], "failed_checks": ["unit"], "classification": "implementation"}
+        with mock.patch.object(post_merge, "_read_ci", return_value=red):
+            self.runtime.production_tick()
+        [fact] = [event["payload"]["post_merge_ci"] for event in self.writer.audit.events(CARD_REF)
+                  if (event.get("payload") or {}).get("post_merge_ci")]
+        self.assertEqual((fact["result"], fact["merge_sha"]), ("red", self.target))
+        self.assertEqual(self.reader.show(CARD_REF)["state"], "blocked")
+        self.assertEqual(post_merge.watches(self.runtime.production_state.load()), {})
 
     def test_the_dispatcher_creates_no_other_operation(self) -> None:
         self.start_dispatcher()

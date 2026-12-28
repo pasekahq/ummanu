@@ -512,6 +512,7 @@ observer wake. The release into Post-merge CI emits `card.released`.
 If the current card is outside Done and Post-merge CI, the watch keeps reading and publishing its
 actual merge result, then retires without settlement or after-merge enqueue. The committed result
 remains evidence; a Blocked or reworked card receives no completion authority from that watch.
+A merge whose production activation was refused is watched this way while its card is Blocked.
 
 Pending stays Post-merge CI. Red, absent and timeout publish their result and leave the card there
 without a worker, automatic rework, hotfix or ignore. No role can use generic `task move` to enter
