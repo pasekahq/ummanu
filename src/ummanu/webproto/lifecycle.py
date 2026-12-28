@@ -254,7 +254,7 @@ class RunLifecycle:
         exit_status, result = run_state_reads.terminal_evidence(run)
         try:
             settled, _first = self.store.settle(
-                run.run_id, value, why, now=now, exit_status=exit_status, result=result
+                run.run_id, value, why, now=now, exit_status=exit_status, result=result, phase=run.phase
             )
         except RunStoreError as exc:
             raise RuntimeUnavailable(str(exc)) from None
@@ -291,11 +291,12 @@ class RunLifecycle:
         Any one witness suffices: `spawned` (a successful receipt in this call); the phase (`raised`
         or `unresolved`); or a trace in the run directory (scope owner, pid file, supervisor
         journal). A scope owner precedes launch work, so its presence alone requires the scope's
-        empty proof.
+        empty proof. A `claimed` run with a trace is a record from before the write-ahead, whose head
+        cannot be addressed: it stays unresolved.
         """
-        if not run.addressable:
+        if run.ended:
             return False
-        if spawned or run.phase in (RAISED, UNRESOLVED):
+        if run.addressable and (spawned or run.phase in (RAISED, UNRESOLVED)):
             return True
         return self._left_a_trace(run)
 

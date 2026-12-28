@@ -1001,6 +1001,54 @@ class SettlingTests(ProductRuntimeFixture):
         self.assertEqual(self.runtime.starts, [])
         self.assertTrue(RunStore(self.data_dir).by_request("req-slow").ended)
 
+    def test_a_starter_whose_run_ended_during_the_spawn_ends_its_own_head(self) -> None:
+        real = self.runtime.start
+
+        def late(*args: Any, run_id: str, **options: Any) -> Any:
+            self.clock += runs_module.DEFAULT_DEADLINE_SECONDS
+            self.assertTrue(self.layer().run_state(run_id)["state"]["ended"])
+            return real(*args, run_id=run_id, **options)
+
+        with (
+            mock.patch.object(self.runtime, "start", side_effect=late),
+            self.assertRaisesRegex(RuntimeUnavailable, "already ended"),
+        ):
+            self.start(request_id="req-slow")
+        run = RunStore(self.data_dir).by_request("req-slow")
+        self.assertTrue(run.ended)
+        self.assertEqual(self.runtime.stops, [(run.run_id, ops_module.STOP_BRING_UP_FAILED)])
+        self.assertTrue(self.layer().run_state(run.run_id)["state"]["ended"])
+
+    def test_a_reader_does_not_settle_a_run_that_moved_on_since_it_looked(self) -> None:
+        with mock.patch.object(ops_module, "provision", side_effect=RuntimeUnavailable("killed")):
+            run_id = self._killed_starter()
+        store = RunStore(self.data_dir)
+        claimed = store.get(run_id)
+        live = RunStore(self.data_dir).get(self._other_card_run())
+        store.save(claimed.with_head(live.head_run, phase=RAISED, head_raised=True))
+
+        lifecycle = self.layer()._lifecycle(self.data_dir, store)
+        after = lifecycle.advance(claimed, "settled", now=self.clock, reason=ops_module.STOP_DEADLINE)
+
+        self.assertFalse(after.ended)
+        self.assertEqual(store.get(run_id).phase, RAISED)
+
+    def _other_card_run(self) -> str:
+        self._backlog_card("ummanu-run-2")
+        return self.start(request_id="req-other", ref="ummanu-run-2")["run"]["run_id"]
+
+    def test_a_claimed_run_with_a_head_on_disk_keeps_its_card(self) -> None:
+        with mock.patch.object(ops_module, "provision", side_effect=RuntimeUnavailable("killed")):
+            run_id = self._killed_starter()
+        publish_heartbeat(
+            RunStore(self.data_dir).get(run_id).pid_file,
+            {"run_id": run_id, "role": "worker", "task": "card:ummanu-run-1"},
+        )
+        self.clock += runs_module.DEFAULT_DEADLINE_SECONDS
+
+        self.assertFalse(self.layer().run_state(run_id)["state"]["ended"])
+        self.assertEqual(RunStore(self.data_dir).get(run_id).phase, UNRESOLVED)
+
     def test_a_settled_run_says_the_same_thing_forever(self) -> None:
         document = self.start()
         run_id = document["run"]["run_id"]

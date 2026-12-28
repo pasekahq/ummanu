@@ -441,15 +441,15 @@ class RunStore:
     def save(self, run: ProductRun) -> ProductRun:
         """Replace one run's record. Taken under the same lock every other write is.
 
-        A run that has ended is not moved to ``raising``: its deadline can pass while its starter still
-        prepares the workspace, and the card may already carry the next run.
+        A run that has ended is not moved to ``raising`` or ``raised``: its deadline can pass while its
+        starter still works, and the card may already carry the next run. The refused starter ends its head.
         """
         self._prepare()
         with file_lock(self.lock_path):
-            if run.phase == RAISING:
+            if run.phase in (RAISING, RAISED):
                 current = self.get(run.run_id)
                 if current is not None and current.ended:
-                    raise RunStoreError(f"product run {run.run_id} has already ended, so no head is raised")
+                    raise RunStoreError(f"product run {run.run_id} has already ended, so it raises no head")
             self._write(run)
         return run
 
@@ -462,14 +462,19 @@ class RunStore:
         now: float,
         exit_status: dict[str, Any] | None = None,
         result: dict[str, Any] | None = None,
+        phase: str = "",
     ) -> tuple[ProductRun, bool]:
-        """Record a run's terminal state exactly once. True means this caller owes the terminal event."""
+        """Record a run's terminal state exactly once. True means this caller owes the terminal event.
+
+        `phase` is the one the caller judged the run in. A run that has left it since is returned as it
+        is, not settled: its starter may have raised a head the caller did not see.
+        """
         self._prepare()
         with file_lock(self.lock_path):
             current = self.get(run_id)
             if current is None:
                 raise RunStoreError(f"there is no product run {run_id!r} to settle")
-            if current.ended:
+            if current.ended or (phase and current.phase != phase):
                 return current, False
             settled = current.settled_as(state, reason, now=now, exit_status=exit_status, result=result)
             self._write(settled)
