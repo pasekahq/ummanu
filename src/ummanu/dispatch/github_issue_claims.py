@@ -2,8 +2,9 @@
 
 An open sprint assigns the issue to the account `gh` is authenticated as and posts one claim comment; a
 sprint closed without a Done card closing the Issue undoes the assignment and posts one release comment.
-A stopped sprint keeps its claims, and an issue that a sprint not yet closed also claims is not released.
-A hidden marker naming the sprint keeps each comment single.
+A stopped sprint keeps its claims, and an issue that a sprint not yet closed also claims is not released:
+the closed sprint's entry goes once the other claim holds the assignee. A hidden marker naming the sprint
+keeps each comment single.
 """
 
 from __future__ import annotations
@@ -114,20 +115,21 @@ def _release(
     runtime: Any, ref: str, held: dict[str, dict[str, dict[str, Any]]], closed: set[str]
 ) -> list[dict[str, Any]]:
     entries = held[ref]
-    kept = {
-        entry["link"]
-        for other, claims in held.items()
-        if other not in closed
-        for entry in claims.values()
-        if "outside" not in entry
-    }
+    # The link of each claim of a sprint not yet closed, and whether that claim holds the assignee yet.
+    kept: dict[str, bool] = {}
+    for other, claims in held.items():
+        for entry in claims.values():
+            if other not in closed and "outside" not in entry:
+                kept[entry["link"]] = kept.get(entry["link"], False) or bool(entry.get("assigned"))
     claimed = [issue_ref for issue_ref, entry in entries.items() if entry.get("assigned")]
     fixed = _fixed_issues(runtime, ref) if claimed else set()
     outcomes: list[dict[str, Any]] = []
     for issue_ref in list(entries):
         entry = entries[issue_ref]
-        if issue_ref not in claimed or issue_ref in fixed or entry["link"] in kept:
+        if issue_ref not in claimed or issue_ref in fixed or kept.get(entry["link"]):
             del entries[issue_ref]
+            continue
+        if entry["link"] in kept:
             continue
         try:
             _settle(

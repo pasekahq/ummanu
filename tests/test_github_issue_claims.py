@@ -244,6 +244,21 @@ class GitHubIssueClaimTests(unittest.TestCase):
                 self.assertEqual((outcome["action"], outcome["sprint"]), ("claimed", "sprint:8"))
                 self.assert_the_second_sprint_holds_the_issue_until_it_closes()
 
+    def test_an_issue_whose_next_claim_never_succeeds_is_still_released(self) -> None:
+        self.tick()
+        self.close()
+        self.sprints.add("sprint:8", [ISSUE], reservations=["widgets"])
+        self.github.refusing.add("issue edit")
+        self.assertEqual([outcome["status"] for outcome in self.tick()], ["degraded"])
+        self.assertEqual(self.github.assigned, {12})
+        self.github.refusing.clear()
+        self.sprints.rows["sprint:8"]["status"] = "closed"
+
+        self.assertEqual([outcome["action"] for outcome in self.tick()], ["released"])
+
+        self.assertEqual(self.github.assigned, set())
+        self.assertEqual(self.payload[CLAIMS_KEY], {})
+
     def test_closing_a_sprint_keeps_an_issue_a_stopped_sprint_holds(self) -> None:
         self.sprints.add("sprint:8", [ISSUE], reservations=["widgets"])
         self.tick()
