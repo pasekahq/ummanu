@@ -36,6 +36,9 @@ ROUTE_UNKNOWN = "unknown"
 ROUTE_GLOBAL = "global"
 ROUTE_PO_REVIEW = "review:po"
 
+_SURROGATE_ESCAPE = re.compile(r"\\u[dD][89a-fA-F]")
+_LONE_SURROGATE = re.compile(r"[\ud800-\udfff]")
+
 
 def selected_instance() -> Path:
     """The installation whose registry is authoritative for curator routing."""
@@ -240,6 +243,18 @@ def _cwd_from_claude_dir(dirname: str) -> str:
     return "/" + dirname.lstrip("-").replace("-", "/")
 
 
+def load_row(line: str) -> dict | None:
+    """One transcript line as an object with lone surrogates replaced; None if it is not a JSON object."""
+    try:
+        row = json.loads(line)
+        if isinstance(row, dict) and _SURROGATE_ESCAPE.search(line):
+            # A text cut inside an emoji leaves half of its escaped pair, which UTF-8 cannot encode.
+            row = json.loads(_LONE_SURROGATE.sub("\ufffd", json.dumps(row, ensure_ascii=False)))
+    except (ValueError, RecursionError):
+        return None
+    return row if isinstance(row, dict) else None
+
+
 def _cwd_from_file(path: Path, fallback: str) -> str:
     # The first of the leading JSONL lines with a `cwd` holds the real path, dashes intact.
     try:
@@ -248,11 +263,8 @@ def _cwd_from_file(path: Path, fallback: str) -> str:
                 line = fh.readline()
                 if not line:
                     break
-                try:
-                    cwd = json.loads(line).get("cwd")
-                except json.JSONDecodeError:
-                    continue
-                if cwd:
+                cwd = (load_row(line) or {}).get("cwd")
+                if cwd and isinstance(cwd, str):
                     return cwd
     except OSError:
         pass
@@ -352,15 +364,17 @@ def _codex_meta_from_file(path: Path) -> dict:
                 line = fh.readline()
                 if not line:
                     break
-                try:
-                    rec = json.loads(line)
-                except json.JSONDecodeError:
+                rec = load_row(line)
+                if rec is None or rec.get("type") != "session_meta":
                     continue
-                if rec.get("type") != "session_meta":
+                payload = rec.get("payload")
+                if not isinstance(payload, dict):
                     continue
-                payload = rec.get("payload") or {}
-                meta["session_id"] = payload.get("session_id") or payload.get("id") or path.stem
-                meta["cwd"] = payload.get("cwd") or ""
+                session_id = payload.get("session_id") or payload.get("id")
+                if isinstance(session_id, str):
+                    meta["session_id"] = session_id
+                if isinstance(payload.get("cwd"), str):
+                    meta["cwd"] = payload["cwd"]
                 break
     except OSError:
         pass

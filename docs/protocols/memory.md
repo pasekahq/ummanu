@@ -85,7 +85,10 @@ to a byte cursor; unversioned, stale, foreign, corrupt or cursor-only pending da
 rewritten or advanced. The watermark moves before the pending record is removed, so a record whose
 every cursor the watermark already holds is a settlement killed in between: the next harvest, precheck,
 advance or baseline with the same `batch_id` only removes it. A row-limited scan records the complete
-non-emitting or oversized records it classified, so noise prefixes cannot stall a source. An incomplete trailing JSONL record is
+non-emitting or oversized records it classified, so noise prefixes cannot stall a source. A complete
+line that is not a JSON object, or whose message is not an object, is skipped the same way, and
+`runs.jsonl` gets one `malformed-transcript` record with the file and the number of skipped lines; half
+of a split emoji becomes U+FFFD. An incomplete trailing JSONL record is
 source-local: that cursor stays at its last complete record while other safe records settle, and the
 partial source is reported and retried after its writer completes the row. Precheck takes the
 transaction nonblocking; contention returns the dedicated `102` defer result, which the gate answers

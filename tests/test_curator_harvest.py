@@ -829,6 +829,46 @@ class CuratorCliPreparationTests(unittest.TestCase):
         self.assertEqual(self.state.load_watermark()[str(path)]["offset"], path.stat().st_size)
         self.assertFalse(self.state.pending_file.exists())
 
+    def test_a_malformed_line_is_passed_once_and_named_in_the_run_log(self) -> None:
+        def block_text(text):
+            return {"type": "user", "message": {"content": [{"type": "text", "text": text}]}}
+
+        shapes = {
+            "not-json": ("{broken\n", ["good"], 1),
+            "not-an-object": ("[1]\n", ["good"], 1),
+            "message-is-a-string": (json.dumps({"type": "user", "message": "hi"}) + "\n", ["good"], 1),
+            "null-text": (json.dumps(block_text(None)) + "\n", ["good"], None),
+            "half-an-emoji": (claude("cut \ud83d"), ["cut \ufffd", "good"], None),
+        }
+        for name, (line, expected, skipped) in shapes.items():
+            path = self.root / f"{name}.jsonl"
+            path.write_text(line + claude("good"), encoding="utf-8")
+            session = {"head": "claude", "path": str(path), "session_id": name, "cwd": "/project"}
+            with self.subTest(name), mock.patch(
+                "ummanu.automations.agents.curator.discover.claude_sessions", return_value=[session]
+            ):
+                self.assertEqual(cli.cmd_precheck(), 0)
+                batch = harvest.read_pending(self.state)["batch"]
+                self.assertEqual([turn["text"] for turn in batch["sessions"][0]["turns"]], expected)
+                self.assertEqual(cli.cmd_advance(), 0)
+                self.assertEqual(self.state.load_watermark()[str(path)]["offset"], path.stat().st_size)
+                self.assertEqual(cli.cmd_precheck(), PRECHECK_SKIP)
+                runs = (self.state.dir / "runs.jsonl").read_text(encoding="utf-8").splitlines()
+                logged = [run for run in map(json.loads, runs) if run.get("path") == str(path)]
+                self.assertEqual([run["skipped_lines"] for run in logged], [skipped] if skipped else [])
+
+    def test_a_malformed_codex_line_does_not_stop_the_harvest(self) -> None:
+        path = self.root / "codex.jsonl"
+        bad = json.dumps({"type": "response_item", "payload": "text"}) + "\n"
+        path.write_text(bad + codex("good"), encoding="utf-8")
+        session = {"head": "codex", "path": str(path), "session_id": "c", "cwd": "/project"}
+        with mock.patch(
+            "ummanu.automations.agents.curator.discover.claude_sessions", return_value=[]
+        ), mock.patch("ummanu.automations.agents.curator.discover.codex_sessions", return_value=[session]):
+            self.assertEqual(cli.cmd_precheck(), 0)
+        batch = harvest.read_pending(self.state)["batch"]
+        self.assertEqual([turn["text"] for turn in batch["sessions"][0]["turns"]], ["good"])
+
     def test_partial_tail_does_not_suppress_later_fact_or_safe_cursor_settlement(self) -> None:
         partial = self.root / "a-writing.jsonl"
         partial.write_text(claude_tool() + claude("still-writing").rstrip("\n"), encoding="utf-8")

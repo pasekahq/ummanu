@@ -13,6 +13,7 @@ import json
 import math
 import os
 import re
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -27,6 +28,7 @@ PENDING_VERSION = 3
 CUTOFF_VERSION = 1
 _SCAFFOLD = re.compile(r"<(local-command|command-name|command-message|command-args)[\s>]")
 _CODEX_CONTEXT_PREFIXES = ("# AGENTS.md instructions for ", "<environment_context>")
+TurnParser = Callable[[dict], dict | None]
 
 
 class PendingError(ValueError):
@@ -128,64 +130,70 @@ def current_identity() -> dict[str, str]:
     return result
 
 
-def _text_from_content(content) -> str:
+class _MalformedRow(ValueError):
+    """A JSON object whose message is not an object."""
+
+
+def _text_from_content(content, block_types) -> str:
     if isinstance(content, str):
         return content
     if isinstance(content, list):
-        return "\n".join(
-            b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text"
-        ).strip()
+        texts = (b.get("text") for b in content if isinstance(b, dict) and b.get("type") in block_types)
+        return "\n".join(text for text in texts if isinstance(text, str)).strip()
     return ""
 
 
-def parse_claude_lines(lines) -> list[dict]:
-    turns = []
-    for line in lines:
-        try:
-            row = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if row.get("type") not in ("user", "assistant") or row.get("isMeta") or row.get("isSidechain"):
-            continue
-        message = row.get("message") or {}
-        text = _text_from_content(message.get("content")).strip()
-        if text and not _SCAFFOLD.search(text):
-            turns.append({"role": message.get("role", row["type"]), "text": text, "ts": row.get("timestamp")})
-    return turns
+def _message(value) -> dict:
+    """The row's message object, empty when absent."""
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise _MalformedRow
+    return value
 
 
-def _text_from_codex_content(content) -> str:
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        return "\n".join(
-            b.get("text", "")
-            for b in content
-            if isinstance(b, dict) and b.get("type") in ("input_text", "output_text", "text")
-        ).strip()
-    return ""
+def claude_turn(row: dict) -> dict | None:
+    """The turn a Claude transcript row holds, or None for a row without signal."""
+    if row.get("type") not in ("user", "assistant") or row.get("isMeta") or row.get("isSidechain"):
+        return None
+    message = _message(row.get("message"))
+    text = _text_from_content(message.get("content"), ("text",)).strip()
+    if not text or _SCAFFOLD.search(text):
+        return None
+    return {"role": message.get("role", row["type"]), "text": text, "ts": _timestamp(row.get("timestamp"))}
 
 
-def parse_codex_lines(lines) -> list[dict]:
-    turns = []
-    for line in lines:
-        try:
-            row = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        payload = row.get("payload") or {}
-        if row.get("type") != "response_item" or payload.get("type") != "message":
-            continue
-        role = payload.get("role")
-        text = _text_from_codex_content(payload.get("content")).strip()
-        if (
-            role in ("user", "assistant")
-            and text
-            and not _SCAFFOLD.search(text)
-            and not text.startswith(_CODEX_CONTEXT_PREFIXES)
-        ):
-            turns.append({"role": role, "text": text, "ts": row.get("timestamp")})
-    return turns
+def codex_turn(row: dict) -> dict | None:
+    """The turn a Codex transcript row holds, or None for a row without signal."""
+    if row.get("type") != "response_item":
+        return None
+    payload = _message(row.get("payload"))
+    if payload.get("type") != "message":
+        return None
+    role = payload.get("role")
+    text = _text_from_content(payload.get("content"), ("input_text", "output_text", "text")).strip()
+    if (
+        role not in ("user", "assistant")
+        or not text
+        or _SCAFFOLD.search(text)
+        or text.startswith(_CODEX_CONTEXT_PREFIXES)
+    ):
+        return None
+    return {"role": role, "text": text, "ts": _timestamp(row.get("timestamp"))}
+
+
+def _parse_record(data: bytes, turn_of: TurnParser) -> tuple[dict | None, bool]:
+    """The turn of one complete JSONL record, and whether the record is malformed."""
+    line = data.decode("utf-8", errors="replace")
+    if not line.strip():
+        return None, False
+    row = discover.load_row(line)
+    if row is None:
+        return None, True
+    try:
+        return turn_of(row), False
+    except _MalformedRow:
+        return None, True
 
 
 def _iso_ts(value):
@@ -235,7 +243,7 @@ def _read_record(fh, limits):
     return fh.tell(), data, False, False
 
 
-def _jsonl_source(sess, mark, parser: Callable[[list[str]], list[dict]], budget):
+def _jsonl_source(sess, mark, turn_of: TurnParser, budget, malformed: Counter):
     path = Path(sess["path"])
     try:
         stat = path.stat()
@@ -262,32 +270,32 @@ def _jsonl_source(sess, mark, parser: Callable[[list[str]], list[dict]], budget)
                 # A complete record rejected for size is safe to scan past.
                 last = end
                 continue
-            parsed = parser([data.decode("utf-8", errors="replace")])
-            if not parsed:
+            turn, bad = _parse_record(data, turn_of)
+            malformed[sess["path"]] += bad
+            if turn is None:
                 # Advance over noise, so a row-limited run cannot stall before a later real turn.
                 last = end
                 continue
             size = len(data)
-            if not budget.accepts(len(parsed), size, not turns):
+            if not budget.accepts(1, size, not turns):
                 cursor = (
                     {"offset": last, "mtime": stat.st_mtime, "size": stat.st_size}
                     if last is not None
                     else None
                 )
                 return ({**sess, "turns": turns} if turns else None), cursor, True, False
-            for turn in parsed:
-                turn["text"] = redact(turn["text"])
-            budget.add(len(parsed), size, not turns)
-            turns.extend(parsed)
+            turn["text"] = redact(turn["text"])
+            budget.add(1, size, not turns)
+            turns.append(turn)
             last = end
     cursor = {"offset": last, "mtime": stat.st_mtime, "size": stat.st_size} if last is not None else None
     return ({**sess, "turns": turns} if turns else None), cursor, False, False
 
 
-def _jsonl_sessions(mark, sessions, parser, budget):
+def _jsonl_sessions(mark, sessions, turn_of, budget, malformed):
     output, pending, partial_sources = [], {}, []
     for sess in sorted(sessions, key=lambda s: (s["head"], s["path"], s["session_id"])):
-        entry, cursor, stopped, incomplete = _jsonl_source(sess, mark, parser, budget)
+        entry, cursor, stopped, incomplete = _jsonl_source(sess, mark, turn_of, budget, malformed)
         if entry:
             output.append(entry)
         if cursor:
@@ -446,14 +454,15 @@ def harvest(st, identity=None, limits=None, project=None):
         record = read_pending(st, identity, project)
         return {**copy.deepcopy(record["batch"]), "batch_id": record["batch_id"]}
     mark, budget = st.load_watermark(), _Budget(limits or Limits.from_env())
+    malformed: Counter[str] = Counter()
     claude, cp, stopped, cpartial = _jsonl_sessions(
-        mark, _selected(discover.claude_sessions(), project), parse_claude_lines, budget
+        mark, _selected(discover.claude_sessions(), project), claude_turn, budget, malformed
     )
     if stopped:
         codex, xp, xstop, xpartial = [], {}, True, []
     else:
         codex, xp, xstop, xpartial = _jsonl_sessions(
-            mark, _selected(discover.codex_sessions(), project), parse_codex_lines, budget
+            mark, _selected(discover.codex_sessions(), project), codex_turn, budget, malformed
         )
     hermes, hp, hstop = (
         ([], {}, True)
@@ -477,6 +486,9 @@ def harvest(st, identity=None, limits=None, project=None):
         "project": selector(project),
     }
     batch["batch_id"] = _batch_id(identity, batch, base, project)
+    for path, lines in malformed.items():
+        if lines:
+            st.log_run("malformed-transcript", path=path, skipped_lines=lines)
     return batch
 
 
@@ -791,7 +803,9 @@ def _stat_timestamp(stat) -> str:
     return datetime.fromtimestamp(stat.st_mtime, tz=UTC).isoformat()
 
 
-def _jsonl_backlog(path: Path, previous: dict, parser, limits: Limits) -> tuple[bool, int, list[str]]:
+def _jsonl_backlog(
+    path: Path, previous: dict, turn_of: TurnParser, limits: Limits
+) -> tuple[bool, int, list[str]]:
     """Whether unadvanced complete JSONL records exist, their signal turns and timestamps."""
     try:
         stat = path.stat()
@@ -815,7 +829,8 @@ def _jsonl_backlog(path: Path, previous: dict, parser, limits: Limits) -> tuple[
                     records = True
                     continue
                 records = True
-                for turn in parser([data.decode("utf-8", errors="replace")]):
+                turn, _malformed = _parse_record(data, turn_of)
+                if turn is not None:
                     turns += 1
                     if timestamp := _timestamp(turn.get("ts")):
                         timestamps.append(timestamp)
@@ -846,12 +861,12 @@ def backlog(st, project: str | None = None, limits: Limits | None = None) -> dic
     """Aggregate metadata about unadvanced sources; changes no state and returns no source text."""
     project = validate_project(project)
     mark, limits, groups = st.load_watermark(), limits or Limits.from_env(), {}
-    for sess, parser in (
-        *((source, parse_claude_lines) for source in _selected(discover.claude_sessions(), project)),
-        *((source, parse_codex_lines) for source in _selected(discover.codex_sessions(), project)),
+    for sess, turn_of in (
+        *((source, claude_turn) for source in _selected(discover.claude_sessions(), project)),
+        *((source, codex_turn) for source in _selected(discover.codex_sessions(), project)),
     ):
         records, turns, timestamps = _jsonl_backlog(
-            Path(sess["path"]), mark.get(sess["path"], {}), parser, limits
+            Path(sess["path"]), mark.get(sess["path"], {}), turn_of, limits
         )
         if records:
             _add_backlog_group(

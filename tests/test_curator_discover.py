@@ -73,6 +73,25 @@ class CuratorIdentityDiscoveryTests(unittest.TestCase):
             (self.root / "state.db").touch()
             self.assertEqual([s["cwd"] for s in discover.hermes_sessions()], [included])
 
+    def test_leading_malformed_lines_do_not_hide_the_recorded_cwd(self) -> None:
+        cwd = "/srv/with-dash"
+        project = self.root / "claude" / "-srv-with-dash"
+        project.mkdir(parents=True)
+        bad = '[1]\n"text"\n{"cwd": 5}\n'
+        (project / "one.jsonl").write_text(bad + json.dumps({"cwd": cwd}) + "\n", encoding="utf-8")
+        sessions = self.root / "codex"
+        sessions.mkdir()
+        meta = {"type": "session_meta", "payload": {"id": "two", "cwd": cwd}}
+        (sessions / "two.jsonl").write_text(
+            bad + '{"type": "session_meta", "payload": "text"}\n' + json.dumps(meta) + "\n", encoding="utf-8"
+        )
+        with (
+            mock.patch.object(discover, "CLAUDE_PROJECTS", project.parent),
+            mock.patch.object(discover, "CODEX_SESSIONS", sessions),
+        ):
+            self.assertEqual([s["cwd"] for s in discover.claude_sessions()], [cwd])
+            self.assertEqual([(s["session_id"], s["cwd"]) for s in discover.codex_sessions()], [("two", cwd)])
+
     def test_one_scan_compiles_registry_and_observer_route_once(self) -> None:
         projects = self.root / "claude"
         observer = self.root / "workspaces" / "observers" / "sprint-1412" / "head"
