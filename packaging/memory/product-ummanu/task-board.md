@@ -3,7 +3,7 @@ id: task-board
 title: Tasks and the Pipeline board
 ---
 
-Ummanu uses the Pipeline board as the source of truth for work. An execution card has a project, a `code` or `research` type, a full specification, acceptance criteria, dependencies, and a durable history. A card reference is normally `PROJECT-N`.
+Ummanu uses the Pipeline board as the source of truth for work. An execution card has a project, a `code`, `research` or `infra` type, a full specification, acceptance criteria, dependencies, and a durable history. A card reference is normally `PROJECT-N`.
 
 The ordinary flow is `Issues → Ready → In progress → Validate → Assessment → Done`; a card can also become `Blocked`. `Issues` is for proposals awaiting PO triage. Execution work starts in `Ready`, not in `Issues`.
 

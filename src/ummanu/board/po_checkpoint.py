@@ -19,7 +19,7 @@ LEGACY_PO_COVERAGE = (
 )
 RESTORED_PO_COVERAGE = (
     "PO SQL imported at parity, restored contexts prepared and recovery admission finished; "
-    "queue, attachments and provider readiness are not restored"
+    "queue and provider readiness are not restored"
 )
 
 PO_COLUMNS = {

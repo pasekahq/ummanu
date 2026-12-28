@@ -2913,6 +2913,16 @@ class SourceIsolationMatrixTests(SprintWorkFixture):
             ),
         )
 
+    def test_an_unreadable_audit_is_not_dated_by_a_retired_journal_file(self) -> None:
+        retired = self.data_dir / "board" / "events.ndjson"
+        retired.parent.mkdir(parents=True, exist_ok=True)
+        retired.write_text("", encoding="utf-8")
+        with self._journal_refuses():
+            source = self.reads().sprint_state(self.reference)["journal"]["source"]
+        self.assertEqual(
+            (source["state"], source["observed_at"], source["data_age_seconds"]), ("unavailable", None, None)
+        )
+
     def test_the_pipeline_alone_refuses(self) -> None:
         self._assert_sections(
             ("pipeline",),

@@ -24,7 +24,6 @@ on:
       - src/ummanu/board/models.py
       - src/ummanu/board/attempt_outcome.py
       - tests/test_attempt_outcome_payload.py
-      - src/ummanu/board/fake.py
       - tests/fakes/board.py
       - tests/test_architecture.py
       - src/ummanu/dispatch/claim.py
@@ -73,7 +72,6 @@ on:
       - tests/test_request_index.py
       - tests/support/request_index_packets.py
       - src/ummanu/runtime/cli_composition.py
-      - src/ummanu/infra/doctor_provider.py
       # Candidate-only parser/import regressions exercise the composition edges.
       - tests/test_cli_cold_composition.py
       - src/ummanu/runtime/procfs.py

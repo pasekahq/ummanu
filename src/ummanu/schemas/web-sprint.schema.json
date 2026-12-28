@@ -1008,7 +1008,7 @@
         },
         "journal": {
           "type": "object",
-          "description": "The committed audit journal an open sprint's resume freshness is judged against. A source of its own and not a corner of the sprint board: an unreadable `board/events.ndjson` marks the freshness section unavailable and leaves the sprint rows, the current card and the observer standing.",
+          "description": "The committed audit journal an open sprint's resume freshness is judged against. A source of its own and not a corner of the sprint board: an unreadable board store audit marks the freshness section unavailable and leaves the sprint rows, the current card and the observer standing.",
           "required": [
             "source"
           ],

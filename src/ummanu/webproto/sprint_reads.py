@@ -9,7 +9,7 @@ audit event, the sprint from `SprintReader`, and observer liveness from `observe
 - `sprint_list` and `sprint_state` are one read (`_read_once`) with two framings and identical
   `work` sections; each source is read once for all sprints, never per sprint.
 - Sources (`installation`, `sprints`, `cards`, `journal`, `liveness`) fail apart. The journal is its
-  own source so an unreadable `board/events.ndjson` cannot blank the sprint rows.
+  own source so an unreadable board store audit cannot blank the sprint rows.
 - Sections are assembled by `ummanu.webproto.sprint_sections` through `ummanu.webproto.section`,
   which attributes each answer to its source and substitutes the declared no-claim shape on refusal.
 - A closed sprint has no current card (`public_current_task`); a stopped one keeps it with
@@ -447,7 +447,6 @@ class SprintReadLayer(ProtocolBoundary):
         )
         production: _Production | None = liveness.value if liveness.answered else None
         journal = self._journal(
-            data_dir,
             client=client,
             now=now,
             # With no rows the slice is empty; the journal's mark then comes from the store's probe.
@@ -549,7 +548,6 @@ class SprintReadLayer(ProtocolBoundary):
 
     def _journal(
         self,
-        data_dir: Path,
         *,
         client: Any,
         now: float,
@@ -567,9 +565,7 @@ class SprintReadLayer(ProtocolBoundary):
             return Reading(
                 SOURCE_JOURNAL,
                 sources.unavailable(
-                    f"the committed audit journal could not be read: {_reason(exc)}",
-                    now=now,
-                    evidence=data_dir / "board" / "events.ndjson",
+                    f"the committed audit journal could not be read: {_reason(exc)}", now=now
                 ),
                 None,
             )
