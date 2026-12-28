@@ -320,7 +320,8 @@ receipt under `state/checks/` in the workspace (ignored, never committed): check
 directory, import provenance, timing, exit code, parsed verdict and counts, bounded output tail. In a workspace
 whose `.ummanu-task-env/` the dispatcher owns, writer, `check show` and `--reuse` all use
 `.ummanu-task-env/checks/` instead, so owned cleanup removes the receipt with the namespace. A raw exit
-code that disagrees with the runner's result is refused as `receipt_status_mismatch`.
+code that disagrees with the runner's result is refused as `receipt_status_mismatch`. The check runs in its own
+session. `--timeout-seconds`, an interrupt, `SIGTERM` or `SIGHUP` ends its whole process group.
 
 Two shapes:
 
@@ -350,7 +351,7 @@ A check is identified by its structured check set, not its rendering: `--module-
 
 `check show` runs nothing. It compares the recorded git tree id (tracked edits and untracked files included)
 with the current one and exits non-zero when they differ. A truncated or edited receipt, a killed or
-timed-out run, an unresolvable checkout, an import from outside the candidate, or a shape that attests no
+timed-out run, a run that ended on other content than it started on, an unresolvable checkout, an import from outside the candidate, or a shape that attests no
 import is "not usable". `load_receipt` also refuses result combinations no run could produce. `check broad
 --reuse` skips the run exactly when `check show` would call the receipt usable.
 

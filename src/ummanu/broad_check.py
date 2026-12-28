@@ -12,6 +12,7 @@ The machinery-owned attestation of an exact SHA is `dispatch.gate_receipt`, not 
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import hashlib
 import json
@@ -22,12 +23,13 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from signal import NSIG
+from signal import NSIG, SIG_IGN, SIGHUP, SIGKILL, SIGTERM, getsignal, signal
 from typing import IO, Any
 
 from ummanu._fsutil import write_text_atomic
@@ -567,15 +569,16 @@ def run_broad_check(
         environment.pop("UMMANU_TEST_TIMING_RECORD", None)
         if record is not None:
             environment["UMMANU_TEST_TIMING_RECORD"] = str(record.with_name("timing.json"))
-        return _run_and_record(
-            spec,
-            root=root,
-            target=target,
-            record=record,
-            environment=environment,
-            sink=sink,
-            timeout_seconds=timeout_seconds,
-        )
+        with _termination_raises():
+            return _run_and_record(
+                spec,
+                root=root,
+                target=target,
+                record=record,
+                environment=environment,
+                sink=sink,
+                timeout_seconds=timeout_seconds,
+            )
 
 
 def _scratch_parent() -> str:
@@ -608,6 +611,38 @@ def _normalize_pythonpath_for_child(environment: dict[str, str]) -> dict[str, st
     return environment
 
 
+def _kill_group(process: subprocess.Popen[bytes]) -> None:
+    """Kill the check and whatever it left in its process group; call before the check is reaped."""
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(process.pid, SIGKILL)
+
+
+@contextlib.contextmanager
+def _termination_raises() -> Iterator[None]:
+    """Turn SIGTERM and SIGHUP into `SystemExit` for the block.
+
+    The check runs in its own session, so a signal to the runner or to its group reaches the runner alone,
+    which then has to end the check itself. Only the main thread can receive signals this way.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def terminate(number: int, _frame: object) -> None:
+        raise SystemExit(128 + number)
+
+    previous = {number: getsignal(number) for number in (SIGTERM, SIGHUP)}
+    try:
+        for number, handler in previous.items():
+            # An ignored signal stays ignored, as under `nohup`.
+            if handler is not SIG_IGN:
+                signal(number, terminate)
+        yield
+    finally:
+        for number, handler in previous.items():
+            signal(number, handler)
+
+
 def _run_and_record(
     spec: CheckSpec,
     *,
@@ -633,6 +668,7 @@ def _run_and_record(
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             env=environment,
+            start_new_session=True,
         )
     except OSError as exc:
         if spec.shape == _SHAPE_MODULE:
@@ -651,7 +687,7 @@ def _run_and_record(
                 if remaining is not None and remaining <= 0:
                     # The wait itself carries the ceiling: a silent hang triggers no read.
                     incomplete_reason = f"timed out after {timeout_seconds}s"
-                    process.kill()
+                    _kill_group(process)
                     break
                 if not selector.select(timeout=remaining if remaining is not None else 1.0):
                     continue
@@ -664,7 +700,7 @@ def _run_and_record(
                 sink.flush()
         exit_code = process.wait()
     except BaseException as exc:  # a killed or interrupted runner still owes a receipt
-        process.kill()
+        _kill_group(process)
         exit_code = process.wait()
         incomplete_reason = incomplete_reason or f"runner interrupted: {type(exc).__name__}"
         if target is not None:
@@ -689,8 +725,17 @@ def _run_and_record(
         if process.stdout is not None:
             process.stdout.close()
 
+    duration = time.monotonic() - started
     if exit_code < 0 and not incomplete_reason:
         incomplete_reason = f"killed by signal {-exit_code}"
+    # An edit made and undone while the check ran is not visible to this comparison.
+    if (
+        target is not None
+        and not incomplete_reason
+        and identity.resolved
+        and not identity.matches(content_identity(root))
+    ):
+        incomplete_reason = "content changed while the check ran"
     payload = _build_payload(
         spec=spec,
         root=root,
@@ -698,7 +743,7 @@ def _run_and_record(
         provenance=_read_provenance(record, root),
         environment_provenance=environment_provenance,
         started_at=started_at,
-        duration=time.monotonic() - started,
+        duration=duration,
         exit_code=exit_code,
         tail=tail,
         parsed=_with_timing(scanner.finish(), record, incomplete=bool(incomplete_reason)),

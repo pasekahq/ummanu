@@ -567,7 +567,8 @@ resolved inside the candidate workspace; an import resolving to another checkout
 refused. One predicate answers
 this for every route, and a check is keyed by its structured check set (shape, module, exact argument
 vector). A truncated or edited artifact, a result no run could have written, a killed or timed-out
-run, or a checkout with no resolvable identity attests nothing.
+run, a run whose content at the end differs from its start, or a checkout with no resolvable identity
+attests nothing.
 
 Fresh code `report:done` for every registered project declaring `broad_check` requires an intact complete
 green receipt for the exact full declaration, interpreter, imports and committed HEAD tree. Admission

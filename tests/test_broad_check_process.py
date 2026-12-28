@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -121,6 +122,57 @@ class RunAndCaptureTests(BroadCheckTestCase):
         self.assertEqual(receipt["status"], "incomplete")
         self.assertIn("timed out", receipt["incomplete_reason"])
         self.assertFalse(usable_receipt(self.root, command).usable)
+
+    def _suite_with_a_sleeping_child(self) -> tuple[str, int]:
+        """A check whose child holds the returned FIFO reader's only write end for as long as it lives."""
+        fifo = self.scripts / "child-alive"
+        os.mkfifo(fifo)
+        reader = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
+        self.addCleanup(os.close, reader)
+        command = self._script(
+            "parent.py",
+            "import subprocess, sys, time\n"
+            f"held = open({str(fifo)!r}, 'w')\n"
+            "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], stdout=held)\n"
+            "held.close()\n"
+            "print('child started', flush=True)\n"
+            "time.sleep(60)\n",
+        )
+        return command, reader
+
+    def _assert_child_ends(self, reader: int) -> None:
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            try:
+                self.assertEqual(os.read(reader, 1), b"")
+                return
+            except BlockingIOError:  # a write end is still open
+                time.sleep(0.02)
+        self.fail("the check's child outlived the check")
+
+    def test_the_limit_ends_what_the_check_started(self) -> None:
+        command, reader = self._suite_with_a_sleeping_child()
+        _exit_code, receipt = self._run(command, timeout_seconds=2)
+
+        self.assertIn("timed out", receipt["incomplete_reason"])
+        self.assertIn("child started", receipt["tail"])
+        self._assert_child_ends(reader)
+
+    def test_an_interrupted_or_terminated_runner_ends_what_the_check_started(self) -> None:
+        for number, raised in ((signal.SIGINT, KeyboardInterrupt), (signal.SIGTERM, SystemExit)):
+            with self.subTest(signal=number.name):
+                command, reader = self._suite_with_a_sleeping_child()
+                sink = mock.Mock()
+                sink.write.side_effect = lambda _text, number=number: os.kill(os.getpid(), number)
+                before = signal.getsignal(number)
+                with self.assertRaises(raised):
+                    run_broad_check(command, root=self.root, stream=sink)
+
+                self.assertIs(signal.getsignal(number), before)
+                receipt = load_receipt(receipt_path(self.root, command))
+                self.assertIn("runner interrupted", receipt["incomplete_reason"])
+                self._assert_child_ends(reader)
+                (self.scripts / "child-alive").unlink()
 
     def test_a_module_check_reports_the_import_its_own_process_made(self) -> None:
         suite = self._suite("quietsuite", "print('done')\n")
@@ -418,6 +470,18 @@ class UnchangedContentReuseTests(BroadCheckTestCase):
         lookup = usable_receipt(self.root, writer)
         self.assertFalse(lookup.usable)
         self.assertIn("content changed", lookup.reason)
+
+    def test_an_edit_during_the_run_is_not_attested_after_it_is_undone(self) -> None:
+        suite = self._suite("editedsuite", "open('app.py', 'w', encoding='utf-8').write('VALUE = 2\\n')\n")
+        original = (self.root / "app.py").read_text(encoding="utf-8")
+        exit_code, receipt = self._run(suite)
+        (self.root / "app.py").write_text(original, encoding="utf-8")
+
+        self.assertEqual(exit_code, 0)
+        self.assertEqual(receipt["status"], "incomplete")
+        lookup = usable_receipt(self.root, suite)
+        self.assertFalse(lookup.usable)
+        self.assertIn("content changed while the check ran", lookup.reason)
 
     def test_a_receipt_for_another_command_is_never_offered_for_this_one(self) -> None:
         self._run(self.suite)
