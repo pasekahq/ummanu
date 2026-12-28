@@ -339,7 +339,7 @@ def _stage_research_report(source: Path, staging: Path) -> list[str]:
                 (staging / relative).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(path, staging / relative)
     if kept:
-        with (staging / RESEARCH_REPORT_FILE).open("a", encoding="utf-8") as handle:
+        with (staging / RESEARCH_REPORT_FILE).open("a", encoding="utf-8", errors="backslashreplace") as handle:
             handle.write(
                 "\n\n## Not transferred\n\n"
                 f"These files were not copied to knowledge and are kept at `{source}`:\n\n"

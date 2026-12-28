@@ -3624,6 +3624,8 @@ class OwnedCleanupTests(unittest.TestCase):
         report.mkdir()
         (report / "report.md").write_text("# Findings\n")
         (report / "issues.json").write_text("[]\n")
+        for name in (b"caf\xe9.png", b"caf\xe9.md"):
+            Path(os.fsdecode(os.fsencode(report) + b"/" + name)).write_text("notes\n")
         with (self.repo / ".git" / "info" / "exclude").open("a") as exclude:
             exclude.write("/.ummanu-report/\n")
         _stage_research_report(report, archive)
