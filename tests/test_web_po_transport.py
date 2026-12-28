@@ -20,7 +20,7 @@ from ummanu.po.models import DEFAULT_EFFORTS, DEFAULT_MODELS, efforts_from_insta
 from ummanu.web import page_assets, page_po, pages
 from ummanu.web.app import WebApp
 from ummanu.web.routes import FORM_BODY, PO_FORM_FIELDS, ROUTES
-from ummanu.webproto.errors import InstallationUnavailable, RuntimeUnavailable
+from ummanu.webproto.errors import NOTHING_WRITTEN, InstallationUnavailable, RuntimeUnavailable
 
 
 class ServiceInputDisplayTests(unittest.TestCase):
@@ -304,6 +304,23 @@ class PoStoreDownFormTests(PoGateFixture):
                 form = _Form(path)
                 form.feed(page)
                 self.assertEqual(form.fields, fields)
+
+    def test_a_refusal_that_wrote_nothing_gives_the_form_a_fresh_request_id(self) -> None:
+        path = "/po/sessions/s-1/messages"
+        self.po.answers = {
+            "po_send": RuntimeUnavailable("the PO service is not running", data=NOTHING_WRITTEN),
+            "po_session": RuntimeUnavailable("the PO session store is not available"),
+        }
+
+        response = self.request("POST", path, body=urlencode(self.FORMS[path][1]).encode())
+
+        page = response.body.decode()
+        self.assertIn("the PO service is not running", page)
+        self.assertIn("the PO session store is not available", page)
+        form = _Form(path)
+        form.feed(page)
+        self.assertEqual(dict(form.fields)["text"], dict(self.FORMS[path][1])["text"])
+        self.assertNotEqual(dict(form.fields)["request_id"], "form-2")
 
 
 class _Ids(HTMLParser):

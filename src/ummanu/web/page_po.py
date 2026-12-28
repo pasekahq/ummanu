@@ -311,6 +311,7 @@ def po_form_again(
     submit: str,
     *,
     refusal: dict[str, Any],
+    unread: str,
     refused: str = "send",
     kept: Iterable[tuple[str, str]] = (),
     text: str | None = None,
@@ -318,7 +319,7 @@ def po_form_again(
 ) -> str:
     """A refused /po form whose own page cannot be read: the refusal and what was submitted, no store needed.
 
-    `kept` fields go out again unchanged; `text` and `title` can still be edited.
+    `unread` says why the page could not be read. `kept` fields go out again unchanged; `text` and `title` can still be edited.
     """
     kept = list(kept)
     shown = [f"<li>{escape(name)}: {escape(value)}</li>" for name, value in kept if name != "request_id"]
@@ -326,7 +327,7 @@ def po_form_again(
         [
             "<h1>Product owner</h1>",
             _po_refusal(refusal, refused),
-            '<p class="unavailable">The page this form belongs to could not be read either.</p>',
+            f'<p class="unavailable">The page of this form could not be read: {escape(unread)}</p>',
             f'<form class="sprint" method="post" action="{escape(action)}">',
             *(f'<input type="hidden" name="{escape(name)}" value="{escape(value)}">' for name, value in kept),
             f"<ul>{''.join(shown)}</ul>" if shown else "",

@@ -665,10 +665,11 @@ class WebApp:
                     refusal=exc.to_json(),
                     submitted=submitted,
                 ),
-                lambda: pages.po_form_again(
+                lambda unread: pages.po_form_again(
                     "/po/sessions",
                     "new session",
                     refusal=exc.to_json(),
+                    unread=unread,
                     kept=[("request_id", request_id), *submitted.items()],
                 ),
             )
@@ -729,10 +730,11 @@ class WebApp:
                     attachments=attachments,
                     refusal=exc.to_json(),
                 ),
-                lambda: pages.po_form_again(
+                lambda unread: pages.po_form_again(
                     f"/po/sessions/{quote(session_id)}/messages",
                     "send",
                     refusal=exc.to_json(),
+                    unread=unread,
                     kept=[("request_id", form_id), *(("attachment", name) for name in attachments)],
                     text=text,
                 ),
@@ -773,8 +775,12 @@ class WebApp:
                     refusal=refusal,
                     refused="close",
                 ),
-                lambda: pages.po_form_again(
-                    f"/po/sessions/{quote(session_id)}/close", "close", refusal=refusal, refused="close"
+                lambda unread: pages.po_form_again(
+                    f"/po/sessions/{quote(session_id)}/close",
+                    "close",
+                    refusal=refusal,
+                    unread=unread,
+                    refused="close",
                 ),
             )
         return _redirect("/po", what="the session is closed")
@@ -799,10 +805,11 @@ class WebApp:
                     refused="title",
                     title_draft=title,
                 ),
-                lambda: pages.po_form_again(
+                lambda unread: pages.po_form_again(
                     f"/po/sessions/{quote(session_id)}/title",
                     "rename",
                     refusal=refusal,
+                    unread=unread,
                     refused="title",
                     title=title,
                 ),
@@ -870,14 +877,14 @@ def _refused_form(
     exc: ReadError,
     read: Callable[[], dict[str, Any]],
     page: Callable[[dict[str, Any]], str],
-    again: Callable[[], str],
+    again: Callable[[str], str],
 ) -> Response:
     """A refused /po form in its own page, or alone when the store cannot read that page either."""
     status = status_for(exc.code)
     try:
         document = read()
-    except Exception:  # noqa: BLE001 - the refusal is reported; what was typed survives any read failure
-        return _html(status, again())
+    except Exception as caught:  # noqa: BLE001 - what was typed survives any read failure
+        return _html(status, again(_as_refusal(caught).message))
     return _html(status, page(document))
 
 
