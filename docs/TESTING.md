@@ -251,8 +251,9 @@ by the product or local tests; this avoids a second implementation of the coupli
 ## Suite manifest
 
 `tests/ci-shards.txt` owns the taxonomy: every top-level `tests/test_*.py` occurs exactly once, under
-one suite name. Unknown names, missing files, stale or duplicate entries and empty suites make the
-manifest invalid before any suite starts. On the control host, check a runner or manifest change
+one suite name. Unknown names, missing files, stale or duplicate entries, empty suites and a
+module-level `test_*` function, which `unittest` never collects, make the manifest invalid before any
+suite starts. On the control host, check a runner or manifest change
 through the declared wrapper:
 
     ummanu check tests/test_ci_shards.py
@@ -279,7 +280,8 @@ Git paths use NUL delimiters. Both rename paths participate in classification.
   `.rst`, `.txt`, `.png`, `.jpg` or `.svg`. The test matrix, typecheck and lint are skipped. There
   are zero test-suite jobs and no hermetic fast run. The aggregate recomputes this classification;
   absent test and coverage artifacts are allowed only for that validated plan. LICENSE, YAML,
-  executable files under docs and other arbitrary paths have no documentation exemption.
+  executable files under docs, Markdown under `packaging/` and `skills/` (the product ships it) and
+  other arbitrary paths have no documentation exemption.
 - `affected`: only selected manifest modules execute, within their original owners. The selector
   parses the base and candidate Python under `src/ummanu/` and `tests/`, resolves direct/relative
   imports, package initialization, literal dynamic imports and literal module references (including

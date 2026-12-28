@@ -69,6 +69,9 @@ def changed_paths(data: bytes) -> list[tuple[str, tuple[str, ...]]]:
 
 
 def documentation(path: str) -> bool:
+    # Markdown under these roots is product input: memory facts, skills, workspace instructions.
+    if path.startswith(("packaging/", "skills/")):
+        return False
     # Executable/config files under docs still affect infrastructure.
     return path.endswith(".md") or (
         path.startswith("docs/") and path.endswith((".rst", ".txt", ".png", ".jpg", ".svg"))

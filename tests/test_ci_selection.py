@@ -107,6 +107,15 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(decoded[0], ("R100", ("old file.py", "docs/new file.md")))
         self.assertEqual(self.choose(decoded)[0], "full")
 
+    def test_shipped_markdown_is_product_input(self):
+        for changes in ([("M", ("packaging/memory/product-ummanu/task-board.md",))],
+                        [("A", ("skills/roles/po/open-issue/SKILL.md",))],
+                        [("R100", ("skills/old/SKILL.md", "docs/old.md"))],
+                        [("M", ("README.md",)), ("M", ("packaging/worker-style.md",))]):
+            with self.subTest(changes):
+                mode, _, selected, _ = self.choose(changes)
+                self.assertEqual((mode, selected), ("full", self.grouped()))
+
     def test_empty_unknown_yaml_infrastructure_unsafe_and_no_consumer_fall_back(self):
         for path in ("LICENSE", "config.yaml", "src/ummanu/agents/spec.toml", "scripts/runner.py",
                      "tests/ci-shards.txt", ".github/workflows/ci.yml", "pyproject.toml"):

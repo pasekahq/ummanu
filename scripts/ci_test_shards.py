@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import contextlib
 import dataclasses
 import hashlib
@@ -1087,6 +1088,23 @@ def aggregate_coverage(
     return 0
 
 
+def _module_level_tests(path: Path) -> list[str]:
+    """Names of `test_*` functions outside a class, which `unittest` never collects."""
+    source = path.read_text(encoding="utf-8")
+    # Parsing every test file is slow; only a file with a match at column 0 can hold one.
+    if not re.search(r"^(?:async[ \t]+)?def[ \t]+test_", source, re.MULTILINE):
+        return []
+    try:
+        tree = ast.parse(source, filename=str(path))
+    except SyntaxError as exc:
+        raise ManifestError(f"unparsable test file: {exc}") from exc
+    return [
+        node.name
+        for node in tree.body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_")
+    ]
+
+
 def load_manifest(root: Path, manifest: Path | None = None) -> dict[str, list[str]]:
     manifest = manifest or root / "tests" / "ci-shards.txt"
     grouped = {name: [] for name in SUITES}
@@ -1115,6 +1133,11 @@ def load_manifest(root: Path, manifest: Path | None = None) -> dict[str, list[st
     missing = sorted(discovered - declared)
     stale = sorted(declared - discovered)
     empty = [name for name, paths in grouped.items() if not paths]
+    uncollected = [
+        f"{relative}::{name}"
+        for relative in sorted(declared & discovered)
+        for name in _module_level_tests(root / relative)
+    ]
     problems = []
     if missing:
         problems.append(f"unclaimed tests: {', '.join(missing)}")
@@ -1122,6 +1145,8 @@ def load_manifest(root: Path, manifest: Path | None = None) -> dict[str, list[st
         problems.append(f"missing declared tests: {', '.join(stale)}")
     if empty:
         problems.append(f"empty suites: {', '.join(empty)}")
+    if uncollected:
+        problems.append(f"module-level tests that unittest never runs: {', '.join(uncollected)}")
     if problems:
         raise ManifestError("; ".join(problems))
     return grouped

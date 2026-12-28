@@ -677,6 +677,31 @@ class CiTestSuiteManifestTests(unittest.TestCase):
             with self.assertRaisesRegex(ManifestError, "unknown suite 'unsupported'"):
                 load_manifest(root, manifest)
 
+    def test_manifest_rejects_a_module_level_test_function(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "tests").mkdir()
+            paths = {suite: f"tests/test_{number}.py" for number, suite in enumerate(SUITES)}
+            for relative in paths.values():
+                (root / relative).write_text("", encoding="utf-8")
+            (root / "tests/ci-shards.txt").write_text(
+                "".join(f"{suite} {relative}\n" for suite, relative in paths.items()), encoding="utf-8"
+            )
+            subject = root / paths["unit"]
+            subject.write_text(
+                'SAMPLE = """\ndef test_in_a_string():\n    pass\n"""\n\n\n'
+                "class Cases:\n    def test_method(self):\n        pass\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(load_manifest(root)["unit"], [paths["unit"]])
+
+            for definition in ("def test_lost(tmp_path):", "async def test_lost():"):
+                subject.write_text(f"{definition}\n    pass\n", encoding="utf-8")
+                with self.subTest(definition), self.assertRaisesRegex(
+                    ManifestError, f"never runs: {paths['unit']}::test_lost"
+                ):
+                    load_manifest(root)
+
     def test_runner_executes_every_declared_suite(self) -> None:
         grouped = {suite: [f"tests/test_{number}.py"] for number, suite in enumerate(SUITES)}
 
