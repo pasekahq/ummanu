@@ -92,8 +92,6 @@ EXIT_RECORD_SECONDS = 30.0
 #: How long to keep flushing last frames to attached clients before closing the socket.
 FAREWELL_SECONDS = 0.5
 _READ_CHUNK = 65536
-# How long the output of an exited head is read; a process it left behind may keep printing.
-FINAL_READ_SECONDS = 1.0
 #: Indices into the list `termios.tcgetattr` returns.
 _IFLAG = 0
 _LFLAG = 3
@@ -1226,15 +1224,14 @@ class Supervisor:
     # -- ending ----------------------------------------------------------------------------
 
     def _read_last_output(self) -> None:
-        """Read what the head printed after the loop's last read, up to one output buffer.
+        """Read what the head printed after the loop's last read, until the terminal is empty or closed.
 
-        The kernel keeps it until the terminal is empty (`EAGAIN`) or closed (`EIO`).
+        At most one output buffer: a process that the head left behind may keep printing.
         """
         if self._master < 0:
             return
-        deadline = time.monotonic() + FINAL_READ_SECONDS
         limit = self._output_total + protocol.OUTPUT_BUFFER_BYTES
-        while self._output_total < limit and time.monotonic() < deadline:
+        while self._output_total < limit:
             try:
                 chunk = os.read(self._master, _READ_CHUNK)
             except OSError:
