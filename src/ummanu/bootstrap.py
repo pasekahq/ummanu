@@ -40,7 +40,8 @@ from ummanu.installation.support import _ensure_installation_user, _run, _set_in
 BOOTSTRAP_STAMP = ".ummanu-bootstrap"
 # A slow mirror is not a failure, and a killed `apt-get` can leave a held lock or a half-configured package.
 APT_TIMEOUT_SECONDS = 1800
-APT_TERMINATE_GRACE_SECONDS = 60
+# How long an interrupted `apt-get` may take to finish the `dpkg` run it is in.
+APT_INTERRUPT_GRACE_SECONDS = 600
 
 
 class BootstrapError(RuntimeError):
@@ -93,7 +94,7 @@ def _apt_get(*args: str, label: str) -> None:
         ["apt-get", *args],
         label=label,
         timeout=APT_TIMEOUT_SECONDS,
-        terminate_grace=APT_TERMINATE_GRACE_SECONDS,
+        interrupt_grace=APT_INTERRUPT_GRACE_SECONDS,
     )
 
 

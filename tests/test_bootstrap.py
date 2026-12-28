@@ -66,22 +66,22 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual([call.args[0][1] for call in run.call_args_list], ["update", "install"])
         for call in run.call_args_list:
             self.assertGreaterEqual(call.kwargs["timeout"], 30 * 60)
-            self.assertGreater(call.kwargs["terminate_grace"], 0)
+            self.assertGreater(call.kwargs["interrupt_grace"], 0)
 
     def test_a_command_past_its_limit_is_named_with_the_limit(self) -> None:
         for grace in (None, 5.0):
             with (
-                self.subTest(terminate_grace=grace),
+                self.subTest(interrupt_grace=grace),
                 self.assertRaisesRegex(InstallError, r"^refresh apt: sleep reached its 0\.2 s time limit"),
             ):
-                _run(["sleep", "30"], label="refresh apt", timeout=0.2, terminate_grace=grace)
+                _run(["sleep", "30"], label="refresh apt", timeout=0.2, interrupt_grace=grace)
 
     def test_a_command_with_a_grace_ends_itself_before_it_is_killed(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             ended = Path(temporary) / "ended"
-            script = f"trap 'sleep 0.2; touch {ended}; exit 1' TERM; while :; do sleep 0.05; done"
+            script = f"trap 'sleep 0.2; touch {ended}; exit 1' INT; while :; do sleep 0.05; done"
             with self.assertRaisesRegex(InstallError, "time limit"):
-                _run(["sh", "-c", script], label="slow", timeout=0.5, terminate_grace=20.0)
+                _run(["sh", "-c", script], label="slow", timeout=0.5, interrupt_grace=20.0)
             self.assertTrue(ended.exists())
 
     def test_platform_with_docker_present_installs_nothing(self) -> None:

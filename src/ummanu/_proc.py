@@ -37,7 +37,7 @@ def run(
     )
 
 
-def run_terminating(
+def run_interrupting(
     argv: Sequence[str],
     *,
     timeout: float,
@@ -45,19 +45,25 @@ def run_terminating(
     env: Mapping[str, str] | None = None,
     cwd: str | Path | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    """`run` for a command a kill can leave half-done: at ``timeout`` it gets ``SIGTERM``, and
+    """`run` for a command a kill can leave half-done: at ``timeout`` it gets ``SIGINT``, and
     ``SIGKILL`` only once ``grace`` more seconds have passed.
 
-    The grace also covers descendants that still hold the output pipes, such as the ``dpkg`` of a
-    terminated ``apt-get``.
+    ``SIGINT`` and not ``SIGTERM``: ``apt-get`` ignores it while its ``dpkg`` runs and so ends after it,
+    while ``SIGTERM`` ends ``apt-get`` at once and orphans that ``dpkg``.
     """
     with subprocess.Popen(
-        argv, env=env, cwd=cwd, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+        argv,
+        env=env,
+        cwd=cwd,
+        text=True,
+        errors="replace",
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
     ) as process:
         try:
             stdout, stderr = process.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
-            process.terminate()
+            process.send_signal(signal.SIGINT)
             try:
                 process.communicate(timeout=grace)
             except subprocess.TimeoutExpired:
