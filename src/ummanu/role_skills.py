@@ -298,8 +298,15 @@ def _delivered_files(dest: Path) -> list[Path]:
     return [path for path in paths if not path.is_absolute() and ".." not in path.parts]
 
 
+def _is_source_itself(item: ExpectedSkill) -> bool:
+    """Whether the delivered directory is a link to the source, which is current by itself."""
+    return item.dest.resolve() == item.source.resolve()
+
+
 def _changed_files(item: ExpectedSkill) -> list[Path]:
     """What a sync would write into a delivered copy, its marker included."""
+    if _is_source_itself(item):
+        return []
     source = _source_files(item.source)
     changed = [
         relative
@@ -313,10 +320,19 @@ def _changed_files(item: ExpectedSkill) -> list[Path]:
 
 
 def _dropped_files(item: ExpectedSkill) -> list[Path]:
-    """The files an earlier sync delivered that the source no longer has. Anyone else's file is not one."""
+    """The files an earlier sync delivered that the source no longer has.
+
+    A file behind a linked directory of the copy is somebody else's.
+    """
+    if _is_source_itself(item):
+        return []
     source = _source_files(item.source)
     return sorted(
-        path for path in _delivered_files(item.dest) if path not in source and (item.dest / path).is_file()
+        path
+        for path in _delivered_files(item.dest)
+        if path not in source
+        and (item.dest / path).is_file()
+        and not any((item.dest / parent).is_symlink() for parent in list(path.parents)[:-1])
     )
 
 
@@ -328,9 +344,24 @@ def _remove_dropped_files(item: ExpectedSkill) -> None:
             directory = item.dest / parent
             if any(child.name != "__pycache__" for child in directory.iterdir()):
                 break
-            if directory.is_symlink():
-                break
             shutil.rmtree(directory)
+
+
+def _deliver(item: ExpectedSkill) -> None:
+    """Make a copy hold the files of its source, and list them in its marker."""
+    if _is_source_itself(item):
+        return
+    _remove_dropped_files(item)
+    source = _source_files(item.source)
+    for relative, path in source.items():
+        target = item.dest / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.exists() and target.samefile(path):
+            continue
+        # A read-only copy cannot be written, only replaced.
+        target.unlink(missing_ok=True)
+        shutil.copy2(path, target)
+    (item.dest / OWNERSHIP_MARKER).write_text(_marker_text(source), encoding="utf-8")
 
 
 def _refuse_unknown_targets(registry: SkillRegistry, target_filter: set[str] | None) -> None:
@@ -983,9 +1014,9 @@ def sync(
 ) -> dict[str, Any]:
     """Deliver every expected skill and entry point, or refuse before writing anything.
 
-    A half-applied registry is worse than none, because the next audit cannot tell the two apart. A
-    file an earlier sync delivered and the source dropped is deleted, a file of anyone else is not. Copies no manifest declares for their
-    root anymore are removed only when `find_retired` proves them ours.
+    A half-applied registry is worse than none, because the next audit cannot tell the two apart. In a
+    copy, only a file an earlier sync delivered and the source dropped is deleted. Copies no manifest
+    declares for their root anymore are removed only when `find_retired` proves them ours.
     """
     registry = load_registry(instance_path, product_manifest=product_manifest)
     _refuse_unknown_targets(registry, target_filter)
@@ -1002,11 +1033,7 @@ def sync(
 
     copied: list[dict[str, str]] = []
     for item in expected:
-        item.dest.parent.mkdir(parents=True, exist_ok=True)
-        _remove_dropped_files(item)
-        shutil.copytree(item.source, item.dest, dirs_exist_ok=True, ignore_dangling_symlinks=True)
-        marker = item.dest / OWNERSHIP_MARKER
-        marker.write_text(_marker_text(_source_files(item.source)), encoding="utf-8")
+        _deliver(item)
         copied.append(
             {
                 "target": item.target,

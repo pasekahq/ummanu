@@ -483,6 +483,48 @@ class DeliveredTreeTests(OverlayFixture):
 
         self.assertTrue(sync(instance_path=self.instance)["after"]["ok"])
 
+    def test_a_relative_link_in_a_source_is_delivered_as_its_content(self) -> None:
+        (self.source.parent / "common.md").write_text("common\n", encoding="utf-8")
+        (self.source / "references" / "common.md").symlink_to("../../common.md")
+        (self.source / "references" / "gone.md").symlink_to("../../gone.md")
+
+        after = sync(instance_path=self.instance)["after"]
+
+        self.assertTrue(after["ok"], after)
+        delivered = self.delivered / "references" / "common.md"
+        self.assertFalse(delivered.is_symlink())
+        self.assertEqual(delivered.read_text(encoding="utf-8"), "common\n")
+
+    def test_a_skill_directory_linked_to_its_source_is_in_sync(self) -> None:
+        shutil.rmtree(self.delivered)
+        self.delivered.symlink_to(self.source)
+
+        before = audit(instance_path=self.instance)
+        after = sync(instance_path=self.instance)["after"]
+
+        self.assertTrue(before["ok"], before)
+        self.assertTrue(after["ok"], after)
+        self.assertFalse((self.source / OWNERSHIP_MARKER).exists())
+
+    def test_a_dropped_file_behind_a_directory_the_owner_linked_survives(self) -> None:
+        elsewhere = self.root / "elsewhere"
+        elsewhere.mkdir()
+        (elsewhere / "old.md").write_text("mine\n", encoding="utf-8")
+        shutil.rmtree(self.delivered / "references" / "dropped")
+        (self.delivered / "references" / "dropped").symlink_to(elsewhere)
+        shutil.rmtree(self.source / "references" / "dropped")
+
+        after = sync(instance_path=self.instance)["after"]
+
+        self.assertTrue(after["ok"], after)
+        self.assertEqual((elsewhere / "old.md").read_text(encoding="utf-8"), "mine\n")
+
+    def test_a_read_only_copy_is_replaced(self) -> None:
+        (self.delivered / "references" / "kept.md").chmod(0o444)
+        (self.source / "references" / "kept.md").write_text("second\n", encoding="utf-8")
+
+        self.assertTrue(sync(instance_path=self.instance)["after"]["ok"])
+
     def test_a_marker_naming_a_path_outside_the_copy_deletes_nothing_there(self) -> None:
         outside = self.shell_root / "outside.md"
         outside.write_text("mine\n", encoding="utf-8")

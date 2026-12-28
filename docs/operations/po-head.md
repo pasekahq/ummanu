@@ -36,8 +36,9 @@ directories in a shell root are never touched. `audit` lists pending removals un
 A delivered copy is the whole tree of its source. The marker lists the files `sync` wrote. `audit`
 compares their bytes with the source and lists the differences under `drift`: `changed`, and
 `dropped` for a delivered file the source no longer has. `sync` copies the first and deletes the
-second. A file the marker does not list is never reported or deleted, and
-`__pycache__` is ignored. A copy whose marker has no list yet is `drift` until the next `sync`.
+second. A file the marker does not list is not reported, and is deleted only with the whole copy when
+the skill is retired. `__pycache__` is ignored. A copy whose marker has no list yet is `drift` until
+the next `sync`. A skill directory that is a link to its own source is always in sync.
 
 Check:
 
