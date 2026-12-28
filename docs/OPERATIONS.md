@@ -1157,6 +1157,7 @@ refused with `validation`, exit `2`.
 | --- | --- | --- |
 | `2` | `validation` | fix the file the message names and rerun |
 | `3` | `owner_conflict` (`live_work`) | settle the head still running on the disposed card, then repeat |
+| `3` | `owner_conflict` (`close_plan_forbidden`) | do what the message names, such as `task decide` or `task dispose-post-merge`, then repeat |
 | `3` | `owner_conflict` (`close_conflict`) | state `already_closed` with the issue's reason, or `already_moved` with `actual: ready`; leave out a card now in Done; repeat |
 | `1` | `backend_unavailable` | repeat the same request id |
 

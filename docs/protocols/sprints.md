@@ -237,7 +237,8 @@ nothing to the issue; the close event carries the basis.
 A disposition ends with the card archived. `done` moves it to Done; `drop` moves it through Ready (the
 edge that releases a retained worker). Both moves carry the disposition's reason as the card comment,
 and the archive carries it again. A card whose dispatcher work is still live is refused with
-`live_work`, naming it; settle the head first.
+`live_work`, naming it; settle the head first. A card in Post-merge CI is refused with
+`close_plan_forbidden`, with live work or without.
 
 `closed` is published as the last step. The terminal phase order is the verdicts on the declared issues, the archival of the Done cards, the dispositions, the knowledge closeout, then the
 status, then the reserved-project index and completion of the transaction. An interrupted close rolls back:
