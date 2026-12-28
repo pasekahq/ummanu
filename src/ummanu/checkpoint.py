@@ -2331,12 +2331,9 @@ def published_remote(published: _PublishedRepo) -> str:
 
 
 def _credential_remote(instance_dir: Path, published: _PublishedRepo) -> str:
-    """The URL the next push goes to: a snapshot repository without one gets `offsite.instance_remote`."""
-    try:
+    """The URL the next push goes to: the pusher points a snapshot repository at `offsite.instance_remote`."""
+    if not published.bare:
         return published_remote(published)
-    except state_repo.StateRepoError:
-        if not published.bare:
-            raise
     from ummanu.config import DataDirError, instance_offsite_remote
 
     try:

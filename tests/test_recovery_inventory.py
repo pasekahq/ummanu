@@ -4,7 +4,6 @@ import contextlib
 import io
 import json
 import os
-import shutil
 import subprocess
 import tempfile
 import time
@@ -493,15 +492,30 @@ class RecoveryInventoryTests(unittest.TestCase):
             key_path(instance).unlink()
             self.assertEqual(findings(report), [("credential_consumer", "locked/unverifiable")])
 
-            # Before the first checkpoint there is no snapshot repository, so instance.yaml names the remote.
-            shutil.rmtree(snapshot_repo(Path(tmp)))
-            self.assertEqual(findings(report), [("credential_consumer", "locked/unverifiable")])
+            # The next push goes to the remote instance.yaml names, whatever the last one used.
             declared = (instance / "instance.yaml").read_text(encoding="utf-8")
             (instance / "instance.yaml").write_text(
                 declared.replace("https://github.com/example/instance.git", "git@example.invalid:x/y"),
                 encoding="utf-8",
             )
             self.assertEqual(findings(report), [])
+
+    def test_only_a_credential_helper_that_can_answer_for_the_remote_is_a_bypass(self) -> None:
+        github, ssh = "https://github.com/example/instance.git", "git@example.invalid:example/instance.git"
+        for key, value, remote, reported in (
+            ("credential.helper", "store", github, True),
+            ("credential.https://github.com.helper", "store", github, True),
+            ("credential.https://github.com.helper", "", github, False),
+            ("credential.https://gitlab.example.helper", "store", github, False),
+            ("credential.helper", "store", ssh, False),
+        ):
+            with self.subTest(key=key, value=value, remote=remote), tempfile.TemporaryDirectory() as tmp:
+                _, report = self.fixture(Path(tmp))
+                git(snapshot_repo(Path(tmp)), "remote", "set-url", "origin", remote)
+                git(snapshot_repo(Path(tmp)), "config", key, value)
+                with mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": "/dev/null"}):
+                    rows = collect_recovery_inventory(report, inspect_live=False, checkpoint={})["bypasses"]
+                self.assertEqual("credential-helper" in [row["kind"] for row in rows], reported)
 
 
 OPENROUTER_PROBE = "python3 -P -m ummanu.runtime.resource_probe --resource openrouter"

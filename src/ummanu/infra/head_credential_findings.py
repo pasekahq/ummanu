@@ -46,7 +46,7 @@ def head_env_credential_findings(role: str, env: Mapping[str, str]) -> list[dict
     if git.returncode not in (0, 1):
         findings.append(_finding(role, "git config", f"git config exited {git.returncode}"))
         return findings
-    for origin, kind, _value in git_bypass_entries(str(git.stdout)):
+    for origin, kind, _url, _value in git_bypass_entries(str(git.stdout)):
         findings.append(_finding(role, origin.removeprefix("file:"), f"git configuration names a {kind}"))
     return findings
 
