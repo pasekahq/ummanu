@@ -796,7 +796,9 @@ unreachable board returns `sprint_guard_unavailable`. Closing or stopping a spri
 ### Task writes and the audit
 
 Sprint mutations share the board event log and pending-audit recovery with card mutations, carry the
-sprint reference as `ref`, and a repeated `--request-id` returns the committed event.
+sprint reference as `ref`, and a repeated `--request-id` returns the committed event. An id is repeated
+only for the same operation, sprint and input: with any other it is refused (`validation`) and writes
+nothing. The input of `sprint resume` is the entry without `recorded_at`, plus the delivery it acknowledges.
 
 Every write passes role guards and transition checks. A mutation first receives an append-only pending
 audit event, is checked against the live board, and only then counts as committed. An unresolved

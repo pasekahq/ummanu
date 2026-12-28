@@ -252,7 +252,12 @@ class BoardSprintSessions:
         return find_why_documents(self.instance, sprint_ref)
 
     def comment(self, sprint_ref: str, body: str, *, request_id: str) -> None:
-        self._writer().comment(
+        """Comment once per request id: `body` names what a retry reads anew, so the first one stands."""
+        writer = self._writer()
+        known = writer.audit.committed_event(request_id)
+        if known is not None and (known.get("kind"), known.get("ref")) == ("commented", sprint_ref):
+            return
+        writer.comment(
             role=RESOLVER_ROLE, actor=RESOLVER_ACTOR, reference=sprint_ref, body=body, request_id=request_id
         )
 

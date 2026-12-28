@@ -776,6 +776,48 @@ class SprintPoChannelBackendTests(SprintFixture):
         self.assertEqual(self._events(), before)
         self.assertEqual(self.sprint("sprint:switch")["po_session"], "s-now")
 
+    def test_a_repeated_request_id_replays_the_same_write_and_refuses_another(self) -> None:
+        self._create(goal="replay", reference="sprint:replay")
+        self.writer.restore_create(reference="sprint:other", goal="ended", observer=head_choice("codex-observer"),
+                                   status="closed", request_id="fixture-other")
+        card = TaskWriter(self.client, data_dir=self.tmp.name).create(  # type: ignore[arg-type]
+            role="observer", actor="observer", project="ummanu", task_type="code", title="current",
+            sprint="sprint:replay", request_id="replay-card",
+        )["task"]["ref"]
+        po = {"role": "po", "actor": "po", "reference": "sprint:replay"}
+        entry = {"selected_step": "one", "selected_why": "why", "rejected_alternatives": "none",
+                 "current_task": card, "dod_state": "open", "next_safe_step": "go"}
+        writes = (
+            (self.writer.comment, {**po, "body": "first"}, ({"body": "second"}, {"reference": "sprint:other"})),
+            (self.writer.resume, {**po, "entry": entry}, ({"entry": {**entry, "selected_step": "two"}},)),
+            (self.writer.record_budget, {**po, "event_type": "red_ci", "source_event_id": "evt-1"},
+             ({"event_type": "hotfix"}, {"source_event_id": "evt-2"}, {"reference": "sprint:other"})),
+            (self.writer.set_current_task, {**po, "task_reference": card}, ({"change": "clear"},)),
+        )
+        for write, fields, others in writes:
+            request = "once-" + write.__name__
+            first = write(**fields, request_id=request)
+            before = (self._events(), self.sprint("sprint:replay"), self.sprint("sprint:other"))
+            with self.subTest(write=write.__name__):
+                self.assertEqual(write(**fields, request_id=request)["event_id"], first["event_id"])
+                for other in others:
+                    with self.assertRaises(TaskError) as raised:
+                        write(**{**fields, **other}, request_id=request)
+                    self.assertEqual(raised.exception.code, "validation")
+                self.assertEqual((self._events(), self.sprint("sprint:replay"), self.sprint("sprint:other")), before)
+        with self.assertRaises(TaskError) as raised:
+            self.writer.resume(**po, entry=entry, request_id="once-comment")
+        self.assertEqual(raised.exception.code, "validation")
+
+    def test_the_resolver_comment_of_a_retry_stands_as_first_written(self) -> None:
+        self._create(goal="reseed", reference="sprint:reseed")
+        adapter = BoardSprintSessions(self.instance, Path(self.tmp.name))
+        with mock.patch("ummanu.board.backend.board_client", return_value=self.client):
+            adapter.comment("sprint:reseed", "opened s-2 seeded with one document", request_id="reseed:comment")
+            before = self._events()
+            adapter.comment("sprint:reseed", "opened s-2 seeded with two documents", request_id="reseed:comment")
+        self.assertEqual(self._events(), before)
+
     def allow(self, project: str, request_id: str, **fields: str) -> dict:
         call = {"role": "po", "actor": "po", "reference": "sprint:allow", "project": project,
                 "reason": "ummanu is the development server", "request_id": request_id, **fields}

@@ -7,6 +7,7 @@ import uuid
 from typing import Any
 
 from ummanu.board import e2e_budget as sprint_e2e, owner_events
+from ummanu.board.audit_contract import require_claim
 from ummanu.board.models import SprintState
 from ummanu.board.sprint_protocol.fields import _budget_json, _sprint_number, _timestamp
 from ummanu.board.sprint_protocol.shared import _sql_atomic
@@ -19,7 +20,7 @@ from ummanu.board.sprint_read import (
     SprintResume,
 )
 from ummanu.board.sprint_write import SprintWriteSnapshot
-from ummanu.board.task_protocol.rows import _now
+from ummanu.board.task_protocol.rows import _digest, _now
 from ummanu.kernel.errors import TaskError
 
 
@@ -92,8 +93,12 @@ class SprintBudgetMixin:
                     2,
                 )
             payload = existing.get("payload") if isinstance(existing.get("payload"), dict) else {}
-            if existing.get("kind") != "budget_recorded":
-                raise TaskError("validation", "request id belongs to another operation or payload", 2)
+            require_claim(
+                existing,
+                kind="budget_recorded",
+                reference=reference,
+                identity={"event_type": event_type, "source_event_id": source_event_id or None},
+            )
             if bool(payload.get("hard_limit_stop")):
                 return self._finish_hard_budget(
                     role=role,
@@ -367,7 +372,15 @@ class SprintBudgetMixin:
                 content="[sprint:resume]\n" + normalized.selected_step,
             )
 
-        payload = {"fields": list(RESUME_FIELDS)}
+        # `recorded_at` defaults to the time of the call, so a retry does not repeat it.
+        content = {key: value for key, value in normalized.to_document().items() if key != "recorded_at"}
+        payload: dict[str, Any] = {
+            "fields": list(RESUME_FIELDS),
+            "resume_sha256": _digest(json.dumps(content, sort_keys=True)),
+        }
         if delivery_id:
             payload.update({"delivery_id": delivery_id, "through_event": through_event})
-        return self._write("resume_recorded", role, actor, reference, request_id, payload, mutation)
+        identity = {**payload, "delivery_id": delivery_id or None, "through_event": through_event or None}
+        return self._write(
+            "resume_recorded", role, actor, reference, request_id, payload, mutation, identity=identity
+        )

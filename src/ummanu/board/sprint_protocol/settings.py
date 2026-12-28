@@ -126,6 +126,7 @@ class SprintSettingsMixin:
             request_id,
             {"project": project, "reason": reason},
             mutation,
+            identity={"project": project},
         )
 
     def set_executors(
@@ -200,6 +201,7 @@ class SprintSettingsMixin:
             request_id,
             {"pins": pins, "previous": previous},
             mutation,
+            identity={"pins": pins},
         )
 
     def switch_po_session(

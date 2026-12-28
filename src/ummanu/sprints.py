@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ummanu.board import e2e_budget as sprint_e2e, owner_decisions, sprint_dod
+from ummanu.board.audit_contract import require_claim
 from ummanu.board.backend import (
     BOARD_STORE_KIND,
     BoardIdentityError,
@@ -1711,7 +1712,10 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
             )
 
         payload = {"task": task_reference} if change == "set" else {"task": task_reference, "change": change}
-        return self._write("current_task_set", role, actor, reference, request_id, payload, mutation)
+        identity = {"task": task_reference, "change": payload.get("change")}
+        return self._write(
+            "current_task_set", role, actor, reference, request_id, payload, mutation, identity=identity
+        )
 
     def allow_production(
         self,
@@ -1973,6 +1977,7 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
             request_id,
             payload,
             mutation,
+            identity=payload if stand_intent is not None else {"run": run_id, "card": card},
         )
 
     def raise_e2e_budget(
@@ -2186,10 +2191,19 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
         request_id: str | None,
         payload: dict[str, Any],
         mutation: Callable[[SprintWriteSnapshot], Any],
+        *,
+        identity: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        """Write once per request id; a repeat with another kind, sprint or `identity` is refused.
+
+        `identity` defaults to `payload`. A write whose payload holds facts a retry cannot recompute names
+        only what its caller asked.
+        """
         request_id = request_id or str(uuid.uuid4())
+        identity = payload if identity is None else identity
         committed = self.audit.committed_event(request_id)
         if committed is not None:
+            require_claim(committed, kind=kind, reference=reference, identity=identity)
             return self._committed(kind, committed)
         pending = self.audit.pending_event(request_id)
         if pending is not None:
@@ -2199,6 +2213,7 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
                     "request id belongs to a typed Sprint lifecycle occurrence; retry its protocol recovery",
                     2,
                 )
+            require_claim(pending, kind=kind, reference=reference, identity=identity)
             return self._pending(kind, pending)
         sprint_document = self.reader.show(reference)
         sprint = SprintWriteSnapshot.from_document(sprint_document, thresholds=self.thresholds)
