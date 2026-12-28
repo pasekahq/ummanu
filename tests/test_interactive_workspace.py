@@ -18,6 +18,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from ummanu import cli, session, upgrade
+from ummanu.head_registry import generated_pair
 from ummanu.infra.export_allowlist import is_exported
 from ummanu.installation import materialize as installation_materialize
 from ummanu.installation.upgrade import types as upgrade_types, workspaces as upgrade_workspaces
@@ -508,6 +509,34 @@ class ShellWithoutAnExportedInstallationTests(Fixture):
 
         self.assertEqual(code, 0, err)
         self.assertTrue(out.startswith(f"cd {self.workspace} && "), out)
+
+    def test_the_heads_come_from_the_registry_of_the_default_instance(self) -> None:
+        os.environ.pop(head_registry.REGISTRY_ENV)
+        snapshot = generated_pair(self.instance).snapshot
+        snapshot.parent.mkdir(parents=True)
+        snapshot.write_text(
+            "resources:\n  own: {account: own}\n"
+            "profiles:\n"
+            "  own-default: {resource: own, adapter: claude, model: opus, effort: high}\n"
+            "  own-other: {resource: own, adapter: claude, model: sonnet, effort: low}\n"
+            "role_defaults: {new_card: own-default}\n",
+            encoding="utf-8",
+        )
+
+        for argv, effort in (((), "high"), (("--head", "own-other"), "low")):
+            with self.subTest(argv=argv):
+                code, out, err = self.shell(*argv, "--print")
+                self.assertEqual(code, 0, err)
+                self.assertIn(f"--effort {effort}", out)
+
+    def test_a_malformed_runtime_env_is_a_message_and_not_a_traceback(self) -> None:
+        self.env_file.write_text("NOT AN ASSIGNMENT\n", encoding="utf-8")
+
+        code, out, err = self.shell("--print")
+
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("ummanu shell: ", err)
+        self.assertIn("runtime.env", err)
 
 
 if __name__ == "__main__":

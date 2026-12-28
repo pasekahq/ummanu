@@ -32,7 +32,7 @@ from ummanu.runtime.head import (
     with_pid_heartbeat,
 )
 from ummanu.runtime.paths import default_instance_path
-from ummanu.runtime.role_env import load_env_file
+from ummanu.runtime.role_env import RoleEnvError, load_env_file
 
 # A bare adapter name picks that adapter's head from the installation's registry and is never a profile
 # id; any heads.toml profile id is accepted verbatim. Without `--head` the shell opens on the registry's
@@ -109,7 +109,7 @@ def render_interactive(
 class ShellTarget:
     """The one resolution of the selected installation a shell launch uses throughout."""
 
-    # Read by the Codex home binding, the memory grant and the default workspace. None only when
+    # Read by the Codex home binding, the memory grant, the head registry and the default workspace. None only when
     # `--workspace` was given and no installation resolves.
     data_dir: Path | None
     # The head's cwd and Codex trust directory.
@@ -179,7 +179,7 @@ def run_shell(args: argparse.Namespace) -> int:
     try:
         env = operator_env(args.env_file)
         target = resolve_shell_target(args.workspace, args.env_file, env)
-    except SessionError as exc:
+    except (SessionError, RoleEnvError) as exc:
         print(f"ummanu shell: {exc}", file=sys.stderr)
         return 2
     # Codex home rendering must see the data dir the workspace came from.
@@ -190,8 +190,9 @@ def run_shell(args: argparse.Namespace) -> int:
 def _run_shell(args: argparse.Namespace, env: dict[str, str], target: ShellTarget) -> int:
     workspace = target.workspace
     try:
-        profile_id = resolve_profile_id(args.head)
-        command = render_interactive(profile_id, workspace=workspace)
+        registry = head_registry.load_registry(head_registry.registry_path(target.data_dir))
+        profile_id = resolve_profile_id(args.head, registry=registry)
+        command = render_interactive(profile_id, workspace=workspace, registry=registry)
     except (SessionError, head_registry.HeadRegistryError) as exc:
         print(f"ummanu shell: {exc}", file=sys.stderr)
         return 2
@@ -199,7 +200,6 @@ def _run_shell(args: argparse.Namespace, env: dict[str, str], target: ShellTarge
         print(f"cd {shlex.quote(workspace)} && {command}")
         return 0
     try:
-        registry = head_registry.load_registry()
         run_id = new_run_id()
         pid_dir = memory_access.bindings_dir(target.data_dir) / "heads"
         pid_dir.mkdir(mode=0o700, parents=True, exist_ok=True)

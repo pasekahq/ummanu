@@ -50,14 +50,19 @@ def installed_registry_path() -> Path | None:
         raise HeadRegistryError(str(exc)) from None
 
 
-def registry_path() -> Path:
+def registry_path(data_dir: Path | None = None) -> Path:
     """The registry this process reads: the installation's snapshot, else the product default.
 
+    `data_dir` names an installation the caller already selected; without it the environment selects one.
     Resolved per call, not at import.
     """
     override = env_value(REGISTRY_ENV, nonempty=True)
     if override:
         return Path(override).expanduser()
+    if data_dir is not None:
+        from ummanu.head_registry import PAIR_DIRECTORY, SNAPSHOT_NAME
+
+        return data_dir / PAIR_DIRECTORY / SNAPSHOT_NAME
     return installed_registry_path() or HEADS_TOML
 
 

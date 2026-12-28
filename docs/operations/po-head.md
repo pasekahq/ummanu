@@ -55,7 +55,8 @@ Without `--workspace` the head's cwd and its Codex trust directory are `DATA_DIR
 data dir of the selected installation (`UMMANU_DATA_DIR`, `UMMANU_INSTANCE`, the `--env-file`'s
 instance, else the default instance). An explicit `--workspace` wins. The shell never materializes
 the workspace: a missing one is refused, exit 2, with a message that names the path and
-`ummanu upgrade`.
+`ummanu upgrade`. The head registry comes from the same data dir (`DATA_DIR/heads/heads.yaml`); the product's
+own registry is read only when `--workspace` is given and no installation resolves.
 
 Install, upgrade and recover materialize it in the `interactive-workspace` step and hand it to the
 runtime user on a root-invoked run ([The persona boundary](../ARCHITECTURE.md#the-persona-boundary)):
