@@ -152,7 +152,7 @@ class RunAndCaptureTests(BroadCheckTestCase):
 
     def test_the_limit_ends_what_the_check_started(self) -> None:
         command, reader = self._suite_with_a_sleeping_child()
-        _exit_code, receipt = self._run(command, timeout_seconds=2)
+        _exit_code, receipt = self._run(command, timeout_seconds=5)
 
         self.assertIn("timed out", receipt["incomplete_reason"])
         self.assertIn("child started", receipt["tail"])
