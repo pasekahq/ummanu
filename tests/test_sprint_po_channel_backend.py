@@ -809,6 +809,16 @@ class SprintPoChannelBackendTests(SprintFixture):
             self.writer.resume(**po, entry=entry, request_id="once-comment")
         self.assertEqual(raised.exception.code, "validation")
 
+    def test_a_refused_reuse_keeps_the_staged_record_of_the_request_s_owner(self) -> None:
+        ref = self._create(goal="staged", reference="sprint:staged")["sprint"]["ref"]
+        staged = self.writer._event("commented", "po", "po", ref, "staged-once", {"body_sha256": "0" * 64},
+                                    self.sprint(ref))
+        self.writer.audit.stage("staged-once", staged)
+        with self.assertRaises(TaskError) as raised:
+            self.writer.comment(role="po", actor="po", reference=ref, body="another", request_id="staged-once")
+        self.assertEqual(raised.exception.code, "validation")
+        self.assertEqual(self.writer.audit.pending_event("staged-once"), staged)
+
     def test_the_resolver_comment_of_a_retry_stands_as_first_written(self) -> None:
         self._create(goal="reseed", reference="sprint:reseed")
         adapter = BoardSprintSessions(self.instance, Path(self.tmp.name))

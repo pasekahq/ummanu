@@ -13,7 +13,7 @@ from ummanu.board.models import Event
 #: The ``record_type`` of a typed board protocol event; a generic audit record carries none.
 PROTOCOL_EVENT_RECORD_TYPE = Event.RECORD_TYPE
 
-_FOREIGN_CLAIM = "request id belongs to another operation or payload"
+FOREIGN_CLAIM = "request id belongs to another operation or payload"
 
 
 def is_protocol_event(record: dict[str, Any]) -> bool:
@@ -52,14 +52,14 @@ def require_claim(
     from ummanu.kernel.errors import TaskError
 
     if str(existing.get("kind") or "") != kind:
-        raise TaskError("validation", _FOREIGN_CLAIM, 2)
+        raise TaskError("validation", FOREIGN_CLAIM, 2)
     if reference is not None and str(existing.get("ref") or "") != reference:
-        raise TaskError("validation", _FOREIGN_CLAIM, 2)
+        raise TaskError("validation", FOREIGN_CLAIM, 2)
     if not identity:
         return
     payload = existing.get("payload")
     if not isinstance(payload, dict):
-        raise TaskError("validation", _FOREIGN_CLAIM, 2)
+        raise TaskError("validation", FOREIGN_CLAIM, 2)
     for key, value in identity.items():
         if payload.get(key) != value:
-            raise TaskError("validation", _FOREIGN_CLAIM, 2)
+            raise TaskError("validation", FOREIGN_CLAIM, 2)

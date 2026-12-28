@@ -7,6 +7,7 @@ import hashlib
 from collections.abc import Callable
 from typing import Any
 
+from ummanu.board.audit_contract import FOREIGN_CLAIM
 from ummanu.kernel.errors import TaskError
 
 SPRINT_REOPENED = "reopened"
@@ -36,7 +37,8 @@ def _sql_atomic(method: Callable[..., dict[str, Any]]) -> Callable[..., dict[str
                 lock_sprint_operations(self.client)
                 return method(self, *args, **kwargs)
         except TaskError as exc:
-            if isinstance(request_id, str):
+            # A foreign claim leaves the staged record to the operation that owns the request id.
+            if isinstance(request_id, str) and exc.message != FOREIGN_CLAIM:
                 try:
                     self.transactions.drop(request_id)
                 except TaskError:
