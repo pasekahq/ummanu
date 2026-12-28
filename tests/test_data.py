@@ -1637,11 +1637,14 @@ class ExportTests(unittest.TestCase):
                 for name in ("UMMANU_DATA_DIR", "UMMANU_INSTANCE", "UMMANU_CODEX_HOME", "TA_CODEX_HOME"):
                     os.environ.pop(name, None)
                 transcripts = export_transcripts(data_dir, copy=True)
+                copies = {path.name for path in (data_dir / "transcripts" / "copies").rglob("*.jsonl")}
                 artifacts = export_artifacts(data_dir)
                 shutil.rmtree(data_dir / "workspaces")
                 without_workspaces = export_artifacts(data_dir)
-
-            copies = {path.name for path in (data_dir / "transcripts" / "copies").rglob("*.jsonl")}
+                shutil.rmtree(sessions)
+                without_login = export_transcripts(data_dir)
+                (data_dir / "codex-home" / "auth.json").write_text("{}", encoding="utf-8")
+                without_sessions = export_transcripts(data_dir)
 
         self.assertEqual(copies, {"one.jsonl", "rollout-two.jsonl"})
         self.assertEqual(dict(transcripts.found), {str(claude): 1, str(sessions): 1})
@@ -1649,6 +1652,28 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(dict(artifacts.found), {str(data_dir / "workspaces"): 2, str(orca): 1})
         self.assertEqual(artifacts.missing, ())
         self.assertEqual(without_workspaces.missing, (str(data_dir / "workspaces"),))
+        self.assertEqual(without_login.missing, ())
+        self.assertEqual(without_sessions.missing, (str(sessions),))
+
+    def test_a_workspace_removed_during_the_export_is_left_out(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            data_dir = Path(tmpdir).resolve() / "ummanu-data"
+            for name in ("7-kept", "8-removed"):
+                (data_dir / "workspaces" / "ummanu" / name).mkdir(parents=True)
+                (data_dir / "workspaces" / "ummanu" / name / "TASK.md").write_text(name, encoding="utf-8")
+            listed = data_module._task_artifact_docs
+
+            def list_then_remove(root):
+                docs = listed(root)
+                shutil.rmtree(root / "ummanu" / "8-removed")
+                return docs
+
+            with mock.patch.object(data_module, "_task_artifact_docs", list_then_remove):
+                result = export_artifacts(data_dir, workspaces_root=data_dir / "workspaces")
+            inventory = json.loads((data_dir / "artifacts" / "inventory.json").read_text(encoding="utf-8"))
+
+        self.assertEqual([entry["relative_path"] for entry in inventory["artifacts"]], ["ummanu/7-kept/TASK.md"])
+        self.assertEqual(result.count, 1)
 
     def test_task_docs_of_one_name_in_two_roots_are_both_copied(self):
         with tempfile.TemporaryDirectory() as tmpdir:

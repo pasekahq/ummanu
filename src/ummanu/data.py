@@ -36,7 +36,7 @@ from ummanu.board.po_checkpoint import (
 from ummanu.config import validate
 from ummanu.kernel.errors import TaskError
 from ummanu.memory_journal import export_memory_snapshot
-from ummanu.runtime.codex_home import session_roots
+from ummanu.runtime.codex_home import installation_codex_dir, session_roots
 from ummanu.runtime.paths import PIPELINE_STATE_DIR
 from ummanu.tasks import TaskReader, task_audit_for
 
@@ -717,14 +717,18 @@ def export_transcripts(
 ) -> DataExport:
     """Inventory, and with `copy` copy, every transcript under `roots`.
 
-    The default roots are the Claude projects, the installation's Codex sessions and, when it exists,
-    `~/.codex/sessions`.
+    The default roots are the Claude projects, the Codex sessions of `data_dir` (`session_roots`) and
+    `~/.codex/sessions`. Codex sessions are expected only where a Codex login is.
     """
     data_dir = data_dir.expanduser().resolve()
-    sources = _source_roots(
-        roots or [CLAUDE_PROJECTS_DIR, *session_roots(data_dir)],
-        optional=[] if roots else [CODEX_SESSIONS_DIR],
-    )
+    if roots:
+        sources = _source_roots(roots, optional=[])
+    else:
+        codex_home = installation_codex_dir(data_dir)
+        sources = _source_roots(
+            [CLAUDE_PROJECTS_DIR, *([codex_home / "sessions"] if codex_home else [])],
+            optional=[*session_roots(data_dir), CODEX_SESSIONS_DIR],
+        )
     transcripts_dir = data_dir / "transcripts"
     _ensure_dir(transcripts_dir, "transcripts data dir")
 
@@ -814,26 +818,16 @@ def export_artifacts(
             }
         )
 
-    task_docs: list[dict[str, Any]] = []
-    found = []
-    copied: set[Path] = set()
-    for root in sources.existing:
-        docs = _task_artifact_docs(root)
-        found.append((str(root), len(docs)))
-        for entry in docs:
-            target = Path(entry["relative_path"])
-            if target in copied:
-                target = _safe_relative_copy_path(str(root), entry["relative_path"])
-            copied.add(target)
-            entry["copy_path"] = (Path("task-docs") / target).as_posix()
-        task_docs.extend(docs)
-    entries.extend(task_docs)
-
     try:
         staging = Path(tempfile.mkdtemp(prefix=".artifacts-export-", suffix=".tmp", dir=artifacts_dir))
     except OSError as exc:
         raise RuntimeError(f"could not create artifacts export staging: {exc}") from None
     try:
+        found = []
+        for root in sources.existing:
+            docs = _copy_task_docs(root, staging)
+            found.append((str(root), len(docs)))
+            entries.extend(docs)
         _write_json(
             staging / "inventory.json",
             {
@@ -846,14 +840,6 @@ def export_artifacts(
             },
         )
         _write_ndjson(staging / "inventory.ndjson", entries)
-        for entry in task_docs:
-            source = Path(entry["path"])
-            destination = staging / entry["copy_path"]
-            try:
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(source, destination, follow_symlinks=False)
-            except OSError as exc:
-                raise RuntimeError(f"could not copy task artifact {entry['relative_path']}: {exc}") from None
         _publish_component_entries(
             staging,
             artifacts_dir,
@@ -966,6 +952,24 @@ def _source_roots(expected: list[Path], *, optional: list[Path]) -> _SourceRoots
 def _safe_relative_copy_path(root: str, relative: str) -> Path:
     prefix = root.strip("/").replace("/", "__") or "root"
     return Path(prefix) / relative
+
+
+def _copy_task_docs(root: Path, staging: Path) -> list[dict[str, Any]]:
+    """Copy the task files of the workspaces under `root`; one whose workspace is removed meanwhile is left out."""
+    copied = []
+    for entry in _task_artifact_docs(root):
+        copy_path = Path("task-docs") / entry["relative_path"]
+        if (staging / copy_path).exists():
+            copy_path = Path("task-docs") / _safe_relative_copy_path(str(root), entry["relative_path"])
+        try:
+            (staging / copy_path).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(entry["path"], staging / copy_path, follow_symlinks=False)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            raise RuntimeError(f"could not copy task artifact {entry['relative_path']}: {exc}") from None
+        copied.append({**entry, "copy_path": copy_path.as_posix()})
+    return copied
 
 
 def _task_artifact_docs(workspaces_root: Path) -> list[dict[str, Any]]:
