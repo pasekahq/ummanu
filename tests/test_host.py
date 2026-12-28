@@ -945,6 +945,32 @@ class LegacyHeadCompatibilityTests(unittest.TestCase):
             self.assertEqual(units.calls, [])
             self.assertFalse(manifest.exists())
 
+    def test_a_removed_unit_leaves_no_failed_state_whether_or_not_it_had_one(self):
+        instance = {
+            "host": {"unit_prefix": "ummanu-", "components": {"dispatcher-production": {"enabled": False}}}
+        }
+        memory = next(unit for unit in SHIPPED_UNITS if unit.name == "ummanu-memory.service")
+        name = "ummanu-retired.service"
+        retired = host._resource(f"systemd:unit:{name}", "unit", name, {"installable": "yes"})
+        for failed in (True, False):
+            with self.subTest(failed=failed), tempfile.TemporaryDirectory() as tmp:
+                units = FakeUnitInstaller({retired.name: b"retired\n"})
+                units.failed = {retired.name} if failed else set()
+                result = apply_host(
+                    ApplyInputs(
+                        instance,
+                        [],
+                        HostInventory(units=set(units.files)),
+                        [retired],
+                        Path(tmp) / "host-managed.json",
+                        [memory],
+                    ),
+                    units=units,
+                )
+                self.assertTrue(result.ok, result.render())
+                self.assertEqual(units.failed, set())
+                self.assertIn(("install", memory.name), units.calls)
+
     def test_legacy_head_service_and_ownership_survive_apply_and_config_removal(self):
         instance = {
             "host": {"unit_prefix": "ummanu-", "components": {"dispatcher-production": {"enabled": False}}}
@@ -1389,6 +1415,26 @@ class LiveSourceErrorTests(unittest.TestCase):
         result = RuntimeHost().collect(expected)
         self.assertEqual(result.errors, {})
         self.assertEqual(result.inventory.unit_states["ummanu-memory.service"], ("disabled", "failed"))
+
+    def test_a_dead_unit_without_a_file_is_not_a_conflict_but_a_live_or_loaded_one_is(self):
+        class LoadedHost(LiveHostSource):
+            def _run(self, cmd):
+                rows = (
+                    "ummanu-gone.service not-found failed failed ummanu-gone.service\n"
+                    "ummanu-idle.service not-found inactive dead ummanu-idle.service\n"
+                    "ummanu-running.service not-found active running ummanu-running.service\n"
+                    "ummanu-stray.service loaded failed failed Stray\n"
+                )
+                return _cmd(stdout=rows if cmd[1] == "list-units" else "")
+
+        expected = Expectations(unit_prefix="ummanu-")
+        result = LoadedHost().collect(expected)
+        self.assertEqual(result.errors, {})
+        changes = plan_changes([], result.inventory, [], "ummanu-")
+        self.assertEqual(
+            [(change.name, change.action) for change in changes],
+            [("ummanu-running.service", "conflict"), ("ummanu-stray.service", "conflict")],
+        )
 
     def test_systemctl_stderr_is_a_failure(self):
         host = self._host(

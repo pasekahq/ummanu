@@ -247,7 +247,8 @@ selected. The dispatcher answers `invalid_heads`; the fix is `ummanu upgrade`.
 
 `reconcile apply` writes only what the managed manifest confirms. A name under the unit prefix that is in
 neither the plan nor the manifest is a conflict, and any conflict aborts the run before the first write.
-Resolve it:
+A stopped or failed unit whose file is gone (`not-found` in `systemctl list-units`) is not on the host and
+is no conflict. Resolve one:
 
 - the unit is ours and matches the packaged file byte for byte:
   `ummanu reconcile adopt --instance <dir> --logical-id systemd:unit:<name> --yes`;

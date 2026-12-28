@@ -12,6 +12,7 @@ what is installed. A resource that failed to install is never recorded.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import pwd
@@ -107,6 +108,10 @@ class UnitInstaller(ABC):
 
     @abstractmethod
     def remove(self, name: str) -> None: ...
+
+    @abstractmethod
+    def reset_failed(self, name: str) -> None:
+        """Drop the failed state systemd keeps for a unit. Fails when the unit is not loaded."""
 
     @abstractmethod
     def daemon_reload(self) -> None: ...
@@ -225,6 +230,9 @@ class SystemdUnitInstaller(UnitInstaller):
 
     def remove(self, name: str) -> None:
         self._run(["rm", "-f", str(self.unit_dir / name)], f"remove {name}")
+
+    def reset_failed(self, name: str) -> None:
+        self._run(["systemctl", "reset-failed", name], f"reset-failed {name}")
 
     def daemon_reload(self) -> None:
         self._run(["systemctl", "daemon-reload"], "daemon-reload")
@@ -599,6 +607,9 @@ def _apply_change(
             if _was_installable(owned):
                 units.disable(change.name)
             units.remove(change.name)
+            # Tidiness only: a unit that never failed may be unloaded already, which is an error here.
+            with contextlib.suppress(HostCommandError):
+                units.reset_failed(change.name)
             return True
         unit = packaged_by_name.get(change.name)
         if unit is None:

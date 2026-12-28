@@ -16,6 +16,7 @@ class FakeUnitInstaller:
         self.enabled = set(active or set())
         self.calls: list[tuple[str, str]] = []
         self.fail_on: set[str] = set()
+        self.failed: set[str] = set()
         # The units whose file changed since the last successful daemon-reload.
         self.not_reloaded: set[str] = set()
         self.identities = {name: self._new_identity() for name in self.active if name.endswith(".service")}
@@ -43,6 +44,12 @@ class FakeUnitInstaller:
         self.calls.append(("remove", name))
         self.files.pop(name, None)
         self.not_reloaded.discard(name)
+
+    def reset_failed(self, name: str) -> None:
+        if name not in self.failed:
+            raise HostCommandError(f"reset-failed {name}: systemctl exited 1")
+        self.calls.append(("reset-failed", name))
+        self.failed.discard(name)
 
     def daemon_reload(self) -> None:
         if "daemon-reload" in self.fail_on:

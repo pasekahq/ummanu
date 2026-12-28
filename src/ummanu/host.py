@@ -968,6 +968,9 @@ class LiveHostSource(HostSource):
             return set(), {}, {}, reason
         for line in loaded.stdout.splitlines():
             fields = line.split()
+            # systemd keeps listing a failed unit whose file is gone; nothing of it is left on the host.
+            if fields[1:3] in (["not-found", "failed"], ["not-found", "inactive"]):
+                continue
             if fields and fields[0].startswith(prefix):
                 names.add(fields[0])
         states: dict[str, tuple[str, str]] = {}
