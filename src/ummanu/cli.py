@@ -841,7 +841,8 @@ def run_status(args: argparse.Namespace) -> int:
         print(json.dumps(snapshot, sort_keys=True))
         return 0
     print(f"Ummanu status: {snapshot['installation']['name'] or 'unnamed'}")
-    print(f"active attempts: {len(snapshot['dispatcher']['active_attempts'])}")
+    state_error = snapshot["dispatcher"]["state_error"]
+    print(f"active attempts: {'unknown' if state_error else len(snapshot['dispatcher']['active_attempts'])}")
     capacity = snapshot["installation"]["capacity"]
     code = ", ".join(f"{project} {cap}" for project, cap in sorted(capacity["code_concurrency"].items()))
     print(
@@ -859,7 +860,7 @@ def run_status(args: argparse.Namespace) -> int:
     observers = snapshot["dispatcher"]["observers"]
     live = sum(1 for observer in observers if observer["alive"])
     print(interactive_workspace.status_line(snapshot["installation"]["interactive_workspace"]))
-    print(f"sprint observers: {live} live of {len(observers)}")
+    print(f"sprint observers: {'unknown' if state_error else f'{live} live of {len(observers)}'}")
     sprint_status = snapshot["installation"]["sprints"]
     if sprint_status["error"]:
         print(f"sprints: unavailable ({sprint_status['error']['message']})")
@@ -872,8 +873,8 @@ def run_status(args: argparse.Namespace) -> int:
     # What a tick and a checkpoint cost, as the dispatcher and the checkpoint run recorded it
     # (docs/operations/timing.md, "Where the durations are").
     last_tick = snapshot["dispatcher"]["last_tick"]
-    if snapshot["dispatcher"]["state_error"]:
-        print(f"last tick: unknown ({snapshot['dispatcher']['state_error']})")
+    if state_error:
+        print(f"last tick: unknown ({state_error})")
     elif last_tick is None:
         print("last tick: none recorded")
     else:

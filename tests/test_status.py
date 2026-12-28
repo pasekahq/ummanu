@@ -923,9 +923,12 @@ class DispatcherStateFileTests(unittest.TestCase):
                 self.assertIn(named, found["doctor"][1])
                 self.assertIn(f"last tick: unknown ({named}", found["status"][1])
                 self.assertNotIn("none recorded", found["status"][1])
+                self.assertIn("active attempts: unknown\n", found["status"][1])
+                self.assertIn("sprint observers: unknown\n", found["status"][1])
                 snapshot = json.loads(found["status json"][1])
                 self.assertEqual(validate(snapshot, "status", "status.json"), [])
                 self.assertIn(named, snapshot["dispatcher"]["state_error"])
+                self.assertEqual(snapshot["dispatcher"]["phase"], "unavailable")
 
     def test_a_missing_state_file_is_not_a_problem(self) -> None:
         found = self.outputs(None)

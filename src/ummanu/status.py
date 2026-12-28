@@ -155,9 +155,9 @@ def collect_status(
             ),
         },
         "dispatcher": {
-            # Why the state file could not be read; every other field here is then blank, not a fact.
+            # Why the state file could not be read; every field taken from it is then blank, not a fact.
             "state_error": state_error,
-            "phase": _text(production.get("phase")) or "new",
+            "phase": "unavailable" if state_error else _text(production.get("phase")) or "new",
             "active_attempts": _attempts(production, probe_panels=probe_panels),
             "observers": _observers(production),
             "pause": _pause_status(data_dir, production),
