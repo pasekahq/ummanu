@@ -16,7 +16,9 @@ from unittest import mock
 
 from tests.head_registry import write_installed_pair
 from ummanu import state_repo
+from ummanu.backup import BackupResult
 from ummanu.cli import MEMORY_EXIT_PERMISSION, build_parser, main
+from ummanu.data import DataExport
 from ummanu.memory.canon import canon_revision, fact_content_hash, parse_fact_text
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -523,9 +525,10 @@ class CliTests(unittest.TestCase):
             )
 
             with mock.patch("ummanu.backup.create_backups") as create:
+                exports = {"artifacts": DataExport(Path("/tmp/a.json"), 3, "ws", (("/ws", 2),), ("/gone",))}
                 create.return_value = [
-                    mock.Mock(archive=Path("/tmp/core.tar"), manifest={"version": 1, "backup_kind": "core"}),
-                    mock.Mock(archive=Path("/tmp/full.tar"), manifest={"version": 1, "backup_kind": "full"}),
+                    BackupResult(Path("/tmp/core.tar"), {"version": 1, "backup_kind": "core"}, exports),
+                    BackupResult(Path("/tmp/full.tar"), {"version": 1, "backup_kind": "full"}, exports),
                 ]
                 code, output = self.run_cli(
                     [
@@ -541,6 +544,7 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 0, output)
         self.assertIn("kind: core", output)
         self.assertIn("kind: full", output)
+        self.assertEqual(output.count("  2 from /ws\n  warning: /gone does not exist"), 1)
         self.assertEqual(create.call_args.kwargs["backup_kinds"], ("core", "full"))
 
     def test_data_init_generates_manifest_that_doctor_finds(self):
@@ -1237,10 +1241,13 @@ class CliTests(unittest.TestCase):
                 ]
             )
             inventory_exists = (data_dir / "transcripts" / "inventory.json").is_file()
+            _, artifacts_output = self.run_cli(["data", "export-artifacts", "--instance", str(instance_dir)])
 
         self.assertEqual(code, 0, output)
         self.assertIn("transcripts: 1", output)
         self.assertTrue(inventory_exists)
+        self.assertIn(f"1 from {transcript_root.resolve()}", output)
+        self.assertIn(f"warning: {data_dir.resolve() / 'workspaces'} does not exist", artifacts_output)
 
     def test_doctor_reports_bad_nested_field_with_path(self):
         with tempfile.TemporaryDirectory() as tmpdir:

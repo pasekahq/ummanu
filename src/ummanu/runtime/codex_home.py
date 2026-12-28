@@ -78,19 +78,19 @@ def managed_codex_homes(data_dir: Path | None) -> tuple[Path, ...]:
 _LEGACY_SESSIONS = Path(".config") / "orca" / "codex-runtime-home" / "home" / "sessions"
 
 
-def session_roots() -> list[Path]:
-    """Every `sessions/` a reader of this installation's Codex rollouts has to scan.
+def session_roots(data_dir: str | os.PathLike[str] | None = None) -> list[Path]:
+    """Every `sessions/` a reader of the Codex rollouts of `data_dir` (default `selected_data_dir()`) scans.
 
     The resolved launch home first, then the data-dir home and the legacy Orca home when present,
     each once (symlinks resolved). The legacy home is only read (`_LEGACY_SESSIONS`).
     """
     candidates: list[Path] = []
-    try:
-        candidates.append(Path(installation_codex_home().path) / "sessions")
-    except CodexHomeLoginMissing:
-        # No launchable home: still scan whatever sessions exist.
-        pass
-    data_home = data_dir_codex_home(selected_data_dir())
+    target = Path(data_dir).expanduser() if data_dir is not None else selected_data_dir()
+    # Without a launchable home, still scan whatever sessions exist.
+    launch_home = installation_codex_dir(target)
+    if launch_home is not None:
+        candidates.append(launch_home / "sessions")
+    data_home = data_dir_codex_home(target)
     if data_home is not None:
         candidates.append(data_home / "sessions")
     candidates.append(Path.home() / _LEGACY_SESSIONS)

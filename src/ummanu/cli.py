@@ -19,6 +19,7 @@ from ummanu.runtime.paths import (
 )
 
 if TYPE_CHECKING:
+    from ummanu.data import DataExport
     from ummanu.head_health import HeadReadiness
     from ummanu.host import CollectResult, KindDiff
 
@@ -2048,6 +2049,13 @@ def run_data_init(args: argparse.Namespace) -> int:
     return 0
 
 
+def _print_export_sources(result: DataExport) -> None:
+    for root, count in result.found:
+        print(f"  {count} from {root}")
+    for root in result.missing:
+        print(f"  warning: {root} does not exist; nothing was exported from it")
+
+
 def run_data_export(args: argparse.Namespace) -> int:
     from ummanu.data import export_all
 
@@ -2064,6 +2072,7 @@ def run_data_export(args: argparse.Namespace) -> int:
     for name in ("board", "memory", "runs", "transcripts", "artifacts"):
         result = exports[name]
         print(f"{name}: {result.count} -> {result.path}")
+        _print_export_sources(result)
     print("status: ok")
     return 0
 
@@ -2454,6 +2463,7 @@ def run_export_transcripts(args: argparse.Namespace) -> int:
         print(f"ummanu data export-transcripts: {exc}")
         return 1
     print(f"transcripts: {result.count}")
+    _print_export_sources(result)
     print(f"inventory: {result.path}")
     print("status: ok")
     return 0
@@ -2471,6 +2481,7 @@ def run_export_artifacts(args: argparse.Namespace) -> int:
         print(f"ummanu data export-artifacts: {exc}")
         return 1
     print(f"artifacts: {result.count}")
+    _print_export_sources(result)
     print(f"inventory: {result.path}")
     print("status: ok")
     return 0
@@ -2491,6 +2502,10 @@ def run_backup_create(args: argparse.Namespace) -> int:
         print(f"ummanu backup create: {exc}")
         return 1
 
+    for name, export in results[0].exports.items():
+        if export.found or export.missing:
+            print(f"{name}: {export.count}")
+            _print_export_sources(export)
     for result in results:
         print(f"archive: {result.archive}")
         print(f"kind: {result.manifest.get('backup_kind', 'full')}")

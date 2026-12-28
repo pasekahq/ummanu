@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import tempfile
@@ -1611,6 +1612,64 @@ class ExportTests(unittest.TestCase):
                 "ummanu/354-backup-create-verify/TASK.md",
             ],
         )
+
+    def test_exports_read_the_current_layout_beside_the_legacy_places(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            data_dir, claude, orca = root / "ummanu-data", root / "claude", root / "orca"
+            sessions = data_dir / "codex-home" / "sessions"
+            for path in (
+                claude / "project" / "one.jsonl",
+                sessions / "2026" / "rollout-two.jsonl",
+                data_dir / "workspaces" / "ummanu" / "7-current" / "TASK.md",
+                data_dir / "workspaces" / "ummanu" / "7-current" / "REVIEW.md",
+                orca / "ummanu" / "7-current" / "TASK.md",
+            ):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(f"{path}\n", encoding="utf-8")
+
+            with (
+                mock.patch.dict(os.environ),
+                mock.patch.object(data_module, "CLAUDE_PROJECTS_DIR", claude),
+                mock.patch.object(data_module, "CODEX_SESSIONS_DIR", root / "no-codex"),
+                mock.patch.object(data_module, "ORCA_WORKSPACES_ROOT", orca),
+            ):
+                for name in ("UMMANU_DATA_DIR", "UMMANU_INSTANCE", "UMMANU_CODEX_HOME", "TA_CODEX_HOME"):
+                    os.environ.pop(name, None)
+                transcripts = export_transcripts(data_dir, copy=True)
+                artifacts = export_artifacts(data_dir)
+                shutil.rmtree(data_dir / "workspaces")
+                without_workspaces = export_artifacts(data_dir)
+
+            copies = {path.name for path in (data_dir / "transcripts" / "copies").rglob("*.jsonl")}
+
+        self.assertEqual(copies, {"one.jsonl", "rollout-two.jsonl"})
+        self.assertEqual(dict(transcripts.found), {str(claude): 1, str(sessions): 1})
+        self.assertEqual(transcripts.missing, ())
+        self.assertEqual(dict(artifacts.found), {str(data_dir / "workspaces"): 2, str(orca): 1})
+        self.assertEqual(artifacts.missing, ())
+        self.assertEqual(without_workspaces.missing, (str(data_dir / "workspaces"),))
+
+    def test_task_docs_of_one_name_in_two_roots_are_both_copied(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            data_dir, orca = root / "ummanu-data", root / "orca"
+            for workspaces, text in ((data_dir / "workspaces", "current"), (orca, "legacy")):
+                (workspaces / "ummanu" / "7-card").mkdir(parents=True)
+                (workspaces / "ummanu" / "7-card" / "TASK.md").write_text(text, encoding="utf-8")
+
+            with mock.patch.object(data_module, "ORCA_WORKSPACES_ROOT", orca):
+                export_artifacts(data_dir)
+
+            artifacts_dir = data_dir / "artifacts"
+            inventory = json.loads((artifacts_dir / "inventory.json").read_text(encoding="utf-8"))
+            copied = {entry["path"]: (artifacts_dir / entry["copy_path"]).read_text(encoding="utf-8")
+                      for entry in inventory["artifacts"]}
+
+        self.assertEqual(copied, {
+            str(data_dir / "workspaces" / "ummanu" / "7-card" / "TASK.md"): "current",
+            str(orca / "ummanu" / "7-card" / "TASK.md"): "legacy",
+        })
 
     def test_export_all_passes_copy_transcripts_once(self):
         with tempfile.TemporaryDirectory() as tmpdir:

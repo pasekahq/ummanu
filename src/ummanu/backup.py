@@ -53,6 +53,7 @@ PRODUCT_REPO_ROOT = Path(__file__).resolve().parents[2]
 class BackupResult:
     archive: Path
     manifest: dict[str, Any]
+    exports: dict[str, DataExport]
 
 
 def create_backups(
@@ -184,7 +185,7 @@ def create_backups(
                         + "; ".join(verified.findings)
                     )
                 staged.append(plain_archive)
-                results.append(BackupResult(archive=final_archive, manifest=manifest))
+                results.append(BackupResult(final_archive, manifest, exports))
             for plain_archive, final_archive in zip(staged, final_archives, strict=True):
                 os.replace(plain_archive, final_archive)
             fsync_directory(backups_dir)
