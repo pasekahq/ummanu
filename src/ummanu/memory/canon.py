@@ -20,7 +20,7 @@ import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, ClassVar
 
 import yaml
 
@@ -91,6 +91,12 @@ def scope_for_relative(path: Path) -> str:
     return "global" if top == "global" else f"project:{top}"
 
 
+class _TextLoader(yaml.SafeLoader):
+    """Safe YAML whose plain scalars stay the text they were written as; only the merge key keeps its meaning."""
+
+    yaml_implicit_resolvers: ClassVar = {"<": yaml.SafeLoader.yaml_implicit_resolvers["<"]}
+
+
 def parse_frontmatter(raw: str) -> tuple[dict[str, Any], str]:
     """Split a fact on whole ``---`` lines, preserving the body's line endings.
 
@@ -107,6 +113,7 @@ def parse_frontmatter(raw: str) -> tuple[dict[str, Any], str]:
     block = raw[opening.end() : closing.start()]
     try:
         loaded = yaml.safe_load(block)
+        as_written = yaml.load(block, Loader=_TextLoader)
     except (yaml.YAMLError, ValueError):
         raise MemoryValidationError("fact frontmatter is invalid YAML") from None
     if loaded is None:
@@ -114,7 +121,7 @@ def parse_frontmatter(raw: str) -> tuple[dict[str, Any], str]:
     if not isinstance(loaded, dict):
         raise MemoryValidationError("fact frontmatter must be a mapping")
     if loaded.get("tags") is not None:
-        loaded["tags"] = yaml.load(block, Loader=yaml.BaseLoader).get("tags")
+        loaded["tags"] = as_written["tags"]
     return {str(key): value for key, value in loaded.items()}, raw[closing.end() :]
 
 
@@ -122,11 +129,11 @@ def parse_fact_text(raw: str, path: str | Path, fact_id: str | None = None) -> d
     rel = Path(path)
     meta, body = parse_frontmatter(raw)
     tags = meta.get("tags")
-    if isinstance(tags, str):
-        tag_text = tags
+    # A stored fact with a nested tag still indexes: one fact must not stop the load of the others.
+    if isinstance(tags, (list, dict)):
+        tag_text = ",".join(map(str, tags)) or None
     else:
-        # A stored fact with a nested tag still indexes: one fact must not stop the load of the others.
-        tag_text = ",".join(map(str, tags)) if tags else None
+        tag_text = None if tags is None else str(tags)
     return {
         "id": fact_id or str(rel.with_suffix("")),
         "path": str(rel),

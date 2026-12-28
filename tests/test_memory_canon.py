@@ -830,13 +830,18 @@ class FactFormatRoundTripTests(CanonCase):
 
     def test_tags_yaml_reads_as_other_types_are_stored_and_indexed_as_written(self):
         written = {}
-        for slug, tags in (("typed", "[web, 8787, on, 2026-01-02, 1:30]"), ("scalar", "8787")):
+        cases = (
+            ("typed", "tags: [web, 8787, on, 2026-01-02, 1:30]"),
+            ("scalar", "tags: 8787"),
+            ("merged", "<<: {tags: [web, 8787]}"),
+        )
+        for slug, tags in cases:
             proposal = propose_memory_fact(
                 self.data_dir,
                 actor=ACTOR,
                 scope="global",
                 slug=slug,
-                fact_file=self.fact_file(f"---\nsource: {ACTOR}\ntags: {tags}\n---\nBody\n"),
+                fact_file=self.fact_file(f"---\nsource: {ACTOR}\n{tags}\n---\nBody\n"),
             )
             commit_memory_proposal(self.data_dir, self.instance, actor=ACTOR, propose_id=proposal.propose_id)
             text = (self.facts / "global" / f"{slug}.md").read_text(encoding="utf-8")
@@ -850,11 +855,12 @@ class FactFormatRoundTripTests(CanonCase):
             {
                 "typed": (["web", "8787", "on", "2026-01-02", "1:30"], "web,8787,on,2026-01-02,1:30"),
                 "scalar": ("8787", "8787"),
+                "merged": (["web", "8787"], "web,8787"),
             },
         )
 
     def test_a_nested_tag_is_refused_by_the_writer(self):
-        for tags in ("[web, [a, b]]", "[{a: b}]", "{a: b}"):
+        for tags in ("[web, [a, b]]", "[{a: b}]", "{a: b}", "&loop [web, *loop]"):
             with self.subTest(tags=tags), self.assertRaisesRegex(MemoryValidationError, "flat list"):
                 propose_memory_fact(
                     self.data_dir,
@@ -871,6 +877,7 @@ class FactVerificationTests(CanonCase):
             {
                 "global/typed.md": f"---\nsource: {ACTOR}\ntags: [web, 8787, on]\n---\nBody\n",
                 "global/nested.md": f"---\nsource: {ACTOR}\ntags: [web, [a, 1]]\n---\nBody\n",
+                "global/explicit.md": f"---\nsource: {ACTOR}\ntags: !!int 8787\n---\nBody\n",
             }
         )
         write_index(
