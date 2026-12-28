@@ -462,13 +462,15 @@ class CloseDispositionPlanTests(SprintWriterFixture):
         "cards": [{"ref": "ummanu-3", "verdict": "done", "reason": "reviewed green"}],
     }
 
-    def close(self, role: str, actor: str) -> tuple[Any, mock.MagicMock, mock.MagicMock, mock.MagicMock]:
-        """One un-mocked close down to staging, over a sprint with a Done card and one in Assessment."""
+    def close(
+        self, role: str, actor: str, state: str = "assessment"
+    ) -> tuple[Any, mock.MagicMock, mock.MagicMock, mock.MagicMock]:
+        """One un-mocked close down to staging, over a sprint with a Done card and one in `state`."""
         store = mock.MagicMock(name="issues")
         store.show_issue.return_value = {"closed": False, "close_reason": ""}
         cards = [
             {"ref": "ummanu-2", "state": "done", "sprint": SPRINT},
-            {"ref": "ummanu-3", "state": "assessment", "sprint": SPRINT},
+            {"ref": "ummanu-3", "state": state, "sprint": SPRINT},
         ]
         sprint = {
             "id": "sprint_postgres_1465",
@@ -512,6 +514,18 @@ class CloseDispositionPlanTests(SprintWriterFixture):
         writer.archive.assert_not_called()
         writer.move.assert_not_called()
         self.audit.stage.assert_not_called()
+
+    def test_no_role_disposes_a_card_in_post_merge_ci_by_a_close(self) -> None:
+        for role, actor in (("observer", "observer"), ("po", "vladmesh-ummanu")):
+            with self.subTest(role=role), as_observer(SPRINT) if role == "observer" else contextlib.nullcontext():
+                refused, begin, store, writer = self.close(role, actor, "post_merge_ci")
+                self.assertIsInstance(refused, TaskError)
+                self.assertEqual(refused.code, "close_plan_forbidden")
+                self.assertIn("ummanu-3 (in post_merge_ci, done)", refused.message)
+                self.assertIn("task dispose-post-merge", refused.message)
+                begin.assert_not_called()
+                store.close_issue.assert_not_called()
+                writer.move.assert_not_called()
 
     def test_the_same_plan_as_a_po_close_under_the_override_is_staged(self) -> None:
         answer, begin, _store, _writer = self.close("po", "vladmesh-ummanu")

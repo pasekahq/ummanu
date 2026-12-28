@@ -10,7 +10,7 @@ from typing import Any
 from ummanu._fsutil import held_lock
 from ummanu.board import owner_events, sprint_dod
 from ummanu.board.card_transitions import CardTransitionForbidden, card_transition
-from ummanu.board.models import IssueKind, IssuePriority
+from ummanu.board.models import CardState, IssueKind, IssuePriority
 from ummanu.board.roles import Role
 from ummanu.board.sprint_close import (
     SprintCloseConflict,
@@ -450,8 +450,8 @@ class SprintLifecycleMixin:
     ) -> None:
         """Refuse the whole plan before any write if one step of it cannot happen.
 
-        Each card disposition must be a `card_transition` edge of the closing role, and no card may have
-        live dispatcher work.
+        Each card disposition must be a `card_transition` edge of the closing role, no card may leave
+        Post-merge CI by a close, and none may have live dispatcher work.
         """
         from ummanu.sprint_close import ALREADY_CLOSED, ALREADY_MOVED, DISPOSITION_TARGETS, KEEP_OPEN
 
@@ -465,21 +465,33 @@ class SprintLifecycleMixin:
         if not plan.cards:
             return
         forbidden = []
+        watched = []
         for entry in plan.cards:
             target = "" if entry.verdict == ALREADY_MOVED else DISPOSITION_TARGETS[entry.verdict]
             source = str(states.get(entry.ref) or "")
             if not target or source == target:
                 continue
+            named = f"{entry.ref} (in {source or 'an unknown column'}, {entry.verdict})"
+            # The table holds the Post-merge CI exit only for `task dispose-post-merge`.
+            if source == CardState.POST_MERGE_CI:
+                watched.append(named)
+                continue
             try:
                 card_transition(role, source, target)
             except (CardTransitionForbidden, ValueError):
-                forbidden.append(f"{entry.ref} (in {source or 'an unknown column'}, {entry.verdict})")
-        if forbidden:
+                forbidden.append(named)
+        if forbidden or watched:
+            hints = []
+            if forbidden:
+                hints.append("decide it with `task decide` (or move it) before closing")
+            if watched:
+                hints.append(
+                    "a card in Post-merge CI leaves it on a green result; close a non-green one with "
+                    "`task dispose-post-merge` first"
+                )
             raise TaskError(
                 "close_plan_forbidden",
-                f"a {role} close cannot move "
-                + ", ".join(forbidden)
-                + "; decide it with `task decide` (or move it) before closing",
+                f"a {role} close cannot move {', '.join(forbidden + watched)}; {'; '.join(hints)}",
                 3,
             )
         writer = TaskWriter(self.client, data_dir=self.data_dir)
