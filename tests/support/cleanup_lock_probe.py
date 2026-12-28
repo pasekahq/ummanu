@@ -181,6 +181,7 @@ TICK_WORK: dict[str, tuple[Any, Any]] = {
 #: The probe's work: one active card advanced and the claim path, each through its abort-only runtime.
 PROBE_WORK: dict[str, tuple[Any, Any]] = {
     "_probe_runtime": (production, None),
+    "preview_observer_fence": (production, {"outcomes": []}),
     "_production_tasks": (production, [{"ref": "sample-1"}]),
     "_production_tick_active": (production, {"status": "ok", "step": "advance"}),
     "_production_claim_ready": (production, None),

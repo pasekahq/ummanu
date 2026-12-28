@@ -286,8 +286,9 @@ that is the dispatcher-owned exact-SHA CI run ([Testing](../TESTING.md)). When a
 recovery, memory, the local-PTY runtime or the board seam, run that suite directly, for example `python3
 scripts/ci_test_shards.py packaging`.
 
-`--probe` is a real dry tick: same lock, guards, card scan and decisions, but the first write aborts and is
-reported as what the next tick would do.
+`--probe` is a real dry tick: same lock, guards, observer fence, card scan and decisions, but the first write
+of a card, or the first host action that is not a read, aborts and is reported as what the next tick would do.
+A card the fence holds is reported as skipped.
 
 ### Worker-local broad receipt
 

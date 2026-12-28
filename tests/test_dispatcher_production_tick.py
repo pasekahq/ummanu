@@ -18,6 +18,7 @@ from ummanu._fsutil import try_file_lock, write_json
 from ummanu.checkpoint import CheckpointResult
 from ummanu.dispatch.gate import GateResult
 from ummanu.dispatch.host_runtime.catalog import InstanceCatalog
+from ummanu.dispatch.production import ProbeAbort, _probe_runtime
 from ummanu.dispatch.state import attempt_request_id as _attempt_request_id
 from ummanu.dispatch.watchdog import pid_file_path, stall_seconds
 from ummanu.head_health import HeadReadiness
@@ -1045,6 +1046,58 @@ class DispatcherProductionTickTests(DispatcherRuntimeCase, unittest.TestCase):
         self.assertEqual(result["status"], "ok")
         self.assertEqual(result["active"], ["ummanu-510"])
         self.assertEqual(self.host.prepared, [])
+
+    def lose_the_claim(self) -> None:
+        """Bring the first card's worker up, then leave its record naming another claim than the board."""
+        self.runtime.production_tick()
+        payload = self.runtime.production_state.load()
+        payload["records"]["ummanu-510"]["worker"] = "another-worker"
+        self.runtime.production_state.save(payload)
+        self.host.calls.clear()
+
+    def test_probe_reports_the_stop_of_a_card_with_a_claim_mismatch_and_stops_nothing(self) -> None:
+        self.lose_the_claim()
+
+        result = self.runtime.production_probe()
+
+        self.assertEqual([call for call in self.host.calls if call.startswith("stop")], [])
+        [entry] = [entry for entry in result["would"] if entry["ref"] == "ummanu-510"]
+        self.assertEqual(entry["operation"], "stop_head")
+
+    def test_probe_stops_no_head_of_a_card_moved_back_to_ready(self) -> None:
+        self.runtime.production_tick()
+        self.writer.move(
+            role="po", actor="operator", reference="ummanu-510", target="ready", reason="start over"
+        )
+        self.host.calls.clear()
+
+        result = self.runtime.production_probe()
+
+        self.assertEqual([call for call in self.host.calls if call.startswith("stop")], [])
+        self.assertIn("stop_head", [entry["operation"] for entry in result["would"]])
+
+    def test_probe_leaves_the_cards_of_a_fenced_sprint_alone_and_records_no_fence(self) -> None:
+        self.lose_the_claim()
+        before = self.runtime.production_state.load()
+        # An open sprint without observer metadata: the tick fences it.
+        self.sprints.list = lambda *args, **kwargs: [{"ref": "sprint:1", "reservations": ["ummanu"]}]
+
+        result = self.runtime.production_probe()
+
+        [entry] = [entry for entry in result["would"] if entry["ref"] == "ummanu-510"]
+        self.assertEqual((entry["operation"], entry["step"]), ("none", "observer-fence"))
+        self.assertNotIn("claim", [entry["operation"] for entry in result["would"]])
+        self.assertEqual(self.host.calls, [])
+        self.assertEqual(self.writer.audit.events("sprint:1"), [])
+        self.assertEqual(self.runtime.production_state.load(), before)
+
+    def test_probe_refuses_a_host_method_it_does_not_know(self) -> None:
+        self.host.erase_everything = mock.Mock()
+
+        with self.assertRaises(ProbeAbort):
+            _probe_runtime(self.runtime).host.erase_everything()
+
+        self.host.erase_everything.assert_not_called()
 
     def test_production_run_backs_off_on_blocked_ticks(self) -> None:
         calls = []

@@ -38,7 +38,7 @@ from ummanu.dispatch.launch import (
     stop_launch_intent,
 )
 from ummanu.dispatch.observer import reconcile_observers
-from ummanu.dispatch.observer_fence import fenced_task, observer_fence
+from ummanu.dispatch.observer_fence import fenced_task, observer_fence, preview_observer_fence
 from ummanu.dispatch.observer_stop import retry_pending_observer_stops
 from ummanu.dispatch.observer_view import observer_snapshot
 from ummanu.dispatch.origin_returns import reconcile_origin_returns
@@ -758,48 +758,78 @@ class _ProbeWriter:
 
 
 class _ProbeHost:
-    """Stands in for the command host. Path arithmetic passes; effects abort.
+    """Stands in for the command host. The named reads pass; every other method aborts before it runs.
 
-    `gate_check` is an effect though it mostly reads: it runs the project's setup and test commands, far too
-    expensive for a health probe a timer may call every minute.
+    A new host method is therefore refused until it is listed here. `gate_check` is refused though it mostly
+    reads: it runs the project's setup and test commands, far too expensive for a health probe a timer may
+    call every minute.
     """
 
-    EFFECTS = (
-        "prepare_worker",
-        "prepare_observer",
-        "stop_observer",
-        "restart_worker",
-        # Settling an unresolved launch intent ends heads: a probe that did it would kill live ones.
-        "stop_workspace",
-        "stop_review",
-        "freeze_worker",
-        "retain_worker",
-        "resume_worker",
-        # Typing into a live head stops nothing but would interrupt a working worker.
-        "prompt_worker_report",
-        # The same for a mid-round comment pointer, which also rewrites the worker's TASK.md.
-        "deliver_worker_comments",
-        "verify_worker_result",
-        "gate_check",
-        "rerun_failed_ci",
-        "complete_green",
-        "teardown",
+    READS = frozenset(
+        {
+            "_prompt_document_path",
+            "base_commit",
+            "committing",
+            # An ingress writes only through the callbacks the probe's own runtime gives it, and those abort.
+            "configure_codex_provider_ingress",
+            "confirm_worker_retained",
+            "fence_cleanup_scopes",
+            "head_children",
+            "head_commit",
+            "head_handoffs",
+            "head_loss_reason",
+            "head_run_end",
+            "head_runtime_for",
+            "landed_merge_commit",
+            "local_run_snapshot_for_round",
+            "observer_activity_epoch",
+            "observer_pid_file",
+            "observer_provider_failure",
+            "observer_provider_progress",
+            "observer_status",
+            "observer_workspace",
+            "poll_codex_provider_ingress",
+            "production_runtime_provenance",
+            "project_git_access",
+            "provider_failure",
+            "provider_progress",
+            "published_shas",
+            "reconcile_reviewed_base_move",
+            "release_landed",
+            "restore_workspace",
+            "retained_local_run_snapshot_successor",
+            "retained_workspace_state",
+            "review_addressable",
+            "review_status",
+            "role_lifecycle_run",
+            "round_workspace",
+            "safe_recover_worker_continuation",
+            "supervisor_journal",
+            "worker_addressable",
+            "worker_admission",
+            "worker_comments",
+            "worker_handoff_floor",
+            "worker_handoff_started",
+            "worker_handoffs",
+            "worker_retained_alive",
+            "worker_retained_vanished",
+            "worker_status",
+            "worker_takes_comments",
+        }
     )
 
     def __init__(self, inner: Any) -> None:
         self._inner = inner
 
-    def restore_workspace(self, task: dict[str, Any], worker: str) -> str:
-        return self._inner.restore_workspace(task, worker)
-
     def __getattr__(self, name: str) -> Any:
-        if name in self.EFFECTS:
+        value = getattr(self._inner, name)
+        if name in self.READS or not callable(value):
+            return value
 
-            def effect(*args: Any, **kwargs: Any) -> Any:
-                raise ProbeAbort(name, {})
+        def effect(*args: Any, **kwargs: Any) -> Any:
+            raise ProbeAbort(name, {})
 
-            return effect
-        return getattr(self._inner, name)
+        return effect
 
 
 class _ProbePo:
@@ -879,8 +909,8 @@ def production_probe(runtime: Any) -> dict[str, Any]:
     """Run the tick's per-card decisions with every write replaced by an abort.
 
     The health gate: it takes the real tick's singleton lock and mutation guard and runs the same
-    `_tick_task` and claim decisions, except that the first write per task raises instead of landing. It
-    evaluates neither the observer fence nor reconciliation.
+    `_tick_task` and claim decisions, except that the first write per task raises instead of landing. A card
+    the observer fence would hold is reported as skipped. Reconciliation is not evaluated.
     """
     with try_file_lock(runtime.production_state.tick_lock) as acquired:
         if not acquired:
@@ -911,10 +941,25 @@ def production_probe(runtime: Any) -> dict[str, Any]:
         records = runtime.production_state.records(payload)
         would: list[dict[str, Any]] = []
         errors: list[dict[str, str]] = []
+        fence = preview_observer_fence(probe, dict(payload), pause_mode=str(pause.get("mode") or ""))
+        would.extend(
+            {"ref": "", "operation": "error", "code": outcome["action"], "message": outcome["reason"]}
+            for outcome in fence["outcomes"]
+        )
 
         active = _production_tasks(runtime, set(ACTIVE_STATES))
         for task in active:
             if is_steward_report(task):
+                continue
+            if fenced_task(fence, task):
+                would.append(
+                    {
+                        "ref": str(task.get("ref") or ""),
+                        "operation": "none",
+                        "status": "skipped",
+                        "step": "observer-fence",
+                    }
+                )
                 continue
             would.append(_probe_one(probe, task, dict(records), dict(payload)))
 
@@ -925,7 +970,7 @@ def production_probe(runtime: Any) -> dict[str, Any]:
         # always probed and reported as its own entry: an aborted probe cannot know whether an active task
         # would have closed a scope to claims. Under a drain the tick does not reach this path.
         if pause.get("mode") != "drain":
-            would.append(_probe_ready(probe, dict(records), dict(payload)))
+            would.append(_probe_ready(probe, dict(records), dict(payload), fence))
         for entry in would:
             if entry.get("code"):
                 errors.append(
@@ -981,9 +1026,10 @@ def _probe_ready(
     probe: Any,
     records: dict[str, DispatcherRecord],
     payload: dict[str, Any],
+    fence: dict[str, Any],
 ) -> dict[str, Any]:
     try:
-        outcome = _production_claim_ready(probe, records, payload)
+        outcome = _production_claim_ready(probe, records, payload, fence=fence)
     except ProbeAbort as abort:
         return {"ref": abort.detail.get("ref", ""), "operation": abort.operation, "detail": abort.detail}
     except Exception as exc:  # noqa: BLE001 - a probe reports a raise as its answer

@@ -64,15 +64,10 @@ def observer_fence(runtime: Any, payload: dict[str, Any], *, pause_mode: str = "
     Returns the fenced sprint refs, the projects they hold, the card refs to leave alone and the outcomes to
     report. An unreadable sprint board fences what the last readable pass saw (`_blind_fence`).
     """
-    snapshot = _snapshot(payload)
     try:
-        open_sprints = {
-            str(sprint.get("ref") or ""): sprint
-            for sprint in select_sprints(runtime.sprints, statuses={"open"})
-            if str(sprint.get("ref") or "")
-        }
+        open_sprints = _open_sprints(runtime)
     except (TaskError, HostError) as exc:
-        return _blind_fence(runtime, payload, snapshot, getattr(exc, "message", str(exc)))
+        return _blind_fence(runtime, payload, _snapshot(payload), getattr(exc, "message", str(exc)))
     observers = load_observers(payload)
     state = payload.get(FENCE_STATE)
     state = dict(state) if isinstance(state, dict) else {}
@@ -99,14 +94,43 @@ def observer_fence(runtime: Any, payload: dict[str, Any], *, pause_mode: str = "
     # What the next pass that cannot read the board falls back on.
     _put_snapshot(payload, open_sprints)
 
-    projects: set[str] = set()
-    for ref in fenced:
-        projects |= _sprint_projects(open_sprints[ref])
+    return {**_fence_scope(runtime, [open_sprints[ref] for ref in fenced]), "outcomes": outcomes}
+
+
+def preview_observer_fence(runtime: Any, payload: dict[str, Any], *, pause_mode: str = "") -> dict[str, Any]:
+    """The fence the next tick would hold; no episode, audit event or state is written.
+
+    `outcomes` names only an unreadable sprint board.
+    """
+    try:
+        open_sprints = _open_sprints(runtime)
+    except (TaskError, HostError) as exc:
+        return _blind_fence(runtime, payload, _snapshot(payload), getattr(exc, "message", str(exc)))
+    observers = load_observers(payload)
+    fenced = [
+        sprint
+        for ref, sprint in open_sprints.items()
+        if _sprint_verdict(runtime, sprint, observers.get(ref), pause_mode=pause_mode) is not None
+    ]
+    return {**_fence_scope(runtime, fenced), "outcomes": []}
+
+
+def _open_sprints(runtime: Any) -> dict[str, dict[str, Any]]:
     return {
-        "sprints": set(fenced),
+        str(sprint.get("ref") or ""): sprint
+        for sprint in select_sprints(runtime.sprints, statuses={"open"})
+        if str(sprint.get("ref") or "")
+    }
+
+
+def _fence_scope(runtime: Any, fenced: list[dict[str, Any]]) -> dict[str, set[str]]:
+    """What the fenced sprints hold: their refs, their projects and their cards."""
+    sprints = {str(sprint["ref"]) for sprint in fenced}
+    projects = {project for sprint in fenced for project in _sprint_projects(sprint)}
+    return {
+        "sprints": sprints,
         "projects": projects,
-        "refs": _fenced_card_refs(runtime, set(fenced), projects),
-        "outcomes": outcomes,
+        "refs": _fenced_card_refs(runtime, sprints, projects),
     }
 
 
