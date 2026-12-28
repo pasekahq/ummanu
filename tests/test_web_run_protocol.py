@@ -1017,7 +1017,34 @@ class SettlingTests(ProductRuntimeFixture):
         run = RunStore(self.data_dir).by_request("req-slow")
         self.assertTrue(run.ended)
         self.assertEqual(self.runtime.stops, [(run.run_id, ops_module.STOP_BRING_UP_FAILED)])
+        self.assertEqual(self.runtime.deliveries, [], "the head of an ended run is given no task")
         self.assertTrue(self.layer().run_state(run.run_id)["state"]["ended"])
+
+    def test_a_head_that_outlives_its_ended_run_holds_the_card_until_it_is_gone(self) -> None:
+        real = self.runtime.start
+
+        def late(*args: Any, run_id: str, **options: Any) -> Any:
+            self.clock += runs_module.DEFAULT_DEADLINE_SECONDS
+            self.layer().run_state(run_id)
+            return real(*args, run_id=run_id, **options)
+
+        alive = StopReceipt(status=HEAD_ALIVE, run=None, reason="the head outlived the stop")
+        with (
+            mock.patch.object(self.runtime, "start", side_effect=late),
+            mock.patch.object(self.runtime, "stop", return_value=alive),
+            self.assertRaises(RuntimeUnavailable),
+        ):
+            self.start(request_id="req-slow")
+        store = RunStore(self.data_dir)
+        run_id = store.by_request("req-slow").run_id
+        self.assertEqual(store.get(run_id).phase, UNRESOLVED)
+        with self.assertRaises(OwnerConflict):
+            self.start(request_id="req-early")
+
+        # The ending that was already published stays the ending.
+        state = self.layer().run_state(run_id)["state"]
+        self.assertTrue(state["ended"])
+        self.assertEqual(state["value"], "source_unavailable")
 
     def test_a_reader_does_not_settle_a_run_that_moved_on_since_it_looked(self) -> None:
         with mock.patch.object(ops_module, "provision", side_effect=RuntimeUnavailable("killed")):
@@ -1031,6 +1058,14 @@ class SettlingTests(ProductRuntimeFixture):
         after = lifecycle.advance(claimed, "settled", now=self.clock, reason=ops_module.STOP_DEADLINE)
 
         self.assertFalse(after.ended)
+        self.assertEqual(store.get(run_id).phase, RAISED)
+
+        # Nor does it put that run in doubt when it finds the head it cannot address.
+        Path(claimed.run_dir).mkdir(parents=True, exist_ok=True)
+        publish_heartbeat(
+            claimed.pid_file, {"run_id": run_id, "role": "worker", "task": "card:ummanu-run-1"}
+        )
+        lifecycle.advance(claimed, "settled", now=self.clock, reason=ops_module.STOP_DEADLINE)
         self.assertEqual(store.get(run_id).phase, RAISED)
 
     def _other_card_run(self) -> str:
@@ -1048,6 +1083,16 @@ class SettlingTests(ProductRuntimeFixture):
 
         self.assertFalse(self.layer().run_state(run_id)["state"]["ended"])
         self.assertEqual(RunStore(self.data_dir).get(run_id).phase, UNRESOLVED)
+
+    def test_a_claimed_run_whose_head_is_gone_ends_at_its_deadline(self) -> None:
+        with mock.patch.object(ops_module, "provision", side_effect=RuntimeUnavailable("killed")):
+            run_id = self._killed_starter()
+        run = RunStore(self.data_dir).get(run_id)
+        publish_heartbeat(run.pid_file, {"run_id": run_id, "role": "worker", "task": "card:ummanu-run-1"})
+        self.runtime.end(run_id, exit_code=0, signal=None)
+        self.clock += runs_module.DEFAULT_DEADLINE_SECONDS
+
+        self.assertTrue(self.layer().run_state(run_id)["state"]["ended"])
 
     def test_a_settled_run_says_the_same_thing_forever(self) -> None:
         document = self.start()

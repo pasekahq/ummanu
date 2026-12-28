@@ -248,7 +248,7 @@ class ProductRun:
 
     def in_doubt(self, reason: str) -> ProductRun:
         """The same run, recorded as one whose ownership could not be resolved."""
-        return replace(self, phase=UNRESOLVED, unresolved_reason=reason)
+        return replace(self, phase=UNRESOLVED, unresolved_reason=reason, ended=False)
 
     def settled_as(
         self,
@@ -259,9 +259,14 @@ class ProductRun:
         exit_status: dict[str, Any] | None = None,
         result: dict[str, Any] | None = None,
     ) -> ProductRun:
-        """The same run, settled. Idempotent: an already-settled run keeps its first settlement."""
+        """The same run, settled. Idempotent: an already-settled run keeps its first settlement.
+
+        So does one put in doubt after it: its `product_run.finished` event may be published already.
+        """
         if self.ended:
             return self
+        if self.settled_state:
+            return replace(self, phase=SETTLED, unresolved_reason="", ended=True)
         return replace(
             self,
             phase=SETTLED,
@@ -452,6 +457,23 @@ class RunStore:
                     raise RunStoreError(f"product run {run.run_id} has already ended, so it raises no head")
             self._write(run)
         return run
+
+    def doubt(self, run_id: str, reason: str, *, phase: str, spawned: bool) -> ProductRun:
+        """Record that a run's head could not be confirmed stopped, on the record as it is stored now.
+
+        A run that has left the `phase` the caller judged is returned as it is, unless the caller
+        `spawned` the head itself: then the head is real, also under a run that has ended since.
+        """
+        self._prepare()
+        with file_lock(self.lock_path):
+            current = self.get(run_id)
+            if current is None:
+                raise RunStoreError(f"there is no product run {run_id!r} to put in doubt")
+            if current.phase != phase and not spawned:
+                return current
+            doubted = current.in_doubt(reason)
+            self._write(doubted)
+            return doubted
 
     def settle(
         self,

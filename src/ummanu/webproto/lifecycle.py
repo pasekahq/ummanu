@@ -200,6 +200,9 @@ class RunLifecycle:
             # A process provably exists from here; no close may skip ending and confirming it.
             spawned = True
             live = receipt.run
+            stored = self.store.get(run.run_id)
+            if stored is not None and stored.ended:
+                raise RuntimeUnavailable(f"product run {run.run_id} has already ended, so it raises no head")
             if spec.prompt_after_start:
                 live = self._point_at_the_task(live, run, pointer)
             return self._save(
@@ -248,7 +251,10 @@ class RunLifecycle:
         if self._may_hold_a_process(run, spawned=spawned):
             confirmed, detail = self._end_the_head(run, reason)
             if not confirmed:
-                return self._save(run.in_doubt(detail))
+                try:
+                    return self.store.doubt(run.run_id, detail, phase=run.phase, spawned=spawned)
+                except RunStoreError as exc:
+                    raise RuntimeUnavailable(str(exc)) from None
         state = observed if observed is not None else self._evidence(run, now=now)
         value, why = self._ending(state, failure=failure, reason=reason)
         exit_status, result = run_state_reads.terminal_evidence(run)
@@ -292,13 +298,13 @@ class RunLifecycle:
         or `unresolved`); or a trace in the run directory (scope owner, pid file, supervisor
         journal). A scope owner precedes launch work, so its presence alone requires the scope's
         empty proof. A `claimed` run with a trace is a record from before the write-ahead, whose head
-        cannot be addressed: it stays unresolved.
+        cannot be addressed: it stays unresolved unless the evidence shows that the head is gone.
         """
-        if run.ended:
+        if run.addressable:
+            return spawned or run.phase in (RAISED, UNRESOLVED) or self._left_a_trace(run)
+        if run.ended or not self._left_a_trace(run):
             return False
-        if run.addressable and (spawned or run.phase in (RAISED, UNRESOLVED)):
-            return True
-        return self._left_a_trace(run)
+        return not run_state_reads.from_evidence(run, now=0.0)["ended"]
 
     def _left_a_trace(self, run: ProductRun) -> bool:
         for candidate in (str(Path(run.run_dir) / "scope-owner.json"), run.pid_file, run.journal_path):
