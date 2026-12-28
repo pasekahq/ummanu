@@ -170,6 +170,18 @@ class RoleCredentialEnvTests(OwnerHomeCase):
 
 @unittest.skipUnless(shutil.which("gh"), "gh is not installed")
 class HeadCredentialDoctorTests(OwnerHomeCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        # The first start of gh in a job can take seconds; class setup keeps it out of the per-test budget.
+        with tempfile.TemporaryDirectory(prefix="gh-warm-up.") as home:
+            subprocess.run(
+                ["gh", "--version"],
+                check=True,
+                capture_output=True,
+                env={"HOME": home, "PATH": os.environ.get("PATH", os.defpath)},
+            )
+
     def _findings(self) -> list[tuple[str, str]]:
         return [
             (str(finding["role"]), str(finding["path"]))
