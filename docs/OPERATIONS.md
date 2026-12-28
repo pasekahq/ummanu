@@ -120,7 +120,8 @@ store. A secret's catalog entry names one of two materialisation targets:
 
 - `runtime-env` resolves to `runtime.env` of the installation `--instance` names and takes no
   `--materialize-path`. The override `UMMANU_RUNTIME_ENV_FILE` counts when `UMMANU_INSTANCE` names the same
-  installation; otherwise an override to another file is refused and nothing is written;
+  installation. Any other override, and one that names the file of another installation, is refused and
+  nothing is written;
 - `file` writes the env file at `--materialize-path` (`~` expands; a relative path resolves against
   the live root). Every secret naming the same path lands in that one file, written whole. The
   OpenRouter key `openrouter_api_key`, for example, is stored with catalog metadata

@@ -1136,13 +1136,18 @@ class MaterializeCase(EnvStoreCase):
     def test_the_env_file_of_another_installation_is_refused_and_left_alone(self) -> None:
         other = Path(self.tmpdir.name) / "other"
         other.mkdir()
+        (other / "instance.yaml").write_text("version: 1\n", encoding="utf-8")
         live = other / "runtime.env"
         live.write_text("ONLY_HERE=value\n", encoding="utf-8")
-        for bound in ({"UMMANU_INSTANCE": str(other)}, {"UMMANU_INSTANCE": ""}):
+        for bound, refusal in (
+            (str(other), "does not bind this environment"),
+            ("", "does not bind this environment"),
+            (str(self.instance_dir), "the file of another installation"),
+        ):
             with (
                 self.subTest(bound=bound),
-                mock.patch.dict(os.environ, {**bound, "UMMANU_RUNTIME_ENV_FILE": str(live)}),
-                self.assertRaisesRegex(SecretStoreStateError, "does not bind this environment"),
+                mock.patch.dict(os.environ, {"UMMANU_INSTANCE": bound, "UMMANU_RUNTIME_ENV_FILE": str(live)}),
+                self.assertRaisesRegex(SecretStoreStateError, refusal),
             ):
                 materialize_secrets(self.instance_dir)
 

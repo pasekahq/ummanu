@@ -22,7 +22,11 @@ from ummanu.infra.github_credential import (
 )
 from ummanu.runtime.paths import configured_product_root, env_value, legacy_name
 from ummanu.runtime.resource_probe import openrouter_env_file
-from ummanu.runtime.role_env import RUNTIME_ENV_FILE_ENVS, installation_runtime_env_path
+from ummanu.runtime.role_env import (
+    RUNTIME_ENV_FILE_ENVS,
+    environment_is_bound,
+    installation_runtime_env_path,
+)
 from ummanu.secret_store import (
     MATERIALIZE_FILE,
     SecretStoreError,
@@ -412,24 +416,15 @@ def _path_rows(report) -> list[dict[str, Any]]:
         if isinstance(source, dict) and source.get("product_root")
         else None
     )
-    bound_instance = os.environ.get("UMMANU_INSTANCE")
-    try:
-        environment_is_bound = bool(bound_instance) and Path(str(bound_instance)).expanduser().resolve(
-            strict=False
-        ) in {
-            instance_dir,
-            report.instance_path.expanduser().resolve(strict=False),
-        }
-    except OSError:
-        environment_is_bound = False
-    product_override = os.environ.get("UMMANU_REPO") if environment_is_bound else None
+    bound = environment_is_bound(instance_dir)
+    product_override = os.environ.get("UMMANU_REPO") if bound else None
     configured_product = (
         Path(product_override).expanduser().resolve(strict=False)
         if product_override
         else (pinned_product or configured_product_root().resolve(strict=False))
     )
     runtime_override = next(
-        (os.environ[name] for name in RUNTIME_ENV_FILE_ENVS if environment_is_bound and os.environ.get(name)),
+        (os.environ[name] for name in RUNTIME_ENV_FILE_ENVS if bound and os.environ.get(name)),
         None,
     )
     canonical_runtime = (instance_dir / "runtime.env").resolve(strict=False)
@@ -447,7 +442,7 @@ def _path_rows(report) -> list[dict[str, Any]]:
         _path_row(
             "data-plane",
             report.data_dir,
-            os.environ.get("UMMANU_DATA_DIR") if environment_is_bound else None,
+            os.environ.get("UMMANU_DATA_DIR") if bound else None,
             report.data_dir,
             "make UMMANU_DATA_DIR match instance.yaml or remove the override",
         ),
@@ -466,13 +461,13 @@ def _path_rows(report) -> list[dict[str, Any]]:
             "make UMMANU_REPO match the installed head-registry source pin",
         ),
     ]
-    workspaces_override = env_value("UMMANU_WORKSPACES_ROOT", nonempty=True) if environment_is_bound else None
+    workspaces_override = env_value("UMMANU_WORKSPACES_ROOT", nonempty=True) if bound else None
     workspaces = (
         Path(workspaces_override).expanduser() if workspaces_override else Path.home() / "orca" / "workspaces"
     )
     canonical_state = (workspaces / "ummanu" / "pipeline" / "state" / "pipeline").resolve(strict=False)
     state_env = "UMMANU_PIPELINE_STATE_DIR"
-    state_override = env_value(state_env, nonempty=True) if environment_is_bound else None
+    state_override = env_value(state_env, nonempty=True) if bound else None
     state_variable = next(
         (name for name in (state_env, legacy_name(state_env)) if os.environ.get(name)), state_env
     )
