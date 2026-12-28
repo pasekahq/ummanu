@@ -212,7 +212,8 @@ that page's `next_cursor`; the browser polls `/api/tasks/{ref}/events?cursor=...
 so a reload, second tab or reconnect resumes without re-running anything or skipping events. A cursor
 the installation will not honour is 400 (`validation`): watching stops with the reason, never reset.
 
-The request id in a POST is the client's and kept across a reload; `ops.run_start` / `ops.run_review`
+The request id in a POST is the client's and kept across a reload. A comment, move or close form keeps it
+together with the content it was sent with, so changed content gets a new id. `ops.run_start` / `ops.run_review`
 answer a repeat with the existing run, so a repeated POST raises no second head.
 
 ### What a card page says about a product run
