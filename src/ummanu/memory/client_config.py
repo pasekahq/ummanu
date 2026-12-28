@@ -20,7 +20,7 @@ from ummanu.runtime.codex_home import managed_codex_homes
 MEMORY_URL = "http://127.0.0.1:8077/mcp"
 LEGACY_SERVER = "memory"
 PO_SERVER = "po_memory"
-_SECTION = re.compile(r"^\s*\[([^]]+)]\s*(?:#.*)?$")
+_SECTION = re.compile(r"^\s*\[{1,2}([^]]+)]{1,2}\s*(?:#.*)?$")
 
 
 class ClientConfigError(RuntimeError):
@@ -95,6 +95,26 @@ def _owned_codex_sections(payload: dict[str, Any]) -> set[str]:
     return owned
 
 
+def _require_only_owned_changes(
+    path: Path, desired: str, payload: dict[str, Any], owned: set[str], entry: dict[str, Any]
+) -> None:
+    """Refuse a rewrite that is not `payload` with Ummanu's own servers replaced by `entry`."""
+    servers = payload.get("mcp_servers", {})
+    if not isinstance(servers, dict):
+        raise ClientConfigError(f"Codex config {path} has non-table mcp_servers")
+    kept = {name: server for name, server in servers.items() if name not in owned}
+    try:
+        written = tomllib.loads(desired)
+    except tomllib.TOMLDecodeError:
+        written = None
+    if written != {**payload, "mcp_servers": {**kept, PO_SERVER: entry}}:
+        raise ClientConfigError(
+            f"cannot update Codex config {path} without changing its other settings; remove "
+            f"{', '.join(sorted(owned | {PO_SERVER}))} from its MCP servers, write every other server as a "
+            "plain [mcp_servers.<name>] table, and repeat"
+        )
+
+
 def reconcile_codex(path: Path, command: Path, data_dir: Path, *, dry_run: bool = False) -> bool:
     """Replace Ummanu's own entries with the operator bridge; an equal parsed entry stays where it is."""
     _reject_symlink(path, "Codex")
@@ -118,6 +138,7 @@ def reconcile_codex(path: Path, command: Path, data_dir: Path, *, dry_run: bool 
             remove.update(range(start, end))
     retained = "".join(line for index, line in enumerate(lines) if index not in remove).rstrip()
     desired = (retained + ("\n\n" if retained else "") + _codex_section(entry)).rstrip() + "\n"
+    _require_only_owned_changes(path, desired, payload, owned, entry)
     if dry_run:
         return True
     try:

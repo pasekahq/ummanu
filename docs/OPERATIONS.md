@@ -276,7 +276,9 @@ upgrade retries.
 Install and upgrade reconcile an installation-owned `po_memory` stdio MCP entry in the installation
 user's `~/.claude.json`, `~/.codex/config.toml` and `DATA_DIR/codex-home`, preserving login state
 and unrelated entries. The command is `PRODUCT_ROOT/.venv/bin/ummanu-memory-po-bridge`; its
-environment names only the grant directory and loopback Memory URL, and no bearer is stored.
+environment names only the grant directory and loopback Memory URL, and no bearer is stored. A Codex
+config that cannot be rewritten without changing another setting is left as it is and the step fails,
+naming the file and what to change by hand.
 
 The entry applies to Claude or Codex processes started afterwards; restart existing sessions to get
 `po_memory`. `ummanu shell` and dispatcher-launched heads use the direct HTTP Memory endpoint with

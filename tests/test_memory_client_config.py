@@ -67,6 +67,42 @@ class MemoryClientConfigTests(unittest.TestCase):
 
         self.assertTrue(reconcile_codex(path, self.root / "moved-bridge", self.data_dir, dry_run=True))
 
+    def test_codex_keeps_an_array_table_that_follows_a_replaced_entry(self) -> None:
+        path = self.root / ".codex" / "config.toml"
+        path.parent.mkdir()
+        path.write_text(
+            '[mcp_servers.po_memory]\ncommand = "/old/bridge"\n\n'
+            '[[hooks.Stop]]\nmatcher = "keep-me"\n\n'
+            '[[hooks.Stop.hooks]]\ncommand = "notify"\n',
+            encoding="utf-8",
+        )
+        hooks = tomllib.loads(path.read_text(encoding="utf-8"))["hooks"]
+
+        self.assertTrue(reconcile_codex(path, self.command, self.data_dir))
+
+        payload = tomllib.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(payload["mcp_servers"]["po_memory"]["command"], str(self.command))
+        self.assertEqual(payload["hooks"], hooks)
+
+    def test_codex_refuses_a_rewrite_that_would_change_other_settings(self) -> None:
+        path = self.root / ".codex" / "config.toml"
+        path.parent.mkdir()
+        cases = {
+            "a section start the line scan cannot read": (
+                '[mcp_servers.po_memory]\ncommand = "/old/bridge"\n\n'
+                '[projects."/srv/a]b"]\ntrust_level = "trusted"\n'
+            ),
+            "an owned entry that is not a table": 'mcp_servers.po_memory.command = "/old/bridge"\n',
+            "other servers in an inline table": 'mcp_servers = { other = { command = "keep-me" } }\n',
+        }
+        for label, text in cases.items():
+            for dry_run in (True, False):
+                with self.subTest(label, dry_run=dry_run):
+                    path.write_text(text, encoding="utf-8")
+                    with self.assertRaisesRegex(ClientConfigError, "without changing its other settings"):
+                        reconcile_codex(path, self.command, self.data_dir, dry_run=dry_run)
+                    self.assertEqual(path.read_text(encoding="utf-8"), text)
+
     def test_claude_preserves_login_state_and_unrelated_servers(self) -> None:
         path = self.root / ".claude.json"
         path.write_text(
