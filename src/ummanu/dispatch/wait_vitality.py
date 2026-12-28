@@ -503,7 +503,7 @@ def _escalate_unobservable_wait(
     ceiling: int,
     runtime_reason: str,
 ) -> dict[str, Any] | None:
-    """After the role's wait ceiling, escalate once per cycle without touching the head."""
+    """After the role's wait ceiling, escalate once per wait without touching the head."""
     waiting_since = float(getattr(record, f"{kind}_waiting_since") or 0.0)
     if not waiting_since:
         setattr(record, f"{kind}_waiting_since", now)
@@ -511,7 +511,7 @@ def _escalate_unobservable_wait(
         return None
     if now - waiting_since < ceiling:
         return None
-    # An exit can surface or the ceiling can change mid-cycle. Keep the request
+    # An exit can surface or the ceiling can change during one wait. Keep the request
     # payload stable and put the current evidence and timings in the tick outcome.
     seconds = int(now - waiting_since)
     ref = task["ref"]
@@ -528,7 +528,7 @@ def _escalate_unobservable_wait(
             record.attempt_id or attempt_id,
             f"{kind}-wait-ceiling",
             ref,
-            _wait_cycle_token(record),
+            _request_token(f"wait@{waiting_since}"),
         ),
     )
     return _wait_outcome(

@@ -423,7 +423,7 @@ details are in [Protocols](protocols/delivery.md#provider-failure-of-a-heads-tur
 | `SuspectedStall` | At most one idempotent nudge: per round generation for a worker (report), per review head run for a reviewer (verdict). Then visible degradation (`{kind}-stall-suspected`). Never destructive. |
 | `ConfirmedStall` | The same one nudge if not yet spent, else `dispatch.wait_vitality._trigger_wait_watchdog` → respawn once → escalate to Blocked. |
 | `Dead` | Reclaim via `dispatch.wait_vitality._trigger_wait_watchdog`. |
-| No episode / `Unverifiable`, ceiling elapsed | Operator escalation, head untouched (`_escalate_unobservable_wait`): one idempotent durable comment naming the evidence gap and a degraded `{kind}-unobserved-wait-escalated` outcome. Before that, an authoritative deterministic refusal seen `deterministic_refusal_limit` times escalates without waiting for the ceiling. |
+| No episode / `Unverifiable`, ceiling elapsed | Operator escalation, head untouched (`_escalate_unobservable_wait`): one durable comment per wait (keyed by the start of the wait) with a fixed text, and a degraded `{kind}-unobserved-wait-escalated` outcome whose reason carries the evidence, the time waited and the ceiling. Before that, an authoritative deterministic refusal seen `deterministic_refusal_limit` times escalates without waiting for the ceiling. |
 
 ### Stale round record
 
