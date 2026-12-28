@@ -172,6 +172,12 @@ class HeadLifecycleMixin:
         if self.commit_state is not None:
             self.commit_state()
 
+    def commit_gate_retarget(self, record: DispatcherRecord, number: int) -> None:
+        """Persist the pull request whose base repair is under way; 0 when it is complete."""
+        record.gate_retarget_pr = number
+        if self.commit_state is not None:
+            self.commit_state()
+
     def commit_release_merge_intent(self, record: DispatcherRecord, sha: str) -> None:
         """Persist that a release is about to ask GitHub for the pull request merge of `sha`, once more."""
         asked = record.release_merge_intent

@@ -195,7 +195,8 @@ On every tick an open PR is checked against the card's integration base and reta
 points elsewhere. The candidate, card state and worker are untouched. Because `pull_request`
 workflows subscribe to `opened`, `synchronize` and `reopened` and a base change is none of those, the
 PR is closed and reopened on the same head commit. A backend that refuses either half is a
-determinate gate failure naming that half. Retargeting is not bounded by the authorship record below;
+determinate gate failure naming that half. The repair is recorded on the card before it starts, so when it
+stops between the base change and the close, the next tick closes and reopens the PR. Retargeting is not bounded by the authorship record below;
 its scope is: only the base, only for a head in the dispatcher's `pipeline/<ref>` namespace, only
 when the base is not the card's integration base, and the PR is left open. Title and body are never
 rewritten by this path.
@@ -251,7 +252,8 @@ GitHub lists a fork's pull request under the same branch name; the gate passes o
 
 When the check rollup is empty, the gate reads the candidate's `.github/workflows` and asks whether
 any declares a pull-request trigger admitting this base, honouring `branches`, `branches-ignore` and
-GitHub's glob (`*` stops at `/`). Only a definite negative changes the verdict: workflow files exist,
+GitHub's glob: `*` (stops at `/`), `**`, `?` and `+` after a character or a `[...]` set, and `\` before a
+literal. A pattern the gate cannot read counts as admitting. Only a definite negative changes the verdict: workflow files exist,
 every one parses, and none admits the base. Then the verdict is red, class `topology`, reason
 `ci-trigger-impossible`, naming the base and the files read. A missing directory, an unparsable file,
 or any admitting workflow leaves the verdict ordinary pending.

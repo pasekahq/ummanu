@@ -95,9 +95,11 @@ def _contained_in_candidate(host, workspace: str, sha: str, head: str) -> bool:
     return contained.returncode == 0
 
 
-def _push_leased(host, workspace: str, branch: str, expected: str, project: str):
-    """Push the candidate under a lease on `expected`; the empty string means "must not exist".
+def _push_leased(host, workspace: str, branch: str, sha: str, expected: str, project: str):
+    """Push the candidate `sha` under a lease on `expected`; the empty string means "must not exist".
 
+    The commit is pushed, not the local branch: the checks are asked for HEAD, and a worker may have
+    committed on another branch.
     Only this push opts out of the host pre-push hook: the lease is its fence against foreign writes.
     """
     return github_ci.backend_call(
@@ -109,7 +111,7 @@ def _push_leased(host, workspace: str, branch: str, expected: str, project: str)
             "push",
             f"--force-with-lease=refs/heads/{branch}:{expected}",
             "origin",
-            f"{branch}:refs/heads/{branch}",
+            f"{sha}:refs/heads/{branch}",
         ],
         "gate publish branch",
         project=project,
@@ -124,6 +126,9 @@ def _publish_branch(host, record, workspace: str, branch: str, sha: str, project
     published it. With one, a moved remote that HEAD contains is re-leased once. Any other movement is a
     red verdict: another writer is never overwritten.
     """
+    if not is_exact_sha(sha):
+        # An empty source in the refspec would delete the remote branch.
+        raise HostError(f"gate has no exact candidate commit to publish on {branch!r}")
     published = _published_ref_entry(record, branch)
     expected = published.sha if published is not None else ""
     leased = bool(expected)
@@ -135,14 +140,14 @@ def _publish_branch(host, record, workspace: str, branch: str, sha: str, project
             and expected not in host.published_shas(branch)
         ):
             return _publication_unowned(branch, sha, expected)
-    push = _push_leased(host, workspace, branch, expected, project)
+    push = _push_leased(host, workspace, branch, sha, expected, project)
     if push.returncode != 0:
         text = _tail(github_ci.answer(push))
         if not _LEASE_REFUSED_RE.search(text):
             raise HostError(f"gate publish branch failed: {text}")
         observed = _remote_branch_sha(host, workspace, branch, project)
         if leased and _contained_in_candidate(host, workspace, observed, sha):
-            push = _push_leased(host, workspace, branch, observed, project)
+            push = _push_leased(host, workspace, branch, sha, observed, project)
             text = _tail(github_ci.answer(push))
         if push.returncode != 0:
             if not _LEASE_REFUSED_RE.search(text):
@@ -386,10 +391,13 @@ def _refresh_pr(host, workspace: str, record, number: int, title: str, body: str
 
 
 def _edit_pr(host, workspace: str, number: int, fields: dict[str, str]) -> None:
+    _pr_text_call(host, workspace, _patch_command(number, fields), "gate pr edit")
+
+
+def _patch_command(number: int, fields: dict[str, str]) -> list[str]:
     """Write PR fields over REST: `gh pr edit` of the supported gh 2.45.0 queries the removed projectCards and fails."""
     sent = [arg for name, value in fields.items() for arg in ("-f", f"{name}={value}")]
-    path = f"repos/{{owner}}/{{repo}}/pulls/{number}"
-    _pr_text_call(host, workspace, ["gh", "api", path, "--method", "PATCH", *sent], "gate pr edit")
+    return ["gh", "api", f"repos/{{owner}}/{{repo}}/pulls/{number}", "--method", "PATCH", *sent]
 
 
 def _ensure_pr(
@@ -414,7 +422,7 @@ def _ensure_pr(
     open_pr = _open_pr(host, workspace, branch)
     if open_pr is not None:
         number = int(open_pr["number"])
-        _retarget_pr(host, workspace, number, str(open_pr["base"]), base)
+        _retarget_pr(host, workspace, record, number, str(open_pr["base"]), base)
         try:
             _refresh_pr(host, workspace, record, number, title, body)
         except _PrTextError as exc:
@@ -447,25 +455,40 @@ def _ensure_pr(
     raise HostError(f"gate could not open a PR for {branch!r}: {_tail(text)}")
 
 
-def _retarget_pr(host, workspace: str, number: int, observed: str, base: str) -> None:
+def _retarget_pr(host, workspace: str, record, number: int, observed: str, base: str) -> None:
     """Repair the integration base of the branch's PR and retrigger its CI.
 
     Changing the base alone does not rerun pull_request CI, so the PR is closed and reopened. The
-    candidate and the PR text stay untouched.
+    candidate and the PR text stay untouched. The repair is recorded before it starts: a later tick that
+    finds the base right still owes the close and reopen when an earlier one stopped in between.
     """
-    if observed == base:
+    owed = getattr(record, "gate_retarget_pr", 0) == number
+    if observed == base and not owed:
         return
-    for args, label in (
-        (["gh", "pr", "edit", str(number), "--base", base], "gate pr retarget"),
+    steps = [
         (["gh", "pr", "close", str(number)], "gate pr close"),
         (["gh", "pr", "reopen", str(number)], "gate pr reopen"),
-    ):
+    ]
+    if observed != base:
+        steps.insert(0, (_patch_command(number, {"base": base}), "gate pr retarget"))
+    if not owed:
+        _remember_retarget(host, record, number)
+    for args, label in steps:
         completed = github_ci.backend_call(host, args, label, cwd=Path(workspace))
         if completed.returncode != 0:
             raise HostError(
                 f"{label} failed for PR #{number} (base {observed!r} -> {base!r}): "
                 f"{_tail(github_ci.answer(completed))}"
             )
+    _remember_retarget(host, record, 0)
+
+
+def _remember_retarget(host, record, number: int) -> None:
+    commit = getattr(host, "commit_gate_retarget", None)
+    if callable(commit):
+        commit(record, number)
+    else:
+        record.gate_retarget_pr = number
 
 
 def _remember_created_pr(host, workspace: str, record, branch: str, title: str, body: str) -> None:

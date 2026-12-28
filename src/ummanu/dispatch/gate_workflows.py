@@ -17,24 +17,46 @@ _PR_EVENTS = ("pull_request", "pull_request_target")
 _PUSH_EVENTS = ("push",)
 
 
-def _branch_pattern_matches(pattern: str, branch: str) -> bool:
-    """GitHub's branch filter glob, where `*` stops at a `/` and `**` does not."""
-    parts = re.split(r"(\*\*|\*|\?)", pattern)
-    expression = ""
-    for part in parts:
-        if part == "**":
-            expression += ".*"
-        elif part == "*":
-            expression += "[^/]*"
-        elif part == "?":
-            expression += "[^/]"
+# The pieces of a branch filter: an escaped character, a set, a wildcard, a quantifier, a plain character.
+_PATTERN_PIECE_RE = re.compile(
+    r"\\(.)|(\[(?:[A-Za-z0-9](?:-[A-Za-z0-9])?)+\])|(\*\*?)|([?+])|([^\\\[\]])", re.DOTALL
+)
+
+
+def _branch_pattern_matches(pattern: str, branch: str) -> bool | None:
+    """GitHub's branch filter glob, or None when the pattern is not one this function can read.
+
+    `*` stops at a `/` and `**` does not; `?` is zero or one and `+` one or more of the preceding
+    character or `[...]` set; a backslash takes the next character literally.
+    """
+    expression, position, quantifiable = "", 0, False
+    while position < len(pattern):
+        piece = _PATTERN_PIECE_RE.match(pattern, position)
+        if piece is None:
+            return None
+        escaped, charset, wildcard, quantifier, plain = piece.groups()
+        if quantifier:
+            if not quantifiable:
+                return None
+            expression += quantifier
+        elif wildcard:
+            expression += ".*" if wildcard == "**" else "[^/]*"
         else:
-            expression += re.escape(part)
-    return re.fullmatch(expression, branch) is not None
+            expression += charset or re.escape(escaped or plain)
+        quantifiable = not (quantifier or wildcard)
+        position = piece.end()
+    try:
+        return re.fullmatch(expression, branch) is not None
+    except re.error:
+        # A set whose range runs backwards.
+        return None
 
 
 def _event_triggers_base(spec: object, base: str, *, event: str = "pull_request") -> bool:
-    """Would this `on: <event>:` block fire for `base` (the PR's base, or the pushed branch)?"""
+    """Would this `on: <event>:` block fire for `base` (the PR's base, or the pushed branch)?
+
+    A pattern that cannot be read proves nothing, so it counts as one that lets the event fire.
+    """
     if not isinstance(spec, dict):
         # No filter at all: fires for every base.
         return True
@@ -46,7 +68,7 @@ def _event_triggers_base(spec: object, base: str, *, event: str = "pull_request"
     if isinstance(exclude, list) and any(_branch_pattern_matches(str(item), base) for item in exclude):
         return False
     if isinstance(include, list):
-        return any(_branch_pattern_matches(str(item), base) for item in include)
+        return any(_branch_pattern_matches(str(item), base) is not False for item in include)
     return True
 
 

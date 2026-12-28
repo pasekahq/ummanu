@@ -149,9 +149,6 @@ class GithubGateHost(CommandHostRuntime):
                 return done(json.dumps({"baseRefName": self.pr_base, "isDraft": False}))
             return done(json.dumps({"title": self.pr_title, "body": self.pr_body}))
         if args[1:3] == ["pr", "edit"]:
-            if "--base" in args:
-                self.pr_base = args[args.index("--base") + 1]
-                return done("https://github.com/example-org/sample/pull/42\n")
             return subprocess.CompletedProcess(args, 1, "", self.GH_PROJECT_CARDS)
         if args[1:3] in (["pr", "close"], ["pr", "reopen"]):
             self.pr_closed_reopened += 1
@@ -173,6 +170,7 @@ class GithubGateHost(CommandHostRuntime):
                 sent = dict(field.split("=", 1) for flag, field in pairwise(args) if flag == "-f")
                 self.pr_title = sent.get("title", self.pr_title)
                 self.pr_body = sent.get("body", self.pr_body)
+                self.pr_base = sent.get("base", self.pr_base)
                 return done("{}")
             if path.endswith("/check-runs"):
                 return done(json.dumps({"total_count": len(self._check_runs), "check_runs": self._check_runs}))
@@ -848,6 +846,46 @@ class DispatcherGateTests(unittest.TestCase):
         self.assertIn("--base", create)
         self.assertIn("main", create)
         self.assertIn("pipeline/ummanu-633", create)
+
+    def test_a_commit_on_another_branch_of_the_worker_is_what_the_gate_publishes(self) -> None:
+        branch = "pipeline/ummanu-633"
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = _build_gated_workspace(Path(tmp), "main", branch)
+            git(ws, "push", "--quiet", "origin", branch)
+            git(ws, "checkout", "--quiet", "-b", "fix")
+            candidate = _commit_file(ws, "fix.txt", "fix\n", "fix")
+            host = GithubGateHost(
+                Path(tmp),
+                self._github_adapter(),
+                pr_open=True,
+                check_runs=[{"status": "COMPLETED", "conclusion": "SUCCESS"}],
+            )
+            result = host.gate_check(self._task(), self._record(ws))
+
+            self.assertEqual(result.status, "green", result.summary)
+            self.assertEqual(self._remote_sha(ws, branch), candidate)
+
+    def test_a_base_repair_that_stopped_before_the_close_is_finished_by_the_next_tick(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = _build_gated_workspace(Path(tmp), "main", "pipeline/ummanu-633")
+            record = self._record(ws)
+            host = GithubGateHost(
+                Path(tmp),
+                self._github_adapter(),
+                pr_open=True,
+                pr_base="develop",
+                check_runs=[{"status": "COMPLETED", "conclusion": "SUCCESS"}],
+                gh_errors={"pr close": "HTTP 422: refused"},
+            )
+            with self.assertRaisesRegex(HostError, "gate pr close failed for PR #42"):
+                host.gate_check(self._task(), record)
+            self.assertEqual((host.pr_base, host.pr_closed_reopened), ("main", 0))
+
+            host._gh_errors.clear()
+            self.assertEqual(host.gate_check(self._task(), record).status, "green")
+            self.assertEqual(host.pr_closed_reopened, 2, "one close and one reopen")
+            host.gate_check(self._task(), record)
+            self.assertEqual(host.pr_closed_reopened, 2, "a finished repair is not repeated")
 
     def test_github_gate_reuses_existing_open_pr(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

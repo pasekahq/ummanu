@@ -368,12 +368,12 @@ class _GateHost(CommandHostRuntime):
         if args[1:3] == ["pr", "create"]:
             self.pr_base = args[args.index("--base") + 1]
             return done("https://github.com/example-org/sample/pull/42\n")
-        if args[1:3] == ["pr", "edit"] and "--base" in args:
-            self.pr_base = args[args.index("--base") + 1]
-            return done()
         if args[1:3] == ["pr", "view"]:
             return done(json.dumps({"title": "t", "body": "b"}))
         if args[1] == "api":
+            if args[2].endswith("/pulls/42"):
+                self.pr_base = args[-1].removeprefix("base=")
+                return done("{}")
             if args[2].endswith("/check-runs"):
                 return done(json.dumps({"total_count": len(self.check_runs), "check_runs": self.check_runs}))
             if args[2].endswith("/status"):
@@ -459,8 +459,7 @@ class GateTopologyTests(unittest.TestCase):
 
         result = gate_check(host, self._task({}), self._record())
 
-        edited = self._gh_calls(host, "gh", "pr", "edit")
-        self.assertEqual(edited[0][edited[0].index("--base") + 1], "main")
+        self.assertEqual(host.pr_base, "main")
         # A base change is not one of the events a `pull_request` workflow subscribes to, so the
         # pull request is reopened on the same head to produce one that is.
         self.assertEqual(len(self._gh_calls(host, "gh", "pr", "close")), 1)

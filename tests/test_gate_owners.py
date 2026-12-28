@@ -105,7 +105,7 @@ class GateOwnerTests(unittest.TestCase):
         ])
         self.assertEqual(host.calls[2], ([
             "git", "-C", "/fixture", "push", "--force-with-lease=refs/heads/pipeline/p-1:",
-            "origin", "pipeline/p-1:refs/heads/pipeline/p-1",
+            "origin", f"{sha}:refs/heads/pipeline/p-1",
         ], "gate publish branch", None, "p"))
         self.assertEqual(host.calls[3], ([
             "gh", "pr", "list", "--head", "pipeline/p-1", "--state", "open", "--json", "number,baseRefName,isCrossRepository",
@@ -140,12 +140,13 @@ class GateOwnerTests(unittest.TestCase):
         host = ScriptedGateHost({label: (0, '{"title":"stored","body":"readback"}', "") for label in (
             "gate pr retarget", "gate pr close", "gate pr reopen", "gate pr view",
         )})
-        record = mock.Mock(gate_pr_authorship=None)
+        record = mock.Mock(gate_pr_authorship=None, gate_retarget_pr=0)
         with mock.patch.object(github_ci, "backend_call", wraps=github_ci.backend_call) as backend:
-            gate_pr._retarget_pr(host, "/fixture", 7, "old", "main")
+            gate_pr._retarget_pr(host, "/fixture", record, 7, "old", "main")
             gate_pr._remember_pr(host, "/fixture", record, 7, "sent", "body")
         self.assertEqual([call.args[1] for call in backend.call_args_list[:3]], [
-            ["gh", "pr", "edit", "7", "--base", "main"], ["gh", "pr", "close", "7"], ["gh", "pr", "reopen", "7"],
+            ["gh", "api", "repos/{owner}/{repo}/pulls/7", "--method", "PATCH", "-f", "base=main"],
+            ["gh", "pr", "close", "7"], ["gh", "pr", "reopen", "7"],
         ])
         self.assertEqual(host.events[-2:], ["gate pr view", "commit authorship"])
         self.assertEqual(record.gate_pr_authorship["digest"], gate_pr._pr_digest("stored", "readback"))
@@ -164,6 +165,25 @@ class GateOwnerTests(unittest.TestCase):
         degraded = github_ci.failed_log(host, "org/repo", item)
         self.assertFalse(degraded.available)
         self.assertIn("got no answer: unclassified silence", degraded.reason)
+
+    def test_branch_patterns_follow_github_and_an_unreadable_one_proves_nothing(self):
+        for pattern, branch, matches in (
+            ("v[0-9]+", "v1", True), ("v[0-9]+", "v", False), ("v[12].[0-9]+", "v1.20", True),
+            ("v[12].[0-9]+", "v3.2", False), ("releases?", "release", True), ("releases?", "releasex", False),
+            (r"c\+\+", "c++", True), ("**/v[a-c]?", "x/y/v", True),
+            ("v[0-9", "v1", None), ("v[9-0]", "v1", None), ("+v", "v", None), ("v*+", "v1", None),
+        ):
+            with self.subTest(pattern=pattern, branch=branch):
+                self.assertIs(gate_workflows._branch_pattern_matches(pattern, branch), matches)
+        for key in ("branches", "branches-ignore"):
+            workflow = {"on": {"pull_request": {key: ["v[0-9"]}}}
+            self.assertTrue(gate_workflows._workflow_triggers_base(workflow, "v1"), key)
+
+    def test_a_candidate_without_an_exact_commit_is_never_pushed(self):
+        host = ScriptedGateHost({})
+        with self.assertRaisesRegex(types.HostError, "no exact candidate commit"):
+            gate_pr._publish_branch(host, mock.Mock(), "/fixture", "pipeline/p-1", "", "p")
+        self.assertEqual(host.calls, [])
 
     def test_workflow_proofs_remain_conservative_for_yaml_boolean_and_unreadable_files(self):
         self.assertTrue(gate_workflows._workflow_triggers_base(yaml.safe_load("on: pull_request"), "main"))

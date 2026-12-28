@@ -775,6 +775,8 @@ class DispatcherRecord:
     # The card branch and object id the gate last published: the lease that fences its next rewrite of
     # that ref. A remote sitting anywhere else is a foreign push the gate refuses to clobber.
     gate_published_ref: PersistedGatePublishedRef = field(default_factory=PersistedGatePublishedRef)
+    # The pull request whose base the gate is repairing: its CI still has to be retriggered. 0 is none.
+    gate_retarget_pr: int = 0
     # The pull request merge this release asked GitHub for: its exact `sha` and the count of `attempts`.
     # Written before the request, so a later tick can ask whether that merge landed.
     release_merge_intent: dict[str, Any] = field(default_factory=dict)
@@ -982,6 +984,7 @@ class DispatcherRecord:
             "gate_pr_authorship": self.gate_pr_authorship.to_json(),
             "gate_published_ref": self.gate_published_ref.to_json(),
             # Omitted when empty, like the conditional keys below, so other records keep their released shape.
+            **({"gate_retarget_pr": self.gate_retarget_pr} if self.gate_retarget_pr else {}),
             **(
                 {"release_merge_intent": dict(self.release_merge_intent)} if self.release_merge_intent else {}
             ),
@@ -1155,6 +1158,7 @@ class DispatcherRecord:
             gate_infrastructure_rerun_reason=str(payload.get("gate_infrastructure_rerun_reason") or ""),
             gate_pr_authorship=PersistedGatePrAuthorship.from_value(payload.get("gate_pr_authorship")),
             gate_published_ref=PersistedGatePublishedRef.from_value(payload.get("gate_published_ref")),
+            gate_retarget_pr=int(payload.get("gate_retarget_pr") or 0),
             release_merge_intent=dict(payload.get("release_merge_intent") or {}),
             rejected_sha=str(payload.get("rejected_sha") or ""),
             rejected_failure_class=str(payload.get("rejected_failure_class") or "substantive"),
