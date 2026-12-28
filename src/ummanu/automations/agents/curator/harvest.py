@@ -271,7 +271,8 @@ def _jsonl_source(sess, mark, turn_of: TurnParser, budget, malformed: Counter):
                 last = end
                 continue
             turn, bad = _parse_record(data, turn_of)
-            malformed[sess["path"]] += bad
+            if bad:
+                malformed[sess["path"]] += 1
             if turn is None:
                 # Advance over noise, so a row-limited run cannot stall before a later real turn.
                 last = end
@@ -483,13 +484,17 @@ def harvest(st, identity=None, limits=None, project=None):
         "rejected": rejected,
         # Observability only: it invalidates no record or cursor.
         "partial_sources": cpartial + xpartial,
+        "malformed_lines": dict(malformed),
         "project": selector(project),
     }
     batch["batch_id"] = _batch_id(identity, batch, base, project)
-    for path, lines in malformed.items():
-        if lines:
-            st.log_run("malformed-transcript", path=path, skipped_lines=lines)
     return batch
+
+
+def log_malformed(st, batch) -> None:
+    """Name each file with skipped lines in the run log; for the caller that settles a fresh batch."""
+    for path, lines in batch["malformed_lines"].items():
+        st.log_run("malformed-transcript", path=path, skipped_lines=lines)
 
 
 def pending_settled(mark: dict, record: dict) -> bool:

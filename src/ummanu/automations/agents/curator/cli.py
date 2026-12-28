@@ -283,6 +283,7 @@ def _prepare_batch(*, nonblocking: bool = False, project: str | None = None) -> 
             # without advancing.
             base = {key: STATE.load_watermark().get(key) for key in batch["pending"]}
             harvest.advance(STATE, harvest.pending_record(batch, identity, base, project), identity, project)
+        harvest.log_malformed(STATE, batch)
         return batch
 
 

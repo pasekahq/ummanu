@@ -146,6 +146,7 @@ def _harvest_batch(identity: dict) -> dict:
         # Only scan cursors: settle them here. `read_pending` refuses a record with no fact-bearing
         # input, so publishing one would wedge the next tick.
         harvest.advance(STATE, record, identity)
+    harvest.log_malformed(STATE, batch)
     return batch
 
 

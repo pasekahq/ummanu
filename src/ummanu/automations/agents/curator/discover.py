@@ -371,7 +371,7 @@ def _codex_meta_from_file(path: Path) -> dict:
                 if not isinstance(payload, dict):
                     continue
                 session_id = payload.get("session_id") or payload.get("id")
-                if isinstance(session_id, str):
+                if session_id and isinstance(session_id, str):
                     meta["session_id"] = session_id
                 if isinstance(payload.get("cwd"), str):
                     meta["cwd"] = payload["cwd"]

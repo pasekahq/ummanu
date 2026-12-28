@@ -109,6 +109,21 @@ class RetroPendingTests(unittest.TestCase):
         self.assertEqual(self._run(cli.cmd_precheck, Retention())[0], PRECHECK_SKIP)
         self.assertEqual((self._runs()[-1]["event"], self._runs()[-1]["result"]), ("precheck", "no-change"))
 
+    def test_a_skipped_line_is_logged_once_by_the_harvest_that_settles_it(self) -> None:
+        for text in ("[1]\n" + claude("one"), "[1]\n"):
+            with self.subTest(text):
+                self.state = AgentState("retro", Path(tempfile.mkdtemp(dir=self.root)))
+                with mock.patch.object(cli, "STATE", self.state):
+                    self._session(text)
+                    for _ in range(2):
+                        self._run(cli.cmd_precheck, Retention())
+                    for _ in range(2):
+                        self.assertEqual(self._run(cli.cmd_harvest, True, Retention())[0], 0)
+                    logged = [run for run in self._runs() if run["event"] == "malformed-transcript"]
+                    self.assertEqual(
+                        [(run["path"], run["skipped_lines"]) for run in logged], [(str(self.transcript), 1)]
+                    )
+
     def test_an_advance_killed_before_the_pending_record_is_removed_is_completed_by_a_retry(self) -> None:
         self._session(claude("one"))
         self.assertEqual(self._run(cli.cmd_harvest, True, Retention())[0], 0)
