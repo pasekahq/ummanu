@@ -872,7 +872,9 @@ def run_status(args: argparse.Namespace) -> int:
     # What a tick and a checkpoint cost, as the dispatcher and the checkpoint run recorded it
     # (docs/operations/timing.md, "Where the durations are").
     last_tick = snapshot["dispatcher"]["last_tick"]
-    if last_tick is None:
+    if snapshot["dispatcher"]["state_error"]:
+        print(f"last tick: unknown ({snapshot['dispatcher']['state_error']})")
+    elif last_tick is None:
         print("last tick: none recorded")
     else:
         print(
@@ -1020,6 +1022,7 @@ def collect_doctor_inspection(report, args: argparse.Namespace) -> DoctorInspect
     from ummanu.infra.identifier_findings import stored_identifier_findings
     from ummanu.infra.local_gate_findings import local_gate_findings
     from ummanu.infra.recovery_inventory import collect_recovery_inventory
+    from ummanu.status import read_dispatcher_state
 
     findings: list[dict[str, object]] = []
     disk_unavailable = False
@@ -1079,7 +1082,7 @@ def collect_doctor_inspection(report, args: argparse.Namespace) -> DoctorInspect
         f"{finding['severity']}: {finding['message']}" for finding in checkpoint_rpo
     ] + checkpoint_plain
     secret_store = secret_store_findings(report)
-    production = _load_dispatcher_state(report.data_dir / "dispatcher" / "production-state.json")
+    production, _state_error = read_dispatcher_state(report.data_dir)
     checkpoint_state = load_checkpoint_state(report.data_dir)
     checkpoint_snapshot_value = checkpoint_snapshot(
         report.instance_path.parent,
@@ -1514,18 +1517,19 @@ def print_dispatcher_status(
     findings: list[str] | None = None,
 ) -> bool:
     from ummanu.dispatch.pause import ProductionPause
+    from ummanu.status import read_dispatcher_state
 
     if report.data_dir is None:
         return False
     data_dir = report.data_dir
-    production = _load_dispatcher_state(data_dir / "dispatcher" / "production-state.json")
-    production_phase = str(production.get("phase") or "new")
+    production, state_error = read_dispatcher_state(data_dir)
+    production_phase = "unavailable" if state_error else str(production.get("phase") or "new")
     production_owner = str(production.get("owner") or "")
 
-    if not production:
+    if not production and not state_error:
         return False
 
-    owner_state = "production-owner" if production_owner else "unowned"
+    owner_state = "unknown" if state_error else "production-owner" if production_owner else "unowned"
 
     findings = (
         dispatcher_findings(report, collected_host, inspect_live=inspect_live)
@@ -1559,15 +1563,17 @@ def dispatcher_findings(
     inspect_live: bool,
     provenance: dict[str, object] | None | object = _PROVENANCE_UNSET,
 ) -> list[str]:
+    from ummanu.status import read_dispatcher_state
+
     if report.data_dir is None:
         return []
     data_dir = report.data_dir
-    production = _load_dispatcher_state(data_dir / "dispatcher" / "production-state.json")
+    production, state_error = read_dispatcher_state(data_dir)
     if provenance is _PROVENANCE_UNSET:
         provenance = production_runtime_provenance_finding(report)
     provenance_message = str(provenance["message"]) if isinstance(provenance, dict) else ""
     if not production:
-        return [provenance_message] if provenance_message else []
+        return [message for message in (state_error, provenance_message) if message]
     # Read from the state snapshot, not the live host, so they surface under --offline too.
     findings: list[str] = _divergence_findings(production)
     if provenance_message:
@@ -1590,6 +1596,7 @@ def production_runtime_provenance_finding(
     """
     from ummanu.dispatch.runtime_provenance import ProductionRuntime, RuntimeProvenance
     from ummanu.head_registry import HeadRegistryConfigError, read_source
+    from ummanu.status import read_dispatcher_state
 
     try:
         source = read_source(report.instance_path.parent)
@@ -1601,7 +1608,7 @@ def production_runtime_provenance_finding(
     # A refusal the pre-import fence persisted is already the inspector's result and stays actionable
     # offline. Without one only a live doctor probes: a portable installation may be configured before its
     # production venv exists.
-    recorded = _load_dispatcher_state(report.data_dir / "dispatcher" / "production-state.json")
+    recorded, _state_error = read_dispatcher_state(report.data_dir)
     runtime_state = recorded.get("runtime_provenance")
     observation = runtime_state.get("observation") if isinstance(runtime_state, dict) else None
     has_recorded_refusal = isinstance(runtime_state, dict) and runtime_state.get("status") == "refused"
@@ -1980,14 +1987,6 @@ def secret_store_findings(report) -> list[str]:
     from ummanu.secret_store import store_findings as _secret_store_findings
 
     return list(_secret_store_findings(report.instance_path.parent))
-
-
-def _load_dispatcher_state(path: Path) -> dict[str, object]:
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, UnicodeError):
-        return {}
-    return payload if isinstance(payload, dict) else {}
 
 
 def _production_host_findings(report, data_dir: Path, collected_host: CollectResult | None) -> list[str]:

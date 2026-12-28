@@ -880,6 +880,64 @@ class StatusCliTests(unittest.TestCase):
         )
 
 
+class DispatcherStateFileTests(unittest.TestCase):
+    """An unreadable dispatcher state is a finding; an absent one is a new installation."""
+
+    def outputs(self, state: str | None) -> dict[str, tuple[int, str]]:
+        """Exit code and output of the offline reads over a state file with `state`, or without one."""
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp) / "data"
+            (data_dir / "dispatcher").mkdir(parents=True)
+            self.state_path = data_dir / "dispatcher" / "production-state.json"
+            if state is not None:
+                self.state_path.write_text(state, encoding="utf-8")
+            instance = Path(tmp) / "instance.yaml"
+            instance.write_text(
+                "version: 1\nname: test\n"
+                f"data_dir: {data_dir}\n"
+                "offsite:\n  instance_remote: git@example.invalid:x/y.git\n",
+                encoding="utf-8",
+            )
+            found = {}
+            for name, command in (
+                ("doctor", ["doctor"]),
+                ("doctor json", ["doctor", "--json"]),
+                ("status", ["status"]),
+                ("status json", ["status", "--json"]),
+            ):
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    code = main([*command, "--offline", "--instance", str(instance)])
+                found[name] = (code, output.getvalue())
+        return found
+
+    def test_a_state_file_nobody_can_read_is_named_by_doctor_and_status(self) -> None:
+        for state in ('{"phase": "production", "rec', "[]"):
+            with self.subTest(state=state):
+                found = self.outputs(state)
+                named = f"dispatcher state {self.state_path} cannot be read"
+                code, text = found["doctor json"]
+                messages = [f["message"] for f in json.loads(text)["findings"] if f["code"] == "dispatcher"]
+                self.assertEqual((code, len(messages)), (1, 1), text)
+                self.assertIn(named, messages[0])
+                self.assertIn(named, found["doctor"][1])
+                self.assertIn(f"last tick: unknown ({named}", found["status"][1])
+                self.assertNotIn("none recorded", found["status"][1])
+                snapshot = json.loads(found["status json"][1])
+                self.assertEqual(validate(snapshot, "status", "status.json"), [])
+                self.assertIn(named, snapshot["dispatcher"]["state_error"])
+
+    def test_a_missing_state_file_is_not_a_problem(self) -> None:
+        found = self.outputs(None)
+
+        self.assertIn("last tick: none recorded", found["status"][1])
+        self.assertIsNone(json.loads(found["status json"][1])["dispatcher"]["state_error"])
+        self.assertNotIn("dispatcher state", found["doctor"][1])
+        self.assertNotIn(
+            "dispatcher", [finding["code"] for finding in json.loads(found["doctor json"][1])["findings"]]
+        )
+
+
 class HeadRegistrySourceTests(unittest.TestCase):
     """The checkout the live head registry came from is readable outside the code."""
 

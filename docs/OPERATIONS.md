@@ -608,7 +608,10 @@ the active cycle.
 
 `dispatcher.divergences` carries the open count, total and open items (reference, reason, open time).
 `dispatcher.reconciliation` carries the tracked record count, the last tick finish time and the last
-reconciliation pass time (`null` until a pass has run).
+reconciliation pass time (`null` until a pass has run). `dispatcher.state_error` says why the dispatcher state
+file could not be read; it is `null` when the file was read or does not exist yet. With an error the other
+`dispatcher` fields are blank rather than facts, `status` prints it in place of the last tick, and `doctor`
+raises it as a dispatcher finding, including under `--offline`.
 
 ## Connecting a project: gate and stale-input recovery
 

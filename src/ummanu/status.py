@@ -82,7 +82,7 @@ def collect_status(
     assert report.data_dir is not None
     data_dir = report.data_dir
     instance_dir = report.instance_path.parent
-    production = _read_object(data_dir / "dispatcher" / "production-state.json")
+    production, state_error = read_dispatcher_state(data_dir)
     expected = build_doctor_expectations(
         report.instance,
         report.bindings,
@@ -155,6 +155,8 @@ def collect_status(
             ),
         },
         "dispatcher": {
+            # Why the state file could not be read; every other field here is then blank, not a fact.
+            "state_error": state_error,
             "phase": _text(production.get("phase")) or "new",
             "active_attempts": _attempts(production, probe_panels=probe_panels),
             "observers": _observers(production),
@@ -685,6 +687,24 @@ def _mtime(path: Path) -> str | None:
         )
     except OSError:
         return None
+
+
+def read_dispatcher_state(data_dir: Path) -> tuple[dict[str, Any], str | None]:
+    """The dispatcher's production state, and why it could not be read.
+
+    An absent file is a new installation: an empty state and no error.
+    """
+    path = data_dir / "dispatcher" / "production-state.json"
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}, None
+    except (OSError, ValueError) as exc:
+        reason = exc.strerror or type(exc).__name__ if isinstance(exc, OSError) else str(exc)
+        return {}, f"dispatcher state {path} cannot be read: {reason}"
+    if not isinstance(payload, dict):
+        return {}, f"dispatcher state {path} cannot be read: it is not a JSON object"
+    return payload, None
 
 
 def _read_object(path: Path) -> dict[str, Any]:
