@@ -134,7 +134,7 @@ or credential. Output names only the selected project and cursor count.
 
 ### Memory read identity
 
-The Memory MCP endpoint requires FastMCP Bearer authentication. Before a head is opened, its launcher
+The Memory MCP endpoint requires Bearer authentication. Before a head is opened, its launcher
 writes a digest-only access grant bound to that exact `HeadRun` and puts the opaque bearer in the
 launched process, not in `runtime.env`. The service resolves the grant and rechecks the HeadRun
 heartbeat on every read. Missing, expired, malformed, foreign or stopped bindings return a typed

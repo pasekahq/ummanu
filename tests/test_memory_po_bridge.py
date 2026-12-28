@@ -54,7 +54,8 @@ class MemoryPoBridgeProtocolTests(unittest.IsolatedAsyncioTestCase):
             }
             parameters = StdioServerParameters(
                 command=sys.executable,
-                args=["-m", "ummanu.memory.po_bridge"],
+                # Port 1 refuses connections, so a tool call exercises the bridge's own error.
+                args=["-m", "ummanu.memory.po_bridge", "--url", "http://127.0.0.1:1/mcp"],
                 env=env,
             )
             async with stdio_client(parameters) as (read, write), ClientSession(read, write) as session:
@@ -64,6 +65,9 @@ class MemoryPoBridgeProtocolTests(unittest.IsolatedAsyncioTestCase):
                     {tool.name for tool in tools.tools},
                     {"memory_get", "memory_list", "memory_search"},
                 )
+                failed = await session.call_tool("memory_list", {})
+                self.assertTrue(failed.is_error)
+                self.assertIn("Memory MCP request failed", failed.content[0].text)
                 self.assertEqual(len(list(bindings.glob("*.json"))), 1)
                 self.assertEqual(len(list((bindings / "po-bridges").glob("*.pid"))), 1)
 

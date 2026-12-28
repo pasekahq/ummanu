@@ -20,7 +20,7 @@ from fastembed import TextEmbedding
 from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.provider import AccessToken
 from mcp.server.auth.settings import AuthSettings
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 
 from ummanu.memory import DEFAULT_MODEL, access as memory_access, search_log
 from ummanu.memory.canon import (  # noqa: F401  # Service-level names of the canon parsing.
@@ -225,7 +225,7 @@ def log_read(
 
 
 class MemoryTokenVerifier:
-    """FastMCP's standard Bearer-token verifier for launch-bound memory grants."""
+    """The MCP SDK's Bearer-token verifier for launch-bound memory grants."""
 
     async def verify_token(self, token: str) -> AccessToken | None:
         resolved = memory_access.resolve_token(token)
@@ -751,15 +751,15 @@ def start_background_bootstrap() -> None:
     threading.Thread(target=loop, name="canon-watcher", daemon=True).start()
 
 
-mcp = FastMCP(
+mcp = MCPServer(
     "memory",
-    host="127.0.0.1",
-    port=PORT,
     token_verifier=MemoryTokenVerifier(),
     auth=AuthSettings(
         issuer_url=f"http://127.0.0.1:{PORT}",
         resource_server_url=f"http://127.0.0.1:{PORT}/mcp",
         required_scopes=[],
+        # Grants are not OAuth tokens: MemoryTokenVerifier resolves them against this installation.
+        validate_token_resource=False,
     ),
 )
 
@@ -832,13 +832,18 @@ def memory_list(limit: int = 50) -> list:
     return rows
 
 
+def serve() -> None:
+    """Serve the tools on the loopback port until the process is stopped."""
+    mcp.run(transport="streamable-http", host="127.0.0.1", port=PORT)
+
+
 def main() -> None:
     print(
         f"ummanu memory MCP listening: port={PORT} db={DB_PATH} canon={CANON}; index warming in background",
         flush=True,
     )
     start_background_bootstrap()
-    mcp.run(transport="streamable-http")
+    serve()
 
 
 if __name__ == "__main__":

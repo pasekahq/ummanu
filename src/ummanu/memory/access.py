@@ -236,7 +236,7 @@ def resolve_grant_id(
 ) -> MemoryReadIdentity | MemoryAccessDenial:
     """Re-check a bearer-authenticated grant at each tool call.
 
-    FastMCP already verified the bearer. This check stops a stopped or superseded head from keeping an
+    The MCP server already verified the bearer. This check stops a stopped or superseded head from keeping an
     open MCP session.
     """
     if not isinstance(grant_id, str) or not re.fullmatch(r"[0-9a-f]{32}", grant_id):

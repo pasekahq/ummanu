@@ -18,9 +18,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import httpx2
 from mcp import ClientSession
-from mcp.client.streamable_http import streamablehttp_client
-from mcp.server.fastmcp import Context, FastMCP
+from mcp.client.streamable_http import streamable_http_client
+from mcp.server.mcpserver import Context, MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import TextContent
 
 from ummanu.memory import access
@@ -30,10 +32,15 @@ from ummanu.runtime.head_runtimes import LOCAL_PTY_RUNTIME
 
 DEFAULT_MEMORY_URL = "http://127.0.0.1:8077/mcp"
 MEMORY_URL_ENV = "UMMANU_MEMORY_URL"
+# A search may wait for the service's embedder, so reads outlast the other phases.
+HTTP_TIMEOUT = httpx2.Timeout(30, read=300)
 
 
-class BridgeError(RuntimeError):
-    """The operator bridge cannot establish or use its runtime identity."""
+class BridgeError(ToolError):
+    """The operator bridge cannot establish or use its runtime identity.
+
+    A `ToolError`, because the SDK withholds the message of any other exception from the client.
+    """
 
 
 @dataclass(frozen=True)
@@ -85,7 +92,8 @@ async def _call(binding: BridgeBinding, url: str, name: str, arguments: dict[str
     headers = {"Authorization": f"Bearer {binding.grant.token}"}
     try:
         async with (
-            streamablehttp_client(url, headers=headers) as (read, write, _session_id),
+            httpx2.AsyncClient(headers=headers, timeout=HTTP_TIMEOUT) as http_client,
+            streamable_http_client(url, http_client=http_client) as (read, write),
             ClientSession(read, write) as session,
         ):
             await session.initialize()
@@ -94,9 +102,9 @@ async def _call(binding: BridgeBinding, url: str, name: str, arguments: dict[str
     # those details belong on the MCP wire.
     except Exception as exc:  # noqa: BLE001
         raise BridgeError(f"Memory MCP request failed: {type(exc).__name__}") from None
-    if result.isError:
+    if result.is_error:
         raise BridgeError("Memory MCP tool call failed")
-    structured = result.structuredContent
+    structured = result.structured_content
     if structured is not None:
         return structured.get("result", structured) if isinstance(structured, dict) else structured
     values: list[Any] = []
@@ -113,7 +121,7 @@ async def _call(binding: BridgeBinding, url: str, name: str, arguments: dict[str
 
 
 @asynccontextmanager
-async def _lifespan(_server: FastMCP) -> AsyncIterator[dict[str, Any]]:
+async def _lifespan(_server: MCPServer) -> AsyncIterator[dict[str, Any]]:
     binding = bind_operator()
     try:
         yield {
@@ -124,7 +132,7 @@ async def _lifespan(_server: FastMCP) -> AsyncIterator[dict[str, Any]]:
         binding.close()
 
 
-mcp = FastMCP("ummanu-memory-po", lifespan=_lifespan)
+mcp = MCPServer("ummanu-memory-po", lifespan=_lifespan)
 
 
 def _state(ctx: Context) -> tuple[BridgeBinding, str]:

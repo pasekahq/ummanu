@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import pwd
@@ -282,7 +283,7 @@ class MemoryHealthDaemonIntegrationTests(unittest.TestCase):
             access.MEMORY_ACCESS_BINDINGS_ENV: str(access.bindings_dir(self.data_dir)),
         }
         self.daemon = subprocess.Popen(
-            [sys.executable, "-c", "from ummanu.memory_service import mcp; mcp.run(transport='streamable-http')"],
+            [sys.executable, "-c", "from ummanu.memory_service import serve; serve()"],
             cwd=source_root,
             env=environment,
             stdout=subprocess.DEVNULL,
@@ -314,6 +315,23 @@ class MemoryHealthDaemonIntegrationTests(unittest.TestCase):
         self.assertEqual(allowed[0]["scopes"], ["product:ummanu", "project:ummanu"])
         self.assertFalse({"text", "query", "token", "capability", "grant", "token_digest"} & set(allowed[0]))
 
+    def test_po_bridge_reads_through_the_real_streamable_http_service(self) -> None:
+        from ummanu.memory import po_bridge
+
+        binding = po_bridge.bind_operator(self.data_dir)
+        self.addCleanup(binding.close)
+        url = f"http://127.0.0.1:{self.port}/mcp"
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                row = asyncio.run(po_bridge._call(binding, url, "memory_list", {"limit": 1}))
+                break
+            except po_bridge.BridgeError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.05)
+        self.assertEqual(row["text"], "portable health sentinel")
+
     def test_real_daemon_serializes_a_denied_list_row(self) -> None:
         """Exercise the actual list tool's denied response on the MCP wire.
 
@@ -336,7 +354,7 @@ class MemoryHealthDaemonIntegrationTests(unittest.TestCase):
                     "async def verify_token(token):\n"
                     "    return AccessToken(token=token, client_id='fixture', subject='fixture', scopes=[], claims={'memory_grant_id': '0' * 32})\n"
                     "memory_service.mcp._token_verifier = types.SimpleNamespace(verify_token=verify_token)\n"
-                    "memory_service.mcp.run(transport='streamable-http')"
+                    "memory_service.serve()"
                 ),
             ],
             cwd=source_root,
