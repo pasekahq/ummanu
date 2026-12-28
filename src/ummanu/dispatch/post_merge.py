@@ -654,7 +654,9 @@ def render_fact(fact: dict[str, Any]) -> str:
     if fact.get("reason"):
         lines.append(f"- reason: {fact['reason']}")
     if fact.get("activation_refused"):
-        lines.append("- production activation of this merge was refused; the card takes no disposition for it")
+        lines.append(
+            "- production activation of this merge was refused; the card takes no disposition for it"
+        )
     return "\n".join(lines)
 
 

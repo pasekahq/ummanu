@@ -1062,7 +1062,7 @@ class RefusedActivationOnTheBoardTests(DispatcherRuntimeFixture, ReleaseFixture,
         [fact] = [event["payload"]["post_merge_ci"] for event in self.writer.audit.events(CARD_REF)
                   if (event.get("payload") or {}).get("post_merge_ci")]
         self.assertEqual((fact["result"], fact["merge_sha"]), ("red", self.target))
-        wake = render_observer_wake_context(self.sprints.show(SPRINT, include_comments=True), change="card",
+        wake = render_observer_wake_context({"ref": SPRINT, "comments": []}, change="linked-card",
                                             post_merge=[{**fact, "event_id": "evt-red"}])
         self.assertIn("activation of this merge was refused", wake)
         self.assertNotIn("dispose-post-merge", wake)
