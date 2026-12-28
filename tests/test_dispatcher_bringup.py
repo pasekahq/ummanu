@@ -68,9 +68,7 @@ class DispatcherBringupTests(DispatcherRuntimeCase, unittest.TestCase):
         self.assertEqual(started["status"], "ok", started)
         self.assertEqual(self.host.prepared, ["ummanu-510"])
 
-    def test_a_launched_checkout_that_is_lost_is_not_replaced_by_a_new_one(self) -> None:
-        self.start_dispatcher()
-        self.assertEqual(self.tick()["status"], "ok")
+    def _assert_a_lost_checkout_is_not_replaced(self) -> None:
         self.host.stop_head(self._record_of(), "worker", "test")
         shutil.rmtree(self._record_of().workspace)
         self._drop_records_and_restart_attempt()
@@ -83,6 +81,21 @@ class DispatcherBringupTests(DispatcherRuntimeCase, unittest.TestCase):
         self.assertEqual(refused["status"], "blocked", refused)
         self.assertEqual(refused["failure_cause"], CAUSE_WORKSPACE_CONTRACT)
         self.assertEqual(self.host.prepared, [CARD_REF])
+
+    def test_a_launched_checkout_that_is_lost_is_not_replaced_by_a_new_one(self) -> None:
+        self.start_dispatcher()
+        self.assertEqual(self.tick()["status"], "ok")
+        self._assert_a_lost_checkout_is_not_replaced()
+
+    def test_the_lost_checkout_of_a_worker_adopted_after_a_crash_is_not_replaced_either(self) -> None:
+        self.start_dispatcher()
+        with (
+            mock.patch.object(self.runtime, "record_worker_routing", side_effect=KeyboardInterrupt),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            self.tick()
+        self.assertEqual(self.tick()["action"], "worker-launch-adopted")
+        self._assert_a_lost_checkout_is_not_replaced()
 
     def test_a_tick_that_died_right_after_the_claim_leaves_a_card_the_next_claim_can_start(self) -> None:
         self.start_dispatcher()

@@ -24,6 +24,7 @@ from ummanu.dispatch.state import DispatcherRecord, attempt_request_id, is_claim
 from ummanu.dispatch.watchdog import wait_cycle_token
 from ummanu.infra.host_space_policy import ROOT_FREE_MIN_BYTES
 from ummanu.projects.contract import ContractVerdict, ModuleContract
+from ummanu.routing_journal import ROUTING_KIND
 from ummanu.tasks import TaskError
 
 
@@ -365,16 +366,14 @@ class ClaimBoundaryTests(unittest.TestCase):
         self.runtime.audit.committed_event.assert_not_called()
 
     def test_a_block_that_can_come_before_the_checkout_requires_it_only_after_a_launch(self):
-        launched = {
-            "request_id": attempt_request_id("old-attempt", "claimed-comment", "sample-1"),
-            "kind": "commented", "ref": "sample-1", "actor": {"role": "dispatcher", "id": "dispatcher"},
-        }
+        launched = {"request_id": "routing-1", "kind": ROUTING_KIND, "ref": "sample-1", "payload": {"phase": "worker"}}
         bringup = self.block("bringup-blocked")
         reclaimed = self.claimed("next-attempt")
         cases = [
             ("first bring-up", [bringup], False),
             ("infrastructure", [self.block("bringup-infrastructure-blocked")], False),
             ("no record", [self.block("headless-recovery-workspace_missing", "episode-1")], False),
+            ("lost head", [self.block("adopt-head-blocked")], False),
             ("launched", [launched, bringup], True),
             ("reported", [self.report("blocked-external_fact", 1), bringup], True),
             ("lost later", [self.block("worker-wait-stall"), reclaimed, bringup], True),

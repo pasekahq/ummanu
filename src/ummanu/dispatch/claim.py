@@ -61,6 +61,7 @@ from ummanu.projects.contract import (
     ContractUnusable,
     ContractVerdict,
 )
+from ummanu.routing_journal import routing_events
 from ummanu.tasks import SprintReservationUnverifiable, _event_payload, assessment_resolution
 
 #: The action token of a card refused at admission because an open sprint reserves its project.
@@ -87,11 +88,12 @@ _NO_CHECKOUT_ACTIONS = _blocked_actions_and_their_infrastructure_twins(
     "git-access-preflight-blocked",
     "codex-fanout-blocked",
 )
-#: Worker-stage Blocked actions that can come before the card ever had a checkout: the bring-up failed, or
-#: the tick died between the claim and its first record.
+#: Blocked actions out of In progress that can come before the card ever had a checkout: the bring-up failed, or
+#: the tick died between the claim and its first record. The audit then decides whether one is required.
 _UNPROVEN_CHECKOUT_ACTIONS = (
     *_blocked_actions_and_their_infrastructure_twins("bringup-blocked"),
     "headless-recovery-workspace_missing",
+    "adopt-head-blocked",
 )
 #: Blocked actions out of Validate or Assessment that judged the candidate itself: only new work
 #: continues the card.
@@ -932,7 +934,6 @@ def resume_point(runtime: Any, task: dict[str, Any]) -> ResumePoint:
     """
     ref = str(task["ref"])
     token = re.escape(request_token(ref))
-    launched = re.compile(rf"-claimed-comment-{token}$")
     reports = re.compile(rf"-({'|'.join(map(re.escape, _REPORT_ACTIONS))})-{token}-(\d+)$")
     bounce = re.compile(rf"-stale-done-rework-{token}-\d+$")
     events = runtime.audit.events(ref)
@@ -943,7 +944,8 @@ def resume_point(runtime: Any, task: dict[str, Any]) -> ResumePoint:
     # The round's last worker report, and the one the interrupted round left.
     last_report: tuple[dict[str, Any], str, int] | None = None
     stage_report: tuple[dict[str, Any], str, int] | None = None
-    had_checkout = False
+    # Every head that came up on the card, adopted ones included, has a routing event.
+    had_checkout = bool(routing_events(events))
     for index, event in enumerate(events):
         request_id = str(event.get("request_id") or "")
         if match := reports.search(request_id):
@@ -951,8 +953,6 @@ def resume_point(runtime: Any, task: dict[str, Any]) -> ResumePoint:
             last_report = (event, match[1], int(match[2]))
             had_checkout = True
         dispatcher = _actor_role(event) == "dispatcher"
-        if dispatcher and launched.search(request_id):
-            had_checkout = True
         if dispatcher and bounce.search(request_id):
             decision = None
         transition = card_transition_of(event)
@@ -989,8 +989,9 @@ def resume_point(runtime: Any, task: dict[str, Any]) -> ResumePoint:
             stage = _interrupted_stage(request_id, token, source)
             stage_decision = None if source == CardState.ASSESSMENT else decision
             stage_report = last_report
-            if stage != STAGE_ADMISSION and not _names(request_id, token, _UNPROVEN_CHECKOUT_ACTIONS):
-                had_checkout = True
+            had_checkout |= source != CardState.IN_PROGRESS or not _names(
+                request_id, token, _NO_CHECKOUT_ACTIONS + _UNPROVEN_CHECKOUT_ACTIONS
+            )
     _visit, reworked = blocked_rework(events)
     if reworked is not None:
         # Only new work answers the observer's rework.

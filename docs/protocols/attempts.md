@@ -579,9 +579,11 @@ Every other return opens a worker round:
 
 - The claim opens a new attempt whose worker round runs in the same workspace and branch. It requires
   the existing checkout, or the card branch cleanup kept after removing it; with neither, the bring-up
-  fails with cause `workspace_contract`. A card refused
+  fails with cause `workspace_contract`. A card that never had a head gets a fresh one: it was refused
   before it had a checkout (sprint reservation, live-root project, broad-check contract or Git access
-  preflight, Codex fan-out policy) gets a fresh one.
+  preflight, Codex fan-out policy), its bring-up failed before the checkout was created, or the tick
+  died right after the claim. A `routing` event, a worker report or a later Blocked move on the card
+  proves that a head came up.
 - The round continues the card's generation: it takes the one after the highest generation any worker
   report of the card was filed under.
 - The round carries the observer decision the interrupted round was opened on, and its `TASK.md`
