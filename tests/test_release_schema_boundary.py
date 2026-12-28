@@ -37,6 +37,7 @@ from ummanu.board.sql_cards import SqlCardClient
 from ummanu.board.store import BoardStoreConfig
 from ummanu.dispatch import post_merge, release_activation, release_lifecycle
 from ummanu.dispatch.host import CommandHostRuntime
+from ummanu.dispatch.observer_events import render_observer_wake_context
 from ummanu.dispatch.production_checkout import ProductionActivationRefused
 from ummanu.dispatch.runtime import DispatcherRuntime
 from ummanu.dispatch.runtime_preflight import PACKAGE
@@ -1061,6 +1062,10 @@ class RefusedActivationOnTheBoardTests(DispatcherRuntimeFixture, ReleaseFixture,
         [fact] = [event["payload"]["post_merge_ci"] for event in self.writer.audit.events(CARD_REF)
                   if (event.get("payload") or {}).get("post_merge_ci")]
         self.assertEqual((fact["result"], fact["merge_sha"]), ("red", self.target))
+        wake = render_observer_wake_context(self.sprints.show(SPRINT, include_comments=True), change="card",
+                                            post_merge=[{**fact, "event_id": "evt-red"}])
+        self.assertIn("activation of this merge was refused", wake)
+        self.assertNotIn("dispose-post-merge", wake)
         self.assertEqual(self.runtime.production_state.load()[post_merge.RESULT_WATCHES_KEY], {})
 
     def test_the_dispatcher_creates_no_other_operation(self) -> None:

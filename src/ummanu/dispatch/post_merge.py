@@ -106,7 +106,10 @@ def open_result_watch(
     live = payload.setdefault(RESULT_WATCHES_KEY, {})
     key = f"{task['ref']}@{landing.sha or landing.branch}"
     if key not in live:
-        live[key] = _new_watch(task, landing, workspace=workspace, release=release)
+        live[key] = {
+            **_new_watch(task, landing, workspace=workspace, release=release),
+            "activation_refused": True,
+        }
 
 
 def _new_watch(
@@ -254,6 +257,9 @@ def _publish_result_watches(
     outcomes: list[dict[str, Any]] = []
     for key in sorted(live):
         watch = live[key]
+        if not isinstance(watch, dict):
+            del live[key]
+            continue
         outcome = {"step": "post-merge-ci", "pilot_ref": watch["ref"]}
         if not watch.get("result"):
             watch["result"] = resolve(runtime, watch, now=now)
@@ -326,6 +332,8 @@ def _fact(
         "merge_sha": str(watch.get("merge_sha") or ""),
         "waited_seconds": waited,
     }
+    if watch.get("activation_refused"):
+        fact["activation_refused"] = True
     if watch.get("repo") and watch.get("merge_sha"):
         fact["merge_url"] = f"https://github.com/{watch['repo']}/commit/{watch['merge_sha']}"
     if reason:
@@ -645,6 +653,8 @@ def render_fact(fact: dict[str, Any]) -> str:
         lines.append(f"- merge: {fact['merge_url']}")
     if fact.get("reason"):
         lines.append(f"- reason: {fact['reason']}")
+    if fact.get("activation_refused"):
+        lines.append("- production activation of this merge was refused; the card takes no disposition for it")
     return "\n".join(lines)
 
 

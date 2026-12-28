@@ -160,7 +160,7 @@ def render_observer_wake_context(
         f"--ref {fact.get('card')} --role observer --result-event {fact.get('event_id')} --action "
         "ignore-flake|issue|hotfix [--follow-up <issue or hotfix ref>] --reason <why> --request-id <id>`."
         for fact in results
-        if fact.get("result") != "green" and fact.get("event_id")
+        if fact.get("result") != "green" and fact.get("event_id") and not fact.get("activation_refused")
     ]
     if facts:
         changed = (

@@ -436,6 +436,7 @@ class DispatcherTaskWrites:
                         fact
                         for event in reversed(self.audit.events(reference))
                         if (fact := post_merge_ci_fact(event)) is not None
+                        and not fact.get("activation_refused")
                     ),
                     None,
                 )

@@ -428,7 +428,7 @@ def production_observe(runtime: Any) -> dict[str, Any]:
         "post_merge_watches": sorted(
             {
                 *(payload.get(WATCHES_KEY) or {}),
-                *(watch["ref"] for watch in (payload.get(RESULT_WATCHES_KEY) or {}).values()),
+                *(key.partition("@")[0] for key in payload.get(RESULT_WATCHES_KEY) or {}),
             }
         ),
         "e2e_after_merge": after_merge_snapshot(payload),
