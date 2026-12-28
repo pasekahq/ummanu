@@ -531,9 +531,11 @@ class OperationLayer(InstallationLayer):
 
         * settled: never closed again;
         * unresolved: closed on every read (the stop is retried until the ending is confirmed);
-        * running: closed when its result is in or its deadline passes;
-        * otherwise: closed only when `state["ended"]`, never by the outcome value, which can read
-          `source_unavailable` both for a gone head and for an unreadable launch identity.
+        * running: closed when its result is in;
+        * over by `state["ended"]`: closed, never by the outcome value, which can read
+          `source_unavailable` both for a gone head and for an unreadable launch identity;
+        * any other: closed when its deadline passes. That includes a run whose starter was killed
+          before its head was up, which nothing else would ever end.
 
         The deadline is the earlier of the run's own and this caller's, so it can only shorten.
         """
@@ -541,14 +543,12 @@ class OperationLayer(InstallationLayer):
             return ""
         if run.unresolved:
             return STOP_ENDED
-        if state["value"] == "running":
-            if state["result"]["present"]:
-                return STOP_RESULT_IN
-            deadlines = [
-                moment for moment in (run.deadline_at, run.started_at + self.deadline_seconds) if moment
-            ]
-            return STOP_DEADLINE if deadlines and now >= min(deadlines) else ""
-        return STOP_ENDED if state["ended"] else ""
+        if state["ended"]:
+            return STOP_ENDED
+        if state["value"] == "running" and state["result"]["present"]:
+            return STOP_RESULT_IN
+        deadlines = [moment for moment in (run.deadline_at, run.started_at + self.deadline_seconds) if moment]
+        return STOP_DEADLINE if deadlines and now >= min(deadlines) else ""
 
     def _worker_run(self, store: RunStore, *, ref: str, worker_run_id: str) -> ProductRun:
         if worker_run_id:

@@ -439,9 +439,17 @@ class RunStore:
             return run, True
 
     def save(self, run: ProductRun) -> ProductRun:
-        """Replace one run's record. Taken under the same lock every other write is."""
+        """Replace one run's record. Taken under the same lock every other write is.
+
+        A run that has ended is not moved to ``raising``: its deadline can pass while its starter still
+        prepares the workspace, and the card may already carry the next run.
+        """
         self._prepare()
         with file_lock(self.lock_path):
+            if run.phase == RAISING:
+                current = self.get(run.run_id)
+                if current is not None and current.ended:
+                    raise RunStoreError(f"product run {run.run_id} has already ended, so no head is raised")
             self._write(run)
         return run
 

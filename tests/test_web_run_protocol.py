@@ -59,6 +59,7 @@ from ummanu.webproto import (
     ops as ops_module,
     run_events,
     run_state,
+    runs as runs_module,
     store_io,
     workspaces,
 )
@@ -926,6 +927,79 @@ class SettlingTests(ProductRuntimeFixture):
         settled = self.layer(deadline_seconds=10.0).run_state(run_id)
         self.assertEqual(self.runtime.stops, [(run_id, ops_module.STOP_DEADLINE)])
         self.assertEqual(settled["state"]["value"], "process_failed")
+
+    def _killed_starter(self) -> str:
+        """A start whose process dies at the patched step: the run keeps the phase it had reached."""
+        dead = mock.patch.object(
+            lifecycle_module.RunLifecycle, "_close", side_effect=RunStoreError("the starter is gone")
+        )
+        with dead, self.assertRaises(RuntimeUnavailable):
+            self.start(request_id="req-killed")
+        return RunStore(self.data_dir).by_request("req-killed").run_id
+
+    def _ends_at_its_deadline(self, run_id: str, phase: str) -> None:
+        store = RunStore(self.data_dir)
+        self.assertEqual(store.get(run_id).phase, phase)
+        self.clock += runs_module.DEFAULT_DEADLINE_SECONDS - 1.0
+        self.assertFalse(self.layer().run_state(run_id)["state"]["ended"])
+        self.assertEqual(store.get(run_id).phase, phase)
+        with self.assertRaises(OwnerConflict):
+            self.start(request_id="req-early")
+
+        self.clock += 1.0
+        state = self.layer().run_state(run_id)["state"]
+        self.assertTrue(state["ended"])
+        self.assertEqual(state["value"], "source_unavailable")
+        self.assertIn(ops_module.STOP_DEADLINE, state["reason"])
+        self.assertEqual(self.start(request_id="req-next")["state"]["value"], "running")
+
+    def test_a_run_whose_starter_died_before_the_workspace_ends_at_its_deadline(self) -> None:
+        with mock.patch.object(ops_module, "provision", side_effect=RuntimeUnavailable("killed")):
+            run_id = self._killed_starter()
+        self._ends_at_its_deadline(run_id, "claimed")
+        self.assertEqual(self.runtime.stops, [])
+
+    def test_a_run_whose_starter_died_before_the_spawn_ends_at_its_deadline(self) -> None:
+        with mock.patch.object(self.runtime, "start", side_effect=RuntimeUnavailable("killed")):
+            run_id = self._killed_starter()
+        self._ends_at_its_deadline(run_id, "raising")
+        self.assertEqual(self.runtime.stops, [])
+
+    def test_a_launch_left_half_way_is_stopped_before_its_run_is_over(self) -> None:
+        def half_launch(*_args: Any, run_id: str, **_options: Any) -> None:
+            (self.runtime.root / run_id / "scope-owner.json").write_text("{}", encoding="utf-8")
+            raise RuntimeUnavailable("killed")
+
+        with mock.patch.object(self.runtime, "start", side_effect=half_launch):
+            run_id = self._killed_starter()
+        self.clock += runs_module.DEFAULT_DEADLINE_SECONDS
+        receipts = [
+            StopReceipt(status=HEAD_ALIVE, run=None, reason="the scope still has a member"),
+            StopReceipt(status=HEAD_OK, run=None),
+        ]
+        with mock.patch.object(self.runtime, "stop", side_effect=receipts) as stop:
+            self.assertFalse(self.layer().run_state(run_id)["state"]["ended"])
+            with self.assertRaises(OwnerConflict):
+                self.start(request_id="req-early")
+            self.assertTrue(self.layer().run_state(run_id)["state"]["ended"])
+        self.assertEqual(stop.call_count, 2)
+
+    def test_a_starter_slower_than_the_deadline_raises_no_head(self) -> None:
+        real = ops_module.provision
+
+        def slow(*args: Any, **kwargs: Any) -> Any:
+            run_id = RunStore(self.data_dir).by_request("req-slow").run_id
+            self.clock += runs_module.DEFAULT_DEADLINE_SECONDS
+            self.assertTrue(self.layer().run_state(run_id)["state"]["ended"])
+            return real(*args, **kwargs)
+
+        with (
+            mock.patch.object(ops_module, "provision", side_effect=slow),
+            self.assertRaisesRegex(RuntimeUnavailable, "already ended"),
+        ):
+            self.start(request_id="req-slow")
+        self.assertEqual(self.runtime.starts, [])
+        self.assertTrue(RunStore(self.data_dir).by_request("req-slow").ended)
 
     def test_a_settled_run_says_the_same_thing_forever(self) -> None:
         document = self.start()

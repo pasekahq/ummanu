@@ -274,7 +274,8 @@ reference is final, and an empty reference leaves the outcome unknown. Reads pre
 A head receives `UMMANU_RUN_RESULT` (the only place a result may appear), `UMMANU_RUN_ID`,
 `UMMANU_RUN_ROLE`, `UMMANU_RUN_REF` and `UMMANU_RUN_WORKSPACE`. A `run_state` that finds the
 result file ends the head holding it. A run that publishes nothing is ended at its deadline
-(`--deadline-seconds`, default one hour).
+(`--deadline-seconds`, default one hour), whatever its phase: a run whose starter was killed before the
+head was up ends there too, after any head it left has been stopped.
 
 ### One owner of a card
 
