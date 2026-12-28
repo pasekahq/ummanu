@@ -598,6 +598,117 @@ class OwnedCleanupTests(unittest.TestCase):
         self.assertIn(str(self.workspace), git(self.repo, "worktree", "list", "--porcelain"))
         return key
 
+    def cut_git_removal(self, *deleted: str) -> str:
+        """Git is stopped in the middle of its removal, after it deleted only these entries."""
+        for name in ("src/deep/module.py", "src/other.py"):
+            (self.workspace / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.workspace / name).write_text("tracked\n")
+        git(self.workspace, "add", "src")
+        git(self.workspace, "commit", "-qm", "nested files")
+        git(self.repo, "update-ref", "refs/remotes/origin/main", "pipeline/sample-1")
+        git(self.repo, "merge", "--ff-only", "pipeline/sample-1")
+        self.task["claim"]["worker"] = self.record.worker
+        key = self.request()
+
+        def interrupted(args, **kwargs):
+            if args[3:5] == ["worktree", "remove"]:
+                for name in deleted:
+                    (self.workspace / name).unlink()
+                raise KeyboardInterrupt("Git stopped in the middle of the removal")
+            return native(args, **kwargs)
+
+        native = subprocess.run
+        with mock.patch("ummanu.infra.git_worktree.subprocess.run", side_effect=interrupted), \
+                self.assertRaises(KeyboardInterrupt):
+            self.owner.replay_one(key)
+        self.assertTrue(self.owner.journal.load_intent(key)["progress"]["removal_started"])
+        return key
+
+    def test_a_removal_cut_in_the_middle_is_finished(self):
+        cases = (("file",), (".git",), (".git", "src/other.py"), ("file", ".gitignore", "src/deep/module.py"))
+        for index, deleted in enumerate(cases):
+            with self.subTest(deleted=deleted):
+                if index:
+                    self.setUp()
+                key = self.cut_git_removal(*deleted)
+                # A directory without files, which Git does not report.
+                (self.workspace / "src" / "empty").mkdir()
+                before = journal_bytes(self.owner.journal)
+                entry = self.entry(self.owner.inventory(project="sample"), key)
+                self.assertEqual(entry["outcome"], "eligible", entry["reason"])
+                self.assertEqual(journal_bytes(self.owner.journal), before)
+                result = CleanupOwner(self.runtime).replay_one(key)
+                self.assertEqual(result["status"], "completed", result["reason"])
+                self.assertFalse(self.workspace.exists())
+                self.assertNotIn(str(self.workspace), git(self.repo, "worktree", "list", "--porcelain"))
+
+    def test_a_cut_removal_never_deletes_a_changed_or_unknown_file(self):
+        for index, (deleted, status) in enumerate((("file", "preserved"), (".git", "pending"))):
+            for name in ("src/other.py", "notes.txt"):
+                with self.subTest(deleted=deleted, changed=name):
+                    if index or name == "notes.txt":
+                        self.setUp()
+                    key = self.cut_git_removal(deleted)
+                    (self.workspace / name).write_text("author work\n")
+                    result = self.owner.replay_one(key)
+                    self.assertEqual(result["status"], status, result["reason"])
+                    self.assertIn(name, result["reason"])
+                    self.assertEqual((self.workspace / name).read_text(), "author work\n")
+                    self.assertTrue((self.workspace / "src" / "deep" / "module.py").exists())
+
+    def test_a_cut_removal_accounts_for_ignored_and_flagged_files(self):
+        with self.subTest("ignored entry without .git"):
+            key = self.cut_git_removal(".git")
+            (self.workspace / "ignored").write_text("another directory's file\n")
+            result = self.owner.replay_one(key)
+            self.assertEqual(result["status"], "pending", result["reason"])
+            self.assertIn("!! ignored", result["reason"])
+            self.assertTrue((self.workspace / "ignored").exists())
+        with self.subTest("ignored entry with .git"):
+            self.setUp()
+            key = self.cut_git_removal("file")
+            (self.workspace / "ignored").write_text("build output\n")
+            entry = self.entry(self.owner.inventory(project="sample"), key)
+            (removal,) = [effect for effect in entry["effects"] if effect["effect"] == "remove-worktree"]
+            self.assertEqual(removal["ignored_entries"], 1)
+            self.assertEqual(self.owner.replay_one(key)["status"], "completed")
+        for flag in ("--assume-unchanged", "--skip-worktree"):
+            with self.subTest(flag):
+                self.setUp()
+                key = self.cut_git_removal("file")
+                git(self.workspace, "update-index", flag, "src/other.py")
+                (self.workspace / "src" / "other.py").write_text("author work\n")
+                result = self.owner.replay_one(key)
+                self.assertEqual(result["status"], "preserved", result["reason"])
+                self.assertIn("src/other.py", result["reason"])
+                self.assertEqual((self.workspace / "src" / "other.py").read_text(), "author work\n")
+
+    def test_a_file_that_appears_while_a_cut_removal_finishes_keeps_its_directory(self):
+        key = self.cut_git_removal(".git")
+        native = cleanup_module._prune_empty
+
+        def late(directory, disposal):
+            (self.workspace / "late.txt").write_text("author work\n")
+            native(directory, disposal)
+
+        with mock.patch.object(cleanup_module, "_prune_empty", side_effect=late):
+            result = self.owner.replay_one(key)
+        self.assertEqual(result["status"], "pending", result["reason"])
+        self.assertEqual((self.workspace / "late.txt").read_text(), "author work\n")
+        result = self.owner.replay_one(key)
+        self.assertEqual(result["status"], "pending", result["reason"])
+        self.assertIn("late.txt", result["reason"])
+        self.assertTrue((self.workspace / "late.txt").exists())
+
+    def test_a_replaced_directory_is_not_taken_for_a_cut_removal(self):
+        key = self.cut_git_removal(".git")
+        saved = self.workspace.with_name("retained")
+        self.workspace.rename(saved)
+        shutil.copytree(saved, self.workspace)
+        result = self.owner.replay_one(key)
+        self.assertEqual(result["status"], "pending", result["reason"])
+        self.assertTrue((self.workspace / "file").exists())
+
     def test_detached_unpublished_observer_commit_keeps_clean_checkout_and_notes(self):
         repo, path, observer = self.observer(committed=True)
         tip = git(path, "rev-parse", "HEAD")

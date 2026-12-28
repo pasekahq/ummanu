@@ -576,6 +576,22 @@ class BoundedCleanupReplayTests(unittest.TestCase):
         self.assertIn(str(fixture.workspace), git(fixture.repo, "worktree", "list", "--porcelain"))
         self.assert_deferred_then_recovered(key, "Git worktree")
 
+    def test_git_removal_ended_in_the_middle_finishes_an_hour_later(self):
+        for index, effect in enumerate(('rm "$5/file"; ', 'rm "$5/.git"; ')):
+            with self.subTest(effect=effect):
+                if index:
+                    self.setUp()
+                fixture = self.fixture
+                key = self.due_card()
+                with self.git_shim(self.HANG_REMOVAL.format(effect=effect)):
+                    _, elapsed = self.replay()
+                self.assertLess(elapsed, REPLAY_ALLOWANCE + OVERRUN)
+                self.no_hung_git()
+                self.assertTrue(self.owner.journal.intent(key)["progress"]["removal_started"])
+                self.assertTrue(fixture.workspace.exists())
+                self.assert_deferred_then_recovered(key, "Git worktree")
+                self.assertFalse(fixture.workspace.exists())
+
     def test_exhaustion_between_removal_and_ref_deletion_keeps_the_ref_and_claim(self):
         fixture = self.fixture
         key = self.due_card()

@@ -290,6 +290,16 @@ class _Disposal:
         self.removed = 0
 
 
+def _exists_below(directories: _ConfinedDirectories, name: str) -> bool:
+    """Whether one entry below the pinned root exists, without following any link."""
+    parts = _entry_parts(name)
+    try:
+        os.stat(parts[-1], dir_fd=directories.parent(parts), follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    return True
+
+
 def _dispose_entry(directories: _ConfinedDirectories, name: str, disposal: _Disposal) -> None:
     """Remove one entry below the pinned root without following any link.
 
@@ -389,6 +399,40 @@ def _clear_directory(directory: int, what: str, disposal: _Disposal) -> None:
             return
 
 
+def _prune_empty(directory: int, disposal: _Disposal) -> None:
+    """Remove every directory below this one that holds no file at any depth; no file is ever removed."""
+    with os.scandir(directory) as scan:
+        names = [entry.name for entry in scan if entry.is_dir(follow_symlinks=False)]
+    for name in names:
+        _check("interrupted removal")
+        child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+        try:
+            _prune_empty(child, disposal)
+            empty = not os.listdir(child)
+        finally:
+            os.close(child)
+        if empty:
+            os.rmdir(name, dir_fd=directory)
+            disposal.removed += 1
+
+
+def _recorded_gitfile(root: int, identity: dict[str, Any]) -> bool | None:
+    """Whether the pinned workspace's `.git` is the recorded file; None when there is no `.git`."""
+    try:
+        file = os.open(".git", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=root)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return False
+    try:
+        if not stat_mode.S_ISREG(os.fstat(file).st_mode):
+            return False
+        with os.fdopen(file, "rb", closefd=False) as handle:
+            return handle.read() == identity["gitfile"].encode()
+    finally:
+        os.close(file)
+
+
 @contextlib.contextmanager
 def _pinned_root(identity: dict[str, Any]) -> Iterator[int]:
     """The recorded workspace directory itself, opened from `/` without following any component.
@@ -414,6 +458,11 @@ def _pinned_root(identity: dict[str, Any]) -> Iterator[int]:
         yield directory
     finally:
         os.close(directory)
+
+
+def _located(admin: str) -> tuple[str, ...]:
+    """Git options that read a worktree through its admin entry, for a directory whose `.git` may be gone."""
+    return ("--git-dir=" + admin, "--work-tree=.") if admin else ()
 
 
 def _read_pinned_git(root: int, *args: str) -> subprocess.CompletedProcess[str]:
@@ -1313,7 +1362,7 @@ class CleanupOwner:
         intent["progress"]["claim_settled"] = True
 
     def _dirty(
-        self, intent: dict[str, Any], path: Path, root: int | None = None
+        self, intent: dict[str, Any], path: Path, root: int | None = None, admin: str = ""
     ) -> tuple[list[str], list[str]]:
         """The one dirty predicate of planning, inventory and execution: dirty rows to show, ignored entries.
 
@@ -1324,9 +1373,15 @@ class CleanupOwner:
         """
         if root is None:
             with _pinned_root(intent["identity"]) as pinned:
-                return self._dirty(intent, path, pinned)
+                return self._dirty(intent, path, pinned, admin)
         result = _read_pinned_git(
-            root, "status", "--porcelain=v1", "--ignored=matching", "--untracked-files=all", "-z"
+            root,
+            *_located(admin),
+            "status",
+            "--porcelain=v1",
+            "--ignored=matching",
+            "--untracked-files=all",
+            "-z",
         )
         if result.returncode:
             raise HostError("cleanup workspace status is unreadable")
@@ -1517,6 +1572,93 @@ class CleanupOwner:
         if identity["branch"] and _ref_tip(repo, identity["branch"]) != identity["tip"]:
             raise HostError("cleanup retained worktree ref changed")
 
+    def _cut_removal(
+        self, intent: dict[str, Any], repo: Path, path: Path, root: int
+    ) -> tuple[list[str], list[str]] | None:
+        """The tracked and the ignored paths left by an admitted Git removal that was cut in the middle.
+
+        None when no removal was admitted or Git had not deleted anything yet: the ordinary checks then
+        decide. Git may already have deleted `.git`, so the retained admin entry answers for the
+        workspace. Only deletions of tracked files are Git's own; anything else is somebody's work.
+        """
+        identity = intent["identity"]
+        if not intent["progress"].get("removal_started"):
+            return None
+        recorded = _recorded_gitfile(root, identity)
+        if recorded is False:
+            return None
+        self._retained_registration(intent, repo)
+        dirty, ignored = self._dirty(intent, path, root, identity["admin"])
+        work = [row for row in dirty if not row.startswith(" D ")]
+        if recorded and len(work) == len(dirty):
+            return None
+        listed = _read_pinned_git(root, *_located(identity["admin"]), "ls-files", "-v", "-z")
+        if listed.returncode:
+            raise HostError("cleanup workspace index is unreadable")
+        tracked: list[str] = []
+        with _ConfinedDirectories(root) as directories:
+            for tag, name in ((row[0], row[2:]) for row in listed.stdout.split("\0") if row):
+                tracked.append(name)
+                # `status` says nothing about a file marked assume-unchanged or skip-worktree.
+                if (tag.islower() or tag == "S") and _exists_below(directories, name):
+                    work.append(_shown(name) + " (its index flag hides changes)")
+        if recorded is None:
+            # Without its `.git` this may be another directory at the same path, so nothing is concluded
+            # from other files. Every ignored entry was gone before Git started, so one here is new.
+            work += ["!! " + _shown(name) for name in ignored]
+            if work:
+                raise HostError("cleanup workspace has no .git and holds other work: " + "; ".join(work[:8]))
+        if work:
+            raise Preserved("dirty tracked or untracked work: " + "; ".join(work[:8]), verified=True)
+        return tracked, ignored
+
+    def _cut_leftovers(
+        self, intent: dict[str, Any], repo: Path, path: Path
+    ) -> tuple[list[str], list[str]] | None:
+        """`_cut_removal` outside the removal's own fence, for planning and admission."""
+        if not intent["progress"].get("removal_started"):
+            return None
+        try:
+            with _pinned_root(intent["identity"]) as root:
+                return self._cut_removal(intent, repo, path, root)
+        except Preserved:
+            self._drop_build_caches(intent, repo, path)
+            raise
+
+    def _finish_cut_removal(
+        self, intent: dict[str, Any], repo: Path, path: Path, disposal: _Disposal
+    ) -> None:
+        """Delete what a cut Git removal left, through the pinned directory, and the directory itself.
+
+        Only files the index names and ignored entries are deleted. `.git` goes last, so another cut
+        leaves the same state with fewer files. A file nobody accounted for keeps the directory.
+        """
+        with _pinned_root(intent["identity"]) as root:
+            left = self._cut_removal(intent, repo, path, root)
+            if left is None:
+                raise HostError("cleanup workspace changed since its dirty check; workspace retained")
+            tracked, ignored = left
+            with _ConfinedDirectories(root) as directories:
+                for name in ignored:
+                    _check("interrupted removal")
+                    _dispose_entry(directories, name, disposal)
+                for name in tracked:
+                    _check("interrupted removal")
+                    parts = _entry_parts(name)
+                    try:
+                        os.unlink(parts[-1], dir_fd=directories.parent(parts))
+                    except (FileNotFoundError, IsADirectoryError):
+                        continue  # Already gone; an empty directory in its place is pruned below.
+                    disposal.removed += 1
+            _prune_empty(root, disposal)
+            if set(os.listdir(root)) - {".git"}:
+                raise HostError("cleanup workspace gained a file during its removal; workspace retained")
+            if not os.path.samestat(os.fstat(root), os.lstat(path)):
+                raise HostError("cleanup workspace root is not the recorded directory: " + str(path))
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(".git", dir_fd=root)
+            os.rmdir(path)
+
     def _verify_commits(
         self, intent: dict[str, Any], repo: Path, *, preservation_verified: bool = True
     ) -> None:
@@ -1653,6 +1795,7 @@ class CleanupOwner:
             self._verify_commits(intent, repo)
             return
         missing = not path.exists() and not path.is_symlink()
+        cut = None
         ignored: list[str] = []
         if missing:
             if not intent["progress"].get("removal_started"):
@@ -1669,6 +1812,9 @@ class CleanupOwner:
                     + witness,
                 )
             self._admitted_registration(intent, repo)
+            self._verify_commits(intent, repo, preservation_verified=False)
+        elif cut := self._cut_leftovers(intent, repo, path):
+            ignored = cut[1]
             self._verify_commits(intent, repo, preservation_verified=False)
         else:
             fresh = _identity(
@@ -1690,7 +1836,11 @@ class CleanupOwner:
                     "effect": "remove-worktree",
                     "path": workspace,
                     "identity": identity,
-                    "dirty": "missing directory; admitted removal resumes" if missing else "clean",
+                    "dirty": "missing directory; admitted removal resumes"
+                    if missing
+                    else "admitted removal resumes; only its own deletions"
+                    if cut
+                    else "clean",
                     "ignored_entries": len(ignored),
                     "commit_proof": intent.get("commit_proof"),
                     "environment": "absent" if missing else self._environment_owner(intent, path),
@@ -1715,7 +1865,10 @@ class CleanupOwner:
             allowance.require(EFFECT_FLOOR, "workspace removal admission")
         disposal = _Disposal()
         with self.admission(intent["task"], intent=intent), self._resumable(intent, disposal):
-            if not missing:
+            if cut:
+                self._finish_cut_removal(intent, repo, path, disposal)
+                missing = True
+            elif not missing:
                 # Admission does not cover the filesystem: revalidate and pin the recorded workspace, rerun
                 # the dirty predicate inside it, and remove ignored entries through that descriptor.
                 if (
