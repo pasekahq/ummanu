@@ -176,7 +176,8 @@ def _add_secret_steps(result: InstallResult, recovery: SecretRecovery) -> None:
     ):
         for entry in entries:
             where = entry.get("path") or entry.get("target") or "not materialized"
-            result.add(f"secret:{entry['id']}", status, f"{entry.get('environment', '-')} -> {where}")
+            reason = f": {entry['reason']}" if entry.get("reason") else ""
+            result.add(f"secret:{entry['id']}", status, f"{entry.get('environment', '-')} -> {where}{reason}")
     for path in recovery.withheld:
         result.add(f"secret-file:{path}", "withheld", "a secret this file needs is not readable")
 

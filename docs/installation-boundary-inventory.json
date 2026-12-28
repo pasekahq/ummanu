@@ -43,7 +43,7 @@
     "_open_secret_store": {"owner": "credentials", "baseline_lines": [887, 900], "ast_sha256": "5eb10e63ec81fcdd2bf648805a59bb75db5af1c55aca5690f76ca37ce7404d76"},
     "_checked_file_targets": {"owner": "credentials", "baseline_lines": [903, 936], "ast_sha256": "4c2cad659210532559bc9d51885680290d2d63eb6994c24c793b129c1d95934a"},
     "_secret_store_step": {"owner": "credentials", "baseline_lines": [939, 944], "ast_sha256": "00b47ce413b82dbc9aa26467a082dd8d19228f9c0ab5cb0f3cf1dfbbb911928e"},
-    "_add_secret_steps": {"owner": "credentials", "baseline_lines": [947, 954], "ast_sha256": "33aa446fbfdae876864ac05baf73ff6ebafc6c03761f30b54e075cbf7bdc121a"},
+    "_add_secret_steps": {"owner": "credentials", "baseline_lines": [947, 954], "ast_sha256": "8f7d5cb38cb3eae8a3d54474a156b3baacd2077f48408c867f8db5e2566a718b"},
     "_blocked_by_secrets": {"owner": "credentials", "baseline_lines": [957, 964], "ast_sha256": "9b834b97fdc235453b31f9996fb11b03c5a2c25212a115a7632abaf39fc05bca"},
     "_runtime_environment": {"owner": "credentials", "baseline_lines": [968, 978], "ast_sha256": "5f2c6706d8ae4de6d2a9b9297256d137c8ec74b10cd6833f3c13f63f50eb49f4"},
     "_instance_host": {"owner": "materialize", "baseline_lines": [981, 988], "ast_sha256": "fef4f75dc399c003ca4adb7b25ba7991da7f004893a9b4b735dced16d39e858b"},

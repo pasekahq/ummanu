@@ -6,7 +6,7 @@ failures are reported apart:
 
     locked   the ciphertext is here, the key is not; a phrase reopens it
     missing  the catalog names a secret whose envelope is not here
-    damaged  the envelope is here and the key does not open it; only a good copy or a new value helps
+    damaged  the envelope is here and the key does not open it; the entry carries the reason
 
 Only ids and open catalog metadata leave this module, never a value. A target file whose secrets are not
 all readable is not written at all: half an env file starts a component with a plausible but wrong
@@ -112,7 +112,8 @@ class SecretRecovery:
             for entry in entries:
                 where = entry.get("path") or entry.get("target") or "-"
                 variable = entry.get("environment") or "-"
-                lines.append(f"  {name:8} {entry['id']}  {variable}  {where}")
+                reason = f"  ({entry['reason']})" if entry.get("reason") else ""
+                lines.append(f"  {name:8} {entry['id']}  {variable}  {where}{reason}")
         for path in sorted(self.withheld):
             lines.append(f"  withheld {path}: not every secret in this file is readable")
         return lines
@@ -147,7 +148,11 @@ def recover_secrets(
         )
 
     unopened = damaged_values(instance_dir, key)
-    damaged = tuple(_describe(instance_dir, entry) for entry in entries if entry["id"] in unopened)
+    damaged = tuple(
+        {**_describe(instance_dir, entry), "reason": unopened[entry["id"]]}
+        for entry in entries
+        if entry["id"] in unopened
+    )
     complete, withheld = _writable_targets(instance_dir, entries, (*missing, *damaged))
     materialized = ()
     if complete and not dry_run:

@@ -586,8 +586,9 @@ matched by the export allowlist, so it exists only on its host) or the recovery 
 `secret init` shows once and the product stores nowhere. Documentation never reads or repeats a
 secret's value. With the phrase the key is rebuilt and values return byte for byte; without it `recover`
 prints a locked/missing report and writes nothing. An envelope the key does not open is reported as
-damaged, by id: the files that need it are not written and the recovery is not complete. Put back a good
-copy of the envelope or set the value again. Losing the phrase means reissuing secrets, not
+damaged, by id and with the reason: the files that need it are not written, and the closing status names
+the store as not whole. Like a missing one, a damaged secret fails the command only when `runtime.env`
+needs it. Put back a good copy of the envelope or set the value again. Losing the phrase means reissuing secrets, not
 losing the installation. Command contracts are in [Protocols](protocols/installation.md#secrets).
 
 Security boundary: a trusted single-user host. Board and memory endpoints listen on loopback. External

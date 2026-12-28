@@ -398,6 +398,7 @@ class DamagedValueCase(RecoveryCase):
         self.assertEqual(code, 0, output)
         self.assertEqual(self.restored.read_bytes(), self.original.read_bytes())
         self.assertIn("damaged   secret:offline.key", output)
+        self.assertIn("damaged envelope", output)
         self.assertIn("status: board and memory are ready, but", output)
 
     def test_the_preview_finds_the_damage_without_writing_the_key(self) -> None:
