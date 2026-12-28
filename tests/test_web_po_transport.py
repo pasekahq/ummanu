@@ -241,6 +241,71 @@ class PoModelListTests(unittest.TestCase):
                 self.assertTrue(validate({**self.INSTANCE, "po": bad}, "instance", "instance.yaml"))
 
 
+class _Form(HTMLParser):
+    """The fields of the first form that posts to `action`, as a browser would send them again."""
+
+    def __init__(self, action: str) -> None:
+        super().__init__()
+        self.action = action
+        self.fields: list[tuple[str, str]] | None = None
+        self.open = False
+        self.area: str | None = None
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        named = dict(attrs)
+        if tag == "form" and named.get("action") == self.action and self.fields is None:
+            self.fields, self.open = [], True
+        elif self.open and tag == "input" and named.get("name"):
+            self.fields.append((named["name"], named.get("value") or ""))
+        elif self.open and tag == "textarea":
+            self.area = ""
+            self.fields.append((named["name"], ""))
+
+    def handle_data(self, data: str) -> None:
+        if self.area is not None:
+            self.area += data
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "form":
+            self.open = False
+        elif tag == "textarea" and self.area is not None:
+            name, _ = self.fields.pop()
+            self.fields.append((name, self.area))
+            self.area = None
+
+
+class PoStoreDownFormTests(PoGateFixture):
+    """The store answers neither the write nor the read of the page: the form itself comes back."""
+
+    FORMS: ClassVar[dict] = {
+        "/po/sessions": (
+            "po_create_session",
+            [("request_id", "form-1"), ("cli", "claude"), ("model", "opus"), ("effort", "high")],
+        ),
+        "/po/sessions/s-1/messages": (
+            "po_send",
+            [("request_id", "form-2"), ("attachment", "a.png"), ("text", "keep <this> & \"that\"\nline")],
+        ),
+        "/po/sessions/s-1/close": ("po_close", []),
+        "/po/sessions/s-1/title": ("po_rename", [("title", 'a "quoted" <title>')]),
+    }
+
+    def test_every_refused_form_can_be_sent_again_unchanged(self) -> None:
+        down = RuntimeUnavailable("the PO session store is not available")
+        for path, (operation, fields) in self.FORMS.items():
+            with self.subTest(path):
+                self.po.answers = {operation: down, "po_session": down, "po_overview": down}
+
+                response = self.request("POST", path, body=urlencode(fields).encode())
+
+                page = response.body.decode()
+                self.assertEqual(response.status, 503)
+                self.assertIn("the PO session store is not available", page)
+                form = _Form(path)
+                form.feed(page)
+                self.assertEqual(form.fields, fields)
+
+
 class _Ids(HTMLParser):
     """Every element with an id, and the ids of the elements it sits inside."""
 

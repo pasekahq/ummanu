@@ -654,13 +654,22 @@ class WebApp:
             )
         except Exception as caught:  # noqa: BLE001 - any refusal re-renders the form, its id kept unless definite
             exc = _as_refusal(caught)
-            return _html(
-                status_for(exc.code),
-                pages.po_page(
-                    self.po.po_overview(),
-                    request_id=_first(body, "request_id") if _keeps_request_id(exc) else _po_request_id(),
+            request_id = _first(body, "request_id") if _keeps_request_id(exc) else _po_request_id()
+            submitted = {"cli": cli, "model": model, "effort": effort}
+            return _refused_form(
+                exc,
+                self.po.po_overview,
+                lambda overview: pages.po_page(
+                    overview,
+                    request_id=request_id,
                     refusal=exc.to_json(),
-                    submitted={"cli": cli, "model": model, "effort": effort},
+                    submitted=submitted,
+                ),
+                lambda: pages.po_form_again(
+                    "/po/sessions",
+                    "new session",
+                    refusal=exc.to_json(),
+                    kept=[("request_id", request_id), *submitted.items()],
                 ),
             )
         return _redirect(f"/po/sessions/{quote(str(created['session_id']))}", what="the session is open")
@@ -709,14 +718,23 @@ class WebApp:
             exc = _as_refusal(caught)
             if exc.code == "not_found":
                 raise exc from None
-            return _html(
-                status_for(exc.code),
-                pages.po_session(
-                    self._po_session_document(session_id),
-                    request_id=request_id if _keeps_request_id(exc) else _po_request_id(),
+            form_id = request_id if _keeps_request_id(exc) else _po_request_id()
+            return _refused_form(
+                exc,
+                lambda: self._po_session_document(session_id),
+                lambda document: pages.po_session(
+                    document,
+                    request_id=form_id,
                     draft=text,
                     attachments=attachments,
                     refusal=exc.to_json(),
+                ),
+                lambda: pages.po_form_again(
+                    f"/po/sessions/{quote(session_id)}/messages",
+                    "send",
+                    refusal=exc.to_json(),
+                    kept=[("request_id", form_id), *(("attachment", name) for name in attachments)],
+                    text=text,
                 ),
             )
         return _redirect(f"/po/sessions/{quote(session_id)}", what="the message is sent")
@@ -745,13 +763,18 @@ class WebApp:
         except ReadError as exc:
             if exc.code == "not_found":
                 raise
-            return _html(
-                status_for(exc.code),
-                pages.po_session(
-                    self._po_session_document(session_id),
+            refusal = exc.to_json()
+            return _refused_form(
+                exc,
+                lambda: self._po_session_document(session_id),
+                lambda document: pages.po_session(
+                    document,
                     request_id=_po_request_id(),
-                    refusal=exc.to_json(),
+                    refusal=refusal,
                     refused="close",
+                ),
+                lambda: pages.po_form_again(
+                    f"/po/sessions/{quote(session_id)}/close", "close", refusal=refusal, refused="close"
                 ),
             )
         return _redirect("/po", what="the session is closed")
@@ -765,14 +788,23 @@ class WebApp:
         except ReadError as exc:
             if exc.code == "not_found":
                 raise
-            return _html(
-                status_for(exc.code),
-                pages.po_session(
-                    self._po_session_document(session_id),
+            refusal = exc.to_json()
+            return _refused_form(
+                exc,
+                lambda: self._po_session_document(session_id),
+                lambda document: pages.po_session(
+                    document,
                     request_id=_po_request_id(),
-                    refusal=exc.to_json(),
+                    refusal=refusal,
                     refused="title",
                     title_draft=title,
+                ),
+                lambda: pages.po_form_again(
+                    f"/po/sessions/{quote(session_id)}/title",
+                    "rename",
+                    refusal=refusal,
+                    refused="title",
+                    title=title,
                 ),
             )
         return _redirect(f"/po/sessions/{quote(session_id)}", what="the title is saved")
@@ -832,6 +864,21 @@ def _as_refusal(exc: Exception) -> ReadError:
     if isinstance(exc, ReadError):
         return exc
     return RuntimeUnavailable(f"the PO layer failed: {type(exc).__name__}: {exc}")
+
+
+def _refused_form(
+    exc: ReadError,
+    read: Callable[[], dict[str, Any]],
+    page: Callable[[dict[str, Any]], str],
+    again: Callable[[], str],
+) -> Response:
+    """A refused /po form in its own page, or alone when the store cannot read that page either."""
+    status = status_for(exc.code)
+    try:
+        document = read()
+    except Exception:  # noqa: BLE001 - the refusal is reported; what was typed survives any read failure
+        return _html(status, again())
+    return _html(status, page(document))
 
 
 def _keeps_request_id(exc: ReadError) -> bool:
