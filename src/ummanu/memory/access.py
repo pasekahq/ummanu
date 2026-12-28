@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ummanu._fsutil import directory_lock
 from ummanu.kernel.identifiers import is_machine_id
 from ummanu.runtime.head import HeadRun, HeadRunError, TaskRefError
 from ummanu.runtime.head.identity import head_process_status
@@ -213,11 +214,40 @@ def revoke_grant(grant_id: str, *, data_dir: str | Path | None = None) -> Path:
     if not re.fullmatch(r"[0-9a-f]{32}", grant_id):
         raise MemoryAccessError(f"memory grant id {grant_id!r} is not 32 lowercase hex digits")
     path = bindings_dir(data_dir) / f"{grant_id}.json"
-    try:
-        path.unlink()
-    except FileNotFoundError:
-        raise MemoryAccessError(f"memory grant {grant_id} does not exist") from None
+    if not path.parent.is_dir():
+        raise MemoryAccessError(f"memory grant {grant_id} does not exist")
+    with directory_lock(path.parent):
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            raise MemoryAccessError(f"memory grant {grant_id} does not exist") from None
     return path
+
+
+def renew_grant(
+    path: Path, *, ttl_seconds: int = DEFAULT_GRANT_TTL_SECONDS, now: float | None = None
+) -> None:
+    """Give the stored grant a full lifetime again once half of it has passed, also after its end.
+
+    Only for the live process the grant is bound to: its heartbeat still decides whether the grant
+    resolves. A revoked grant stays revoked, because revoking takes the same lock.
+    """
+    current = int(time.time() if now is None else now)
+    if not path.parent.is_dir():
+        raise MemoryAccessError("the memory grant no longer exists")
+    try:
+        with directory_lock(path.parent):
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            if int(payload["expires_at"]) - current > ttl_seconds // 2:
+                return
+            payload["expires_at"] = current + ttl_seconds
+            _write_json(path, payload)
+    except FileNotFoundError:
+        raise MemoryAccessError("the memory grant no longer exists") from None
+    except OSError as exc:
+        raise MemoryAccessError(f"the stored memory grant is not accessible: {exc.strerror}") from None
+    except (KeyError, TypeError, ValueError):
+        raise MemoryAccessError("the stored memory grant is malformed") from None
 
 
 def resolve_token(

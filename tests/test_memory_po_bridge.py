@@ -5,14 +5,16 @@ from __future__ import annotations
 import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 from ummanu.memory import access
-from ummanu.memory.po_bridge import bind_operator
+from ummanu.memory.po_bridge import BridgeBinding, BridgeError, _call, bind_operator
 from ummanu.runtime.head_runtime_backends import is_legacy_record
 from ummanu.runtime.head_runtimes import LOCAL_PTY_RUNTIME
 
@@ -42,6 +44,31 @@ class MemoryPoBridgeTests(unittest.TestCase):
             self.assertIsInstance(denial, access.MemoryAccessDenial)
             assert isinstance(denial, access.MemoryAccessDenial)
             self.assertEqual(denial.code, "runtime_identity_unknown")
+
+
+class MemoryPoBridgeRenewalTests(unittest.IsolatedAsyncioTestCase):
+    async def call(self, binding: BridgeBinding) -> str:
+        """The bridge's error against a closed port, reached after it has looked after its grant."""
+        with self.assertRaises(BridgeError) as raised:
+            await _call(binding, "http://127.0.0.1:1/mcp", "memory_list", {})
+        return str(raised.exception)
+
+    async def test_a_call_after_the_grant_ended_renews_it_and_a_failed_renewal_is_named(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            binding = bind_operator(data_dir)
+            self.addCleanup(binding.close)
+            later = time.time() + 13 * 60 * 60
+            with mock.patch.object(access.time, "time", return_value=later):
+                before = access.resolve_token(binding.grant.token, data_dir=data_dir)
+                self.assertEqual(before, access.MemoryAccessDenial("runtime_identity_stale"))
+                self.assertNotIn("could not be renewed", await self.call(binding))
+                after = access.resolve_token(binding.grant.token, data_dir=data_dir)
+                self.assertIsInstance(after, access.MemoryReadIdentity)
+
+            access.revoke_grant(binding.grant.grant_id, data_dir=data_dir)
+            self.assertIn("could not be renewed", await self.call(binding))
+            self.assertFalse(binding.grant_path.exists())
 
 
 class MemoryPoBridgeProtocolTests(unittest.IsolatedAsyncioTestCase):

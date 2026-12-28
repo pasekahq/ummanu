@@ -89,6 +89,12 @@ def bind_operator(data_dir: str | Path | None = None) -> BridgeBinding:
 
 
 async def _call(binding: BridgeBinding, url: str, name: str, arguments: dict[str, Any]) -> Any:
+    not_renewed = ""
+    try:
+        access.renew_grant(binding.grant_path)
+    except access.MemoryAccessError as exc:
+        # The grant may still have hours left, so the request decides.
+        not_renewed = f". Access could not be renewed: {exc}. Restart the session if this persists"
     headers = {"Authorization": f"Bearer {binding.grant.token}"}
     try:
         async with (
@@ -101,7 +107,7 @@ async def _call(binding: BridgeBinding, url: str, name: str, arguments: dict[str
     # The SDK raises transport failures as an ExceptionGroup whose leaves vary by HTTP backend; none of
     # those details belong on the MCP wire.
     except Exception as exc:  # noqa: BLE001
-        raise BridgeError(f"Memory MCP request failed: {type(exc).__name__}") from None
+        raise BridgeError(f"Memory MCP request failed: {type(exc).__name__}{not_renewed}") from None
     if result.is_error:
         raise BridgeError("Memory MCP tool call failed")
     structured = result.structured_content

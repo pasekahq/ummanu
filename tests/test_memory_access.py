@@ -162,6 +162,35 @@ class MemoryAccessTests(unittest.TestCase):
 
         self.assertEqual(self.resolve(grant), memory_access.MemoryAccessDenial("runtime_identity_unknown"))
 
+    def test_a_renewed_grant_resolves_only_while_its_process_lives_and_never_after_revocation(self) -> None:
+        issued = 100
+        later = issued + 13 * 60 * 60
+        grant = memory_access.issue_grant(
+            self.head_run("po", TaskRef.standing("interactive")),
+            memory_access.interactive_po_subject(),
+            data_dir=self.data_dir,
+            now=issued,
+        )
+        path = memory_access.bindings_dir(self.data_dir) / f"{grant.grant_id}.json"
+        stale = memory_access.MemoryAccessDenial("runtime_identity_stale")
+        self.assertEqual(self.resolve(grant, now=later), stale)
+
+        memory_access.renew_grant(path, now=later)
+        self.assertIsInstance(self.resolve(grant, now=later), memory_access.MemoryReadIdentity)
+        with mock.patch.object(memory_access, "head_process_status", return_value={"state": "dead"}):
+            self.assertEqual(
+                memory_access.resolve_token(grant.token, data_dir=self.data_dir, now=later), stale
+            )
+
+        stored = path.read_bytes()
+        memory_access.renew_grant(path, now=later + 60)
+        self.assertEqual(path.read_bytes(), stored)
+
+        memory_access.revoke_grant(grant.grant_id, data_dir=self.data_dir)
+        with self.assertRaises(memory_access.MemoryAccessError):
+            memory_access.renew_grant(path, now=later)
+        self.assertFalse(path.exists())
+
     def test_scheduled_roles_have_explicit_scopes(self) -> None:
         curator = memory_access.issue_grant(
             self.head_run("curator", TaskRef.standing("curator")),

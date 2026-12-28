@@ -152,6 +152,8 @@ have no grant. A requested scope only narrows the set; search never retries wide
 An ordinary Claude or Codex session reaches the interactive identity through the installation-owned
 `ummanu-memory-po-bridge` stdio MCP server in its user configuration. The bridge creates a PO
 HeadRun, keeps the bearer inside the bridge process, and deletes its heartbeat and grant on exit.
+A grant lasts 12 hours; before a request the bridge extends its own once half of that has passed, so
+an open session keeps its access. A revoked grant is not extended.
 Dispatcher-launched Claude heads use `--strict-mcp-config`; Codex heads disable `po_memory` with a
 command-line override. Both get only the direct HTTP `memory` server and their launch-bound bearer.
 Client setup: [Operations](../OPERATIONS.md#memory-access-from-claude-and-codex).
