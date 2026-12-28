@@ -248,6 +248,19 @@ class SqlCardClient(SqlConnectionMixin, CardMetadataMixin):
         """Stored Card rows only: the restore's emptiness check ignores Products and Issues."""
         return self._rows()
 
+    def restore_moved_at(self, moments: dict[str, datetime | None]) -> None:
+        """Give each restored card the time of its last move; None records that it is not known.
+
+        Products and Issues have no such time, and their references match no card row.
+        """
+        self._execute(
+            "UPDATE tasks SET date_moved = given.moved "
+            "FROM unnest(%s::text[], %s::timestamptz[]) AS given(task_ref, moved) "
+            "WHERE tasks.task_ref = given.task_ref",
+            (list(moments), list(moments.values())),
+        )
+        self._commit_unless_nested()
+
     def board_cards(
         self,
         *,
@@ -725,6 +738,14 @@ class SqlCardClient(SqlConnectionMixin, CardMetadataMixin):
             for key in keys
         }
 
+    @staticmethod
+    def _comment_moment(owner: Any, created_at: Any) -> datetime:
+        """When a comment was written: the recorded time a restore passes, else now."""
+        written = _timestamp(created_at) if created_at else _now()
+        if written is None:
+            raise SqlCardError(f"a comment on {owner} names created_at {created_at!r}, which is not a time")
+        return written
+
     def _rpc_createComment(
         self, *, task_id: int, content: str, user_id: int = 0, created_at: Any = None
     ) -> Any:
@@ -734,15 +755,13 @@ class SqlCardClient(SqlConnectionMixin, CardMetadataMixin):
             self._commit_unless_nested()
             return comment_id
         if kind is not None:
-            comment_id = self.records.create_comment(int(task_id), content)
+            comment_id = self.records.create_comment(
+                int(task_id), content, created_at=self._comment_moment(task_id, created_at)
+            )
             self._commit_unless_nested()
             return comment_id
         ref = self._ref_of(task_id)
-        written = _now()
-        if created_at:
-            written = _timestamp(created_at)
-            if written is None:
-                raise SqlCardError(f"a comment on {ref} names created_at {created_at!r}, which is not a time")
+        written = self._comment_moment(ref, created_at)
         marker = comment_marker(content)
         rows = self._query(
             "INSERT INTO task_comments (task_ref, marker, body, created_at) "

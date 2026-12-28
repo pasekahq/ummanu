@@ -1538,7 +1538,9 @@ Sprint `po_session` and card `po_origin` metadata cannot reconstruct the absent 
 
 The import restores sprint entities whole (goal, Definition of Done, repositories, product, issues,
 reservations, status, budget, current card, resume, entries, source audit metadata). A restored entity
-is a new board row: its own dates describe the restore; source dates are in its audit metadata.
+is a new board row: its creation and update dates describe the restore; source dates are in its audit
+metadata. Comments (task, Issue, Product and sprint) and the last move of a card keep their exported
+times, to the second; a move whose time the export does not carry is restored as unknown.
 Before its first write the import refuses open sprints this installation would not admit together and
 an open sprint whose observer head is not registered; it applies no other sprint-opening validation.
 Parity compares whether `product`, `issues` and reservations are present, not only

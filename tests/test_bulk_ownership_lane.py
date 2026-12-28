@@ -53,6 +53,9 @@ class RestoreStore(StoreModel):
         assert not any("/effects/" in path or "/admission/" in path for path in paths), paths
         self.lock_counts.append(len(paths))
 
+    def restore_moved_at(self, moments):
+        assert len(moments) == len(self.rows)
+
     def _rpc_getProjectByName(self, *, name):
         return {"id": BOARD, "name": name}
 

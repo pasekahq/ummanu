@@ -55,6 +55,17 @@ def timestamp(value: Any) -> datetime | None:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
+def exported_moment(value: Any) -> datetime | None:
+    """A time a board export carries, as whole seconds since the epoch or RFC 3339; None if unusable."""
+    text = "" if value is None else str(value).strip()
+    if not text.isdecimal():
+        return timestamp(text)
+    try:
+        return datetime.fromtimestamp(int(text), UTC) if int(text) else None
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
 def epoch(value: datetime | None) -> str:
     """Whole seconds since the epoch as the board's `date_*` fields spell them, or ""."""
     return "" if value is None else str(int(value.timestamp()))

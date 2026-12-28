@@ -925,6 +925,30 @@ class RestoreTests(unittest.TestCase):
             )
             self.assertEqual([task["position"] for task in restored], [1, 2, 3])
 
+    def test_a_history_with_a_gap_or_a_step_back_in_time_keeps_its_order(self):
+        noon = "2026-07-16T12:00:00Z"
+        for times, expected in (
+            (["", noon, "2026-07-16T09:00:00Z", "", "1784210400"], [noon] * 4 + ["2026-07-16T14:00:00Z"]),
+            (["not a time", ""], None),
+        ):
+            with self.subTest(times=times), tempfile.TemporaryDirectory() as tmpdir:
+                data_dir = Path(tmpdir) / "ummanu-data"
+                init_layout(data_dir)
+                write_json(data_dir / "board" / "export.json", {"version": 1})
+                bodies = [f"note {index}" for index in range(len(times))]
+                card = _restore_card(
+                    comments=[{"ts": ts, "text": body} for ts, body in zip(times, bodies, strict=True)]
+                )
+                self._write_restore_cards(data_dir, [card])
+                client = card_store(self, empty_seed())
+
+                self.assertEqual(import_normalized_board(data_dir, client=client), 1)
+
+                comments = TaskReader(client).show("ummanu-1")["comments"]
+                self.assertEqual([comment["body"] for comment in comments], bodies)
+                if expected is not None:
+                    self.assertEqual([comment["created_at"] for comment in comments], expected)
+
     @staticmethod
     def _write_restore_cards(data_dir: Path, cards: list[dict[str, object]]) -> None:
         (data_dir / "board" / "cards.json").write_text(

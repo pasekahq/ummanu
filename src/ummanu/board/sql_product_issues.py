@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime
 from typing import Any
 
 from ummanu.board.backend import record_key, record_key_kind
@@ -600,7 +601,7 @@ class ProductIssueRecords:
                 ]
         return result
 
-    def create_comment(self, task_id: int, content: str) -> int:
+    def create_comment(self, task_id: int, content: str, *, created_at: datetime | None = None) -> int:
         key = int(task_id)
         if key in self.staged:
             raise self._error("a Product/Issue create that is not finished carries no comment")
@@ -622,7 +623,7 @@ class ProductIssueRecords:
         rows = self.client._query(
             f"INSERT INTO {table} ({column}, marker, body, request_id, created_at) "
             "VALUES (%s, %s, %s, %s, %s) RETURNING comment_id",
-            (identifier, marker, content, request_id, _now()),
+            (identifier, marker, content, request_id, created_at or _now()),
         )
         return int(rows[0][0])
 

@@ -89,8 +89,8 @@ class SqlProductIssueTransactionTests(ProductIssueFixture, unittest.TestCase):
         )
         original = self.client.records.create_comment
 
-        def fail_after_comment(task_id, content):
-            original(task_id, content)
+        def fail_after_comment(task_id, content, **recorded):
+            original(task_id, content, **recorded)
             raise TaskError("backend_error", "injected after comment", 1)
 
         with (

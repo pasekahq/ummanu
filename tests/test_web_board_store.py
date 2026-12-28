@@ -6,11 +6,18 @@ The store is a throwaway PostgreSQL (`tests/sql_backend_fixtures.py`); the read 
 
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
+from pathlib import Path
 from typing import Any
 
+from tests.fakes.tasks import empty_seed
 from tests.sql_backend_fixtures import CardStoreClient, card_store
+from ummanu.data import export_board, init_layout
+from ummanu.product_issues import ProductIssueStore
+from ummanu.restore import import_normalized_board
+from ummanu.tasks import TaskReader
 from ummanu.webproto.reads import ReadLayer
 
 NOW = 1_800_000_000
@@ -34,6 +41,7 @@ class BoardStoreReadTests(unittest.TestCase):
     def setUp(self) -> None:
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
+        self.scratch = Path(scratch.name)
         self.board = card_store(self, instance_dir=scratch.name, client_class=StatementCountingStore)
         self.reads = ReadLayer(scratch.name, board_client=self.board, clock=lambda: float(NOW))
         self.keys = iter(range(100, 1000))
@@ -210,6 +218,65 @@ class BoardStoreReadTests(unittest.TestCase):
         self.board.add_comment(blocked, "[observer]\nan older reason", created=NOW - 2 * HOUR)
         self.board.add_comment(blocked, "[dispatcher]\nthe newest reason", created=NOW - HOUR)
         self.assertEqual(self.reasons(), {"ummanu-1": "the newest reason"})
+
+    def exported(self, name: str) -> tuple[Path, dict[str, tuple[Any, list[tuple[str, str]]]]]:
+        """A checkpoint of the board, and what it says of each record's move and comments."""
+        data = self.scratch / name
+        init_layout(data)
+        path = export_board(
+            data, instance_dir=self.board.instance_dir, reader=TaskReader(self.board), sprint_client=self.board
+        ).path
+        cards = json.loads(path.read_text(encoding="utf-8"))["cards"]
+        return data, {
+            card["reference"]: (card["date_moved"], [(entry["ts"], entry["text"]) for entry in card["comments"]])
+            for card in cards
+        }
+
+    def test_a_recovered_board_keeps_the_times_of_moves_and_comments(self) -> None:
+        moved = NOW - 5 * HOUR
+        blocked = self.card("ummanu-1", "blocked", moved=moved)
+        self.board.add_comment(blocked, "[observer]\nthe reason of an older block", created=moved - 600)
+        self.board.add_comment(blocked, "[dispatcher]\nthe reason of this block", created=moved)
+        self.board.add_comment(blocked, "[po]\na later note", created=moved + 60)
+        unknown = self.card("ummanu-2", "blocked", moved=None)
+        self.board.add_comment(unknown, "[observer]\nan older reason", created=moved - 600)
+        self.board.add_comment(unknown, "[dispatcher]\nthe newest reason", created=moved)
+        self.card("ummanu-3", "done", moved=NOW - 10 * DAY)
+        # Restored out of its position order, so the import places the lane's cards once more.
+        for position, reference in enumerate(("ummanu-6", "ummanu-5", "ummanu-4"), 1):
+            self.board.move(self.card(reference, "ready", moved=None), "ready", position=position)
+        for key in (103, 104, 105):
+            self.board.set_moved(key, moved - key)
+        (self.scratch / "projects").mkdir()
+        (self.scratch / "projects" / "ummanu.yaml").write_text("id: ummanu\n", encoding="utf-8")
+        records = ProductIssueStore(self.board, data_dir=self.scratch / "live", instance=self.scratch)
+        records.create_product(product_id="kit", projects=["ummanu"], title="Kit", description="", actor="po")
+        issue = records.create_issue(
+            product="kit", issue_kind="bug", priority="P2", title="Crash", description="", actor="po"
+        )
+        with self.board.transaction():
+            for table, column, owner in (
+                ("product_comments", "product_id", "kit"),
+                ("issue_comments", "issue_id", issue["ref"].removeprefix("issue:")),
+            ):
+                self.board._execute(
+                    f"INSERT INTO {table} ({column}, body, created_at) VALUES (%s, 'a note', to_timestamp(%s))",
+                    (owner, moved),
+                )
+        reasons, shown = self.reasons(), self.shown()
+        data, before = self.exported("before")
+
+        self.board = card_store(self, empty_seed(), client_class=StatementCountingStore)
+        self.reads = ReadLayer(self.scratch, board_client=self.board, clock=lambda: float(NOW))
+        import_normalized_board(data, client=self.board)
+
+        self.assertEqual(self.exported("after")[1], before)
+        self.assertEqual(self.reasons(), reasons)
+        self.assertEqual(
+            reasons, {"ummanu-1": "the reason of this block", "ummanu-2": "the newest reason"}
+        )
+        self.assertEqual(self.shown(), shown)
+        self.assertEqual(shown.get("done", []), [])
 
     def test_the_read_is_one_statement_whatever_the_card_count(self) -> None:
         self.board.ensure_sprint("sprint:1", status="open")
