@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import stat
@@ -212,14 +213,17 @@ class SharedReceiptFaults(ProcessReceiptFixture):
             mock.patch.object(upgrade_services.os, "getpid", return_value=123),
             mock.patch.object(upgrade_services, "_process_start_ticks", return_value=456) as ticks,
             mock.patch.object(upgrade_services, "po_process_inputs", return_value=INPUTS["PO"]) as inputs,
+            # The unit file read is the one step that would see the host: a CI runner is a service itself.
+            mock.patch.object(upgrade_services, "own_unit_file", return_value=b"[Service]\n"),
             mock.patch.object(receipts, "write_process_receipt", wraps=receipts.write_process_receipt) as write,
         ):
             line = service._write_process_receipt(self.data)
         self.assertTrue(line.startswith("ummanu po: wrote the PO process receipt"), line)
         inputs.assert_called_once_with(Path(service.__file__).resolve().parents[3])
         ticks.assert_called_once_with(123)
-        write.assert_called_once_with(self.path("PO"), receipts.PO, IDENTITY, INPUTS["PO"], None, receipts.ReceiptError)
-        self.assertEqual(self.read("PO"), ((IDENTITY, INPUTS["PO"]), ""))
+        bound = {**INPUTS["PO"], "unit_sha256": hashlib.sha256(b"[Service]\n").hexdigest()}
+        write.assert_called_once_with(self.path("PO"), receipts.PO, IDENTITY, bound, None, receipts.ReceiptError)
+        self.assertEqual(self.read("PO"), ((IDENTITY, bound), ""))
         before = self.path("PO").read_bytes()
         with mock.patch.dict(os.environ, {"INVOCATION_ID": ""}):
             line = service._write_process_receipt(self.data)
