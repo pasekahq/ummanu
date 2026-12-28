@@ -163,5 +163,5 @@ live root that the export allowlist would copy. Catalog metadata passes the same
 redaction gate as `state/`; a secret pasted into `purpose` stops the write.
 
 The installation key belongs to the installation user. The store does not isolate workers: no broker or
-grants, and the key opens every secret. Store layout and recovery (`locked`/`missing` report):
+grants, and the key opens every secret. Store layout and recovery (`locked`/`missing`/`damaged` report):
 [Recovery](../RECOVERY.md#secrets). Runbooks: [Operations](../OPERATIONS.md#runtime-secrets).

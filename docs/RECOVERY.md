@@ -585,7 +585,9 @@ The snapshot never contains the raw installation key (`secrets/installation.key`
 matched by the export allowlist, so it exists only on its host) or the recovery phrase, which
 `secret init` shows once and the product stores nowhere. Documentation never reads or repeats a
 secret's value. With the phrase the key is rebuilt and values return byte for byte; without it `recover`
-prints a locked/missing report and writes nothing. Losing the phrase means reissuing secrets, not
+prints a locked/missing report and writes nothing. An envelope the key does not open is reported as
+damaged, by id: the files that need it are not written and the recovery is not complete. Put back a good
+copy of the envelope or set the value again. Losing the phrase means reissuing secrets, not
 losing the installation. Command contracts are in [Protocols](protocols/installation.md#secrets).
 
 Security boundary: a trusted single-user host. Board and memory endpoints listen on loopback. External
@@ -941,8 +943,8 @@ After the clone step, `recover` (`installation.commands.install`) runs one seque
    (`<data>/webfront/owner-password.env`). Before it writes, a file target already present in a data
    directory ummanu has not laid out (no data manifest) is refused by path and no secret is written;
    in a laid-out one it is refreshed. Without the phrase it writes nothing, reports locked/missing,
-   and `runtime.env` stays as it is. Locked or missing `runtime.env` secrets gate only activation:
-   with `board-store.env` present, recovery still runs the checkpoint, head registry, board, PO SQL,
+   and `runtime.env` stays as it is. Locked, missing or damaged `runtime.env` secrets gate only
+   activation: with `board-store.env` present, recovery still runs the checkpoint, head registry, board, PO SQL,
    memory and project steps, then skips the host step and reports recovery incomplete.
 2. **Ownership barrier.** The live root, secrets, locks and declared data root are handed to
    `--installation-user` before that user's Git or remote child can consume a restored key. A
@@ -1360,7 +1362,7 @@ Retry is the same command with the same checkpoint, and resumes the same source-
 
 - A missing `board-store.env` (the app SQL credential) skips the board and this phase with that
   reason; nothing is begun. Restore it and rerun the same `recover`.
-- Locked or missing `runtime.env` secrets do not block this phase: the SQL restore and inert
+- Locked, missing or damaged `runtime.env` secrets do not block this phase: the SQL restore and inert
   contexts complete and only the host step is skipped. Rerun `recover` with the recovery phrase;
   the finished phase is not repeated.
 - Missing provider authentication does not block this restore. Authenticate each provider CLI

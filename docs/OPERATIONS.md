@@ -561,7 +561,8 @@ The `recovery` object is shared with doctor:
   unsupported row carries `supported_next_action`.
 
 `doctor` raises secret-store findings when catalog and values diverge, when the key is missing or
-unusable with a non-empty catalog, or when the key is wider than `0600`. It raises
+unusable with a non-empty catalog, when the key is wider than `0600`, and for every stored value the key
+does not open, by secret id. Without a usable key it says that the values were not checked. It raises
 `materialization_divergence`, naming the path, variable and secret id, for every variable
 materialize would drop or overwrite with a different value, and once for a live target file it
 cannot read by variable. It raises `credential_file` for each missing or unverifiable expected

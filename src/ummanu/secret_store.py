@@ -321,10 +321,12 @@ def load_installation_key(instance_dir: Path) -> bytes:
     return material
 
 
-def verify_recovery_phrase(instance_dir: Path, phrase: str) -> None:
-    """Answer whether the phrase opens this store, touching no file."""
+def verify_recovery_phrase(instance_dir: Path, phrase: str) -> bytes:
+    """The installation key the phrase derives, refused unless it opens this store. Touches no file."""
     params = _read_key_params(instance_dir)
-    _check_verifier(_derive_key(phrase, params), params)
+    key = _derive_key(phrase, params)
+    _check_verifier(key, params)
+    return key
 
 
 def restore_installation_key(instance_dir: Path, phrase: str) -> Path:
@@ -507,11 +509,25 @@ def _catalog_text(catalog: dict[str, Any]) -> str:
     return yaml.safe_dump(catalog, sort_keys=True, allow_unicode=True, default_flow_style=False)
 
 
-# `status` and `doctor` use these metadata-only functions; they never read values or key material.
+def damaged_values(instance_dir: Path, key: bytes) -> dict[str, str]:
+    """Why each stored value that cannot be opened with `key` stays closed, by secret id.
+
+    Opens every value and returns none; each reason names the id. A value file that is not there is `store_divergence`'s to report.
+    """
+    damaged: dict[str, str] = {}
+    for entry in list_secrets(instance_dir):
+        secret_id = str(entry["id"])
+        if not value_path(instance_dir, secret_id).is_file():
+            continue
+        try:
+            _read_value(instance_dir, secret_id, key)
+        except SecretStoreStateError as exc:
+            damaged[secret_id] = str(exc)
+    return damaged
 
 
 def store_health(instance_dir: Path) -> dict[str, Any]:
-    """Non-secret snapshot of the store for `ummanu status --json`.
+    """Non-secret snapshot of the store for `ummanu status --json`. Metadata only: it opens no value.
 
     No trace of a store is a valid state and reports as absent. A partial store reports what it has
     without raising.
@@ -542,8 +558,9 @@ def store_health(instance_dir: Path) -> dict[str, Any]:
 def store_findings(instance_dir: Path) -> tuple[str, ...]:
     """Everything wrong with the store on disk, for `ummanu doctor`; no trace of a store is no finding.
 
-    Checks catalog/values divergence, key permissions wider than 0600, and a key that is missing or does
-    not open a non-empty store.
+    Checks catalog/values divergence, key permissions wider than 0600, a key that is missing or does not
+    open a non-empty store, and that the key opens every stored value. A finding names the secret id and
+    never carries a value; without a usable key it says that the values were not checked.
     """
     instance_dir = Path(instance_dir)
     if not _store_exists(instance_dir):
@@ -565,13 +582,22 @@ def store_findings(instance_dir: Path) -> tuple[str, ...]:
         info = None
     if info is not None and stat.S_ISREG(info.st_mode) and (info.st_mode & 0o077):
         wide_permissions = True
-        findings.append(f"secret store: installation key permissions are too broad; run chmod 0600 {path}")
+        unchecked = "; the stored values were not checked" if secrets else ""
+        findings.append(
+            f"secret store: installation key permissions are too broad; run chmod 0600 {path}{unchecked}"
+        )
 
     if secrets and not wide_permissions:
         try:
-            load_installation_key(instance_dir)
+            key = load_installation_key(instance_dir)
         except SecretStoreError as exc:
-            findings.append(f"secret store: installation key is missing or unusable: {exc}")
+            findings.append(
+                f"secret store: installation key is missing or unusable: {exc}; "
+                "the stored values were not checked"
+            )
+        else:
+            damaged = damaged_values(instance_dir, key)
+            findings.extend(f"secret store: {damaged[secret_id]}" for secret_id in sorted(damaged))
     return tuple(findings)
 
 
@@ -1187,11 +1213,14 @@ def _read_value(instance_dir: Path, secret_id: str, key: bytes) -> bytes:
         raise SecretStoreStateError(
             f"secret {secret_id!r} is catalogued but its value file is missing"
         ) from None
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         raise SecretStoreStateError(f"could not read the value for {secret_id!r}") from None
     if not isinstance(envelope, dict) or envelope.get("id") != secret_id:
         raise SecretStoreStateError(f"value file does not belong to secret {secret_id!r}")
-    return open_value(key, envelope)
+    try:
+        return open_value(key, envelope)
+    except SecretStoreStateError as exc:
+        raise SecretStoreStateError(f"secret {secret_id!r}: {exc}") from None
 
 
 def _stored_value(instance_dir: Path, secret_id: str, key: bytes) -> bytes | None:

@@ -393,9 +393,7 @@ def install(args: argparse.Namespace) -> InstallResult:
         except RuntimeEnvMissing as exc:
             # A catalog without a runtime-env secret must not force a recovery phrase.
             runtime_loaded = False
-            runtime_required = any(
-                entry.get("target") == "runtime-env" for entry in (*secrets.locked, *secrets.missing)
-            )
+            runtime_required = any(entry.get("target") == "runtime-env" for entry in secrets.unreadable)
             if not runtime_required:
                 values = {}
             else:
@@ -413,7 +411,7 @@ def install(args: argparse.Namespace) -> InstallResult:
             unavailable = sorted(
                 {
                     str(entry["environment"])
-                    for entry in (*secrets.locked, *secrets.missing)
+                    for entry in secrets.unreadable
                     if entry.get("target") == "runtime-env" and entry.get("environment")
                 }
                 - set(values)

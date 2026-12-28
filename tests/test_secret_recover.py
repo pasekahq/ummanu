@@ -358,6 +358,60 @@ class MissingValueCase(RecoveryCase):
         self.assertIn("withheld", output)
 
 
+class DamagedValueCase(RecoveryCase):
+    def damage_value(self, secret_id: str) -> None:
+        """Change one byte of an envelope in the remote."""
+        path = self.source / "secrets" / "values" / f"{secret_id}.enc.json"
+        envelope = json.loads(path.read_text(encoding="utf-8"))
+        sealed = envelope["ciphertext"]
+        envelope["ciphertext"] = ("B" if sealed[0] == "A" else "A") + sealed[1:]
+        path.write_text(json.dumps(envelope), encoding="utf-8")
+        _git(self.source, "commit", "--quiet", "-am", "damage one value")
+
+    def test_a_damaged_env_secret_is_named_and_its_file_is_not_written(self) -> None:
+        self.damage_value("example_api_token")
+
+        code, output = self.recover("--recovery-phrase-file", str(self.phrase_file))
+
+        self.assertEqual(code, 1, output)
+        self.assertFalse(self.restored.exists())
+        self.assertIn("damaged   secret:example_api_token", output)
+        self.assertIn("withheld", output)
+        self.assertIn("recovery is incomplete", output)
+        self.assertNotIn("live-token", output)
+
+    def test_a_damaged_secret_outside_env_files_is_named_and_leaves_the_rest_working(self) -> None:
+        secret_store.set_secret(
+            self.source,
+            secret_id="offline.key",
+            value=b"kept for later",
+            scope="installation",
+            purpose="kept for recovery only",
+            actor="tester",
+        )
+        _git(self.source, "add", "--", "secrets/catalog.yaml", "secrets/values")
+        _git(self.source, "commit", "--quiet", "-m", "one more secret")
+        self.damage_value("offline.key")
+
+        code, output = self.recover("--recovery-phrase-file", str(self.phrase_file))
+
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.restored.read_bytes(), self.original.read_bytes())
+        self.assertIn("damaged   secret:offline.key", output)
+        self.assertIn("status: board and memory are ready, but", output)
+
+    def test_the_preview_finds_the_damage_without_writing_the_key(self) -> None:
+        self.damage_value("example_api_token")
+        _git(self.source.parent, "clone", "--quiet", str(self.source), str(self.target))
+        bound = {"UMMANU_INSTANCE": str(self.target), "UMMANU_RUNTIME_ENV_FILE": str(self.restored)}
+        with mock.patch.dict(os.environ, bound):
+            preview = secret_recover.recover_secrets(self.target, phrase=PHRASE, dry_run=True)
+
+        self.assertEqual([entry["id"] for entry in preview.damaged], ["example_api_token"])
+        self.assertFalse(preview.complete)
+        self.assertFalse(secret_store.key_path(self.target).exists())
+
+
 class NoStoreCase(unittest.TestCase):
     def test_an_installation_without_a_store_keeps_the_hand_written_file(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

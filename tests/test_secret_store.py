@@ -1,3 +1,4 @@
+import base64
 import contextlib
 import copy
 import io
@@ -1459,6 +1460,54 @@ class ObservabilityCase(SecretStoreCase):
         (self.instance_dir / "secrets" / "values" / "service.api-token.enc.json").unlink()
         findings = secret_store.store_findings(self.instance_dir)
         self.assertIn("secret store: service.api-token: catalogued with no value", findings)
+
+    def damage(self, secret_id: str) -> None:
+        """Change one byte of the sealed value, which the envelope's own fields do not show."""
+        path = secret_store.value_path(self.instance_dir, secret_id)
+        envelope = json.loads(path.read_text(encoding="utf-8"))
+        sealed = bytearray(base64.b64decode(envelope["ciphertext"]))
+        sealed[0] ^= 1
+        envelope["ciphertext"] = base64.b64encode(bytes(sealed)).decode("ascii")
+        path.write_text(json.dumps(envelope), encoding="utf-8")
+
+    def test_every_value_the_key_does_not_open_is_a_finding_by_id(self) -> None:
+        self.initialize()
+        for secret_id in ("service.api-token", "service.other", "service.whole", "service.nested"):
+            set_secret(
+                self.instance_dir,
+                secret_id=secret_id,
+                value=b"token-value",
+                scope="installation",
+                purpose="board api",
+                actor="tester",
+            )
+        self.damage("service.api-token")
+        secret_store.value_path(self.instance_dir, "service.other").write_text("{", encoding="utf-8")
+        secret_store.value_path(self.instance_dir, "service.nested").write_text("[" * 200_000, encoding="utf-8")
+
+        findings = secret_store.store_findings(self.instance_dir)
+
+        self.assertEqual(len(findings), 3, findings)
+        for finding, secret_id in zip(findings, ("service.api-token", "service.nested", "service.other")):
+            self.assertIn(secret_id, finding)
+            self.assertNotIn("token-value", finding)
+
+    def test_a_locked_store_says_its_values_were_not_checked(self) -> None:
+        self.initialize()
+        set_secret(
+            self.instance_dir,
+            secret_id="service.api-token",
+            value=b"token-value",
+            scope="installation",
+            purpose="board api",
+            actor="tester",
+        )
+        self.damage("service.api-token")
+        key_path = self.instance_dir / "secrets" / KEY_NAME
+        os.chmod(key_path, 0o644)
+        self.assertIn("values were not checked", " ".join(secret_store.store_findings(self.instance_dir)))
+        key_path.unlink()
+        self.assertIn("values were not checked", " ".join(secret_store.store_findings(self.instance_dir)))
 
     def test_missing_key_params_with_a_non_empty_catalog_is_a_finding(self) -> None:
         """Reproduces a store where `init` ran and a secret was set, then only
