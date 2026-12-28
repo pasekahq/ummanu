@@ -439,7 +439,7 @@ does not answer hides the number.
 ```yaml
 po:
   models:
-    claude: [claude-opus-5-5]
+    claude: [claude-opus-5-6]
     codex: [gpt-6-astra, gpt-6-sol, gpt-5.6-terra]
   efforts:
     claude: [high, low, medium, xhigh, max]
@@ -447,8 +447,8 @@ po:
 ```
 
 Without `po.models` or `po.efforts` the product default is exactly that list. The first entry per CLI is
-preselected in the new-session form: `claude-opus-5-5` and `high` when Claude is chosen, `gpt-6-astra` and
-`high` when Codex is; a model id is shown as people say it (`claude-opus-5-5` is `Opus 5.5`), the id stays
+preselected in the new-session form: `claude-opus-5-6` and `high` when Claude is chosen, `gpt-6-astra` and
+`high` when Codex is; a model id is shown as people say it (`claude-opus-5-6` is `Opus 5.6`), the id stays
 the posted value. A CLI left out keeps its default; an empty list offers that CLI nothing. Creating a
 session with a CLI, model or effort outside the list is refused (400), and so is a create with no effort or
 `default`: a listed `default` is dropped from the offered efforts. A sprint's session opened by the PO
