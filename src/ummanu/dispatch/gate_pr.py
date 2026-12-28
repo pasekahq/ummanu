@@ -459,36 +459,46 @@ def _retarget_pr(host, workspace: str, record, number: int, observed: str, base:
     """Repair the integration base of the branch's PR and retrigger its CI.
 
     Changing the base alone does not rerun pull_request CI, so the PR is closed and reopened. The
-    candidate and the PR text stay untouched. The repair is recorded before it starts: a later tick that
-    finds the base right still owes the close and reopen when an earlier one stopped in between.
+    candidate and the PR text stay untouched. The repair is recorded before it starts, so a later tick
+    finishes one cut off after the base change. A refused close blocks the card and drops its record, so
+    the old base is put back: the next attempt then sees a base to repair.
     """
-    owed = getattr(record, "gate_retarget_pr", 0) == number
+    open_repair = getattr(record, "gate_retarget", None) or {}
+    owed = open_repair.get("number") == number
     if observed == base and not owed:
         return
-    steps = [
-        (["gh", "pr", "close", str(number)], "gate pr close"),
-        (["gh", "pr", "reopen", str(number)], "gate pr reopen"),
-    ]
     if observed != base:
-        steps.insert(0, (_patch_command(number, {"base": base}), "gate pr retarget"))
-    if not owed:
-        _remember_retarget(host, record, number)
-    for args, label in steps:
-        completed = github_ci.backend_call(host, args, label, cwd=Path(workspace))
-        if completed.returncode != 0:
-            raise HostError(
-                f"{label} failed for PR #{number} (base {observed!r} -> {base!r}): "
-                f"{_tail(github_ci.answer(completed))}"
-            )
-    _remember_retarget(host, record, 0)
+        _remember_retarget(host, record, {"number": number, "base": observed})
+        _retarget_step(host, workspace, _patch_command(number, {"base": base}), "gate pr retarget", number)
+    previous = observed if observed != base else str(open_repair.get("base") or "")
+    try:
+        _retarget_step(host, workspace, ["gh", "pr", "close", str(number)], "gate pr close", number)
+    except GateTransportError:
+        raise
+    except HostError as exc:
+        if previous:
+            restore = _patch_command(number, {"base": previous})
+            try:
+                _retarget_step(host, workspace, restore, "gate pr base restore", number)
+            except HostError as failed:
+                raise HostError(f"{exc}; its CI has not run for base {base!r}, and {failed}") from None
+        raise
+    _retarget_step(host, workspace, ["gh", "pr", "reopen", str(number)], "gate pr reopen", number)
+    _remember_retarget(host, record, {})
 
 
-def _remember_retarget(host, record, number: int) -> None:
+def _retarget_step(host, workspace: str, args: list[str], label: str, number: int) -> None:
+    completed = github_ci.backend_call(host, args, label, cwd=Path(workspace))
+    if completed.returncode != 0:
+        raise HostError(f"{label} failed for PR #{number}: {_tail(github_ci.answer(completed))}")
+
+
+def _remember_retarget(host, record, repair: dict[str, object]) -> None:
     commit = getattr(host, "commit_gate_retarget", None)
     if callable(commit):
-        commit(record, number)
+        commit(record, repair)
     else:
-        record.gate_retarget_pr = number
+        record.gate_retarget = repair
 
 
 def _remember_created_pr(host, workspace: str, record, branch: str, title: str, body: str) -> None:

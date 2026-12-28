@@ -865,27 +865,45 @@ class DispatcherGateTests(unittest.TestCase):
             self.assertEqual(result.status, "green", result.summary)
             self.assertEqual(self._remote_sha(ws, branch), candidate)
 
-    def test_a_base_repair_that_stopped_before_the_close_is_finished_by_the_next_tick(self) -> None:
+    def _wrong_base_host(self, tmp: str, **gh_errors: str) -> GithubGateHost:
+        return GithubGateHost(
+            Path(tmp),
+            self._github_adapter(),
+            pr_open=True,
+            pr_base="develop",
+            check_runs=[{"status": "COMPLETED", "conclusion": "SUCCESS"}],
+            gh_errors=gh_errors,
+        )
+
+    def test_a_base_repair_cut_off_before_the_close_is_finished_by_the_next_tick(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             ws = _build_gated_workspace(Path(tmp), "main", "pipeline/ummanu-633")
             record = self._record(ws)
-            host = GithubGateHost(
-                Path(tmp),
-                self._github_adapter(),
-                pr_open=True,
-                pr_base="develop",
-                check_runs=[{"status": "COMPLETED", "conclusion": "SUCCESS"}],
-                gh_errors={"pr close": "HTTP 422: refused"},
-            )
-            with self.assertRaisesRegex(HostError, "gate pr close failed for PR #42"):
+            host = self._wrong_base_host(tmp, **{"pr close": "HTTP 502: Bad Gateway"})
+            with self.assertRaises(GateTransportError):
                 host.gate_check(self._task(), record)
             self.assertEqual((host.pr_base, host.pr_closed_reopened), ("main", 0))
+            stored = DispatcherRecord.from_json({"gate_retarget": record.gate_retarget}).to_json()
+            self.assertEqual(stored["gate_retarget"], {"number": 42, "base": "develop"})
 
             host._gh_errors.clear()
-            self.assertEqual(host.gate_check(self._task(), record).status, "green")
+            host.gate_check(self._task(), record)
             self.assertEqual(host.pr_closed_reopened, 2, "one close and one reopen")
             host.gate_check(self._task(), record)
             self.assertEqual(host.pr_closed_reopened, 2, "a finished repair is not repeated")
+
+    def test_a_refused_close_leaves_the_base_for_the_next_attempt_to_repair(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = _build_gated_workspace(Path(tmp), "main", "pipeline/ummanu-633")
+            host = self._wrong_base_host(tmp, **{"pr close": "HTTP 422: refused"})
+            with self.assertRaisesRegex(HostError, "gate pr close failed for PR #42"):
+                host.gate_check(self._task(), self._record(ws))
+            self.assertEqual(host.pr_base, "develop")
+
+            # The refusal blocked the card, so the next attempt starts from a new record.
+            host._gh_errors.clear()
+            host.gate_check(self._task(), self._record(ws))
+            self.assertEqual((host.pr_base, host.pr_closed_reopened), ("main", 2))
 
     def test_github_gate_reuses_existing_open_pr(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -19,7 +19,7 @@ _PUSH_EVENTS = ("push",)
 
 # The pieces of a branch filter: an escaped character, a set, a wildcard, a quantifier, a plain character.
 _PATTERN_PIECE_RE = re.compile(
-    r"\\(.)|(\[(?:[A-Za-z0-9](?:-[A-Za-z0-9])?)+\])|(\*\*?)|([?+])|([^\\\[\]])", re.DOTALL
+    r"\\(.)|(\[(?:[A-Za-z0-9](?:-[A-Za-z0-9])?)+\])|(\*\*/|\*\*?)|([?+])|([^\\\[\]])", re.DOTALL
 )
 
 
@@ -40,7 +40,9 @@ def _branch_pattern_matches(pattern: str, branch: str) -> bool | None:
                 return None
             expression += quantifier
         elif wildcard:
-            expression += ".*" if wildcard == "**" else "[^/]*"
+            # `**/` as a whole path segment also stands for no segment at all.
+            segment = wildcard == "**/" and (position == 0 or pattern[position - 1] == "/")
+            expression += {"**/": "(?:.*/)?" if segment else ".*/", "**": ".*", "*": "[^/]*"}[wildcard]
         else:
             expression += charset or re.escape(escaped or plain)
         quantifiable = not (quantifier or wildcard)

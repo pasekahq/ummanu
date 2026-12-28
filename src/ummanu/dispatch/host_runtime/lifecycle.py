@@ -172,9 +172,9 @@ class HeadLifecycleMixin:
         if self.commit_state is not None:
             self.commit_state()
 
-    def commit_gate_retarget(self, record: DispatcherRecord, number: int) -> None:
-        """Persist the pull request whose base repair is under way; 0 when it is complete."""
-        record.gate_retarget_pr = number
+    def commit_gate_retarget(self, record: DispatcherRecord, repair: dict[str, Any]) -> None:
+        """Persist the pull request base repair under way; empty when it is complete."""
+        record.gate_retarget = dict(repair)
         if self.commit_state is not None:
             self.commit_state()
 

@@ -140,7 +140,7 @@ class GateOwnerTests(unittest.TestCase):
         host = ScriptedGateHost({label: (0, '{"title":"stored","body":"readback"}', "") for label in (
             "gate pr retarget", "gate pr close", "gate pr reopen", "gate pr view",
         )})
-        record = mock.Mock(gate_pr_authorship=None, gate_retarget_pr=0)
+        record = mock.Mock(gate_pr_authorship=None, gate_retarget={})
         with mock.patch.object(github_ci, "backend_call", wraps=github_ci.backend_call) as backend:
             gate_pr._retarget_pr(host, "/fixture", record, 7, "old", "main")
             gate_pr._remember_pr(host, "/fixture", record, 7, "sent", "body")
@@ -171,6 +171,7 @@ class GateOwnerTests(unittest.TestCase):
             ("v[0-9]+", "v1", True), ("v[0-9]+", "v", False), ("v[12].[0-9]+", "v1.20", True),
             ("v[12].[0-9]+", "v3.2", False), ("releases?", "release", True), ("releases?", "releasex", False),
             (r"c\+\+", "c++", True), ("**/v[a-c]?", "x/y/v", True),
+            ("**/main", "main", True), ("release/**/v1", "release/v1", True), ("a**/b", "ab", False),
             ("v[0-9", "v1", None), ("v[9-0]", "v1", None), ("+v", "v", None), ("v*+", "v1", None),
         ):
             with self.subTest(pattern=pattern, branch=branch):
