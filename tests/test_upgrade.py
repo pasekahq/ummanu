@@ -1034,6 +1034,31 @@ class UpgradeStepTests(unittest.TestCase):
             result.detail, "product checkout has uncommitted changes: a, b, c, d, draft.md (+2 more)"
         )
 
+    def test_a_detached_checkout_behind_its_branch_is_refused_and_stays_where_it_is(self) -> None:
+        def git(root: Path, *args: str) -> str:
+            identity = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid"]
+            command = ["git", *identity, "-C", str(root), *args]
+            return subprocess.run(command, check=True, capture_output=True, text=True).stdout.strip()
+
+        with tempfile.TemporaryDirectory() as temporary:
+            origin, product = Path(temporary) / "origin", Path(temporary) / "product"
+            origin.mkdir()
+            git(origin, "init", "--quiet", "--initial-branch=main")
+            git(origin, "commit", "--quiet", "--allow-empty", "-m", "rollback target")
+            git(origin, "commit", "--quiet", "--allow-empty", "-m", "rolled back")
+            git(origin, "clone", "--quiet", str(origin), str(product))
+            git(product, "switch", "--quiet", "--detach", "HEAD~1")
+            rolled_back_to = git(product, "rev-parse", "HEAD")
+            for dry_run in (True, False):
+                with self.subTest(dry_run=dry_run):
+                    result = upgrade_checkout.step_pull(
+                        self.context(FakeUnitInstaller(), product_root=product, dry_run=dry_run)
+                    )
+                    self.assertEqual(result.status, "failed")
+                    self.assertIn("detached HEAD", result.detail)
+                    self.assertIn("switch main", result.detail)
+                    self.assertEqual(git(product, "rev-parse", "HEAD"), rolled_back_to)
+
     def test_handoff_process_verifies_exact_head_and_runs_the_current_schedule_once(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

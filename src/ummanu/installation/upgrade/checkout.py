@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import shlex
 import stat
 import subprocess
 from pathlib import Path
@@ -150,6 +151,14 @@ def step_pull(context: UpgradeContext) -> StepResult:
         if dirty:
             return StepResult(
                 "pull", "failed", f"product checkout has uncommitted changes: {_dirty_paths(dirty)}"
+            )
+        if not _git(context.product_root, ["branch", "--show-current"]):
+            # A rollback leaves the checkout detached, and a fast-forward would undo it without a word.
+            return StepResult(
+                "pull",
+                "failed",
+                f"product checkout is on a detached HEAD; run `git -C {shlex.quote(str(context.product_root))} "
+                f"switch {context.base_branch}` to return to updates, or pass --no-pull to stay",
             )
         if context.dry_run:
             # Plan against the target revision and leave the checkout where it was, so every later

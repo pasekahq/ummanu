@@ -287,7 +287,15 @@ dependency or memory receipts. After `ummanu upgrade --no-pull`, also run
 `"$HOME/ummanu/.venv/bin/pip" install -e "$HOME/ummanu[dev,memory]"` and restart
 `ummanu-memory.service`.
 
-A detached checkout makes the next upgrade's `pull` refuse by name. Return explicitly, the same way:
+A detached checkout makes the next upgrade's `pull` refuse by name, also under `--dry-run`. The installed
+revision's own code decides this, so check it after a rollback:
+
+```bash
+git -C ~/ummanu grep -q 'detached HEAD' HEAD -- src/ummanu/installation/upgrade/checkout.py && echo refuses
+```
+
+Without `refuses`, a plain `ummanu upgrade` fast-forwards off the rollback with no warning: pass `--no-pull`
+until you return. Return explicitly, the same way:
 
 ```bash
 git -C ~/ummanu switch main

@@ -16,7 +16,7 @@ Each step prints `changed`, `unchanged`, `skipped` or `failed`; the first failur
 
 | step | what it does |
 | --- | --- |
-| `pull` | `git fetch` plus `merge --ff-only`; a dirty checkout is refused |
+| `pull` | `git fetch` plus `merge --ff-only`; a dirty checkout or a detached HEAD is refused |
 | `registries` | read the skill manifest, instance overlay, head canon and memory pack; an unreadable or undeliverable registry stops the run before any write |
 | `memory-pack` | materialize the shipped memory pack into the memory canon |
 | `runtime-owner` | after a root-run upgrade, give `runtime.env`, `.gitignore` and `.git` back to the runtime user; a malformed `runtime.env` fails here |
