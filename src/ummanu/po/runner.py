@@ -84,6 +84,8 @@ STDERR_TAIL_BYTES = 2000
 STOP_JOIN_SECONDS = 10.0
 # Claude Code's refusal of `--session-id` for a conversation that already exists (checked on 2.1.270).
 CLAUDE_SESSION_IN_USE = "is already in use"
+# Its refusal of `--resume` for a conversation it does not have, with exit status 1 (checked on 2.1.339).
+CLAUDE_CONVERSATION_MISSING = "No conversation found with session ID"
 # The resource each PO CLI draws on when the head registry names none for it.
 DEFAULT_CLI_RESOURCES = {"claude": "claude-sub", "codex": "openai-sub"}
 # Refusals of the account itself: only the owner can renew its login, plan or quota.
@@ -117,6 +119,14 @@ def _fallback_history(feed: list[FeedEntry]) -> str:
             lines[index] = byte_excerpt(lines[index], limit, marker="\n[message truncated]")
             excess -= size - len(lines[index].encode("utf-8"))
     return separator.join(lines)
+
+
+def _history_section(feed: list[FeedEntry]) -> str:
+    """The recent feed as a new conversation's prompt carries it, before the turn's own input."""
+    return (
+        "The session's recent messages, oldest first, are below; answer the last input as the same PO "
+        f"would.\n\n--- session history ---\n{_fallback_history(feed)}\n--- end of history ---\n\n"
+    )
 
 
 def runs_dir(data_dir: Path | str) -> Path:
@@ -1125,8 +1135,12 @@ class PoRunner:
                 code = relaunched.wait()
             final_process = relaunched if relaunched is not None else process
             start = OutputStart()
-            tried = {account.resource}
             prompt: str | None = None
+            renewed = self._start_anew(session, account, seq, code, files)
+            if renewed is not None:
+                session, final_process, start, prompt = renewed
+                code = final_process.wait()
+            tried = {account.resource}
             # Each move leaves a resource tried and red, so the walk ends within the registry's accounts.
             while True:
                 fallen = self._fall_over(session, account, seq, code, files, start, tried, prompt)
@@ -1187,7 +1201,7 @@ class PoRunner:
     ) -> Any | None:
         """Relaunch a Claude turn with --resume, only when the CLI refused its session id as in use.
 
-        A missing-conversation refusal does not qualify; no completed turn is required.
+        A missing-conversation refusal is `_start_anew`'s; no completed turn is required.
         """
         if session.cli != "claude" or code != 1 or "--session-id" not in argv:
             return None
@@ -1203,6 +1217,50 @@ class PoRunner:
             if live is not None:
                 live.process = process
         return process
+
+    def _start_anew(
+        self, session: Session, account: PoAccount, seq: int, code: int, files: TurnFiles
+    ) -> tuple[Session, Any, OutputStart, str] | None:
+        """Relaunch a turn whose Claude conversation is gone in a new one that begins with the recent feed.
+
+        Claude has no conversation under the id when the turns since it was chosen were stopped before
+        Claude saved them, or when Claude's own cleanup removed it. The refused turn did no work. The
+        refusal has to name the session's present id: a re-run appends to the files of the attempt before
+        it. The last item of the answer is the turn's own input, for `_fall_over`.
+        """
+        refusal = f"{CLAUDE_CONVERSATION_MISSING}: {session.cli_session_id}"
+        if session.cli != "claude" or code != 1 or refusal not in self._stderr_tail(files):
+            return None
+        if self.restored_contexts.context(session.session_id) is not None:
+            return None
+        with self.admission.locked(), self._lock:
+            if not self._can_retry(session.session_id, seq):
+                return None
+            prompt = files.prompt.read_text(encoding="utf-8")
+            feed = [entry for entry in self.store.feed(session.session_id) if entry.turn_seq < seq]
+            renewed = self.store.switch_cli(
+                session.session_id,
+                cli=session.cli,
+                model=session.model,
+                effort=session.effort,
+                cli_session_id=str(uuid.uuid4()),
+            )
+            files.prompt.write_text(
+                "[ummanu] Claude no longer has this PO session's earlier conversation, so the session "
+                f"continues here in a new one. {_history_section(feed)}{prompt}",
+                encoding="utf-8",
+            )
+            start = OutputStart.now(files)
+            process = self._launch(renewed, seq, self.argv(renewed, files, account), files)
+            live = self._live.get((session.session_id, seq))
+            if live is not None:
+                live.process = process
+        print(
+            f"ummanu po: turn {session.session_id}/{seq}: claude has no conversation {session.cli_session_id}; "
+            f"the session continues in the new conversation {renewed.cli_session_id}",
+            file=sys.stderr,
+        )
+        return renewed, process, start, prompt
 
     def _settle(
         self,
@@ -1493,13 +1551,10 @@ class PoRunner:
             feed = [entry for entry in self.store.feed(previous.session_id) if entry.turn_seq < seq]
         except Exception:  # noqa: BLE001 - the rerun goes ahead without its history
             feed = []
-        history = _fallback_history(feed)
         return (
             f"[ummanu] This PO session ran on {previous.cli}/{previous.model} ({left.resource}) until its "
             f"provider refused this turn ({failure.summary}). It continues here on {moved.cli}/{moved.model} "
-            f"({joined.resource}) in a new conversation. The session's recent messages, oldest first, are "
-            "below; answer the last input as the same PO would.\n\n"
-            f"--- session history ---\n{history}\n--- end of history ---\n\n{prompt}"
+            f"({joined.resource}) in a new conversation. {_history_section(feed)}{prompt}"
         )
 
     def codex_home(self) -> Path:

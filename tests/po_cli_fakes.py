@@ -52,6 +52,8 @@ FAKE_CLAUDE_RESOLVED = {"opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5", 
 FAKE_CLAUDE = r"""#!/usr/bin/env python3
 import json, os, subprocess, sys, time
 prompt = sys.stdin.read()
+# A new conversation repeats earlier messages; only the turn's own input changes the behaviour.
+words = prompt.rsplit("--- end of history ---", 1)[-1]
 argv = sys.argv[1:]
 log = os.environ["FAKE_LOG"]
 with open(log, "a") as handle:
@@ -80,26 +82,26 @@ if account is None and os.path.exists(log + ".quota-claude"):
     print(json.dumps({"type": "result", "subtype": "success", "is_error": True, "session_id": session,
                       "result": "You've hit your weekly limit \u00b7 resets 1am (UTC)"}))
     sys.exit(1)
-if "NOPERSIST" not in prompt:
+if "NOPERSIST" not in words:
     with open(saved_path, "a") as handle:
         handle.write(session + "\n")
 print(json.dumps({"type": "system", "subtype": "init", "session_id": session}), flush=True)
 print(json.dumps({"type": "assistant", "message": {"content": [
     {"type": "thinking", "thinking": "THINKING-SECRET"},
     {"type": "tool_use", "name": "Bash", "input": {"command": "TOOL-CALL-SECRET"}}]}}), flush=True)
-if "GATE" in prompt:
+if "GATE" in words:
     gate, deadline = log + ".gate", time.time() + 60
     while not os.path.exists(gate) and time.time() < deadline:
         time.sleep(0.02)
-if "SLEEP" in prompt:
+if "SLEEP" in words:
     child = subprocess.Popen(["sleep", "300"])
     with open(log + ".pids", "a") as handle:
         handle.write(f"{os.getpid()} {child.pid}\n")
     time.sleep(300)
-if "FAIL" in prompt:
+if "FAIL" in words:
     print("boom from fake claude", file=sys.stderr)
     sys.exit(3)
-if "SILENT" in prompt:
+if "SILENT" in words:
     sys.exit(0)
 model = argv[argv.index("--model") + 1]
 resolved = {"opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5", "fable": "claude-fable-5-1"}.get(model, model)

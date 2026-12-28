@@ -170,6 +170,13 @@ have a saved conversation: the next turn uses `--session-id`, and if Claude answ
 `Session ID UUID is already in use` the same turn is relaunched with `--resume`. Both attempts' output
 is appended to the turn's files.
 
+**Missing Claude conversation.** Claude can lack a session's conversation: its own cleanup removed the
+file, or the session moved to a new conversation and its first turn there was stopped before Claude saved
+it. Claude then answers `--resume` with `No conversation found with session ID: UUID`, and the same turn is
+relaunched in a new conversation with a new id. Its prompt begins with the session's recent feed, bounded
+as after a provider refusal; the rest of the old conversation is not carried over. The journal of the PO
+service names both ids. A session restored from a checkpoint is not relaunched this way.
+
 If the process of a turn starts but cannot be recorded in the store, its scope is stopped and the turn
 is `failed`. If the store does not answer at all, the row stays `running` with no pid until the PO
 service's recovery pass re-runs it, in the same service run or at its next start.
