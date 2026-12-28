@@ -278,6 +278,12 @@ class BoardStoreReadTests(unittest.TestCase):
         self.assertEqual(self.shown(), shown)
         self.assertEqual(shown.get("done", []), [])
 
+        # A repeated import takes no later move back.
+        with self.board.transaction():
+            self.board._execute("UPDATE tasks SET date_moved = to_timestamp(%s) WHERE task_ref = 'ummanu-3'", (NOW,))
+        import_normalized_board(data, client=self.board)
+        self.assertEqual(self.exported("again")[1]["ummanu-3"][0], NOW)
+
     def test_the_read_is_one_statement_whatever_the_card_count(self) -> None:
         self.board.ensure_sprint("sprint:1", status="open")
         added = 0

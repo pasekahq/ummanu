@@ -290,9 +290,14 @@ def _import_normalized_board(data_dir: Path, *, client: SqlCardClient, instance:
     _require_card_snapshot(data_dir, cards, post_close)
     set_restore_phase(client, "order")
     _reconcile_restored_order(writer, cards, post_close, prefix)
-    # Last: every placement above stamps the card with the time of the restore.
+    # Last: every placement above stamps the card with the time of the restore. A card that was already
+    # here keeps its time: it may have moved since an earlier import.
     client.restore_moved_at(
-        {card["reference"]: exported_moment(card.get("date_moved")) for card in ordered_cards}
+        {
+            card["reference"]: exported_moment(card.get("date_moved"))
+            for card in ordered_cards
+            if card["reference"] not in existing
+        }
     )
     set_restore_phase(client, "final_parity")
     actual = reader.restore_snapshot()
