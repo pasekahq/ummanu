@@ -56,6 +56,7 @@ WATCH_INTERVAL = float(os.environ.get("MEMORY_WATCH_INTERVAL", "10"))
 
 _embedder = None
 _lock = threading.Lock()
+_query_lock = threading.Lock()  # one query inference at a time, see embed_query
 _reindex_lock = threading.Lock()
 _search_log_lock = threading.Lock()  # separate, so log I/O never waits on embedder or reindex
 _ready_event = threading.Event()
@@ -81,7 +82,14 @@ def embed_doc(text: str) -> np.ndarray:
 
 
 def embed_query(text: str) -> np.ndarray:
-    return _unit(next(iter(embedder().query_embed(text))))
+    """Embed one query at a time.
+
+    The MCP server runs each search in its own thread, and MEMORY_THREADS bounds only a single inference:
+    parallel ones would multiply its CPU use and the model's working memory.
+    """
+    model = embedder()
+    with _query_lock:
+        return _unit(next(iter(model.query_embed(text))))
 
 
 def db(path: str | Path | None = None) -> sqlite3.Connection:

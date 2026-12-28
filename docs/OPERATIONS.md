@@ -201,8 +201,8 @@ rebuild is its peak. No supported minimum is declared: size the host from `umman
 resource figures.
 
 The model cache is `DATA_DIR/memory/fastembed-cache`, never `/tmp`. `host.memory_threads` sets the
-ONNX Runtime inference limit (default `1`). `ummanu doctor` prints the cache path and warns when
-`data_dir` puts it under a temporary directory.
+ONNX Runtime inference limit (default `1`); parallel searches embed their queries one at a time.
+`ummanu doctor` prints the cache path and warns when `data_dir` puts it under a temporary directory.
 
 The default model uses `qdrant/multilingual-e5-large-onnx` revision
 `66076b8dc6e367337e3e90e6fb309fb0f3addaf6`. The memory extra pins fastembed `0.10.0`,

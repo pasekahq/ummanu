@@ -2,7 +2,10 @@ import contextlib
 import io
 import json
 import tempfile
+import threading
+import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 
@@ -302,6 +305,36 @@ class IncrementalMemoryIndexTests(unittest.TestCase):
             self.assertIs(memory_service.embedder(), fake_embedding)
 
         embedding.assert_called_once_with("test-model", self.root / "fastembed-cache", 1)
+
+    def test_parallel_searches_run_one_query_inference_at_a_time(self):
+        callers = 4
+        started = threading.Barrier(callers)
+        guard = threading.Lock()
+        running = peak = 0
+
+        class Model:
+            def query_embed(self, text):
+                nonlocal running, peak
+                with guard:
+                    running += 1
+                    peak = max(peak, running)
+                time.sleep(0.05)
+                with guard:
+                    running -= 1
+                yield [float(len(text)), 0.0]
+
+        def search(text):
+            started.wait(timeout=10)
+            return memory_service.embed_query(text).tolist()
+
+        with (
+            mock.patch.object(memory_service, "_embedder", Model()),
+            ThreadPoolExecutor(callers) as pool,
+        ):
+            vectors = list(pool.map(search, ["q"] * callers))
+
+        self.assertEqual(peak, 1)
+        self.assertEqual(len(vectors), callers)
 
     def test_offline_rebuild_fallback_uses_configured_cache_and_thread_limit(self):
         self.write_export([("global/a", "alpha")])
