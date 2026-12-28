@@ -244,6 +244,8 @@ def write_launch_intent(
     role = card_kind(role)
     previous = dict(getattr(record, "launch_intent", None) or {})
     previous_workspace_settled = record.workspace_settled
+    waiting_field = f"{role}_waiting_since"
+    previous_waiting_since = getattr(record, waiting_field)
     snapshot_field = "review_local_run_snapshot" if role == REVIEW_ROLE else "worker_local_run_snapshot"
     previous_snapshot = dict(getattr(record, snapshot_field, {}) or {})
     reserved = record.attempt_round if round_number is None else round_number
@@ -270,6 +272,8 @@ def write_launch_intent(
         policy_round = record.review_baseline if role == REVIEW_ROLE else record.report_generation
         setattr(record, snapshot_field, snapshot_for_round(task, role, policy_round, previous_snapshot))
     record.workspace_settled = False
+    # The wait for the new head starts with it, also when a later tick has to finish this launch.
+    setattr(record, waiting_field, 0.0)
     previous_launch_boot = record.worker_launch_boot
     if role == WORKER_ROLE:
         record.worker_launch_boot = current_boot_id()
@@ -297,6 +301,7 @@ def write_launch_intent(
     except STORAGE_ERRORS as exc:
         record.launch_intent = previous
         record.workspace_settled = previous_workspace_settled
+        setattr(record, waiting_field, previous_waiting_since)
         record.worker_launch_boot = previous_launch_boot
         setattr(record, snapshot_field, previous_snapshot)
         return f"{type(exc).__name__}: {exc}"

@@ -640,31 +640,54 @@ class DispatcherHeadWatchdogTests(DispatcherRuntimeCase, unittest.TestCase):
         with mock.patch("time.time", return_value=time.time() + seconds):
             return self.tick()
 
-    def _lose_the_worker_past_the_ceiling(self) -> None:
-        self.host.worker_status_error = HostError("terminal list unavailable")
-        self.assertEqual(self.tick()["action"], "worker-runtime-unavailable")
+    def _lose_past_the_ceiling(self, kind: str) -> None:
+        setattr(self.host, f"{kind}_status_error", HostError("terminal list unavailable"))
+        self.assertEqual(self.tick()["action"], f"{kind}-runtime-unavailable")
         for minutes in (1, 2):
-            lost = self._tick_later(stall_seconds("worker") + 60 * minutes)
-            self.assertEqual(lost["action"], "worker-unobserved-wait-escalated")
-        self.host.worker_status_error = None
+            lost = self._tick_later(stall_seconds(kind) + 60 * minutes)
+            self.assertEqual(lost["action"], f"{kind}-unobserved-wait-escalated")
+        setattr(self.host, f"{kind}_status_error", None)
+
+    def _fail_on_the_provider(self, kind: str) -> None:
+        run_id = self._record_of().role_head_run(kind)["run_id"]
+        self.host.failed_runs = {run_id: ProviderError(KIND_QUOTA, 429, "usage limit", at=time.time())}
 
     def test_each_wait_of_one_attempt_that_passes_the_ceiling_is_escalated(self) -> None:
         self.catalog.profiles["codex"]["fallback"] = ["claude-opus"]
         self.start_dispatcher()
         self.tick()
         self.tick()
-        self._lose_the_worker_past_the_ceiling()
+        self._lose_past_the_ceiling("worker")
         self.assertEqual(self._operator_escalations(), 1)
 
         self.assertEqual(self.tick()["action"], "waiting-worker-report")
-        self._lose_the_worker_past_the_ceiling()
+        self._lose_past_the_ceiling("worker")
         self.assertEqual(self._operator_escalations(), 2, "the same head was lost again")
 
-        run_id = self._record_of().worker_head_run["run_id"]
-        self.host.failed_runs = {run_id: ProviderError(KIND_QUOTA, 429, "usage limit", at=time.time())}
+        self._fail_on_the_provider("worker")
         self.assertEqual(self.tick()["action"], "worker-provider-fallback")
-        self._lose_the_worker_past_the_ceiling()
+        self._lose_past_the_ceiling("worker")
         self.assertEqual(self._operator_escalations(), 3, "the replacement head was lost")
+
+    def test_a_reviewer_relaunched_after_a_failed_replacement_starts_a_new_wait(self) -> None:
+        self.catalog.profiles["codex-reviewer"]["fallback"] = ["claude-opus"]
+        self.start_dispatcher()
+        self._run_worker_to_validate()
+        self.assertEqual(self.tick()["action"], "review-started")
+        self.tick()
+        self._lose_past_the_ceiling("review")
+        self.assertEqual(self._operator_escalations(), 1)
+
+        self._fail_on_the_provider("review")
+        self.host.fail_review_error = HostError("orca terminal split failed: terminal_exited")
+        self.assertEqual(self.tick()["action"], "review-infrastructure-retry")
+        self.host.fail_review_error = None
+        # The stopped reviewer's pane is gone; recovery must launch, not adopt it.
+        self.host.review_status_result = {"known": True, "live": False, "reason": "missing-terminal"}
+        self.assertEqual(self.tick()["action"], "review-restarted")
+        self.host.review_status_result = None
+        self._lose_past_the_ceiling("review")
+        self.assertEqual(self._operator_escalations(), 2)
 
     def test_worker_mismatch_checks_the_journal_and_escalates_once(self) -> None:
         self.start_dispatcher()
