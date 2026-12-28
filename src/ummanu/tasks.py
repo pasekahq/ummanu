@@ -1736,6 +1736,7 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
             actor=actor,
             reason=f"claimed by {worker}",
             request_id=request_id,
+            open_card=existing is None,
             finish=lambda _card: self.client.call(
                 "saveTaskMetadata",
                 task_id=_task_number(task),

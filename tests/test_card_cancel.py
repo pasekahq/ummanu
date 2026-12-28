@@ -162,11 +162,22 @@ class CardCancelTests(CancelFixture, unittest.TestCase):
                               worker="w", cap=5, request_id="claim-dependent")
         self.assertEqual(blocked.exception.code, "predecessor_open")
 
-    def test_a_completion_committed_before_the_archive_replays(self) -> None:
+    def test_an_archived_ready_card_is_not_claimed(self) -> None:
+        self.writer.client.call("closeTask", task_id=12)
+        with self.assertRaisesRegex(TaskError, "is archived") as refused:
+            self.writer.claim(role="dispatcher", actor=self.runtime.owner, reference=CARD_REF, worker="w",
+                              cap=5, request_id="late-claim")
+        self.assertEqual(refused.exception.code, "transition_forbidden")
+        self.assertIsNone(self.reader.show(CARD_REF)["claim"]["worker"])
+
+    def test_writes_committed_before_the_archive_replay(self) -> None:
         self.board.move(12, "in_progress")
         self.board.save_metadata(12, task_type="decision")
         completion = {"role": "po", "actor": "operator", "reference": CARD_REF, "kind": "decision",
                       "body": "## Decision\nShip it.\n\n## How to verify\nRead the reviewed diff.", "request_id": "complete-once"}
+        handover = {"role": "po", "actor": "operator", "reference": CARD_REF, "to": "owner",
+                    "reason": "your call", "request_id": "handover-once"}
+        handed = self.writer.handover(**handover)
         first = self.writer.complete(**completion)
         self.writer.archive(role="po", actor="operator", reference=CARD_REF, reason=REASON)
 
@@ -174,6 +185,7 @@ class CardCancelTests(CancelFixture, unittest.TestCase):
 
         self.assertEqual((again["event_id"], again["replayed"]), (first["event_id"], True))
         self.assertEqual((again["task"]["state"], again["task"]["closed"]), ("done", True))
+        self.assertEqual(self.writer.handover(**handover)["event_id"], handed["event_id"])
 
     def test_the_observer_cancels_only_a_card_of_its_own_sprint_and_other_roles_none(self) -> None:
         self.observed_sprint()
