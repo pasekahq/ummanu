@@ -1007,8 +1007,8 @@ class ReleaseStageTests(unittest.TestCase):
             "release_runtime", "release_merge", "release_refresh")},
             {"release_runtime": 300.0, "release_merge": 5601.0, "release_refresh": 2000.0})
 
-    def test_an_interrupted_base_read_keeps_its_time_and_blocks_the_card(self):
-        self.host.fail["merge pr base"] = HostError("gh: connection reset")
+    def test_a_refused_base_read_keeps_its_time_and_blocks_the_card(self):
+        self.host.fail["merge pr base"] = HostError("merge pr base failed: HTTP 404: Not Found")
         outcome, card, _ = self.tick(self.assess())
         self.assertEqual((outcome["status"], outcome["reason"]), ("blocked", "merge failed"))
         self.assertNotIn("merge pr", self.host.calls)

@@ -65,6 +65,10 @@ _ANSWERED_RE = re.compile(
 # 4. `git fetch` reporting a missing remote ref: a terminal answer without a status or a push report. Bound
 # to the fetch invocation, since `fatal` alone proves no answer.
 _GIT_FETCH_MISSING_REF_RE = re.compile(r"(?im)^fatal: couldn't find remote ref [^\r\n]+$")
+# 5. `gh pr` judging the pull request state it has read itself, which quotes no backend text.
+_GH_PR_JUDGED_RE = re.compile(
+    r"(?i)\bno pull requests found for branch |\bpull request \S+ is not mergeable: "
+)
 
 
 # GitHub reports a rate limit as 429, as a 403 that names it, or as a GraphQL error with no status.
@@ -87,7 +91,7 @@ def rate_limited(text: str) -> bool:
     return code == "429" or (not code and bool(_RATE_LIMIT_BODY_RE.search(text)))
 
 
-def _backend_answered(text: str, args: list[str]) -> bool:
+def backend_answered(text: str, args: list[str]) -> bool:
     """Whether the remote backend answered a failed command.
 
     A rate limit, a 5xx and text of no known shape are not answers.
@@ -101,6 +105,8 @@ def _backend_answered(text: str, args: list[str]) -> bool:
     if code:
         return not code.startswith("5")
     if args[:1] == ["git"] and "fetch" in args and _GIT_FETCH_MISSING_REF_RE.search(text):
+        return True
+    if args[:2] == ["gh", "pr"] and _GH_PR_JUDGED_RE.search(text):
         return True
     return bool(_ANSWERED_RE.search(text))
 
@@ -144,7 +150,7 @@ def backend_call(
     if completed.returncode == 0:
         return completed
     text = _tail(answer(completed))
-    if _backend_answered(text, args):
+    if backend_answered(text, args):
         return completed
     raise GateTransportError(f"{label} got no answer: {text or '(no output)'}")
 

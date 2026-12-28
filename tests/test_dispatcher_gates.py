@@ -1138,10 +1138,10 @@ class DispatcherGateTests(unittest.TestCase):
             self.assertEqual(record.gate_published_ref, {"branch": branch, "sha": candidate})
 
     def test_a_lease_refusal_is_an_answer_and_a_dead_remote_is_not(self) -> None:
-        """`_backend_answered` has to keep these apart with the lease in play: the refusal below is
+        """`backend_answered` has to keep these apart with the lease in play: the refusal below is
         git 2.43.0's own text for a push whose lease was stale, and the remote produced it. A
         transport failure on the same command is still no answer at all."""
-        from ummanu.dispatch.github_ci import _backend_answered
+        from ummanu.dispatch.github_ci import backend_answered
 
         push = ["git", "-C", "/ws", "push", "--force-with-lease=refs/heads/x:" + "a" * 40, "origin", "x:x"]
         refused = (
@@ -1153,8 +1153,8 @@ class DispatcherGateTests(unittest.TestCase):
             "fatal: unable to access 'https://github.com/example-org/sample.git/': "
             "Could not resolve host: github.com"
         )
-        self.assertTrue(_backend_answered(refused, push))
-        self.assertFalse(_backend_answered(silence, push))
+        self.assertTrue(backend_answered(refused, push))
+        self.assertFalse(backend_answered(silence, push))
 
     # --- secretary-1439: the PR carries the task, not a fixed stub ---
 

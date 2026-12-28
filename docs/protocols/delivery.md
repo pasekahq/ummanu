@@ -703,7 +703,8 @@ A pull request merge survives a crash or a lost answer. The dispatcher records t
 merge (`release_merge_intent`) before it asks GitHub. A merge command that failed, and every later
 release tick of that SHA, first asks whether a pull request of the card branch merged exactly that SHA
 into the integration base: if so the release goes on to its post-merge watch without a new gate run or
-a second merge. While GitHub does not say, the card stays in Assessment and the question is repeated;
+a second merge. While GitHub does not say, or a merge step fails without an answer (a network error, a rate limit, a
+5xx), the card stays in Assessment and the release is repeated on the next tick;
 `UMMANU_GATE_TRANSPORT_MAX_ATTEMPTS` unanswered attempts move it to Blocked. A production runtime
 refused right after the merge keeps the watch, and the release goes on with the next tick.
 

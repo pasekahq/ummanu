@@ -38,6 +38,8 @@ class GitHub:
         self.merged: list[dict] = []
         self.merges = 0
         self.unanswered: set[str] = set()
+        # One failure of the first later command that contains the key.
+        self.fails_once: dict[str, str] = {}
         self.before_merge = lambda: None
         self.merge_error = ""
         self.merge_lands = True
@@ -45,7 +47,10 @@ class GitHub:
     def __call__(self, args: list[str]) -> CompletedProcess:
         code, out, err = 0, "", ""
         command = " ".join(args[1:3])
-        if command in self.unanswered:
+        failing = next((part for part in self.fails_once if part in " ".join(args)), "")
+        if failing:
+            code, err = 1, self.fails_once.pop(failing)
+        elif command in self.unanswered:
             code, err = 1, "error connecting to api.github.com"
         elif command == "repo view":
             out = "org/repo"
@@ -310,6 +315,32 @@ class MergeReplayTests(ReleaseMerge):
     def test_a_lost_merge_answer_is_settled_by_the_pull_request_itself(self) -> None:
         self.github.merge_error = "HTTP 502: Bad Gateway (https://api.github.com/graphql)"
         self.assert_landed_once(self.release())
+
+    def test_a_merge_step_that_got_no_answer_is_repeated_on_the_next_tick(self) -> None:
+        steps = ("pr view " + BRANCH + " --json baseRefName,isDraft", "pr merge")
+        errors = (
+            "error connecting to api.github.com",
+            'Post "https://api.github.com/graphql": read tcp: connection reset by peer',
+            "GraphQL: API rate limit exceeded for user ID 1.",
+        )
+        for step in steps:
+            for error in errors:
+                with self.subTest(step=step, error=error):
+                    self.setUp()
+                    self.github.fails_once[step] = error
+                    waiting = self.release()
+                    self.assertEqual(waiting["status"], "degraded", waiting)
+                    self.assertEqual(self.github.fails_once, {})
+                    self.terminal.assert_not_called()
+                    self.restart()
+                    self.assert_landed_once(self.release())
+
+    def test_a_pull_request_gh_itself_judges_unmergeable_blocks_at_once(self) -> None:
+        self.github.fails_once["pr merge"] = (
+            "X Pull request org/repo#42 is not mergeable: the base branch policy prohibits the merge."
+        )
+        outcome = self.release()
+        self.assertEqual((outcome["status"], outcome["reason"]), ("blocked", "merge failed"))
 
     def test_an_unknown_merge_outcome_waits_for_github_to_answer(self) -> None:
         self.github.merge_error = "HTTP 502: Bad Gateway (https://api.github.com/graphql)"

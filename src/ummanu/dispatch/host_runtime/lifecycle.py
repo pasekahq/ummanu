@@ -173,7 +173,7 @@ class HeadLifecycleMixin:
             self.commit_state()
 
     def commit_release_merge_intent(self, record: DispatcherRecord, sha: str) -> None:
-        """Persist that the pull request merge of `sha` is about to be asked for, once more."""
+        """Persist that a release is about to ask GitHub for the pull request merge of `sha`, once more."""
         asked = record.release_merge_intent
         attempts = int(asked["attempts"]) if asked.get("sha") == sha else 0
         record.release_merge_intent = {"sha": sha, "attempts": attempts + 1}

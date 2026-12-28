@@ -38,7 +38,7 @@ from ummanu.dispatch.git_workspace import (
     _resolved as _resolved_path,
     orca_workspaces_root,
 )
-from ummanu.dispatch.github_ci import rerun_failed_ci as _rerun_failed_ci
+from ummanu.dispatch.github_ci import backend_answered, rerun_failed_ci as _rerun_failed_ci
 from ummanu.dispatch.head_vitality_episode import VitalityVerdict as VitalityVerdict
 from ummanu.dispatch.heartbeat import heartbeat_identity
 from ummanu.dispatch.helpers import (
@@ -182,10 +182,6 @@ def _blocked_actions_and_their_infrastructure_twins(*actions: str) -> tuple[str,
         seen.setdefault(action, None)
         seen.setdefault(_infrastructure_action(action), None)
     return tuple(seen)
-
-
-_SERVER_ERROR_RE = re.compile(r"\bHTTP 5\d\d\b")
-"""A backend that failed to answer `gh`, which leaves the effect of the request unknown."""
 
 
 class _GitUnanswered(Exception):
@@ -1331,10 +1327,11 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         """Refuse the merge unless the open pull request for `branch` targets `base`.
 
         A draft pull request is marked ready: the pipeline owns it, and GitHub refuses to merge a draft.
+        GateTransportError when GitHub gave no answer.
         """
         workspace = Path(record.workspace)
-        completed = self._run(
-            ["gh", "pr", "view", branch, "--json", "baseRefName,isDraft"], "merge pr base", cwd=workspace
+        completed = self._run_merge_step(
+            ["gh", "pr", "view", branch, "--json", "baseRefName,isDraft"], "merge pr base", workspace
         )
         try:
             view = json.loads(completed.stdout or "")
@@ -1349,7 +1346,16 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
                 f"integration base {base!r}; nothing was merged"
             )
         if draft:
-            self._run(["gh", "pr", "ready", branch], "merge pr ready", cwd=workspace)
+            self._run_merge_step(["gh", "pr", "ready", branch], "merge pr ready", workspace)
+
+    def _run_merge_step(self, args: list[str], label: str, cwd: Path) -> subprocess.CompletedProcess[str]:
+        """`_run`, with GateTransportError when GitHub gave no answer to a failed command."""
+        try:
+            return self._run(args, label, cwd=cwd)
+        except HostError as exc:
+            if backend_answered(str(exc), args):
+                raise
+            raise GateTransportError(str(exc)) from exc
 
     def release_landed(self, task: dict[str, Any], record: DispatcherRecord) -> bool:
         """Whether the merge an earlier tick asked GitHub for has landed.
@@ -1398,18 +1404,17 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
             landed = self._merged_pr_commit(record, branch, base, sha)
             if landed is not None:
                 return landed
-        self._prepare_pr_merge(record, branch, base)
+        # Before the first question too, so that the attempts of an unanswered one are counted.
         self.commit_release_merge_intent(record, sha)
+        self._prepare_pr_merge(record, branch, base)
         try:
-            self._run(
+            self._run_merge_step(
                 ["gh", "pr", "merge", branch, "--merge", "--match-head-commit", sha],
                 "merge pr",
-                cwd=Path(record.workspace),
+                Path(record.workspace),
             )
-        except HostError as exc:
+        except HostError:
             landed = self._merged_pr_commit(record, branch, base, sha)
-            if landed is None and (isinstance(exc, HostCommandTimeout) or _SERVER_ERROR_RE.search(str(exc))):
-                raise GateTransportError(str(exc)) from exc
             if landed is None:
                 raise
             return landed
