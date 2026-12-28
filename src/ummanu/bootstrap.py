@@ -38,6 +38,9 @@ from ummanu.installation.models import InstallError
 from ummanu.installation.support import _ensure_installation_user, _run, _set_installation_owner
 
 BOOTSTRAP_STAMP = ".ummanu-bootstrap"
+# A slow mirror is not a failure, and a killed `apt-get` can leave a held lock or a half-configured package.
+APT_TIMEOUT_SECONDS = 1800
+APT_TERMINATE_GRACE_SECONDS = 60
 
 
 class BootstrapError(RuntimeError):
@@ -65,7 +68,7 @@ def _install_platform(*, dry_run: bool, runtime_user: str | None = None, web_fro
     if needs_docker or needs_compose or needs_caddy:
         if os.geteuid() != 0:
             raise BootstrapError("host prerequisites are absent; rerun bootstrap as root")
-        _run(["apt-get", "update"], label="refresh apt")
+        _apt_get("update", label="refresh apt")
         packages: list[str] = []
         if needs_docker:
             packages.append("docker.io")
@@ -76,11 +79,22 @@ def _install_platform(*, dry_run: bool, runtime_user: str | None = None, web_fro
             # public listener; only `ummanu-web-front.service` runs Caddy.
             _run(["systemctl", "mask", "caddy.service"], label="mask the distribution's caddy.service")
             packages.append("caddy")
-        _run(
-            ["apt-get", "install", "--yes", *packages],
+        _apt_get(
+            "install",
+            "--yes",
+            *packages,
             label="install host prerequisites" if needs_caddy else "install Docker prerequisites",
         )
     _ensure_docker_ready()
+
+
+def _apt_get(*args: str, label: str) -> None:
+    _run(
+        ["apt-get", *args],
+        label=label,
+        timeout=APT_TIMEOUT_SECONDS,
+        terminate_grace=APT_TERMINATE_GRACE_SECONDS,
+    )
 
 
 def _compose_package() -> str:

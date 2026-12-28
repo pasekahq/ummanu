@@ -37,6 +37,38 @@ def run(
     )
 
 
+def run_terminating(
+    argv: Sequence[str],
+    *,
+    timeout: float,
+    grace: float,
+    env: Mapping[str, str] | None = None,
+    cwd: str | Path | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """`run` for a command a kill can leave half-done: at ``timeout`` it gets ``SIGTERM``, and
+    ``SIGKILL`` only once ``grace`` more seconds have passed.
+
+    The grace also covers descendants that still hold the output pipes, such as the ``dpkg`` of a
+    terminated ``apt-get``.
+    """
+    with subprocess.Popen(
+        argv, env=env, cwd=cwd, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+    ) as process:
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            process.terminate()
+            try:
+                process.communicate(timeout=grace)
+            except subprocess.TimeoutExpired:
+                process.kill()
+            raise
+        except BaseException:
+            process.kill()
+            raise
+    return subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)
+
+
 def run_isolated(
     argv: Sequence[str],
     *,

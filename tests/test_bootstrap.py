@@ -17,6 +17,8 @@ from ummanu.bootstrap import (
     bootstrap,
 )
 from ummanu.installation.clone import SnapshotCheckout
+from ummanu.installation.models import InstallError
+from ummanu.installation.support import _run
 
 
 class BootstrapTests(unittest.TestCase):
@@ -49,6 +51,38 @@ class BootstrapTests(unittest.TestCase):
         # A20 step 9 (secretary-1726): no Orca AppImage, no xvfb, no Electron runtime packages.
         self.assertFalse(hasattr(bootstrap_module, "_install_orca"))
         self.assertFalse(hasattr(bootstrap_module, "ORCA_APPIMAGE_URL"))
+
+    def test_a_slow_apt_get_is_not_held_to_the_default_command_limit(self) -> None:
+        with (
+            mock.patch("ummanu.bootstrap.os.geteuid", return_value=0),
+            mock.patch("ummanu.bootstrap.shutil.which", return_value=None),
+            mock.patch("ummanu.bootstrap._docker_compose_available", return_value=False),
+            mock.patch("ummanu.bootstrap._compose_package", return_value="docker-compose-v2"),
+            mock.patch("ummanu.bootstrap._ensure_docker_ready"),
+            mock.patch("ummanu.bootstrap._run") as run,
+        ):
+            _install_platform(dry_run=False)
+
+        self.assertEqual([call.args[0][1] for call in run.call_args_list], ["update", "install"])
+        for call in run.call_args_list:
+            self.assertGreaterEqual(call.kwargs["timeout"], 30 * 60)
+            self.assertGreater(call.kwargs["terminate_grace"], 0)
+
+    def test_a_command_past_its_limit_is_named_with_the_limit(self) -> None:
+        for grace in (None, 5.0):
+            with (
+                self.subTest(terminate_grace=grace),
+                self.assertRaisesRegex(InstallError, r"^refresh apt: sleep reached its 0\.2 s time limit"),
+            ):
+                _run(["sleep", "30"], label="refresh apt", timeout=0.2, terminate_grace=grace)
+
+    def test_a_command_with_a_grace_ends_itself_before_it_is_killed(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            ended = Path(temporary) / "ended"
+            script = f"trap 'sleep 0.2; touch {ended}; exit 1' TERM; while :; do sleep 0.05; done"
+            with self.assertRaisesRegex(InstallError, "time limit"):
+                _run(["sh", "-c", script], label="slow", timeout=0.5, terminate_grace=20.0)
+            self.assertTrue(ended.exists())
 
     def test_platform_with_docker_present_installs_nothing(self) -> None:
         with (
