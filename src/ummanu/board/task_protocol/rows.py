@@ -342,10 +342,10 @@ def _check_execution_record(task: dict[str, Any]) -> None:
         )
 
 
-def _check_open(task: dict[str, Any]) -> None:
+def _check_open(task: dict[str, Any], code: str) -> None:
     """Refuse a new write on an archived card: it keeps its column, and nothing works it again."""
     if task.get("closed"):
-        raise TaskError("transition_forbidden", f"{task['ref']} is archived; it takes no further work", 3)
+        raise TaskError(code, f"{task['ref']} is archived; it takes no further work", 3)
 
 
 def _transition_reason(reason: str, target: str) -> str:

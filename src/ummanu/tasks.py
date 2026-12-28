@@ -1253,7 +1253,7 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
             reason=record,
             request_id=request_id,
             po_session=po_session.strip(),
-            open_card=True,
+            archived_refusal="transition_forbidden",
             finish=self._transition_cleanup(
                 task, source=task["state"], target=CardState.DONE, reason=record, role=role
             ),
@@ -1294,7 +1294,7 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
 
         def payload(task: dict[str, Any]) -> dict[str, Any]:
             _check_execution_record(task)
-            _check_open(task)
+            _check_open(task, "transition_forbidden")
             kind = str(task.get("type") or "")
             if not is_po_executed(task):
                 raise TaskError(
@@ -1736,7 +1736,8 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
             actor=actor,
             reason=f"claimed by {worker}",
             request_id=request_id,
-            open_card=existing is None,
+            # The dispatcher's claim pass skips this code and goes on to the next Ready card.
+            archived_refusal="claim_conflict" if existing is None else "",
             finish=lambda _card: self.client.call(
                 "saveTaskMetadata",
                 task_id=_task_number(task),
@@ -1896,7 +1897,7 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
             release_merge=release_merge,
             wait_outcome=wait_outcome,
             rejected_candidate=rejected_candidate,
-            open_card=existing is None,
+            archived_refusal="transition_forbidden" if existing is None else "",
             finish=self._transition_cleanup(
                 task,
                 source=source,
@@ -2047,15 +2048,15 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
         wait_outcome: str | None = None,
         po_session: str | None = None,
         rejected_candidate: dict[str, Any] | None = None,
-        open_card: bool = False,
+        archived_refusal: str = "",
         finish: Callable[[Any], None] | None = None,
     ) -> MutationResult:
         """Run a Card state edge through the typed adapter.
 
         Request staging, the board effect, `finish` and the committed audit share one `_mutation()`:
         PostgreSQL rolls them back together, a client without transactions keeps partial-state recovery. The
-        adapter reads the live sprint binding itself. `open_card` refuses an archived card; a replay leaves
-        it unset.
+        adapter reads the live sprint binding itself. `archived_refusal` is the error code an archived
+        card is refused with; a replay leaves it empty.
         """
         try:
             with (
@@ -2067,8 +2068,8 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
                 ),
                 self._mutation(),
             ):
-                if open_card:
-                    _check_open(self.reader.show(reference))
+                if archived_refusal:
+                    _check_open(self.reader.show(reference), archived_refusal)
 
                 def finish_with_decline(entity: Any) -> None:
                     if finish is not None:

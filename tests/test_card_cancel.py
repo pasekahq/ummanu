@@ -167,7 +167,7 @@ class CardCancelTests(CancelFixture, unittest.TestCase):
         with self.assertRaisesRegex(TaskError, "is archived") as refused:
             self.writer.claim(role="dispatcher", actor=self.runtime.owner, reference=CARD_REF, worker="w",
                               cap=5, request_id="late-claim")
-        self.assertEqual(refused.exception.code, "transition_forbidden")
+        self.assertEqual(refused.exception.code, "claim_conflict")
         self.assertIsNone(self.reader.show(CARD_REF)["claim"]["worker"])
 
     def test_writes_committed_before_the_archive_replay(self) -> None:
