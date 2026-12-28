@@ -46,7 +46,7 @@ def run_interrupting(
     cwd: str | Path | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """`run` for a command a kill can leave half-done: at ``timeout`` it gets ``SIGINT``, and
-    ``SIGKILL`` only once ``grace`` more seconds have passed.
+    ``SIGKILL`` only once ``grace`` more seconds have passed. One that still succeeds is not a timeout.
 
     ``SIGINT`` and not ``SIGTERM``: ``apt-get`` ignores it while its ``dpkg`` runs and so ends after it,
     while ``SIGTERM`` ends ``apt-get`` at once and orphans that ``dpkg``.
@@ -61,14 +61,13 @@ def run_interrupting(
         stderr=subprocess.PIPE,
     ) as process:
         try:
-            stdout, stderr = process.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            process.send_signal(signal.SIGINT)
             try:
-                process.communicate(timeout=grace)
+                stdout, stderr = process.communicate(timeout=timeout)
             except subprocess.TimeoutExpired:
-                process.kill()
-            raise
+                process.send_signal(signal.SIGINT)
+                stdout, stderr = process.communicate(timeout=grace)
+                if process.returncode != 0:
+                    raise
         except BaseException:
             process.kill()
             raise

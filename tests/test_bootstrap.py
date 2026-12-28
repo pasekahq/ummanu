@@ -84,6 +84,13 @@ class BootstrapTests(unittest.TestCase):
                 _run(["sh", "-c", script], label="slow", timeout=0.5, interrupt_grace=20.0)
             self.assertTrue(ended.exists())
 
+    def test_a_command_that_still_succeeds_within_the_grace_is_not_a_timeout(self) -> None:
+        script = "trap '' INT; sleep 0.6; echo installed"
+
+        self.assertEqual(
+            _run(["sh", "-c", script], label="slow", timeout=0.3, interrupt_grace=20.0), "installed"
+        )
+
     def test_platform_with_docker_present_installs_nothing(self) -> None:
         with (
             mock.patch("ummanu.bootstrap.os.geteuid", return_value=0),

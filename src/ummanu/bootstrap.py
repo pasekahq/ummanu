@@ -40,7 +40,7 @@ from ummanu.installation.support import _ensure_installation_user, _run, _set_in
 BOOTSTRAP_STAMP = ".ummanu-bootstrap"
 # A slow mirror is not a failure, and a killed `apt-get` can leave a held lock or a half-configured package.
 APT_TIMEOUT_SECONDS = 1800
-# How long an interrupted `apt-get` may take to finish the `dpkg` run it is in.
+# How long an interrupted `apt-get` may take to finish its remaining `dpkg` runs.
 APT_INTERRUPT_GRACE_SECONDS = 600
 
 
