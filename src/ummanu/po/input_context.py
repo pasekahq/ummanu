@@ -58,7 +58,8 @@ def comments_note(sprint_ref: str, comments: list[dict[str, str]], start: int, l
     if first > start:
         left_out = (
             f"[{first - start} older new comments left out, {start + 1} to {first}: together they are too "
-            "long for one input. Read them with the native show command below.]"
+            f"long for one input. Read them as `comments[{start}:{first}]` in the JSON of the native show "
+            "command below.]"
         )
         lines += [left_out, ""]
     lines += reversed(kept)

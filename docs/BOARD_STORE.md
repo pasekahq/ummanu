@@ -1437,7 +1437,7 @@ reads the native sprint at acceptance, under its existing submit lock. It select
 comments after the maximum accepted position for that actual session and sprint
 from pending queue metadata and claimed feed metadata. One input carries the newest of them, in
 excerpts of at most 1500 characters and together at most 64 KiB or a quarter of
-`po.context_budget_bytes`, whichever is less. It names the numbers of the older ones it leaves out and
+`po.context_budget_bytes`, whichever is less, but always the newest one. It names the numbers of the older ones it leaves out and
 the command that shows them; the accepted position passes those too. Board order, including
 same-time occurrences, defines the position; dates and prose are never cursors.
 The native sprint comment list is append-only in this delivery contract.

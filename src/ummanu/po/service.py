@@ -566,7 +566,7 @@ class PoService:
         if card.get("input") == OWNER_ANSWER_INPUT and start == len(comments):
             return metadata, ""
         try:
-            limit = comments_limit_bytes(self._context_budget())
+            limit = comments_limit_bytes(self._context_budget()) if start < len(comments) else 0
         except Refused as exc:
             # The card is well formed: its input waits until the configuration is repaired.
             raise Refused("unavailable", str(exc)) from None
