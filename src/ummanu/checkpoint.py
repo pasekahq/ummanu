@@ -1715,6 +1715,10 @@ class _PublishedRepo:
     def ref(self) -> str:
         return SNAPSHOT_REF if self.bare else "HEAD"
 
+    @property
+    def config_file(self) -> Path:
+        return self.path / "config" if self.bare else self.path / ".git" / "config"
+
     def args(self, args: list[str]) -> list[str]:
         return ["--git-dir", str(self.path), *args] if self.bare else list(args)
 
@@ -2221,11 +2225,7 @@ def _credential_snapshot(
         # show an ambient bypass as managed readiness.
         if not isinstance(published, _PublishedRepo):
             raise state_repo.StateRepoError("the published repository is unknown")
-        remote = state_repo.git(
-            published.path,
-            published.args(["config", "--get", f"remote.{DEFAULT_REMOTE}.url"]),
-            label="inspect checkpoint remote",
-        ).strip()
+        remote = _credential_remote(instance_dir, published)
         remote_git = RemoteExecution(remote, "checkpoint", instance_dir=instance_dir)
         transport = remote_git.transport
     except state_repo.StateRepoError:
@@ -2316,6 +2316,36 @@ def published_repository(instance_dir: Path, data_dir: Path | None = None) -> _P
         return _PublishedRepo(instance_snapshot_repo(instance_dir, root), bare=True)
     except DataDirError:
         return None
+
+
+def published_remote(published: _PublishedRepo) -> str:
+    """The checkpoint remote's URL as `published` configures it, before any `url.*.insteadOf` rewrite."""
+    remote = state_repo.git(
+        published.path,
+        published.args(["config", "--get", f"remote.{DEFAULT_REMOTE}.url"]),
+        label="inspect checkpoint remote",
+    ).strip()
+    if not remote:
+        raise state_repo.StateRepoError("checkpoint remote is unavailable")
+    return remote
+
+
+def _credential_remote(instance_dir: Path, published: _PublishedRepo) -> str:
+    """The URL the next push goes to: a snapshot repository without one gets `offsite.instance_remote`."""
+    try:
+        return published_remote(published)
+    except state_repo.StateRepoError:
+        if not published.bare:
+            raise
+    from ummanu.config import DataDirError, instance_offsite_remote
+
+    try:
+        declared = instance_offsite_remote(instance_dir)
+    except DataDirError as exc:
+        raise state_repo.StateRepoError(str(exc)) from None
+    if not declared:
+        raise state_repo.StateRepoError("instance.yaml has no offsite.instance_remote")
+    return declared
 
 
 def snapshot_foreign_commits(instance_dir: Path, data_dir: Path | None = None) -> str:

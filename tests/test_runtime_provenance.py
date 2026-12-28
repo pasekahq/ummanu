@@ -96,7 +96,7 @@ def _instance(root: Path, product: Path, data_dir: Path) -> Path:
         "name: runtime-provenance-fixture\n"
         f"data_dir: {data_dir}\n"
         "offsite:\n"
-        "  instance_remote: https://example.invalid/instance.git\n",
+        "  instance_remote: git@example.invalid:example/instance.git\n",
         encoding="utf-8",
     )
     # Doctor uses only this installed pin. That makes the fixture prove it never falls back to a
