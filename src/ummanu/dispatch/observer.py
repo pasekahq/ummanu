@@ -335,6 +335,16 @@ def _reconcile_open_sprint(
             # It carries no batch: inventing one would replay work the previous head acknowledged. The drain,
             # the backoff and the conditional stop below still apply.
             dead_head_bringup = True
+    elif (
+        record is not None
+        and record.state == "pending"
+        and record.delivery.stage != DeliveryStage.IDLE
+        and event_state is not None
+        and event_state["pending"]
+    ):
+        # A `pending` record is relaunched whatever its queue says. The batch its previous head left open goes
+        # with it, or the new head is measured against that head's run and deadline.
+        pending_event = event_state
     if pause_mode == "drain":
         # A dead observer is a bring-up, so under a drain it waits for the resume and the host is not touched.
         # The record is still written: outside readers need the head profile and the reason, and the resume

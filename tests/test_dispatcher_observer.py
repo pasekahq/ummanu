@@ -4844,6 +4844,42 @@ class ObserverLifecycleTests(TwoOpenSprintAdmission, unittest.TestCase):
         self.assertEqual(record.launches, 2)
         self.assertEqual(record.paused_at, 0.0)
 
+    def test_a_head_brought_up_after_a_freeze_is_measured_on_the_open_batch_from_its_own_launch(self) -> None:
+        self.open_sprint()
+        self.board.save_metadata(12, sprint_ref="sprint:1")
+        self.runtime.production_tick()
+        self.install_observer_provider_source()
+        self.host.observer_status_result = {"last_activity": time.time(), "idle": True}
+        self.writer.comment(
+            role="dispatcher",
+            actor="dispatcher",
+            reference="ummanu-510",
+            body="card changed",
+            request_id="open-batch-over-a-freeze-event",
+        )
+        self.runtime.production_tick()
+        sent = self.observers()["sprint:1"].delivery
+        self.assertEqual(sent.stage, DeliveryStage.AWAITING_ACK)
+
+        self.runtime.pause_pipeline(mode="freeze", actor="operator", reason="host maintenance")
+        self.age_delivery(4 * 60 * 60, deadline=True)
+        self.runtime.resume_pipeline(actor="operator")
+        self.host.observer_status_result = {"last_activity": time.time(), "idle": False}
+        resumed = self.runtime.production_tick()
+
+        self.assertEqual([row["action"] for row in self.actions(resumed)], ["observer-relaunched"])
+        for _ in range(4):
+            self.expire_wake_retry()
+            working = self.runtime.production_tick()
+        record = self.observers()["sprint:1"]
+        self.assertEqual(record.launches, 2)
+        self.assertEqual([row["action"] for row in self.actions(working)], ["observer-wake-pending"])
+        self.assertEqual(record.wake_liveness.head_run_id, record.head_run["run_id"])
+        self.assertEqual(
+            (record.delivery.delivery_id, record.delivery.through_event),
+            (sent.delivery_id, sent.through_event),
+        )
+
     def test_drain_leaves_a_live_observer_alone_and_launches_none(self) -> None:
         self.open_sprint()
         self.runtime.production_tick()
