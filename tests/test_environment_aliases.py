@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib
 import os
 import tempfile
@@ -321,7 +322,7 @@ class EnvironmentAliasTests(unittest.TestCase):
                 raw = env.get("UMMANU_HARD_PAUSE_AUTO_RESUME_ACTORS", env.get("TA_HARD_PAUSE_AUTO_RESUME_ACTORS", pause.AUTO_RESUME_ACTORS_DEFAULT))
                 self.assertEqual(pause.auto_resume_actors(), tuple(item.strip() for item in raw.split(",") if item.strip()))
         for env, _selected in vectors("UMMANU_CLAUDE_JSON"):
-            with self.subTest(env=env), mock.patch.dict(os.environ, env, clear=True), mock.patch.object(launcher, "_load_claude_config", return_value={}) as load, mock.patch.object(launcher, "_save_claude_config"):
+            with self.subTest(env=env), mock.patch.dict(os.environ, env, clear=True), mock.patch.object(launcher, "_load_claude_config", return_value={}) as load, mock.patch.object(launcher, "_save_claude_config"), mock.patch.object(launcher, "directory_lock", contextlib.nullcontext):
                 raw = env.get("UMMANU_CLAUDE_JSON", env.get("TA_CLAUDE_JSON", launcher.CLAUDE_JSON_DEFAULT))
                 launcher.ensure_claude_workspace_ready("/fake/workspace")
                 self.assertEqual(load.call_args.args[0], Path(raw))

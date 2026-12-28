@@ -643,7 +643,9 @@ class Supervisor:
     # -- the head's pty --------------------------------------------------------------------
 
     def _read_head(self) -> None:
-        while True:
+        # At most one buffer per call: a head that prints without a pause must not hold off the tick.
+        limit = self._output_total + protocol.OUTPUT_BUFFER_BYTES
+        while self._output_total < limit:
             try:
                 chunk = os.read(self._master, _READ_CHUNK)
             except BlockingIOError:

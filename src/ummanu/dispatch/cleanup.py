@@ -285,14 +285,10 @@ def _entry_parts(name: str) -> tuple[str, ...]:
 
 
 class _Disposal:
-    """How many entries one attempt's disposal removed; any at all is progress a cut keeps.
+    """How many entries one attempt's disposal removed; any at all is progress a cut keeps."""
 
-    `unlock` makes a read-only directory (a package cache keeps those) writable before it is emptied.
-    """
-
-    def __init__(self, *, unlock: bool = False) -> None:
+    def __init__(self) -> None:
         self.removed = 0
-        self.unlock = unlock
 
 
 def _exists_below(directories: _ConfinedDirectories, name: str) -> bool:
@@ -377,24 +373,33 @@ def _remove_namespace(namespace: Path, disposal: _Disposal) -> None:
         os.close(parent)
 
 
-def _remove_sandbox_state(paths: list[Path], disposal: _Disposal) -> None:
-    """Remove the temp and Claude config directories the sandboxed heads of a gone workspace had.
+def _discard_tree(parent: int, name: str, disposal: _Disposal) -> None:
+    """Remove what can be removed of the directory `name` in `parent`, following no link.
 
-    No link in them is followed, so the transcripts that the config directory links to stay. What this
-    user cannot delete stays too: it must not hold the cleanup.
+    An entry that cannot be removed stays and the rest still goes; a directory without access for its
+    owner (a package cache keeps read-only ones) is opened up first.
     """
-    for path in paths:
-        with contextlib.suppress(OSError):
-            parent = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-            try:
-                directory = os.open(path.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
-                try:
-                    _clear_directory(directory, "sandbox state removal", disposal)
-                finally:
-                    os.close(directory)
-                os.rmdir(path.name, dir_fd=parent)
-            finally:
-                os.close(parent)
+    held = os.open(name, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+    try:
+        os.chmod(f"/proc/self/fd/{held}", 0o700)
+        directory = os.open(f"/proc/self/fd/{held}", os.O_RDONLY | os.O_DIRECTORY)
+    finally:
+        os.close(held)
+    try:
+        with os.scandir(directory) as scan:
+            entries = [(entry.name, entry.is_dir(follow_symlinks=False)) for entry in scan]
+        for entry, nested in entries:
+            _check("sandbox state removal")
+            with contextlib.suppress(OSError, RecursionError):
+                if nested:
+                    _discard_tree(directory, entry, disposal)
+                else:
+                    os.unlink(entry, dir_fd=directory)
+                    disposal.removed += 1
+    finally:
+        os.close(directory)
+    os.rmdir(name, dir_fd=parent)
+    disposal.removed += 1
 
 
 def _clear_directory(directory: int, what: str, disposal: _Disposal) -> None:
@@ -402,8 +407,6 @@ def _clear_directory(directory: int, what: str, disposal: _Disposal) -> None:
 
     A scan that removed anything is repeated, since removing while reading may hide entries.
     """
-    if disposal.unlock:
-        os.fchmod(directory, 0o700)
     while True:
         removed = False
         with os.scandir(directory) as scan:
@@ -1972,16 +1975,27 @@ class CleanupOwner:
                 raise HostError("cleanup worktree removal failed; directory or registration remains")
 
     def _remove_sandbox_state(self, intent: dict[str, Any]) -> None:
+        """Remove the temp and Claude config directories the sandboxed heads of the gone workspace had.
+
+        The transcripts that the config directory links to stay. So does what this user cannot delete or
+        look into: it must not hold the cleanup.
+        """
         workspace = intent["identity"].get("workspace")
         if not workspace or self._planned is not None:
             return
         state = sandbox.workspace_state(Path(workspace), Path.home() / sandbox.STATE_DIR)
-        left = [path for path in state if path.is_dir() and not path.is_symlink()]
+        left = [path for path in state if os.path.isdir(path)]  # False for a path it may not look at
         if not left:
             return
-        disposal = _Disposal(unlock=True)
+        disposal = _Disposal()
         with self.admission(intent["task"], intent=intent), self._resumable(intent, disposal):
-            _remove_sandbox_state(left, disposal)
+            for path in left:
+                with contextlib.suppress(OSError, RecursionError):
+                    parent = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                    try:
+                        _discard_tree(parent, path.name, disposal)
+                    finally:
+                        os.close(parent)
 
     def _published(self, repo: Path, tip: str) -> bool:
         return bool(

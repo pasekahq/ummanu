@@ -1077,12 +1077,23 @@ class OwnedCleanupTests(unittest.TestCase):
             cache.mkdir()
             (cache / "module").write_text("x")
             cache.chmod(0o555)
+            (scratch / "closed").mkdir(mode=0)
             result = self.owner.cleanup(self.task, self.record, "done")
         self.assertEqual(result["status"], "completed", result["reason"])
         self.assertFalse(scratch.exists())
         self.assertFalse(claude_home.exists())
         self.assertTrue(other.is_dir())
         self.assertTrue((transcripts / "session.jsonl").is_file())
+
+    def test_a_sandbox_directory_it_may_not_enter_does_not_hold_the_cleanup(self):
+        tmp = self.root / "tmp"
+        tmp.mkdir()
+        with mock.patch.dict(os.environ, {"HOME": str(self.root)}), mock.patch.object(sandbox, "TMP_ROOT", tmp):
+            parent = sandbox.private_tmp(self.workspace).parent
+            self.addCleanup(parent.chmod, 0o700)
+            parent.chmod(0)
+            result = self.owner.cleanup(self.task, self.record, "done")
+        self.assertEqual(result["status"], "completed", result["reason"])
 
     def test_archive_request_survives_absent_active_record(self):
         self.head()

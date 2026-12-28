@@ -136,8 +136,10 @@ class ProgressFoldTests(unittest.TestCase):
         with mock.patch.object(module.os, "read", return_value=b"y" * 65536):
             self.supervisor._master = 0
             self.supervisor._head_status = 0
+            self.supervisor._read_head()
+            self.assertEqual(self.supervisor._output_total, protocol.OUTPUT_BUFFER_BYTES)
             self.supervisor._finish()
-        self.assertEqual(self.supervisor._output_total, protocol.OUTPUT_BUFFER_BYTES)
+        self.assertEqual(self.supervisor._output_total, 2 * protocol.OUTPUT_BUFFER_BYTES)
 
     def test_seen_cap_and_turn_reset(self) -> None:
         with mock.patch.object(module, "PROGRESS_SEEN_LINES_MAX", 2):
