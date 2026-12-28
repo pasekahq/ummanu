@@ -1880,6 +1880,12 @@ def restore_postgres_backup(
         raise RestoreError(str(exc)) from None
 
 
+def _stored_card(card: dict[str, Any]) -> dict[str, Any]:
+    """The card without the heads its export derived from the installation's current defaults."""
+    derived = ("effective_head", "effective_review_head")
+    return {**card, "fields": {key: value for key, value in card["fields"].items() if key not in derived}}
+
+
 def _verify_postgres_normalized_parity(data_dir: Path, instance_dir: Path) -> None:
     expected_cards = _normalized_cards(data_dir)
     expected_sprints = _normalized_sprints(data_dir)
@@ -1917,7 +1923,7 @@ def _verify_postgres_normalized_parity(data_dir: Path, instance_dir: Path) -> No
             client.connection.close()
     by_ref = lambda rows: sorted(rows, key=lambda row: str(row.get("reference") or ""))
     if (
-        by_ref(actual_cards) != by_ref(expected_cards)
+        by_ref(map(_stored_card, actual_cards)) != by_ref(map(_stored_card, expected_cards))
         or by_ref(actual_sprints)
         != by_ref(
             [

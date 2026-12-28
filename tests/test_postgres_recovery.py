@@ -742,6 +742,24 @@ class PostgresRecoveryIntegrationTests(unittest.TestCase):
         restore_postgres_backup(result.archive, self.target_instance)
         self.assertTrue((self.root / "target-data" / "postgres-restore.json").is_file())
 
+    def test_an_archive_restores_where_the_default_heads_differ(self) -> None:
+        self._seed()
+        with (
+            mock.patch("ummanu.backup._claimed_workspace_from_cwd", return_value=None),
+            mock.patch("ummanu.backup._pipeline_status", return_value={"paused": False}),
+            mock.patch("ummanu.backup._pipeline_action", return_value=None),
+            mock.patch("ummanu.backup.export_all", side_effect=self._exports),
+        ):
+            (result,) = create_backups(self.source_instance)
+
+        with (
+            mock.patch("ummanu.runtime.heads.default_head", return_value="another-worker"),
+            mock.patch("ummanu.runtime.heads.reviewer_head", return_value="another-reviewer"),
+        ):
+            restore_postgres_backup(result.archive, self.target_instance)
+
+        self.assertTrue((self.root / "target-data" / "postgres-restore.json").is_file())
+
     @staticmethod
     def _down(instance: Path, project: str, completed: bool) -> None:
         cleanup_test_project(project, container_expected=completed)
