@@ -24,6 +24,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from ummanu._fsutil import directory_lock
+
 from .head_run_binding import head_run_binding
 
 if TYPE_CHECKING:  # Avoid a runtime import cycle with head.command.
@@ -229,10 +231,19 @@ def ensure_codex_workspace_trusted(
     path held at another trust level is refused, never overwritten.
     """
     config_path = config or Path(codex_home(profile)) / CODEX_CONFIG_FILE
+    targets = codex_trust_paths(workspace)
+    try:
+        with directory_lock(config_path.parent):  # another launch adds its own paths to the same file
+            _record_codex_trust(config_path, targets)
+    except OSError as exc:
+        raise CodexPreflightError(f"cannot lock codex config {config_path}: {exc}") from None
+
+
+def _record_codex_trust(config_path: Path, targets: list[str]) -> None:
     text = _read_codex_config(config_path)
     projects = _codex_config_projects(text, config_path)
     additions: list[str] = []
-    for target in codex_trust_paths(workspace):
+    for target in targets:
         entry = projects.get(target)
         if entry is None:
             additions.append(target)

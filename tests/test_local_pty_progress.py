@@ -5,6 +5,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import math
+import os
 import re
 import time
 import unittest
@@ -116,6 +117,27 @@ class ProgressFoldTests(unittest.TestCase):
         self.supervisor._finish()
         finished = [fields for kind, fields in self.events if kind == module.TURN_FINISHED]
         self.assertEqual(finished[0]["folded_windows"], 1)
+
+    def test_output_printed_just_before_the_exit_is_recorded(self) -> None:
+        master, slave = os.openpty()
+        self.addCleanup(os.close, master)
+        os.set_blocking(master, False)
+        self.supervisor._master = master
+        os.write(slave, b"the last words\r\n" * 20)
+        os.close(slave)
+        # The loop saw the exit before it saw this output.
+        self.supervisor._head_status = 0
+        self.supervisor._finish()
+        exited = next(fields for kind, fields in self.events if kind == module.RUN_EXITED)
+        self.assertEqual(exited["output_bytes"], self.supervisor._output.count(b"\n") * 17)
+        self.assertEqual(self.supervisor._output.count(b"the last words"), 20)
+
+    def test_a_process_that_keeps_printing_does_not_hold_the_exit(self) -> None:
+        with mock.patch.object(module.os, "read", return_value=b"y" * 65536):
+            self.supervisor._master = 0
+            self.supervisor._head_status = 0
+            self.supervisor._finish()
+        self.assertEqual(self.supervisor._output_total, protocol.OUTPUT_BUFFER_BYTES)
 
     def test_seen_cap_and_turn_reset(self) -> None:
         with mock.patch.object(module, "PROGRESS_SEEN_LINES_MAX", 2):

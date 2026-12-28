@@ -9,6 +9,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from ummanu._fsutil import directory_lock
 from ummanu.runtime.codex_preflight import (
     CodexPreflightError,
     ensure_codex_workspace_trusted as _preflight_codex_workspace,
@@ -42,11 +43,15 @@ def ensure_claude_workspace_ready(
 ) -> None:
     """Pre-answer Claude Code first-run prompts for one headless workspace."""
     config_path = config or Path(env_value("UMMANU_CLAUDE_JSON", CLAUDE_JSON_DEFAULT))
-    data = _load_claude_config(config_path)
-    changed = _mark_claude_workspace_trusted(data, str(workspace), config_path)
-    changed = _ensure_claude_theme(data, default_theme) or changed
-    if changed:
-        _save_claude_config(config_path, data)
+    try:
+        with directory_lock(config_path.parent):  # another launch marks its own workspace in the same file
+            data = _load_claude_config(config_path)
+            changed = _mark_claude_workspace_trusted(data, str(workspace), config_path)
+            changed = _ensure_claude_theme(data, default_theme) or changed
+            if changed:
+                _save_claude_config(config_path, data)
+    except OSError as exc:
+        raise HeadLaunchError(f"cannot lock Claude config {config_path}: {exc}") from None
 
 
 def ensure_codex_workspace_trusted(

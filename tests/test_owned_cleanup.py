@@ -44,7 +44,7 @@ from ummanu.dispatch.state import DispatcherRecord
 from ummanu.dispatch.types import HostError
 from ummanu.infra import git_worktree
 from ummanu.observer_root import observer_root_repo
-from ummanu.runtime.head import HeadRun, HeadSpec, StopInitiator, TaskRef
+from ummanu.runtime.head import HeadRun, HeadSpec, StopInitiator, TaskRef, sandbox
 from ummanu.runtime.head_runtimes import LOCAL_PTY_RUNTIME
 from ummanu.runtime.role_env import workspace_tool_cache_env
 
@@ -1062,6 +1062,27 @@ class OwnedCleanupTests(unittest.TestCase):
         self.assertEqual(git(self.repo, "for-each-ref", "--format=%(refname)", "refs/heads/pipeline/"), "")
         self.assertEqual(git(self.repo, "rev-parse", "refs/remotes/origin/main"), self.base)
         self.assertTrue(result["progress"]["claim_settled"])
+
+    def test_the_sandbox_directories_of_a_removed_workspace_go_with_it(self):
+        home, tmp = self.root / "home", self.root / "tmp"
+        tmp.mkdir()
+        with mock.patch.dict(os.environ, {"HOME": str(home)}), mock.patch.object(sandbox, "TMP_ROOT", tmp):
+            scratch = sandbox.private_tmp(self.workspace)
+            _tmp, claude_home = sandbox.workspace_state(self.workspace, home / sandbox.STATE_DIR)
+            sandbox.prepare_claude_home(claude_home, self.workspace, home=home, skills=[])
+            transcripts = next((home / ".claude" / "projects").iterdir())
+            (transcripts / "session.jsonl").write_text("{}\n")
+            other = sandbox.private_tmp(self.data)
+            cache = scratch / "cache"
+            cache.mkdir()
+            (cache / "module").write_text("x")
+            cache.chmod(0o555)
+            result = self.owner.cleanup(self.task, self.record, "done")
+        self.assertEqual(result["status"], "completed", result["reason"])
+        self.assertFalse(scratch.exists())
+        self.assertFalse(claude_home.exists())
+        self.assertTrue(other.is_dir())
+        self.assertTrue((transcripts / "session.jsonl").is_file())
 
     def test_archive_request_survives_absent_active_record(self):
         self.head()

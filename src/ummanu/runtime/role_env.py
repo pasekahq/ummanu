@@ -280,11 +280,15 @@ def _git_lookup_path() -> str:
 
 
 def _owner_identity(home: Path) -> dict[str, str]:
-    """The owner's global user.name and user.email under `home`, without system config."""
+    """The owner's global user.name and user.email under `home`, without system config.
+
+    Read from the root directory: an `includeIf` that names a repository then never matches.
+    """
     try:
         completed = _proc.run(
-            ["git", "config", "--global", "--null", "--get-regexp", r"^user\.(name|email)$"],
+            ["git", "config", "--global", "--includes", "--null", "--get-regexp", r"^user\.(name|email)$"],
             env={"HOME": str(home), "PATH": _git_lookup_path(), GIT_CONFIG_NOSYSTEM_ENV: "1"},
+            cwd="/",
             timeout=30,
         )
     except (OSError, ValueError, subprocess.SubprocessError) as exc:

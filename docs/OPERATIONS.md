@@ -396,7 +396,8 @@ workspace: settings, trust, `~/.claude/CLAUDE.md` and the skills the product and
 manifests declare, rewritten at each launch without following anything the head left there. Its
 `projects/` links the workspace to the usual `~/.claude/projects/<workspace>`, so transcript and
 vitality readers are unchanged. The user's hooks, status line and `CLAUDE_CODE_OAUTH_TOKEN` are not
-inherited, so the account comes from `claude_settings` alone.
+inherited, so the account comes from `claude_settings` alone. The cleanup that removes a card's or an
+observer's workspace removes its temp and Claude config directories too; the transcripts stay.
 
 The launcher refuses to start the head, never runs it unconfined, when the kernel lacks Landlock or
 seccomp user notification, or when any root resolves to the home directory or a directory above it.

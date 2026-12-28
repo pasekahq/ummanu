@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 from ummanu.infra.head_credential_findings import (
-    HEAD_CREDENTIAL_FINDING,
+    HEAD_IDENTITY_FINDING,
     head_env_credential_findings,
     role_head_credential_findings,
 )
@@ -77,6 +77,21 @@ class RoleCredentialEnvTests(OwnerHomeCase):
                 self.assertEqual(self._git(env, "config", "user.name").stdout, f"{OWNER_NAME}\n")
                 self.assertEqual(self._git(env, "config", "user.email").stdout, f"{OWNER_EMAIL}\n")
                 self.assertEqual(env["GIT_TERMINAL_PROMPT"], "0")
+
+    def test_an_identity_from_an_included_file_reaches_the_head(self) -> None:
+        (self.home / ".gitconfig").write_text(
+            "[include]\n\tpath = identity\n"
+            f'[includeIf "gitdir:{self.repo}/"]\n\tpath = repo-identity\n',
+            encoding="utf-8",
+        )
+        for name, email in (("identity", OWNER_EMAIL), ("repo-identity", "repo@example.test")):
+            (self.home / name).write_text(f"[user]\n\tname = Owner\n\temail = {email}\n", encoding="utf-8")
+        before = os.getcwd()
+        self.addCleanup(os.chdir, before)
+        os.chdir(self.repo)
+        env = self._role_env("worker")
+        self.assertEqual(self._git(env, "config", "user.name").stdout, "Owner\n")
+        self.assertEqual(self._git(env, "config", "user.email").stdout, f"{OWNER_EMAIL}\n")
 
     def test_an_inherited_command_scope_git_config_names_no_helper_under_any_role(self) -> None:
         hostile = {
@@ -182,13 +197,22 @@ class HeadCredentialDoctorTests(OwnerHomeCase):
                 env={"HOME": home, "PATH": os.environ.get("PATH", os.defpath)},
             )
 
+    def test_an_owner_without_an_email_is_a_finding(self) -> None:
+        (self.home / ".gitconfig").write_text("[user]\n\tname = Owner\n", encoding="utf-8")
+        findings = role_head_credential_findings(
+            base_env=self._owner_env(), env_file=self.home / "absent.env"
+        )
+        self.assertEqual(
+            [(finding["code"], finding["missing"]) for finding in findings],
+            [(HEAD_IDENTITY_FINDING, ["user.email"])],
+        )
+
     def _findings(self) -> list[tuple[str, str]]:
         return [
             (str(finding["role"]), str(finding["path"]))
             for finding in role_head_credential_findings(
                 base_env=self._owner_env(), env_file=self.home / "absent.env"
             )
-            if finding["code"] == HEAD_CREDENTIAL_FINDING
         ]
 
     def test_the_launched_role_envs_reach_no_owner_login(self) -> None:

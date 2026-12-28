@@ -9,6 +9,7 @@ import os
 import shlex
 import subprocess
 import tempfile
+import threading
 import tomllib
 import unittest
 from pathlib import Path
@@ -28,6 +29,7 @@ from tests.integration_setup import require_disposable_board_fixture
 from tests.retired_board import LEGACY_ENV, LEGACY_VALUES, legacy_runtime_lines
 from tests.sql_backend_fixtures import PostgresBoard, card_store
 from tests.support.managed_venv import guarded_product_env
+from ummanu.dispatch import launcher as dispatcher_launcher
 from ummanu.dispatch.helpers import _legacy_worker_branch
 from ummanu.dispatch.host import CommandHostRuntime, InstanceCatalog
 from ummanu.dispatch.launcher import (
@@ -39,7 +41,7 @@ from ummanu.dispatch.state import DispatcherRecord, attempt_request_id as _attem
 from ummanu.dispatch.types import HostError
 from ummanu.head_registry import canonical_heads
 from ummanu.projects.integration_base import resolve_integration_base
-from ummanu.runtime import role_env
+from ummanu.runtime import claude_env, codex_preflight, role_env
 from ummanu.runtime.codex_preflight import ensure_codex_update_modal_dismissed
 from ummanu.runtime.head import render_head_command, wrap_role_command
 from ummanu.tasks import task_audit_for
@@ -766,6 +768,39 @@ class DispatcherLauncherTests(unittest.TestCase):
 
             data = tomllib.loads(config.read_text(encoding="utf-8"))
         self.assertEqual(list(data["projects"]), [str(workspace.resolve())])
+
+    def test_two_launches_at_once_both_leave_their_trust_mark(self) -> None:
+        def codex(workspace: str, config: Path) -> None:
+            ensure_codex_workspace_trusted({"adapter": "codex"}, workspace, config)
+
+        def automation(workspace: str, config: Path) -> None:
+            claude_env.ensure_trust(config, workspace)
+
+        for mark, module, reader in (
+            (ensure_claude_workspace_ready, dispatcher_launcher, "_load_claude_config"),
+            (automation, claude_env, "_load"),
+            (codex, codex_preflight, "_read_codex_config"),
+        ):
+            with self.subTest(reader=reader), tempfile.TemporaryDirectory() as name:
+                config = Path(name).resolve() / "config"
+                first, second = (str(config.parent / workspace) for workspace in ("one", "two"))
+                read = getattr(module, reader)
+                late = threading.Thread(target=mark, args=(second, config))
+
+                def overlapped(path: Path, read=read, late=late) -> Any:
+                    # The second launch gets its whole turn between the first one's read and write.
+                    seen = read(path)
+                    if threading.current_thread() is not late:
+                        late.start()
+                        late.join(timeout=0.3)
+                    return seen
+
+                with mock.patch.object(module, reader, overlapped):
+                    mark(first, config)
+                    late.join(timeout=10)
+                text = config.read_text(encoding="utf-8")
+                self.assertIn(first, text)
+                self.assertIn(second, text)
 
     def test_codex_trust_leaves_a_path_somebody_kept_untrusted(self) -> None:
         with tempfile.TemporaryDirectory() as name:

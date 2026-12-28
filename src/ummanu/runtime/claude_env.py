@@ -11,6 +11,8 @@ import os
 import tempfile
 from pathlib import Path
 
+from ummanu._fsutil import directory_lock
+
 
 class ClaudeConfigError(RuntimeError):
     """~/.claude.json (or its override) is unreadable or unwritable."""
@@ -32,12 +34,13 @@ def _save(config: Path, data: dict) -> None:
 
 def ensure_trust(config: Path, workspace: str) -> None:
     """Mark `workspace` trusted so Claude Code skips the folder-trust dialog for it."""
-    d = _load(config)
-    entry = d.setdefault("projects", {}).setdefault(str(workspace), {})
-    if entry.get("hasTrustDialogAccepted") is True:
-        return
-    entry["hasTrustDialogAccepted"] = True
-    _save(config, d)
+    with directory_lock(config.parent):  # another launch marks its own workspace in the same file
+        d = _load(config)
+        entry = d.setdefault("projects", {}).setdefault(str(workspace), {})
+        if entry.get("hasTrustDialogAccepted") is True:
+            return
+        entry["hasTrustDialogAccepted"] = True
+        _save(config, d)
 
 
 def ensure_theme(config: Path, default: str = "dark") -> None:
@@ -46,8 +49,9 @@ def ensure_theme(config: Path, default: str = "dark") -> None:
     Global, not per-workspace: the picker is gated on the top-level `theme` key, unrelated to
     `~/.claude/settings.json`'s own theme setting. Leaves an existing value untouched.
     """
-    d = _load(config)
-    if d.get("theme"):
-        return
-    d["theme"] = default
-    _save(config, d)
+    with directory_lock(config.parent):
+        d = _load(config)
+        if d.get("theme"):
+            return
+        d["theme"] = default
+        _save(config, d)

@@ -1,4 +1,4 @@
-"""Doctor findings for a role head env through which gh or git reaches the owner's GitHub login."""
+"""Doctor findings for a role head env that reaches the owner's GitHub login or lacks the owner's identity."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from ummanu.infra.recovery_inventory import GIT_BYPASS_KEY_PATTERN, git_bypass_e
 from ummanu.runtime.role_env import GH_CONFIG_DIR_ENV, RoleEnvError, runtime_env
 
 HEAD_CREDENTIAL_FINDING = "head_env_github_login"
+HEAD_IDENTITY_FINDING = "head_env_git_identity"
 INSPECTED_ROLES = ("worker", "reviewer")
 # gh's answer when the config dir it reads holds no login for the host.
 _GH_NO_TOKEN = "no oauth token found"
@@ -63,7 +64,32 @@ def role_head_credential_findings(
             findings.append(_finding(role, "runtime env", f"cannot build the role env: {exc}"))
             continue
         findings.extend(head_env_credential_findings(role, env))
+        if role == INSPECTED_ROLES[0]:  # every role reads the same managed identity
+            findings.extend(head_env_identity_findings(env))
     return findings
+
+
+def head_env_identity_findings(env: Mapping[str, str]) -> list[dict[str, object]]:
+    """A finding when git finds no `user.name` or `user.email` for a head's commits and would guess one."""
+    missing: list[str] = []
+    for key in ("user.name", "user.email"):
+        try:
+            answer = _proc.run(["git", "config", "--get", key], env=env, cwd="/", timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            return []  # `head_env_credential_findings` reports a git that cannot run.
+        if not str(answer.stdout).strip():
+            missing.append(key)
+    if not missing:
+        return []
+    return [
+        {
+            "code": HEAD_IDENTITY_FINDING,
+            "missing": missing,
+            "message": "the global git config of the runtime user sets no "
+            + " and no ".join(missing)
+            + "; a head commits under a guessed login@host in a repository that sets none of its own",
+        }
+    ]
 
 
 def _finding(role: str, path: str, reason: str) -> dict[str, object]:

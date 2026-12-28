@@ -432,11 +432,19 @@ def installation_data_dir(instance: str) -> Path | None:
     return instance_data_dir(Path(instance))
 
 
+def workspace_state(workspace: Path, state: Path) -> tuple[Path, Path]:
+    """The temp dir and, under the sandbox's `state` directory, the Claude config dir of `workspace`.
+
+    Both outlive the head; the workspace's owner removes them with the workspace.
+    """
+    digest = hashlib.sha256(str(workspace).encode()).hexdigest()[:16]
+    return TMP_ROOT / f"ummanu-sandbox-{os.getuid()}" / digest, state / "claude" / digest
+
+
 def private_tmp(workspace: Path) -> Path:
     """This workspace's own temp dir, `/tmp/ummanu-sandbox-<uid>/<digest>`, owned by us and 0700."""
-    parent = TMP_ROOT / f"ummanu-sandbox-{os.getuid()}"
-    tmp = parent / hashlib.sha256(str(workspace).encode()).hexdigest()[:16]
-    for path in (parent, tmp):
+    tmp, _claude_home = workspace_state(workspace, Path())
+    for path in (tmp.parent, tmp):
         with contextlib.suppress(FileExistsError):
             path.mkdir(mode=0o700)
         info = path.lstat()
@@ -1056,7 +1064,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         private = [tmp]
         claude_home = None
         if args.claude:
-            claude_home = state / "claude" / hashlib.sha256(str(workspace).encode()).hexdigest()[:16]
+            _tmp, claude_home = workspace_state(workspace, state)
             skills = sorted(
                 (home / ".claude" / "skills" / name).resolve()
                 for name in role_skills(product_root, instance)

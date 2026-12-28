@@ -27,7 +27,10 @@ hooks path, both under `~/.local/state/ummanu/head-config`. System and inherited
 `SSH_ASKPASS` are dropped, `GIT_ASKPASS` is empty and git never prompts for credentials. Dispatcher
 Git operations use the managed credential; the PO keeps the owner's environment. `ummanu doctor`
 reports `head_env_github_login`, naming the role and file, when a worker or reviewer environment
-resolves a `gh` login, or git reads a credential helper or URL rewrite there.
+resolves a `gh` login, or git reads a credential helper or URL rewrite there. It reports
+`head_env_git_identity` when the owner's global configuration, its included files too, sets no
+`user.name` or `user.email`: a head then commits under a guessed `login@host` unless the repository
+sets its own.
 
 Exceptions come only from the sprint's creation-only `local_run_exceptions`
 ([Control-host local runs](protocols/sprints.md#control-host-local-runs)). One immutable snapshot of the

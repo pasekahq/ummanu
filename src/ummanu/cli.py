@@ -615,7 +615,11 @@ def run_config_check(args: argparse.Namespace) -> int:
 def run_doctor(args: argparse.Namespace) -> int:
     from ummanu.config import validate_instance
     from ummanu.infra.doctor_findings import accepted, active_findings
-    from ummanu.infra.head_credential_findings import HEAD_CREDENTIAL_FINDING, INSPECTED_ROLES
+    from ummanu.infra.head_credential_findings import (
+        HEAD_CREDENTIAL_FINDING,
+        HEAD_IDENTITY_FINDING,
+        INSPECTED_ROLES,
+    )
     from ummanu.infra.identifier_findings import MACHINE_ID_INVALID
     from ummanu.runtime import interactive_workspace
     from ummanu.runtime.git_hooks import HOOKS_PATH_FINDING
@@ -693,6 +697,7 @@ def run_doctor(args: argparse.Namespace) -> int:
             MACHINE_ID_INVALID,
             HOOKS_PATH_FINDING,
             HEAD_CREDENTIAL_FINDING,
+            HEAD_IDENTITY_FINDING,
             *PROCESS_REVISION_FINDINGS.values(),
             *OWNER_INBOX_FINDINGS,
         }:
