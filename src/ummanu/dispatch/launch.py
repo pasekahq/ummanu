@@ -270,9 +270,9 @@ def write_launch_intent(
         policy_round = record.review_baseline if role == REVIEW_ROLE else record.report_generation
         setattr(record, snapshot_field, snapshot_for_round(task, role, policy_round, previous_snapshot))
     record.workspace_settled = False
-    previous_launch_boot = record.worker_launch_boot
-    if role == WORKER_ROLE:
-        record.worker_launch_boot = current_boot_id()
+    boot_field = "review_launch_boot" if role == REVIEW_ROLE else "worker_launch_boot"
+    previous_launch_boot = getattr(record, boot_field)
+    setattr(record, boot_field, current_boot_id())
     record.launch_intent = LaunchIntent(
         role=role,
         action=action,
@@ -297,7 +297,7 @@ def write_launch_intent(
     except STORAGE_ERRORS as exc:
         record.launch_intent = previous
         record.workspace_settled = previous_workspace_settled
-        record.worker_launch_boot = previous_launch_boot
+        setattr(record, boot_field, previous_launch_boot)
         setattr(record, snapshot_field, previous_snapshot)
         return f"{type(exc).__name__}: {exc}"
     return None

@@ -90,9 +90,10 @@ through `CommandHostRuntime.head_run_end` over the run's directory under `<data>
 
 Two consumers, same tick:
 
-- worker wait tick: `DispatcherRecord.worker_launch_boot` is stamped with the launch intent. A proven
-  end replaces the `pid_heartbeat` snapshot with `Process=Dead`, so the verdict is `Dead` and the
-  ordinary respawn runs: workspace, branch and report round kept, no Blocked;
+- worker and reviewer wait ticks: `DispatcherRecord.worker_launch_boot` and `review_launch_boot` are
+  stamped with the role's launch intent. A proven end replaces the `pid_heartbeat` snapshot with
+  `Process=Dead`, so the verdict is `Dead` and the role's ordinary respawn runs: workspace, branch and
+  report round kept, no Blocked;
 - observer: `ObserverRecord.launched_boot` is stamped at launch. A proven end reads as a dead head
   (`pid_known`), so the fence says `observer_head_dead` and the reconcile relaunches on the same
   tick. While the head has not written its identity inside its launch grace, the reconcile reports
