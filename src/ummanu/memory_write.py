@@ -431,6 +431,7 @@ def _prepare_fact_text(
     metadata["source"] = fact_source
     if tags:
         metadata["tags"] = tags
+    _require_text_tags(metadata.get("tags"))
     if pinned:
         metadata["pinned"] = True
     if supersedes:
@@ -438,6 +439,13 @@ def _prepare_fact_text(
     if "created" not in metadata:
         metadata["created"] = time.strftime("%Y-%m-%d", time.gmtime())
     return _join_fact(metadata, body), fact_source
+
+
+def _require_text_tags(tags: Any) -> None:
+    if tags is None or isinstance(tags, str):
+        return
+    if not isinstance(tags, list) or not all(isinstance(tag, str) for tag in tags):
+        raise MemoryValidationError("fact tags must be text or a flat list of tags")
 
 
 def _split_fact(text: str) -> tuple[dict[str, Any], str]:

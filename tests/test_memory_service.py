@@ -174,6 +174,24 @@ class IncrementalMemoryIndexTests(unittest.TestCase):
                 self.assertEqual(self.db.read_bytes(), before)
                 self.assertEqual(self.calls, [])
 
+    def test_a_stored_fact_with_tags_that_are_not_text_does_not_stop_the_others(self):
+        facts = {
+            "global/typed": "---\nsource: test\ntags: [web, 8787, on]\n---\nalpha\n",
+            "global/nested": "---\nsource: test\ntags: [web, [a, 1]]\n---\nbeta\n",
+            "global/written-later": "---\nsource: test\ntags: [web, port]\n---\ngamma\n",
+        }
+        self.export.write_text(
+            "".join(
+                json.dumps({"id": fact_id, "path": f"{fact_id}.md", "text": raw}) + "\n"
+                for fact_id, raw in facts.items()
+            ),
+            encoding="utf-8",
+        )
+
+        self.update()
+
+        self.assertEqual(set(self.rows()), set(facts))
+
     def test_without_an_export_the_canon_files_of_a_non_git_root_are_read(self):
         (self.canon / "global").mkdir()
         (self.canon / "global" / "a.md").write_text("---\nsource: test\n---\nalpha\n", encoding="utf-8")

@@ -828,8 +828,62 @@ class FactFormatRoundTripTests(CanonCase):
             with self.assertRaises(MemoryValidationError):
                 parse_fact_text(exported["text"], exported["path"])
 
+    def test_tags_yaml_reads_as_other_types_are_stored_and_indexed_as_written(self):
+        written = {}
+        for slug, tags in (("typed", "[web, 8787, on, 2026-01-02, 1:30]"), ("scalar", "8787")):
+            proposal = propose_memory_fact(
+                self.data_dir,
+                actor=ACTOR,
+                scope="global",
+                slug=slug,
+                fact_file=self.fact_file(f"---\nsource: {ACTOR}\ntags: {tags}\n---\nBody\n"),
+            )
+            commit_memory_proposal(self.data_dir, self.instance, actor=ACTOR, propose_id=proposal.propose_id)
+            text = (self.facts / "global" / f"{slug}.md").read_text(encoding="utf-8")
+            written[slug] = (
+                yaml.safe_load(text.split("---\n")[1])["tags"],
+                parse_fact_text(text, "x.md")["tags"],
+            )
+
+        self.assertEqual(
+            written,
+            {
+                "typed": (["web", "8787", "on", "2026-01-02", "1:30"], "web,8787,on,2026-01-02,1:30"),
+                "scalar": ("8787", "8787"),
+            },
+        )
+
+    def test_a_nested_tag_is_refused_by_the_writer(self):
+        for tags in ("[web, [a, b]]", "[{a: b}]", "{a: b}"):
+            with self.subTest(tags=tags), self.assertRaisesRegex(MemoryValidationError, "flat list"):
+                propose_memory_fact(
+                    self.data_dir,
+                    actor=ACTOR,
+                    scope="global",
+                    slug="nested",
+                    fact_file=self.fact_file(f"---\nsource: {ACTOR}\ntags: {tags}\n---\nBody\n"),
+                )
+
 
 class FactVerificationTests(CanonCase):
+    def test_stored_facts_with_tags_that_are_not_text_verify(self):
+        self.seed(
+            {
+                "global/typed.md": f"---\nsource: {ACTOR}\ntags: [web, 8787, on]\n---\nBody\n",
+                "global/nested.md": f"---\nsource: {ACTOR}\ntags: [web, [a, 1]]\n---\nBody\n",
+            }
+        )
+        write_index(
+            self.memory_dir / "index.sqlite",
+            {fact_id: path.read_bytes().decode("utf-8") for fact_id, path in canon.fact_files(self.facts)},
+        )
+        export_memory_snapshot(self.data_dir, self.instance)
+
+        report = verify_memory_journal(self.data_dir, self.instance)
+
+        self.assertEqual(report.findings, ())
+        self.assertTrue(report.ok)
+
     def test_malformed_fact_is_a_verification_finding_after_export(self):
         write_index(
             self.memory_dir / "index.sqlite",

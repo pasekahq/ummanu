@@ -160,7 +160,9 @@ paths are relative to `data_dir`, except `memory.facts`: `state/memory/facts` is
 root. Older manifests remain readable; editing a manifest does not relocate data.
 
 Memory facts use optional YAML mapping frontmatter between exact, unindented `---` lines (LF or CRLF;
-the closing line may end at EOF). The writer and indexer report malformed frontmatter as a controlled error. Snapshot
+the closing line may end at EOF). The writer and indexer report malformed frontmatter as a controlled error. `tags`
+is text or a flat list; each tag is kept as written, also one YAML reads as a number, a boolean or a date, and the
+writer refuses a nested one. Snapshot
 export preserves the original fact text, including malformed facts, so a checkpoint does not discard
 material that needs repair.
 

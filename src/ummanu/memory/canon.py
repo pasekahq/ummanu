@@ -95,7 +95,8 @@ def parse_frontmatter(raw: str) -> tuple[dict[str, Any], str]:
     """Split a fact on whole ``---`` lines, preserving the body's line endings.
 
     A fact without an opening delimiter is plain Markdown. An opened block must close and hold a YAML
-    mapping or nothing; otherwise writers and indexers refuse it.
+    mapping or nothing; otherwise writers and indexers refuse it. Every scalar under ``tags`` is the text
+    it was written as, also where YAML reads a number, a boolean or a date.
     """
     opening = FRONTMATTER_DELIMITER.match(raw)
     if opening is None:
@@ -103,14 +104,17 @@ def parse_frontmatter(raw: str) -> tuple[dict[str, Any], str]:
     closing = FRONTMATTER_DELIMITER.search(raw, opening.end())
     if closing is None:
         raise MemoryValidationError("fact frontmatter is not closed")
+    block = raw[opening.end() : closing.start()]
     try:
-        loaded = yaml.safe_load(raw[opening.end() : closing.start()])
+        loaded = yaml.safe_load(block)
     except (yaml.YAMLError, ValueError):
         raise MemoryValidationError("fact frontmatter is invalid YAML") from None
     if loaded is None:
         loaded = {}
     if not isinstance(loaded, dict):
         raise MemoryValidationError("fact frontmatter must be a mapping")
+    if loaded.get("tags") is not None:
+        loaded["tags"] = yaml.load(block, Loader=yaml.BaseLoader).get("tags")
     return {str(key): value for key, value in loaded.items()}, raw[closing.end() :]
 
 
@@ -121,7 +125,8 @@ def parse_fact_text(raw: str, path: str | Path, fact_id: str | None = None) -> d
     if isinstance(tags, str):
         tag_text = tags
     else:
-        tag_text = ",".join(tags) if tags else None
+        # A stored fact with a nested tag still indexes: one fact must not stop the load of the others.
+        tag_text = ",".join(map(str, tags)) if tags else None
     return {
         "id": fact_id or str(rel.with_suffix("")),
         "path": str(rel),
