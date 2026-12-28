@@ -312,7 +312,10 @@ Rollover's first service input freezes predecessor/successor, measured size, thr
 sources in the existing queue/feed metadata. Its audited sprint comment uses that frozen readback,
 then the sprint session is recorded last. `/po` links the successor, whose service input visibly
 explains the byte threshold and links predecessor history; full instructions remain collapsed.
-The new actual session starts its own DoD5 accepted comment boundary. Routine rollover emits no
+The new actual session starts its own DoD5 accepted comment boundary, so its first card brings the
+sprint's comments again: the newest that fit in 64 KiB or a quarter of the budget, whichever is less,
+and a line that names the older ones left out. A long comment history therefore cannot use up the
+budget of every new session. Routine rollover emits no
 `needs_owner` event.
 
 The request id is bound to the sprint (`po_sprint_session` in `po_requests`, an operation the CHECK

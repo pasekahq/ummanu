@@ -531,7 +531,7 @@ class PoService:
         Selected under the submit lock before acceptance; the claim moves the metadata into the feed, so
         a refusal advances no comment position. Facts without `deliver_sprint_comments` select none.
         """
-        from ummanu.po.input_context import comment_position, comments_note
+        from ummanu.po.input_context import comment_position, comments_limit_bytes, comments_note
 
         metadata = {
             "source": DISPATCHER_SOURCE,
@@ -565,7 +565,12 @@ class PoService:
         metadata.update(sprint_ref=sprint_ref, comment_position=len(comments))
         if card.get("input") == OWNER_ANSWER_INPUT and start == len(comments):
             return metadata, ""
-        return metadata, comments_note(sprint_ref, comments, start)
+        try:
+            limit = comments_limit_bytes(self._context_budget())
+        except Refused as exc:
+            # The card is well formed: its input waits until the configuration is repaired.
+            raise Refused("unavailable", str(exc)) from None
+        return metadata, comments_note(sprint_ref, comments, start, limit)
 
     def _production_rule(self, card: dict[str, Any] | None, request_id: str) -> str | None:
         """The production-rights note of an operation input; None for decision cards and owner answers.

@@ -2151,6 +2151,34 @@ class SprintSessionTests(ServiceFixture):
         self.assertEqual(layer.po_overview()["sessions"][-1]["first_message_metadata"], seed.metadata)
         self.assertEqual(service.sprint_session(sprint_ref="sprint:1", request_id="later")["session_id"], new)
 
+    def test_a_sprint_with_many_long_comments_keeps_one_session_and_says_what_it_left_out(self):
+        from ummanu.board.production_rights import card_facts
+        from ummanu.po.context_budget import DEFAULT_CONTEXT_BUDGET_BYTES
+        service, sprints, session = self.budget_resolver(threshold=DEFAULT_CONTEXT_BUDGET_BYTES)
+        sprints.records["sprint:1"] = replace(sprints.records["sprint:1"], comments=tuple(
+            {"created_at": "2026-10-05T00:00:00Z", "body": f"<{number}>" + "ж" * 1600} for number in range(1, 121)))
+        notes = []
+        for number in (1, 2, 3):
+            resolved = service.sprint_session(sprint_ref="sprint:1", request_id=f"resolve-{number}")
+            self.assertEqual((resolved["session_id"], resolved["created"]), (session, False))
+            facts = card_facts(card_ref=f"ummanu-{number}", kind="decision", touches_production=None, sprint_ref="sprint:1")
+            facts.update(display_summary="Next cut", deliver_sprint_comments=True)
+            with mock.patch.object(service, "pump"):
+                service.submit(session_id=session, text="Next cut", request_id=f"card-{number}", source="dispatcher", card=facts)
+            queued = service.queue.find(f"card-{number}")
+            self.assertEqual(queued.metadata["comment_position"], 120)
+            notes.append(queued.note)
+            service.pump()
+            self.settled(session, number)
+        first = notes[0]
+        self.assertLess(len(first.encode("utf-8")), 66560)  # 64 KiB of comments and the note's own lines
+        shown = [number for number in range(1, 121) if f"<{number}>" in first]
+        self.assertEqual(shown, list(range(121 - len(shown), 121)))
+        self.assertGreater(len(shown), 10)
+        self.assertIn(f"{120 - len(shown)} older new comments left out", first)
+        self.assertIn("sprint show --ref sprint:1", first)
+        self.assertIn("(none)", notes[1])
+
     def test_restart_at_each_rollover_write_boundary_converges_with_another_caller(self):
         from ummanu.po.context_budget import rollover_request_id
         for boundary in ("create", "seed", "comment", "record"):
