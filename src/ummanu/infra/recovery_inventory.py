@@ -637,7 +637,8 @@ def _other_host(url: str) -> bool:
         host = urlsplit(url).hostname
     except ValueError:
         return False
-    return host is not None and host != GITHUB_HOST
+    # Git allows `*` in the host of the setting; such a pattern counts as applicable.
+    return host is not None and "*" not in host and host != GITHUB_HOST
 
 
 def _git_configuration_scope(origin: str, repository_config: Path) -> str:

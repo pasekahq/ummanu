@@ -507,6 +507,7 @@ class RecoveryInventoryTests(unittest.TestCase):
             ("credential.https://github.com.helper", "store", github, True),
             ("credential.https://github.com.helper", "", github, False),
             ("credential.https://gitlab.example.helper", "store", github, False),
+            ("credential.https://*.com.helper", "store", github, True),
             ("credential.helper", "store", ssh, False),
         ):
             with self.subTest(key=key, value=value, remote=remote), tempfile.TemporaryDirectory() as tmp:
