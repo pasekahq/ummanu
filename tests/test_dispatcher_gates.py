@@ -892,6 +892,27 @@ class DispatcherGateTests(unittest.TestCase):
             host.gate_check(self._task(), record)
             self.assertEqual(host.pr_closed_reopened, 2, "a finished repair is not repeated")
 
+    def test_a_refused_close_whose_base_is_not_put_back_keeps_the_open_repair(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = _build_gated_workspace(Path(tmp), "main", "pipeline/ummanu-633")
+            record = self._record(ws)
+            host = self._wrong_base_host(tmp, **{"pr close": "HTTP 422: refused"})
+            real = host._fake_gh
+
+            def restore_unanswered(args):
+                if "base=develop" in args:
+                    return subprocess.CompletedProcess(args, 1, "", "HTTP 502: Bad Gateway")
+                return real(args)
+
+            with (
+                mock.patch.object(host, "_fake_gh", side_effect=restore_unanswered),
+                self.assertRaises(GateTransportError),
+            ):
+                host.gate_check(self._task(), record)
+            host._gh_errors.clear()
+            host.gate_check(self._task(), record)
+            self.assertEqual((host.pr_base, host.pr_closed_reopened), ("main", 2))
+
     def test_a_refused_close_leaves_the_base_for_the_next_attempt_to_repair(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             ws = _build_gated_workspace(Path(tmp), "main", "pipeline/ummanu-633")

@@ -40,9 +40,10 @@ def _branch_pattern_matches(pattern: str, branch: str) -> bool | None:
                 return None
             expression += quantifier
         elif wildcard:
-            # `**/` as a whole path segment also stands for no segment at all.
-            segment = wildcard == "**/" and (position == 0 or pattern[position - 1] == "/")
-            expression += {"**/": "(?:.*/)?" if segment else ".*/", "**": ".*", "*": "[^/]*"}[wildcard]
+            if wildcard == "**/" and position and pattern[position - 1] != "/":
+                # GitHub documents `**/` only as a whole path segment, where it also stands for none.
+                return None
+            expression += {"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*"}[wildcard]
         else:
             expression += charset or re.escape(escaped or plain)
         quantifiable = not (quantifier or wildcard)

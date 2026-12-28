@@ -197,7 +197,8 @@ workflows subscribe to `opened`, `synchronize` and `reopened` and a base change 
 PR is closed and reopened on the same head commit. A backend that refuses either half is a
 determinate gate failure naming that half. The repair is recorded on the card before it starts, so when it
 is cut off between the base change and the close, the next tick closes and reopens the PR. When GitHub
-refuses the close, the old base is put back, so the next attempt of the card repairs it again. Retargeting is not bounded by the authorship record below;
+refuses the close, the old base is put back, so the next attempt of the card repairs it again; if that is
+refused too, the Blocked reason says that CI has not run for the base. Retargeting is not bounded by the authorship record below;
 its scope is: only the base, only for a head in the dispatcher's `pipeline/<ref>` namespace, only
 when the base is not the card's integration base, and the PR is left open. Title and body are never
 rewritten by this path.

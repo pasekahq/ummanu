@@ -480,6 +480,9 @@ def _retarget_pr(host, workspace: str, record, number: int, observed: str, base:
             restore = _patch_command(number, {"base": previous})
             try:
                 _retarget_step(host, workspace, restore, "gate pr base restore", number)
+            except GateTransportError:
+                # The record is kept, so the next tick repeats the close.
+                raise
             except HostError as failed:
                 raise HostError(f"{exc}; its CI has not run for base {base!r}, and {failed}") from None
         raise
