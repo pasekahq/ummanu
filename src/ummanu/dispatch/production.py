@@ -45,7 +45,7 @@ from ummanu.dispatch.origin_returns import reconcile_origin_returns
 from ummanu.dispatch.owner_inbox import publish_owner_events
 from ummanu.dispatch.pause_ops import auto_resume_expired_freeze, retry_pending_head_stops
 from ummanu.dispatch.po_cards import completion_state
-from ummanu.dispatch.post_merge import WATCHES_KEY, reconcile_post_merge_watches
+from ummanu.dispatch.post_merge import RESULT_WATCHES_KEY, WATCHES_KEY, reconcile_post_merge_watches
 from ummanu.dispatch.provider_failure import is_provider_unavailable_return
 from ummanu.dispatch.ready_skips import notice_long_ready_skips, skip_until
 from ummanu.dispatch.runtime_preflight import record_incident
@@ -426,7 +426,10 @@ def production_observe(runtime: Any) -> dict[str, Any]:
         "pause": runtime.pause.summary(),
         "records": list((payload.get("records") or {}).keys()),
         "post_merge_watches": sorted(
-            (payload.get(WATCHES_KEY) or {}).keys() if isinstance(payload.get(WATCHES_KEY), dict) else ()
+            {
+                *(payload.get(WATCHES_KEY) or {}),
+                *(watch["ref"] for watch in (payload.get(RESULT_WATCHES_KEY) or {}).values()),
+            }
         ),
         "e2e_after_merge": after_merge_snapshot(payload),
         "observers": observer_snapshot(payload),

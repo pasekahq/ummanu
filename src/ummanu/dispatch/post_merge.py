@@ -35,6 +35,9 @@ from ummanu.kernel.errors import TaskError
 from ummanu.tasks import POST_MERGE_CI_KEY, post_merge_ci_fact
 
 WATCHES_KEY = "post_merge_watches"
+#: Watches that only publish: merges whose card was Blocked by a refused production activation. They stay
+#: out of `watches`, because a watch there authorizes a release of its card.
+RESULT_WATCHES_KEY = "post_merge_result_watches"
 CEILING_ENV = "UMMANU_POST_MERGE_CI_CEILING_SECONDS"
 DEFAULT_CEILING_SECONDS = 3600
 #: How many failed runs have their logs read for the classification; the rest are listed only.
@@ -87,6 +90,33 @@ def open_watch(
         raise HostError(
             f"post-merge watch already exists for {ref}; preserve its result before another merge"
         )
+    live[ref] = _new_watch(task, landing, workspace=workspace, release=release, now=now)
+    return live[ref]
+
+
+def open_result_watch(
+    task: dict[str, Any],
+    payload: dict[str, Any],
+    landing: MergeLanding,
+    *,
+    workspace: str,
+    release: dict[str, Any],
+) -> None:
+    """Watch a landed merge that gives its card no completion; its result is published, nothing settles."""
+    live = payload.setdefault(RESULT_WATCHES_KEY, {})
+    key = f"{task['ref']}@{landing.sha or landing.branch}"
+    if key not in live:
+        live[key] = _new_watch(task, landing, workspace=workspace, release=release)
+
+
+def _new_watch(
+    task: dict[str, Any],
+    landing: MergeLanding,
+    *,
+    workspace: str,
+    release: dict[str, Any],
+    now: float | None = None,
+) -> dict[str, Any]:
     if landing.ci != "github":
         absent = (
             f"the project validates with `validation.ci = {landing.ci}`, not GitHub CI, so the "
@@ -95,10 +125,10 @@ def open_watch(
     else:
         absent = push_trigger_absent_reason(workspace, landing.base) if workspace else ""
     started = time.time() if now is None else now
-    watch = {
+    return {
         "version": 1,
         "id": uuid.uuid4().hex[:16],
-        "ref": ref,
+        "ref": task["ref"],
         "project": str(task.get("project") or ""),
         "sprint": str(task.get("sprint") or ""),
         "base": landing.base,
@@ -113,8 +143,6 @@ def open_watch(
         "last_state": "",
         "result": None,
     }
-    live[ref] = watch
-    return watch
 
 
 def release_merge_marker(watch: dict[str, Any]) -> dict[str, Any]:
@@ -135,7 +163,7 @@ def reconcile_post_merge_watches(
 ) -> list[dict[str, Any]]:
     """Resolve and publish every watch that has an answer this tick."""
     live = watches(payload)
-    outcomes: list[dict[str, Any]] = []
+    outcomes = _publish_result_watches(runtime, payload, records, now=now)
     for ref in sorted(live):
         watch = live[ref]
         if not isinstance(watch, dict):
@@ -211,6 +239,47 @@ def reconcile_post_merge_watches(
                 "status": "ok",
                 "step": "post-merge-ci",
                 "pilot_ref": ref,
+                "result": watch["result"]["result"],
+                "merge_sha": watch["result"].get("merge_sha", ""),
+            }
+        )
+    return outcomes
+
+
+def _publish_result_watches(
+    runtime: Any, payload: dict[str, Any], records: dict[str, Any], *, now: float | None
+) -> list[dict[str, Any]]:
+    """Publish and drop every publish-only watch with an answer, whatever its card does meanwhile."""
+    live = payload.get(RESULT_WATCHES_KEY) or {}
+    outcomes: list[dict[str, Any]] = []
+    for key in sorted(live):
+        watch = live[key]
+        outcome = {"step": "post-merge-ci", "pilot_ref": watch["ref"]}
+        if not watch.get("result"):
+            watch["result"] = resolve(runtime, watch, now=now)
+            if watch["result"] is None:
+                continue
+            # Durable before publication, as for a release's own watch.
+            runtime.save_records(payload, records)
+        try:
+            publish(runtime, watch)
+        except (TaskError, HostError, OSError, ValueError, TypeError) as exc:
+            outcomes.append(
+                {
+                    **outcome,
+                    "status": "degraded",
+                    "action": "post-merge-ci-publish-failed",
+                    "reason": f"{type(exc).__name__}: {exc}",
+                }
+            )
+            continue
+        del live[key]
+        runtime.save_records(payload, records)
+        outcomes.append(
+            {
+                **outcome,
+                "status": "ok",
+                "action": "post-merge-ci-result-published",
                 "result": watch["result"]["result"],
                 "merge_sha": watch["result"].get("merge_sha", ""),
             }
@@ -633,7 +702,9 @@ __all__ = [
     "CEILING_ENV",
     "DEFAULT_CEILING_SECONDS",
     "POST_MERGE_CI_KEY",
+    "RESULT_WATCHES_KEY",
     "WATCHES_KEY",
+    "open_result_watch",
     "open_watch",
     "publish",
     "reconcile_post_merge_watches",

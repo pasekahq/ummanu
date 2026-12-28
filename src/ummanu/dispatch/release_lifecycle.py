@@ -733,7 +733,7 @@ def release_effect(
             # merge is watched all the same; the block's first save keeps the watch with its obligation.
             if exc.landing is not None:
                 with tick_stage("release_landed"):
-                    post_merge.open_watch(
+                    post_merge.open_result_watch(
                         task, payload, exc.landing, workspace=record.workspace, release=release
                     )
             with tick_stage("release_terminal"):
