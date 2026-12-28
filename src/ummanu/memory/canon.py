@@ -92,9 +92,9 @@ def scope_for_relative(path: Path) -> str:
 
 
 class _TextLoader(yaml.SafeLoader):
-    """Safe YAML whose plain scalars stay the text they were written as; only the merge key keeps its meaning."""
+    """Safe YAML whose plain scalars stay the text they were written as; `<<` and `=` keep their meaning."""
 
-    yaml_implicit_resolvers: ClassVar = {"<": yaml.SafeLoader.yaml_implicit_resolvers["<"]}
+    yaml_implicit_resolvers: ClassVar = {key: yaml.SafeLoader.yaml_implicit_resolvers[key] for key in "<="}
 
 
 def parse_frontmatter(raw: str) -> tuple[dict[str, Any], str]:
@@ -130,7 +130,7 @@ def parse_fact_text(raw: str, path: str | Path, fact_id: str | None = None) -> d
     meta, body = parse_frontmatter(raw)
     tags = meta.get("tags")
     # A stored fact with a nested tag still indexes: one fact must not stop the load of the others.
-    if isinstance(tags, (list, dict)):
+    if isinstance(tags, (list, dict, set)):
         tag_text = ",".join(map(str, tags)) or None
     else:
         tag_text = None if tags is None else str(tags)
