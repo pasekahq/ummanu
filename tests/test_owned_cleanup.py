@@ -1552,6 +1552,7 @@ class OwnedCleanupTests(unittest.TestCase):
         self.runtime.cleanup = self.owner
         self.runtime.production_state = SimpleNamespace()
         self.runtime.po = SimpleNamespace()
+        self.runtime.head_health = SimpleNamespace()
         probe = _probe_runtime(self.runtime)
         with self.assertRaises(ProbeAbort):
             probe.cleanup.replay()

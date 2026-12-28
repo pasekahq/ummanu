@@ -288,7 +288,8 @@ scripts/ci_test_shards.py packaging`.
 
 `--probe` is a real dry tick: same lock, guards, observer fence, card scan and decisions, but the first write
 of a card, or the first host action that is not a read, aborts and is reported as what the next tick would do.
-A card the fence holds is reported as skipped.
+A card the fence holds is reported as skipped. A resource probed for a claim keeps its verdict in the head
+health cache, as in the tick.
 
 ### Worker-local broad receipt
 

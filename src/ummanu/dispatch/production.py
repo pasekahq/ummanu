@@ -755,7 +755,11 @@ class _ProbeReads:
 
 
 class _ProbeHeadHealth(_ProbeReads):
-    """Stands in for the head health cache: a verdict is read or probed for a claim, never recorded."""
+    """Stands in for the head health cache: a verdict seen in a head's turn is not recorded.
+
+    `check` still caches the verdict of a resource it probes and sends the owner's notice with it: a cached
+    verdict without the notice would keep the next tick from sending it.
+    """
 
     READS = frozenset({"check", "red_resources", "snapshot"})
 
