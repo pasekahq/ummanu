@@ -1265,14 +1265,14 @@ def run_po_serve(args: argparse.Namespace) -> int:
 
 
 def _write_process_receipt(data_dir: Path) -> str:
-    """Bind this process to the checkout its code was imported from; a journal line either way."""
+    """Bind this process to its unit file and the checkout its code came from; a journal line either way."""
     from ummanu.infra.process_receipts import ReceiptError
-    from ummanu.installation.upgrade.services import write_po_process_receipt
+    from ummanu.installation.upgrade.services import own_unit_file, write_po_process_receipt
 
     # The checkout this process runs, not the one it was pointed at.
     product_root = Path(__file__).resolve().parents[3]
     try:
-        return f"ummanu po: {write_po_process_receipt(data_dir, product_root)}"
+        return f"ummanu po: {write_po_process_receipt(data_dir, product_root, unit_text=own_unit_file())}"
     except ReceiptError as exc:
         return f"ummanu po: no process receipt was written ({exc}); an upgrade will ask for a restart"
 

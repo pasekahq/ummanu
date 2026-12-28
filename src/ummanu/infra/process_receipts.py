@@ -36,6 +36,8 @@ class ProcessReceiptSpec:
     fields: tuple[tuple[str, str, bool], ...]
     input_mismatch: str | None = None
     stale_prefix: str = ""
+    # Inputs an older receipt lacks, or its writer could not read: compared only when recorded.
+    optional: tuple[tuple[str, str], ...] = ()
 
 
 COMMON_FIELDS = (
@@ -43,10 +45,13 @@ COMMON_FIELDS = (
     ("product_sha256", SHA256, False),
     ("dependency_sha256", SHA256, False),
 )
+# The installed unit file, which holds settings the process read when it started.
+UNIT_FIELD = (("unit_sha256", SHA256),)
 MEMORY = ProcessReceiptSpec(
     "memory process receipt",
     True,
     (*COMMON_FIELDS, ("memory_model", r"[\x21-\x7e]{1,256}", False), ("memory_pack_sha256", SHA256, True)),
+    optional=UNIT_FIELD,
 )
 WEB = ProcessReceiptSpec(
     "web process receipt",
@@ -64,6 +69,7 @@ PO = ProcessReceiptSpec(
     False,
     (*COMMON_FIELDS, ("schemas_sha256", SHA256, False)),
     stale_prefix="the PO process receipt is stale: ",
+    optional=UNIT_FIELD,
 )
 
 
@@ -130,10 +136,13 @@ def process_identity(value: object) -> UnitProcessIdentity | None:
 
 
 def valid_inputs(spec: ProcessReceiptSpec, value: object) -> dict[str, Any] | None:
-    if not isinstance(value, dict) or set(value) != {key for key, _, _ in spec.fields}:
+    if not isinstance(value, dict):
+        return None
+    fields = (*spec.fields, *((key, pattern, False) for key, pattern in spec.optional if key in value))
+    if set(value) != {key for key, _, _ in fields}:
         return None
     result = {}
-    for key, pattern, nullable in spec.fields:
+    for key, pattern, nullable in fields:
         item = value[key]
         if item is None and nullable:
             result[key] = None
@@ -184,7 +193,9 @@ def mismatch(
         return f"the {spec.label} belongs to a different process generation"
     if spec.input_mismatch is not None:
         return spec.input_mismatch if recorded != inputs else ""
-    moved = [key for key, _, _ in spec.fields if recorded[key] != inputs[key]]
+    compared = [key for key, _, _ in spec.fields]
+    compared += [key for key, _ in spec.optional if key in recorded and key in inputs]
+    moved = [key for key in compared if recorded[key] != inputs[key]]
     if not moved:
         return ""
     return spec.stale_prefix + "; ".join(

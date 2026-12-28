@@ -38,8 +38,8 @@ Each step prints `changed`, `unchanged`, `skipped` or `failed`; the first failur
 | `po-workspace-owner` | hand the whole PO workspace, delivered skills included, to the runtime user |
 | `web-front-config` | render `DATA_DIR/webfront/Caddyfile` from `host.web_front.sites` before `host` starts the front; with no sites in instance config the existing file is kept byte for byte |
 | `host` | `reconcile apply`: units from `packaging/systemd`; `daemon-reload` after a change, and also when systemd reports `NeedDaemonReload` for an unchanged unit |
-| `memory` | start a stopped memory service; restart an active one whose process receipt is missing, belongs to another process or binds another revision, source, dependency digest, `MEMORY_MODEL` or pack digest (or whose code, unit or pack this run changed); then a bounded `memory_list` read and a new receipt |
-| `po` | start a stopped `ummanu-po.service`; restart an active one whose process receipt is missing, of another process or bound to another revision or digest, without killing a running PO turn (idle, it restarts now; busy, the restart is reported deferred); skipped when the component is opted out |
+| `memory` | start a stopped memory service; restart an active one whose process receipt is missing, belongs to another process or binds another revision, source, dependency digest, `MEMORY_MODEL`, pack digest or unit file (or whose code, unit or pack this run changed); then a bounded `memory_list` read and a new receipt |
+| `po` | start a stopped `ummanu-po.service`; restart an active one whose process receipt is missing, of another process or bound to another revision, digest or unit file, without killing a running PO turn (idle, it restarts now; busy, the restart is reported deferred); skipped when the component is opted out |
 | `web` | for an active transport, verify its process receipt or restart, probe loopback, write the receipt after 200 |
 | `verify` | repeat dry run; the second rollout must be a no-op |
 
@@ -57,8 +57,12 @@ excluded from backups). A missing, unreadable or malformed receipt means the wor
 
 Process receipts for memory, web (`DATA_DIR/web/process-receipt.json`) and PO
 (`DATA_DIR/po-service/process-receipt.json`) share the bounded reader and private atomic publisher in
-`ummanu.infra.process_receipts`. Their released version-1 paths and JSON bytes are unchanged: memory
-and web bind a unit; PO publishes its own process identity without a unit field. Reads reject
+`ummanu.infra.process_receipts`. Memory and web bind a unit; PO publishes its own process identity
+without a unit field. The inputs also cover the files a service reads only at start, so a restart that an
+interrupted upgrade still owes is made by the next one: the installed unit file (`unit_sha256` for memory
+and PO, `web_units_sha256` for web) and, when `host.web_front.sites` is set, the rendered Caddyfile (also in
+`web_units_sha256`). A receipt without `unit_sha256`, from an earlier release or from a PO service that
+could not read its unit file, stays valid and is not compared on it. Reads reject
 nonregular files, final symlinks, files over 64 KiB and malformed envelopes, including boolean versions.
 Existing valid receipts need no migration or deletion. Missing or stale receipts are repaired by the
 normal producer: upgrade after a successful memory/web probe, or the PO service when it starts.

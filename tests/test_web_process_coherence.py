@@ -659,6 +659,31 @@ class WebStepTests(unittest.TestCase):
         self.assertEqual(units.calls, [])
         self.probe.assert_not_called()
 
+    def test_a_front_configuration_an_interrupted_upgrade_rendered_restarts_the_pair_once(self) -> None:
+        units = self.units()
+        context = _context(units)
+        context.report.host["web_front"] = {"sites": ["https://front.example"]}
+        caddyfile = context.report.data_dir / "webfront" / "Caddyfile"
+        caddyfile.parent.mkdir(parents=True)
+        caddyfile.write_text("old\n", encoding="utf-8")
+        upgrade_services.step_web(context)
+        units.calls.clear()
+
+        caddyfile.write_text("new\n", encoding="utf-8")
+        self.assertEqual(upgrade_services.step_web(context).status, "changed")
+        self.assertEqual(upgrade_services.step_web(context).status, "unchanged")
+        self.assertEqual(units.calls, [("restart", WEB_UNIT)])
+
+    def test_a_front_configuration_kept_by_hand_is_no_restart_reason(self) -> None:
+        units = self.units()
+        context = _context(units)
+        upgrade_services.step_web(context)
+        caddyfile = context.report.data_dir / "webfront" / "Caddyfile"
+        caddyfile.parent.mkdir(parents=True)
+        caddyfile.write_text("by hand\n", encoding="utf-8")
+
+        self.assertEqual(upgrade_services.step_web(context).status, "unchanged")
+
     def test_dry_run_names_the_pending_restart_and_the_probe_and_touches_nothing(self) -> None:
         units = self.units(port=8899)
 

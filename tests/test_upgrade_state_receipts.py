@@ -359,8 +359,32 @@ class MemoryReceiptTests(StateReceiptFixture):
 
         result = upgrade_services.step_memory(self.context())
 
-        self.assertEqual(result.status, "unchanged", result.detail)
+        # The unit file differs, the model it stands for does not.
+        self.assertIn("unit sha256", result.detail)
+        self.assertNotIn("memory model", result.detail)
         self.assertIn(f"model {DEFAULT_MODEL}", result.detail)
+
+    def test_a_unit_an_interrupted_upgrade_rewrote_restarts_the_service_once(self) -> None:
+        upgrade_services.step_memory(self.context())
+        self.units.files[MEMORY_UNIT] += b"Environment=MEMORY_THREADS=2\n"
+        self.units.calls.clear()
+
+        rerun = upgrade_services.step_memory(self.context())
+
+        self.assertEqual(rerun.status, "changed", rerun.detail)
+        self.assertIn("unit sha256", rerun.detail)
+        self.assertEqual(upgrade_services.step_memory(self.context()).status, "unchanged")
+        self.assertEqual(self.units.calls, [("restart", MEMORY_UNIT)])
+
+    def test_a_receipt_from_before_the_unit_digest_is_still_current(self) -> None:
+        upgrade_services.step_memory(self.context())
+        receipt = json.loads(self.memory_receipt().read_text(encoding="utf-8"))
+        del receipt["inputs"]["unit_sha256"]
+        self._plant(json.dumps(receipt))
+
+        result = upgrade_services.step_memory(self.context())
+
+        self.assertEqual(result.status, "unchanged", result.detail)
 
     def test_a_changed_memory_pack_digest_restarts_the_service(self) -> None:
         upgrade_services.step_memory(self.context())

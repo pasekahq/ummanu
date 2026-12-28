@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import ast
 import contextlib
+import functools
 import getpass
 import inspect
 import json
@@ -1491,14 +1492,17 @@ class PoUpgradeFixture(ServiceFixture):
         (self.product / "src/ummanu/app.py").write_text("VERSION = 'B'\n", encoding="utf-8")
         self.commit("B")
 
-    def bind(self, identity: UnitProcessIdentity) -> str:
+    def bind(self, identity: UnitProcessIdentity, unit_text: bytes | None = b"[Service]\n") -> str:
         """What the PO service process `identity` writes when it starts on the checkout as it is now."""
         with (
             mock.patch.object(upgrade_services.os, "getpid", return_value=identity.pid),
             mock.patch.object(upgrade_services, "_process_start_ticks", return_value=identity.start_ticks),
         ):
             return upgrade_services.write_po_process_receipt(
-                self.data, self.product, environ={"INVOCATION_ID": identity.invocation_id}
+                self.data,
+                self.product,
+                environ={"INVOCATION_ID": identity.invocation_id},
+                unit_text=unit_text,
             )
 
     def receipt(self) -> Path:
@@ -1658,6 +1662,44 @@ class ProcessReceiptTests(PoUpgradeFixture):
             result.detail,
         )
         self.assertFalse(po_client.restart_marker_path(self.data).exists())
+
+    def test_a_unit_an_interrupted_upgrade_rewrote_is_a_restart_reason(self) -> None:
+        units = self.units()
+        self.bind(units.identities[PO_UNIT])
+        units.files[PO_UNIT] = b"[Service]\nEnvironment=X=1\n"
+
+        result = upgrade_services.step_po(self.context(units, code_changed=False))
+
+        self.assertEqual(result.status, "changed", result.detail)
+        self.assertIn("the PO process receipt is stale: unit sha256", result.detail)
+
+        # The process that came up on the new file settles it.
+        self.bind(units.identities[PO_UNIT], units.files[PO_UNIT])
+        again = upgrade_services.step_po(self.context(units, code_changed=False))
+        self.assertEqual(again.status, "unchanged", again.detail)
+
+    def test_a_service_that_cannot_read_its_unit_file_is_not_restarted_for_it(self) -> None:
+        units = self.units()
+        self.bind(units.identities[PO_UNIT], None)
+
+        result = upgrade_services.step_po(self.context(units, code_changed=False))
+
+        self.assertEqual(result.status, "unchanged", result.detail)
+
+    def test_the_service_finds_its_unit_file_by_its_cgroup(self) -> None:
+        (self.root / PO_UNIT).write_bytes(b"[Service]\nType=simple\n")
+        installer = functools.partial(upgrade_services.SystemdUnitInstaller, self.root)
+        for cgroup, found in (
+            (f"0::/system.slice/{PO_UNIT}\n", b"[Service]\nType=simple\n"),
+            ("0::/system.slice/another.service\n", None),
+            ("0::/user.slice/user-1000.slice/session-1.scope\n", None),
+        ):
+            with (
+                self.subTest(cgroup),
+                mock.patch.object(upgrade_services, "SystemdUnitInstaller", installer),
+                mock.patch.object(Path, "read_text", return_value=cgroup),
+            ):
+                self.assertEqual(upgrade_services.own_unit_file(), found)
 
     def test_a_receipt_of_another_process_generation_is_a_restart_reason(self) -> None:
         units = self.units()

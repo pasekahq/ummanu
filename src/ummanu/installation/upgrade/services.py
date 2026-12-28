@@ -20,6 +20,7 @@ from ummanu.head_registry import (
 )
 from ummanu.host_apply import (
     HostCommandError,
+    SystemdUnitInstaller,
     UnitProcessIdentity,
     _process_start_ticks,
 )
@@ -44,6 +45,7 @@ from ummanu.installation.upgrade.types import (
     PRODUCT_SOURCE_PATHS,
     SCHEMA_PATHS,
     WEB_COMPONENT,
+    WEB_FRONT_COMPONENT,
     WEB_PROBE_TIMEOUT_SECONDS,
     WEB_PROCESS_RECEIPT_RELATIVE,
     GitError,
@@ -66,6 +68,11 @@ from ummanu.memory.health import MemoryProbeError, probe_memory
 from ummanu.po import client as po_client
 from ummanu.web.health import WebProbeError, probe_web, target_from_unit
 from ummanu.web.server import LoopbackOnly
+from ummanu.webfront.commands import (
+    CONFIG_NAME as WEB_FRONT_CONFIG_NAME,
+    FRONT_DIRNAME as WEB_FRONT_DIRNAME,
+    configured_sites,
+)
 
 
 def _source_digest(context: UpgradeContext, paths: tuple[str, ...], revision: str) -> str:
@@ -103,10 +110,16 @@ def _unit_environment(unit_text: bytes | None, key: str) -> str | None:
     return value
 
 
+def _unit_input(unit_text: bytes | None) -> dict[str, str]:
+    """The receipt input for an installed unit file; none when there is no file to read."""
+    return {} if unit_text is None else {"unit_sha256": hashlib.sha256(unit_text).hexdigest()}
+
+
 def memory_process_inputs(context: UpgradeContext, unit: str) -> dict[str, str | None]:
     """What an active memory process has to have been started on."""
     _source_fence(context)
-    model = _unit_environment(context.units.installed(unit), "MEMORY_MODEL") or DEFAULT_MEMORY_MODEL
+    installed = context.units.installed(unit)
+    model = _unit_environment(installed, "MEMORY_MODEL") or DEFAULT_MEMORY_MODEL
     revision = _product_revision(context.product_root, ReceiptError)
     return {
         "product_revision": revision,
@@ -114,6 +127,7 @@ def memory_process_inputs(context: UpgradeContext, unit: str) -> dict[str, str |
         "dependency_sha256": _git_tracked_digest(context.product_root, DEPENDENCY_PATHS),
         "memory_model": model,
         "memory_pack_sha256": context.memory_pack_digest,
+        **_unit_input(installed),
     }
 
 
@@ -268,7 +282,11 @@ def web_process_receipt_path(context: UpgradeContext) -> Path:
 
 
 def _digest_web_units(context: UpgradeContext, name_prefix: str) -> str:
-    """Hash both shipped and installed web unit bytes without retaining their host-specific text."""
+    """Hash both shipped and installed web unit bytes without retaining their host-specific text.
+
+    The front's Caddyfile counts too when this product renders it (`step_web_front_config`): Caddy reads
+    it only when the pair starts. A file the operator keeps by hand is left out.
+    """
     digest = hashlib.sha256()
     digest.update(b"ummanu-web-units-v1\0")
     for name in (f"{name_prefix}.service", f"{name_prefix}-front.service"):
@@ -287,6 +305,21 @@ def _digest_web_units(context: UpgradeContext, name_prefix: str) -> str:
             digest.update(b"<absent>")
         except OSError as exc:
             raise WebProcessReceiptError(f"cannot read shipped web unit {shipped}: {exc}") from None
+    data_dir = _data_dir(context)
+    front = f"{name_prefix}-front.service"
+    renders = _process_unit_enabled(context, WEB_FRONT_COMPONENT, front) and configured_sites(
+        context.report.host
+    )
+    if data_dir is not None and renders:
+        rendered = data_dir / WEB_FRONT_DIRNAME / WEB_FRONT_CONFIG_NAME
+        try:
+            digest.update(b"\0front-config\0" + rendered.read_bytes())
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            raise WebProcessReceiptError(
+                f"cannot read the web front configuration {rendered}: {exc}"
+            ) from None
     return digest.hexdigest()
 
 
@@ -372,7 +405,10 @@ def _write_web_process_receipt(
 # receipts follow the upgrade's own restart: a busy PO service exits long after the upgrade that asked
 # it to. The receipt lives in the service's directory, which no backup carries.
 def po_process_inputs(product_root: Path, *, context: UpgradeContext | None = None) -> dict[str, str]:
-    """What a PO process has to have been started on: its code, dependencies and bundled schemas."""
+    """What a PO process has to have been started on: its code, dependencies and bundled schemas.
+
+    With `context` also the installed unit file; the PO service adds its own when it writes the receipt.
+    """
     if context is not None:
         if context.product_root != product_root:
             raise ReceiptError("PO inputs selected a different product root from their upgrade context")
@@ -391,13 +427,31 @@ def po_process_inputs(product_root: Path, *, context: UpgradeContext | None = No
             if context is not None
             else _git_tracked_digest(product_root, SCHEMA_PATHS)
         ),
+        **_unit_input(context.units.installed(_po_unit(context.report)) if context is not None else None),
     }
 
 
+def own_unit_file() -> bytes | None:
+    """The installed unit file of the systemd service this process runs in, or None when it has none."""
+    try:
+        lines = Path("/proc/self/cgroup").read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError):
+        return None
+    for line in lines:
+        services = [part for part in line.split("/") if part.endswith(".service")]
+        if services:
+            return SystemdUnitInstaller().installed(services[-1])
+    return None
+
+
 def write_po_process_receipt(
-    data_dir: Path, product_root: Path, *, environ: dict[str, str] | None = None
+    data_dir: Path,
+    product_root: Path,
+    *,
+    environ: dict[str, str] | None = None,
+    unit_text: bytes | None = None,
 ) -> str:
-    """Bind the calling PO service process to the checkout it was started on; the journal line.
+    """Bind the calling PO service process to the checkout and unit file it was started on; the journal line.
 
     The identity must equal what `SystemdUnitInstaller.process_identity` observes from outside: pid,
     kernel start ticks and systemd's ``INVOCATION_ID``. A process systemd did not start gets no
@@ -412,7 +466,7 @@ def write_po_process_receipt(
     if start_ticks is None:
         raise ReceiptError(f"cannot read the start ticks of pid {pid}")
     identity = UnitProcessIdentity(pid, start_ticks, invocation_id)
-    inputs = po_process_inputs(product_root)
+    inputs = {**po_process_inputs(product_root), **_unit_input(unit_text)}
     path = po_client.process_receipt_path(data_dir)
     process_receipts.write_process_receipt(path, process_receipts.PO, identity, inputs, None, ReceiptError)
     return f"wrote the PO process receipt {path}: pid {pid}; {_po_inputs_summary(inputs)}"
