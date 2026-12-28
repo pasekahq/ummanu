@@ -1091,13 +1091,58 @@ class DispatcherProductionTickTests(DispatcherRuntimeCase, unittest.TestCase):
         self.assertEqual(self.writer.audit.events("sprint:1"), [])
         self.assertEqual(self.runtime.production_state.load(), before)
 
-    def test_probe_refuses_a_host_method_it_does_not_know(self) -> None:
-        self.host.erase_everything = mock.Mock()
+    def test_probe_reports_a_fence_it_cannot_evaluate_and_probes_no_card(self) -> None:
+        self.lose_the_claim()
+        with mock.patch.object(self.sprints, "list", side_effect=ValueError("bad row")):
+            result = self.runtime.production_probe()
 
-        with self.assertRaises(ProbeAbort):
-            _probe_runtime(self.runtime).host.erase_everything()
+        self.assertEqual(result["status"], "degraded")
+        self.assertEqual([entry["message"] for entry in result["would"]], ["ValueError"])
+        self.assertEqual(self.host.calls, [])
 
-        self.host.erase_everything.assert_not_called()
+    def test_probe_refuses_the_methods_it_does_not_know(self) -> None:
+        probe = _probe_runtime(self.runtime)
+        for real, stand_in in (
+            (self.host, probe.host),
+            (self.runtime.writer, probe.writer),
+            (self.runtime.head_health, probe.head_health),
+        ):
+            with self.subTest(stand_in=type(stand_in).__name__):
+                real.erase_everything = mock.Mock()
+                with self.assertRaises(ProbeAbort):
+                    stand_in.erase_everything()
+                real.erase_everything.assert_not_called()
+
+    def test_probe_records_no_provider_verdict(self) -> None:
+        self.runtime.production_tick()
+        error = {"kind": "authentication", "summary": "signed out"}
+        failed = {"state": "failed", "run_id": "", "error": error}
+        with (
+            mock.patch.object(self.host, "provider_failure", return_value=failed, create=True),
+            mock.patch.object(self.runtime.head_health, "record") as record,
+        ):
+            result = self.runtime.production_probe()
+
+        record.assert_not_called()
+        self.assertIn("record", [entry["operation"] for entry in result["would"]])
+
+    def test_probe_host_reads_github_and_changes_nothing_there(self) -> None:
+        run_capture = mock.Mock(return_value="answer")
+        self.host.run_capture = run_capture
+        host = _probe_runtime(self.runtime).host
+        read = ["gh", "api", "repos/acme/widgets/actions/runs/1", "--jq", "."]
+
+        self.assertEqual(host.run_capture(read, "run", cwd=None), "answer")
+        run_capture.reset_mock()
+        for write in (
+            ["gh", "api", "--method", "DELETE", "repos/acme/widgets/git/refs/heads/x"],
+            ["gh", "api", "repos/acme/widgets/git/refs", "-fref=x"],
+            ["gh", "pr", "merge", "1"],
+            ["git", "push"],
+        ):
+            with self.subTest(write=write), self.assertRaises(ProbeAbort):
+                host.run_capture(write, "write")
+        run_capture.assert_not_called()
 
     def test_production_run_backs_off_on_blocked_ticks(self) -> None:
         calls = []

@@ -794,7 +794,13 @@ class ClaimTests(DispatcherCase):
 
     def test_the_probe_aborts_before_a_wait_state_write(self) -> None:
         probe = _probe_runtime(
-            SimpleNamespace(writer=object(), host=object(), production_state=object(), po=object())
+            SimpleNamespace(
+                writer=mock.Mock(),
+                host=object(),
+                head_health=object(),
+                production_state=object(),
+                po=object(),
+            )
         )
         with self.assertRaises(ProbeAbort):
             probe.writer.record_wait_state(role="dispatcher", actor="d", reference=WAIT, state="{}")

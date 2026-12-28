@@ -498,7 +498,9 @@ class DispatcherEntryTests(unittest.TestCase):
         self.assertEqual(lane.call_count, 2)
 
     def test_the_probe_aborts_before_a_resolve_or_a_submit(self) -> None:
-        runtime = SimpleNamespace(writer=object(), host=object(), production_state=object(), po=mock.Mock())
+        runtime = SimpleNamespace(
+            writer=object(), host=object(), head_health=object(), production_state=object(), po=mock.Mock()
+        )
         probe = _probe_runtime(runtime)
         for call in (
             lambda: probe.po.sprint_session(sprint_ref=SPRINT, request_id="r"),
