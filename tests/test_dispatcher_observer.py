@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import contextlib
+import itertools
 import json
 import os
 import subprocess
@@ -4844,12 +4845,43 @@ class ObserverLifecycleTests(TwoOpenSprintAdmission, unittest.TestCase):
         self.assertEqual(record.launches, 2)
         self.assertEqual(record.paused_at, 0.0)
 
-    def test_a_head_brought_up_after_a_freeze_is_measured_on_the_open_batch_from_its_own_launch(self) -> None:
+    def _freeze_over_an_open_batch(self, stage: DeliveryStage) -> None:
+        """Freeze and resume over a batch left in `stage`; every head makes provider progress on every tick."""
+
+        def preflight(head, *, role, workspace, task_ref, pid_file, run_id):
+            spec = HeadSpec.from_profile(head, self.catalog.head_profile(head))
+            run = HeadRun(
+                run_id=run_id, spec=spec, workspace=workspace, task_ref=task_ref, role=role, pid_file=pid_file
+            )
+            policy = accepted_transport_run(
+                head, role=role, workspace=workspace, task_ref=task_ref, pid_file=pid_file, run_id=run_id
+            ).fanout_policy
+            source = {
+                "version": 1,
+                "kind": "codex_session_event_jsonl",
+                "state": "unbound",
+                "root": str(self.data_dir / "codex-sessions"),
+                "baseline": [],
+                **codex_preflight.codex_provider_source_descriptor(run),
+            }
+            return run.with_fanout_policy(
+                {**policy, "provider_source_required": True, "provider_source": source}
+            )
+
+        def attested(*args, _prepare=self.host.prepare_observer, **kwargs):
+            # The run the preflight attested stands, as with the real host.
+            return {name: value for name, value in _prepare(*args, **kwargs).items() if name != "head_run"}
+
+        cursors = itertools.count()
+        self.host.observer_provider_progress = lambda record: self.observer_progress(  # type: ignore[method-assign]
+            record, f"cursor:{next(cursors)}"
+        )
         self.open_sprint()
         self.board.save_metadata(12, sprint_ref="sprint:1")
         self.runtime.production_tick()
         self.install_observer_provider_source()
-        self.host.observer_status_result = {"last_activity": time.time(), "idle": True}
+        idle = stage == DeliveryStage.AWAITING_ACK
+        self.host.observer_status_result = {"last_activity": time.time(), "idle": idle}
         self.writer.comment(
             role="dispatcher",
             actor="dispatcher",
@@ -4858,27 +4890,34 @@ class ObserverLifecycleTests(TwoOpenSprintAdmission, unittest.TestCase):
             request_id="open-batch-over-a-freeze-event",
         )
         self.runtime.production_tick()
-        sent = self.observers()["sprint:1"].delivery
-        self.assertEqual(sent.stage, DeliveryStage.AWAITING_ACK)
+        left = self.observers()["sprint:1"].delivery
+        self.assertEqual(left.stage, stage)
 
         self.runtime.pause_pipeline(mode="freeze", actor="operator", reason="host maintenance")
-        self.age_delivery(4 * 60 * 60, deadline=True)
+        self.age_delivery(4 * 60 * 60, deadline=bool(left.deadline))
         self.runtime.resume_pipeline(actor="operator")
+        self.host.preflight_codex_run = preflight  # type: ignore[attr-defined]
+        self.host.prepare_observer = attested  # type: ignore[method-assign]
         self.host.observer_status_result = {"last_activity": time.time(), "idle": False}
         resumed = self.runtime.production_tick()
-
         self.assertEqual([row["action"] for row in self.actions(resumed)], ["observer-relaunched"])
-        for _ in range(4):
+        for _ in range(6):
             self.expire_wake_retry()
             working = self.runtime.production_tick()
+
         record = self.observers()["sprint:1"]
         self.assertEqual(record.launches, 2)
-        self.assertEqual([row["action"] for row in self.actions(working)], ["observer-wake-pending"])
+        self.assertEqual([row["action"] for row in self.actions(working)], ["observer-wake-progressing"])
         self.assertEqual(record.wake_liveness.head_run_id, record.head_run["run_id"])
-        self.assertEqual(
-            (record.delivery.delivery_id, record.delivery.through_event),
-            (sent.delivery_id, sent.through_event),
-        )
+        self.assertEqual(record.delivery.through_event, "evt_open-batch-over-a-freeze-event_semantic")
+        if left.delivery_id:
+            self.assertEqual(record.delivery.delivery_id, left.delivery_id)
+
+    def test_a_working_head_brought_up_after_a_freeze_over_a_sent_batch_is_not_replaced(self) -> None:
+        self._freeze_over_an_open_batch(DeliveryStage.AWAITING_ACK)
+
+    def test_a_working_head_brought_up_after_a_freeze_over_a_waiting_batch_is_not_replaced(self) -> None:
+        self._freeze_over_an_open_batch(DeliveryStage.WAITING_FOR_IDLE)
 
     def test_drain_leaves_a_live_observer_alone_and_launches_none(self) -> None:
         self.open_sprint()
