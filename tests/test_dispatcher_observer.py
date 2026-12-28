@@ -91,7 +91,7 @@ from ummanu.dispatch.tui import (
 from ummanu.dispatch.types import HostError, LegacyDispatcherRecord
 from ummanu.dispatch.watchdog import initial_output_stall_seconds
 from ummanu.dispatch.worker_lifecycle import head_run_binding
-from ummanu.head_health import HeadReadiness
+from ummanu.head_health import PROVIDER_FAILURE_BACKOFF_SECONDS, HeadReadiness
 from ummanu.head_registry import canonical_heads
 from ummanu.infra import git_worktree
 from ummanu.observer_root import observer_root_repo
@@ -940,14 +940,34 @@ class ObserverLifecycleTests(TwoOpenSprintAdmission, unittest.TestCase):
             if record.head_run.get("run_id") == first_run
             else {"state": "none"}
         )
-        for minutes in (0, 10, 59):
-            with mock.patch("time.time", return_value=start + minutes * 60):
+
+        self._assert_refused_until(start, 3600, status="exhausted")
+
+    def test_a_login_screen_no_head_can_replace_lets_the_provider_come_back_after_the_hold(self) -> None:
+        self.open_sprint()
+        self.board.save_metadata(12, sprint_ref="sprint:1")
+        self.runtime.production_tick()
+        root = self.data_dir / "heads"
+        hold_on_login_screen(self, root, str(self.observers()["sprint:1"].head_run.get("run_id") or ""))
+        self.host.observer_provider_failure = lambda record: (  # type: ignore[attr-defined]
+            provider_failure_for_persisted_run(record.head_run, local_pty_root=root)
+        )
+
+        self._assert_refused_until(
+            time.time(), PROVIDER_FAILURE_BACKOFF_SECONDS, status="unauthenticated"
+        )
+
+    def _assert_refused_until(self, start: float, hold: int, *, status: str) -> None:
+        """The refused head stays with an unmoved expiry for `hold` seconds, then a ready probe replaces it."""
+        first_run = self.observers()["sprint:1"].head_run.get("run_id")
+        for elapsed in (0, hold // 3, hold - 60):
+            with mock.patch("time.time", return_value=start + elapsed):
                 held = self.runtime.production_tick()
                 readiness = self.runtime.head_health.check("codex-observer")
             self.assertEqual([row["action"] for row in self.actions(held)], ["observer-launch-deferred"])
-            self.assertEqual((readiness.status, readiness.until), ("exhausted", start + 3600))
+            self.assertEqual((readiness.status, readiness.until), (status, start + hold))
 
-        with mock.patch("time.time", return_value=start + 3601):
+        with mock.patch("time.time", return_value=start + hold + 1):
             back = self.runtime.production_tick()
             readiness = self.runtime.head_health.check("codex-observer")
 

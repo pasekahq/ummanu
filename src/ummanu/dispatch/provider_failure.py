@@ -150,8 +150,9 @@ def _screen_failure(run: HeadRun, local_pty_root: Path | None, why: str) -> dict
     failure = screen_turn_failure(
         screen.get("lines") or [],
         cols=int(screen.get("cols") or 0),
-        # The screen carries no time of its own: the journal's end of the turn dates its refusal.
-        at=_number(reading.get("turn_since")) if after_turn else None,
+        # The screen carries no time of its own: the journal's end of the turn dates its refusal. Without a turn
+        # the moment is unknown, and a reading of the same screen must not look like a new refusal.
+        at=_number(reading.get("turn_since")) if after_turn else 0.0,
     )
     if after_turn:
         return _failed(run, failure) if failure is not None else _none()
