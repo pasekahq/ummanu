@@ -1528,16 +1528,19 @@ def print_dispatcher_status(
     production_phase = "unavailable" if state_error else str(production.get("phase") or "new")
     production_owner = str(production.get("owner") or "")
 
-    if not production and not state_error:
-        return False
-
-    owner_state = "unknown" if state_error else "production-owner" if production_owner else "unowned"
-
     findings = (
         dispatcher_findings(report, collected_host, inspect_live=inspect_live)
         if findings is None
         else findings
     )
+    if not production and not state_error:
+        if findings:
+            print()
+            _print_dispatcher_findings(findings)
+        return bool(findings)
+
+    owner_state = "unknown" if state_error else "production-owner" if production_owner else "unowned"
+
     print()
     print("dispatcher ownership: read-only")
     print(f"  state: {owner_state}")
@@ -1552,10 +1555,14 @@ def print_dispatcher_status(
         print("  pause: none")
 
     if findings:
-        print("dispatcher findings:")
-        for finding in findings:
-            print(f"  {finding}")
+        _print_dispatcher_findings(findings)
     return bool(findings)
+
+
+def _print_dispatcher_findings(findings: list[str]) -> None:
+    print("dispatcher findings:")
+    for finding in findings:
+        print(f"  {finding}")
 
 
 def dispatcher_findings(

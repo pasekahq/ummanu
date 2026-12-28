@@ -6,6 +6,7 @@ from __future__ import annotations
 import contextlib
 import io
 import os
+import shutil
 import stat
 import tempfile
 import unittest
@@ -30,6 +31,7 @@ from ummanu.role_skills import (
     main,
     manifest_sources,
     product_manifest_path,
+    render_markdown,
     skill_delivery,
     sync,
 )
@@ -400,6 +402,80 @@ class LayeredRegistryTests(OverlayFixture):
 
         self.assertEqual(code, 0)
         self.assertTrue((self.shell_root / "personal" / "SKILL.md").is_file())
+
+
+class DeliveredTreeTests(OverlayFixture):
+    """A delivered copy is the whole tree of its source, not only its SKILL.md."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.source = self.product.parent / "roles" / "ummanu" / "shipped"
+        self.delivered = self.shell_root / "shipped"
+        for name in ("kept.md", "dropped/old.md"):
+            path = self.source / "references" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("first\n", encoding="utf-8")
+        sync(instance_path=self.instance)
+
+    def test_a_changed_and_a_dropped_reference_are_reported_and_repaired(self) -> None:
+        (self.source / "references" / "kept.md").write_text("second\n", encoding="utf-8")
+        shutil.rmtree(self.source / "references" / "dropped")
+
+        before = audit(instance_path=self.instance)
+        text = render_markdown(before)
+        after = sync(instance_path=self.instance)["after"]
+
+        self.assertFalse(before["ok"])
+        self.assertEqual(
+            [(item["changed"], item["extra"]) for item in before["drift"]],
+            [(["references/kept.md"], ["references/dropped/old.md"])],
+        )
+        self.assertIn("references/kept.md", text)
+        self.assertIn("references/dropped/old.md", text)
+        self.assertTrue(after["ok"], after)
+        self.assertEqual((self.delivered / "references" / "kept.md").read_text(encoding="utf-8"), "second\n")
+        self.assertFalse((self.delivered / "references" / "dropped").exists())
+
+    def test_a_directory_the_source_replaced_with_a_file_is_repaired(self) -> None:
+        shutil.rmtree(self.source / "references")
+        (self.source / "references").write_text("one file now\n", encoding="utf-8")
+
+        after = sync(instance_path=self.instance)["after"]
+
+        self.assertTrue(after["ok"], after)
+        self.assertEqual((self.delivered / "references").read_text(encoding="utf-8"), "one file now\n")
+
+    def test_a_bytecode_cache_beside_a_delivered_script_is_not_drift(self) -> None:
+        cache = self.delivered / "references" / "__pycache__"
+        cache.mkdir()
+        (cache / "tool.cpython-312.pyc").write_bytes(b"cache")
+
+        self.assertTrue(audit(instance_path=self.instance)["ok"])
+
+    def test_sync_deletes_nothing_behind_a_linked_skill_directory(self) -> None:
+        elsewhere = self.root / "elsewhere"
+        elsewhere.mkdir()
+        shutil.rmtree(self.delivered)
+        (elsewhere / "notes.md").write_text("mine\n", encoding="utf-8")
+        self.delivered.symlink_to(elsewhere)
+
+        after = sync(instance_path=self.instance)["after"]
+
+        self.assertTrue(after["ok"], after)
+        self.assertTrue((elsewhere / "notes.md").is_file())
+
+
+class UnknownTargetTests(OverlayFixture):
+    def test_a_target_no_manifest_declares_is_refused_by_name(self) -> None:
+        for command in ("audit", "sync"):
+            with self.subTest(command):
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    code = main([command, "--targets", "t,typo", "--instance", str(self.instance)])
+
+                self.assertEqual(code, 2)
+                self.assertIn("unknown target: typo (known targets: t)", output.getvalue())
+        self.assertFalse(self.shell_root.exists())
 
 
 class AlternateProductManifestTests(OverlayFixture):

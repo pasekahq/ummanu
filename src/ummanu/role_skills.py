@@ -259,6 +259,69 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+def _skill_files(root: Path, *, follow_links: bool) -> dict[Path, Path]:
+    """Every file of a skill directory by its relative path, without the sync marker and bytecode caches.
+
+    `follow_links` descends into linked directories, as the copy does. Without it such a link is an entry.
+    """
+
+    def refuse(exc: OSError) -> None:
+        raise exc
+
+    files: dict[Path, Path] = {}
+    for current, directories, names in os.walk(root, onerror=refuse, followlinks=follow_links):
+        directories[:] = [name for name in directories if name != "__pycache__"]
+        links = [] if follow_links else [name for name in directories if (Path(current) / name).is_symlink()]
+        for name in [*names, *links]:
+            path = Path(current) / name
+            files[path.relative_to(root)] = path
+    files.pop(Path(OWNERSHIP_MARKER), None)
+    return files
+
+
+def _changed_files(item: ExpectedSkill) -> list[Path]:
+    """The source's files that a delivered copy lacks or holds with other bytes."""
+    delivered = _skill_files(item.dest, follow_links=False)
+    return sorted(
+        relative
+        for relative, path in _skill_files(item.source, follow_links=True).items()
+        if relative not in delivered
+        or not delivered[relative].is_file()
+        or _sha256(delivered[relative]) != _sha256(path)
+    )
+
+
+def _extra_files(item: ExpectedSkill) -> list[Path]:
+    """The files of a delivered copy that its source does not have.
+
+    A copy whose directory is a link has none: that tree is somebody else's.
+    """
+    if item.dest.is_symlink() or not item.dest.is_dir():
+        return []
+    source = _skill_files(item.source, follow_links=True)
+    return sorted(_skill_files(item.dest, follow_links=False).keys() - source.keys())
+
+
+def _remove_extra_files(item: ExpectedSkill) -> None:
+    """Delete what the source of a delivered skill does not have, and the directories that leaves empty."""
+    for relative in _extra_files(item):
+        (item.dest / relative).unlink()
+        for parent in list(relative.parents)[:-1]:
+            directory = item.dest / parent
+            shutil.rmtree(directory / "__pycache__", ignore_errors=True)
+            if any(directory.iterdir()):
+                break
+            directory.rmdir()
+
+
+def _refuse_unknown_targets(registry: SkillRegistry, target_filter: set[str] | None) -> None:
+    unknown = sorted((target_filter or set()) - set(registry.targets))
+    if unknown:
+        raise RegistryError(
+            f"unknown target: {', '.join(unknown)} (known targets: {', '.join(sorted(registry.targets))})"
+        )
+
+
 def load_manifest(path: Path | None = None) -> dict[str, Any]:
     """One manifest file, parsed. Defaults to the product manifest."""
     target = path or manifest_path()
@@ -770,6 +833,7 @@ def audit(
     data_dir: Path | str | None = None,
 ) -> dict[str, Any]:
     registry = load_registry(instance_path, product_manifest=product_manifest)
+    _refuse_unknown_targets(registry, target_filter)
     data_dir = resolve_data_dir(registry, instance_path, data_dir)
     config_errors = find_overlapping_target_roots(registry, home, data_dir)
     expected = iter_expected(registry, home, data_dir)
@@ -784,7 +848,7 @@ def audit(
     ]
 
     missing: list[dict[str, str]] = []
-    drift: list[dict[str, str]] = []
+    drift: list[dict[str, Any]] = []
     source_missing: list[dict[str, str]] = []
 
     for item in expected:
@@ -806,10 +870,10 @@ def audit(
         if not dest_skill.is_file():
             missing.append(base)
             continue
-        source_hash = _sha256(source_skill)
-        dest_hash = _sha256(dest_skill)
-        if source_hash != dest_hash:
-            drift.append(base | {"source_hash": source_hash, "dest_hash": dest_hash})
+        changed = [str(path) for path in _changed_files(item)]
+        extra = [str(path) for path in _extra_files(item)]
+        if changed or extra:
+            drift.append(base | {"changed": changed, "extra": extra})
 
     by_target: dict[str, dict[str, int | str]] = {}
     for item in expected:
@@ -900,10 +964,12 @@ def sync(
 ) -> dict[str, Any]:
     """Deliver every expected skill and entry point, or refuse before writing anything.
 
-    A half-applied registry is worse than none, because the next audit cannot tell the two apart. Copies
-    no manifest declares for their root anymore are removed only when `find_retired` proves them ours.
+    A half-applied registry is worse than none, because the next audit cannot tell the two apart. A
+    delivered copy ends with the files of its source and no others. Copies no manifest declares for their
+    root anymore are removed only when `find_retired` proves them ours.
     """
     registry = load_registry(instance_path, product_manifest=product_manifest)
+    _refuse_unknown_targets(registry, target_filter)
     data_dir = resolve_data_dir(registry, instance_path, data_dir)
     problems = unmaterializable(registry, home, target_filter, data_dir)
     if problems:
@@ -918,6 +984,7 @@ def sync(
     copied: list[dict[str, str]] = []
     for item in expected:
         item.dest.parent.mkdir(parents=True, exist_ok=True)
+        _remove_extra_files(item)
         shutil.copytree(item.source, item.dest, dirs_exist_ok=True)
         marker = item.dest / OWNERSHIP_MARKER
         if not marker.is_file() or marker.read_text(encoding="utf-8") != OWNERSHIP_MARKER_TEXT:
@@ -987,6 +1054,8 @@ def render_markdown(result: dict[str, Any]) -> str:
                     f"[{item.get('origin', PRODUCT_ORIGIN)} {item.get('manifest', manifest_path())}]"
                     f" -> {item['dest']}"
                 )
+                lines.extend(f"  - {name}: missing or different" for name in item.get("changed", []))
+                lines.extend(f"  - {name}: not in the source" for name in item.get("extra", []))
     if result.get("entry_points"):
         lines.extend(["", "Command entry points:"])
         for item in result["entry_points"]:

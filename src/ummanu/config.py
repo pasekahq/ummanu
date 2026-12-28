@@ -114,6 +114,9 @@ def load_config(path: Path) -> Any:
         return yaml.load(text, Loader=_YAML_LOADER)
     except yaml.YAMLError as exc:
         raise ConfigError(f"cannot parse config: {_safe_yaml_error(exc)}") from None
+    except ValueError:
+        # PyYAML converts dates and numbers itself, and str(exc) can quote the value.
+        raise ConfigError("cannot parse config: a date or number in it is not valid") from None
 
 
 def _safe_yaml_error(exc: yaml.YAMLError) -> str:

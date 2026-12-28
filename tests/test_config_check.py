@@ -147,6 +147,16 @@ class ConfigCheckTests(LiveRootCase):
         self.assertTrue(any("enabled" in line for line in findings), findings)
         self.assertIn(f"{len(findings)} finding(s)", summary)
 
+    def test_an_impossible_date_is_one_finding_naming_the_file_without_the_value(self) -> None:
+        self.write("projects/sample.yaml", f"id: sample\nrepo: {self.root / 'sample'}\nnote: 2026-02-30\n")
+
+        code, findings, _summary = self.check()
+
+        self.assertEqual(code, 1)
+        self.assertEqual(len(findings), 1, findings)
+        self.assertTrue(findings[0].startswith("schema: sample.yaml: "), findings)
+        self.assertNotIn("2026", findings[0])
+
     def test_the_local_gate_limit_must_be_a_positive_integer(self) -> None:
         adapter = (
             "setup:\n  commands: ['true']\nsmoke:\n  command: 'true'\n"

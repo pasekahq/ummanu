@@ -1699,6 +1699,21 @@ class DoctorHostCliTests(unittest.TestCase):
         self.assertIn("state: production-owner", output)
         self.assertNotIn("dispatcher findings", output)
 
+    def test_doctor_names_a_broken_production_interpreter_without_a_production_state(self):
+        import tempfile
+
+        finding = {"code": "production_runtime_provenance", "message": "the production interpreter is broken"}
+        with tempfile.TemporaryDirectory() as tmp:
+            instance, _data = self._dispatcher_instance(Path(tmp))
+            with unittest.mock.patch(
+                "ummanu.cli.production_runtime_provenance_finding", return_value=finding
+            ):
+                code, output = run_cli(["doctor", "--dry-run", "--offline", "--instance", str(instance)])
+
+        self.assertEqual(code, 1, output)
+        self.assertIn("dispatcher findings:\n  the production interpreter is broken\n", output)
+        self.assertNotIn("dispatcher ownership", output)
+
     def test_host_inventory_reports_projects_and_units_sections(self):
         code, output = run_cli(
             [
