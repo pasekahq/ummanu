@@ -971,8 +971,9 @@ class SettlingTests(ProductRuntimeFixture):
             self.assertRaises(RuntimeUnavailable),
         ):
             self.layer().run_state(run["run_id"])
-        state = self.layer().run_state(run["run_id"])["state"]
-        self.assertIn("not finite", state["result"]["reason"])
+        document = self.layer().run_state(run["run_id"])
+        self.assertIn("not finite", document["state"]["result"]["reason"])
+        json.dumps(document, allow_nan=False)
 
     def test_an_unknown_run_is_a_typed_not_found(self) -> None:
         with self.assertRaises(RunNotFound):

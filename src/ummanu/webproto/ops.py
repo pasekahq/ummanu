@@ -683,6 +683,8 @@ def _run_json(run: ProductRun) -> dict[str, Any]:
     payload["started_at"] = sources.isoformat(run.started_at) if run.started_at else None
     payload["deadline_at"] = sources.isoformat(run.deadline_at) if run.deadline_at else None
     payload["settled_at"] = sources.isoformat(run.settled_at) if run.settled_at else None
+    if run.settled_result:
+        payload["settled_result"] = run_state_reads.settled_result(run)
     return payload
 
 
