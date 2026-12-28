@@ -248,7 +248,11 @@ class _Handler(BaseHTTPRequestHandler):
                 f"this request body is larger than the {limit} bytes accepted here",
                 413,
             )
-        return self.rfile.read(length) if length > 0 else b""
+        body = self.rfile.read(length) if length > 0 else b""
+        if len(body) < length:
+            # A truncated form still parses, so its missing half would go unnoticed.
+            raise _BodyRefused(f"this request body ended after {len(body)} of its {length} bytes")
+        return body
 
     def _write(
         self,

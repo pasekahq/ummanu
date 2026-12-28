@@ -79,6 +79,22 @@ class BodyFramingTests(unittest.TestCase):
             with self.subTest(headers=headers[:100]):
                 self.refused(headers, status=400)
 
+    def test_a_body_cut_off_by_the_client_is_never_dispatched(self) -> None:
+        sock = socket.create_connection(self.server.server_address, timeout=3)
+        self.addCleanup(sock.close)
+        sock.sendall(
+            b"POST /po/sessions/s-1/messages HTTP/1.1\r\nHost: localhost\r\n"
+            b"Content-Type: application/x-www-form-urlencoded\r\nContent-Length: 96\r\n\r\n"
+            b"text=Delete+the+old+staging+branches"
+        )
+        sock.shutdown(socket.SHUT_WR)
+        response = HTTPResponse(sock)
+        self.addCleanup(response.close)
+        response.begin()
+        self.assertEqual(response.status, 400)
+        self.assertEqual(response.getheader("Connection"), "close")
+        self.app.handle.assert_not_called()
+
     def test_ordinary_requests_reuse_one_connection(self) -> None:
         connection = HTTPConnection(*self.server.server_address, timeout=3)
         self.addCleanup(connection.close)

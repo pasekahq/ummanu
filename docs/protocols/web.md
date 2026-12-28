@@ -21,9 +21,8 @@ the literal resolved address is bound. External access goes only through the gua
 second internal HTTP surface.
 
 HTTP/1.1 requests accept at most 64 KiB of body (10 MiB on the PO image route) with one decimal
-`Content-Length`; `Transfer-Encoding` and ambiguous or malformed lengths are refused with 400, oversized
-bodies with
-413. Every framing or size refusal closes the connection and advertises `Connection: close`, so unread
+`Content-Length`; `Transfer-Encoding`, ambiguous or malformed lengths and a body shorter than its
+declared length are refused with 400, oversized bodies with 413. Every framing or size refusal closes the connection and advertises `Connection: close`, so unread
 body bytes cannot become another request. Successfully read requests retain ordinary keep-alive.
 Pages use inline styles and system font fallbacks, with no external font or stylesheet requests.
 
