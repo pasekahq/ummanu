@@ -388,6 +388,8 @@ def release_parked(
     automatic: bool = False,
 ) -> dict[str, Any]:
     """Perform an accept decision: re-check the mechanical state, then merge."""
+    from ummanu.dispatch import gate_lifecycle
+
     ref = task["ref"]
     if not has_candidate(task):
         # Nothing to re-check or merge. A research card parked by a red verdict has made no transfer yet;
@@ -420,6 +422,8 @@ def release_parked(
             with tick_stage("release_gate"):
                 landed = runtime.host.release_landed(task, record)
     except MergeNotLanded as exc:
+        # An answer, so the next silence starts a new transport budget.
+        gate_lifecycle.gate_answered(runtime, ref, record, records, payload)
         return _await_accepted_merge(
             runtime, task, record, records, payload, attempt_id, exc, step="assessment"
         )

@@ -1558,6 +1558,9 @@ class _MergeHost(CommandHostRuntime):
             return _completed(json.dumps({"baseRefName": "main", "isDraft": False}))
         if args[:3] == ["gh", "pr", "view"] and "mergeCommit" in args:
             return _completed(SHA + "\n")
+        if args[:3] == ["gh", "pr", "list"]:
+            row = {"headRefOid": OTHER_SHA, "baseRefName": "main", "mergeCommit": {"oid": SHA}}
+            return _completed(json.dumps([row]))
         if args[-2:] == ["rev-parse", BRANCH]:
             return _completed(OTHER_SHA + "\n")
         return _completed()

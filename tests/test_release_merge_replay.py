@@ -333,6 +333,19 @@ class LocalPushTests(ReleaseMerge):
         away.rename(remote)
         self.assertEqual(self.release()["to"], "post_merge_ci")
 
+    def test_a_push_that_landed_without_an_answer_is_watched(self) -> None:
+        real = self.host._remote_git_checked
+
+        def lose_the_answer(project, checkout, args, label):
+            completed = real(project, checkout, args, label)
+            if label == "merge push":
+                raise HostError("merge push failed: the remote end hung up unexpectedly")
+            return completed
+
+        with mock.patch.object(self.host, "_remote_git_checked", side_effect=lose_the_answer):
+            self.assertEqual(self.release()["to"], "post_merge_ci")
+        self.assertEqual(post_merge.watches(self.payload)[REF]["merge_sha"], self.reviewed)
+
     def test_a_card_for_another_base_leaves_the_local_default_branch_alone(self) -> None:
         seed = self.remote_main()
         git(self.workspace, "push", "-q", "origin", "main:develop")
@@ -430,6 +443,21 @@ class MergeReplayTests(ReleaseMerge):
         self.github.merges = 1
         self.restart()
         self.assert_landed_once(self.release())
+
+    def test_a_landed_merge_is_watched_although_the_runtime_is_refused_before_its_replay(self) -> None:
+        self.crash_after_the_merge()
+        self.host.refused_boundaries = ["release-before"]
+        self.assertEqual(self.release()["status"], "degraded")
+        self.assertIn(REF, post_merge.watches(self.payload))
+        self.assert_landed_once(self.release())
+
+    def test_answers_between_failures_keep_a_queued_pull_request_waiting(self) -> None:
+        self.github.merge_lands = False
+        self.release()
+        for _ in range(GATE_TRANSPORT_MAX_ATTEMPTS + 1):
+            self.github.fails_once["pr list"] = "error connecting to api.github.com"
+            self.assertEqual(self.release()["status"], "degraded")
+            self.assertEqual(self.release()["status"], "pending")
 
     def test_a_queued_pull_request_that_never_merges_blocks_the_card(self) -> None:
         self.github.merge_lands = False

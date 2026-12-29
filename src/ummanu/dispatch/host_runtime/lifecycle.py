@@ -187,8 +187,8 @@ class HeadLifecycleMixin:
             self.commit_state()
 
     def commit_release_merge_accepted(self, record: DispatcherRecord) -> None:
-        """Persist when GitHub accepted the merge command: the start of the wait for the merge itself."""
-        record.release_merge_intent["accepted_at"] = time.time()
+        """Persist when GitHub accepted the merge command: the wait for the merge starts, a new budget."""
+        record.release_merge_intent.update(accepted_at=time.time(), attempts=1)
         if self.commit_state is not None:
             self.commit_state()
 

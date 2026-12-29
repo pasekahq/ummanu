@@ -1223,8 +1223,15 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
 
         None when nothing was merged: a noop host, no workspace, or automerge off.
         """
-        with tick_stage("release_runtime"):
-            self._require_production_runtime("release-before")
+        try:
+            with tick_stage("release_runtime"):
+                self._require_production_runtime("release-before")
+        except HostError as exc:
+            # The merge an earlier tick asked for may have landed, which the refusal does not undo.
+            landed = self._landed_release(task, record) if record.release_merge_intent else None
+            if landed is None:
+                raise
+            raise ReleaseLandedError(str(exc), landed) from exc
         if self.mode == "noop" or not record.workspace:
             return None
         self._decide_workspace_environment_ownership(record.workspace)
@@ -1250,9 +1257,16 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
         with tick_stage("release_merge"):
             if not self._asked_push_landed(record, project, base, sha):
                 self.commit_release_merge_intent(record, sha)
-                self._remote_git_checked(
-                    project, record.workspace, ["push", "origin", f"{sha}:refs/heads/{base}"], "merge push"
-                )
+                try:
+                    self._remote_git_checked(
+                        project,
+                        record.workspace,
+                        ["push", "origin", f"{sha}:refs/heads/{base}"],
+                        "merge push",
+                    )
+                except HostError:
+                    if not self._asked_push_landed(record, project, base, sha):
+                        raise
         try:
             self._refresh_checkout(project, repo)
         except ProductionActivationRefused as exc:
@@ -1371,11 +1385,19 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
 
         MergeNotLanded while GitHub has accepted it only, GateTransportError when the remote does not say.
         """
+        return self._landed_release(task, record) is not None
+
+    def _landed_release(self, task: dict[str, Any], record: DispatcherRecord) -> MergeLanding | None:
+        """What an earlier tick's merge landed, None when it landed nothing; raises as `release_landed`."""
         sha = self._release_commit(record)
         base = self.catalog.integration_base(task["project"], task.get("workspace", {}).get("base_branch"))
-        if _validation_ci(self, task) != "github":
-            return self._asked_push_landed(record, task["project"], base, sha)
-        return self._asked_pr_commit(record, _legacy_worker_branch(task["ref"]), base, sha) is not None
+        branch = _legacy_worker_branch(task["ref"])
+        ci = _validation_ci(self, task)
+        if ci != "github":
+            landed = self._asked_push_landed(record, task["project"], base, sha)
+            return MergeLanding(sha=sha, base=base, path="push", ci=ci, branch=branch) if landed else None
+        commit = self._asked_pr_commit(record, branch, base, sha)
+        return None if commit is None else self._pr_landing(record, branch, base, commit)
 
     def _asked_push_landed(self, record: DispatcherRecord, project: str, base: str, sha: str) -> bool:
         """Whether the base holds `sha`, once a release has asked to push it there.
