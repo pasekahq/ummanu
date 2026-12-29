@@ -1397,17 +1397,23 @@ def _workspace_conflicts(runtime: Any, records: dict[str, DispatcherRecord]) -> 
     """One degraded outcome per live card whose checkout is not the one its attempt recorded."""
     if not isinstance(runtime.host, CommandHostRuntime) or runtime.host.mode != "real":
         return []
-    return [
-        {
-            "status": "degraded",
-            "step": "owned-cleanup",
-            "ref": ref,
-            "action": "workspace-identity-conflict",
-            "reason": reason,
-        }
-        for ref, record in sorted(records.items())
-        if (reason := runtime.cleanup.identity_conflict(ref, record))
-    ]
+    outcomes: list[dict[str, Any]] = []
+    for ref, record in sorted(records.items()):
+        try:
+            action, reason = "workspace-identity-conflict", runtime.cleanup.identity_conflict(ref, record)
+        except HostError as exc:
+            action, reason = "workspace-identity-unread", str(exc)
+        if reason:
+            outcomes.append(
+                {
+                    "status": "degraded",
+                    "step": "owned-cleanup",
+                    "ref": ref,
+                    "action": action,
+                    "reason": reason,
+                }
+            )
+    return outcomes
 
 
 def _stop_record_heads(

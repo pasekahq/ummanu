@@ -854,7 +854,7 @@ class CleanupJournal:
             if changed:
                 # Another checkout stands at the recorded path. The first identity stays, so no replay
                 # removes this one; the live attempt still journals its record and heads.
-                intent["identity_conflict"] = changed
+                intent["identity_conflict"] = {"changed": changed, "identity": identity}
             else:
                 intent.pop("identity_conflict", None)
                 intent["identity"] = identity

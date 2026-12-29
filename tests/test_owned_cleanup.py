@@ -2008,8 +2008,37 @@ class OwnedCleanupTests(unittest.TestCase):
         self.assertEqual(self.owner.journal.admission_refusal(self.task["ref"]), "")
         self.task["state"] = "in_progress"
         successor = replace(self.record, attempt_id="attempt-2")
+        successor.worker_head_run = replace(later, run_id="run-2").to_json()
         self.flush({self.task["ref"]: successor})
         self.assertEqual(_workspace_conflicts(self.runtime, {self.task["ref"]: successor}), [])
+        # The old obligation ends with the handoff, so it holds back no observer closeout.
+        handed = self.owner.replay_one(key)
+        self.assertEqual(handed["progress"].get("terminal", {}).get("kind"), "attempt-replaced", handed["reason"])
+        self.assertEqual((self.workspace / "file").read_text(), "new work\n")
+
+    def test_a_finished_card_names_the_checkout_that_holds_its_cleanup(self):
+        self.real_host_runtime()
+        self.head(generation="")
+        self.task["state"] = "in_progress"
+        records = {self.task["ref"]: self.record}
+        self.flush(records)
+        self.recreate_worktree()
+        self.flush(records)
+        self.task["state"] = "done"
+        _reconcile_production(self.runtime, records, {}, set())
+        key = self.owner.journal.summary()[0]["id"]
+        held = self.owner.journal.intent(key)
+        self.assertEqual(held["status"], "pending")
+        self.assertIn(f"another checkout stands at {self.workspace}", held["reason"])
+        git(self.repo, "worktree", "remove", str(self.workspace))
+        ended = self.owner.replay_one(key)
+        self.assertEqual(ended["progress"].get("terminal", {}).get("kind"), "workspace-disappeared", ended["reason"])
+
+    def test_a_checkout_removed_during_the_flush_refuses_no_save(self):
+        self.head()
+        with mock.patch.object(cleanup_module, "_identity", side_effect=FileNotFoundError("gone")):
+            self.flush()
+        self.assertTrue((self.data / "dispatcher" / "production-state.json").is_file())
 
     def test_one_failed_cleanup_does_not_end_the_reconciliation_of_the_others(self):
         self.real_host_runtime()

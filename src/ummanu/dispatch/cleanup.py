@@ -590,8 +590,9 @@ class CleanupOwner:
             if Path(record.workspace).absolute() == expected.absolute():
                 try:
                     identity = _identity(Path(binding["repo"]), record.workspace, "pipeline/" + reference)
-                except HostError:
-                    # Unknown and legacy records are still journaled; without proof no effect is authorized.
+                except (HostError, OSError):
+                    # Unknown and legacy records, and a checkout that is just being removed, are still
+                    # journaled; without proof no effect is authorized.
                     pass
         return identity
 
@@ -648,7 +649,7 @@ class CleanupOwner:
             return ""
         return (
             f"the checkout {record.workspace} is not the one recorded for this attempt "
-            f"({', '.join(intent['identity_conflict'])} differ), so cleanup will keep it. The card goes on "
+            f"({', '.join(intent['identity_conflict']['changed'])} differ), so cleanup will keep it. The card goes on "
             "working in it; to give it a clean owner, move the card to Blocked, wait for its heads to "
             "stop, and move it back to Ready"
         )
@@ -840,7 +841,9 @@ class CleanupOwner:
             or (card.get("claim") or {}).get("worker") not in (None, record["worker"])
         ):
             raise HostError("cleanup replacement has no matching live attempt identity")
-        identity, replacement = intent.get("identity"), other.get("identity")
+        # A live attempt whose checkout was cut again by hand journaled the one it went on in.
+        identity = (intent.get("identity_conflict") or intent).get("identity")
+        replacement = other.get("identity")
         fields = (
             "repo",
             "common",
@@ -1865,7 +1868,13 @@ class CleanupOwner:
                 repo, workspace, identity["branch"].removeprefix("refs/heads/") if identity["branch"] else ""
             )
             if fresh != identity:
-                raise HostError("cleanup workspace, registration or HEAD changed")
+                hint = (
+                    "; another checkout stands at " + workspace + ": save what it holds, then remove it "
+                    "with `git worktree remove`"
+                    if intent.get("identity_conflict")
+                    else ""
+                )
+                raise HostError("cleanup workspace, registration or HEAD changed" + hint)
             dirty, ignored = self._dirty(intent, path)
             try:
                 if dirty:
