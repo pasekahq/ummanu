@@ -217,16 +217,20 @@ def needs_human_section(text: str) -> str | None:
         title = _MARKDOWN_HEADING.match(line)
         level = len(title.group(1)) if title else 2
         body: list[str] = []
-        sub_headings: list[int] = []
+        # What each part says: the opening, then one part per sub-heading, by its text or its bare title.
+        parts: list[tuple[str, list[str]]] = [("", [])]
         for following in lines[index + 1 :]:
+            body.append(following)
             if heading := _MARKDOWN_HEADING.match(following):
                 if len(heading.group(1)) <= level:
+                    body.pop()
                     break
-                sub_headings.append(len(body))
-            body.append(following)
-        opening = body[: sub_headings[0]] if sub_headings else body
-        content = [part for at, part in enumerate(body) if at not in sub_headings]
-        said = _words(opening) or _words(content) or _words(body)
+                parts.append((following, []))
+            else:
+                parts[-1][1].append(following)
+        said = _words(parts[0][1]) or {
+            word for title, part in parts for word in _words(part) or _words([title])
+        }
         if said <= {"none", "nothing"}:
             return None
         return "\n".join(body).strip()

@@ -218,6 +218,7 @@ class EntityTests(unittest.TestCase):
             ("#123 needs a decision\n## Next\nx", "#123 needs a decision"),
             ("---\n### Rotate the key", "---\n### Rotate the key"),
             ("none\n### Why\nall green", None),
+            ("### Decisions\nnone\n### Rotate the key", "### Decisions\nnone\n### Rotate the key"),
             ("### None", None),
             ("### Decisions\nnone", None),
             ("-", None),
