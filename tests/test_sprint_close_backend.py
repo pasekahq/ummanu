@@ -147,5 +147,5 @@ class ProductArchiveBackendTests(SprintFixture):
     def test_an_issue_filed_during_an_archive_is_refused(self) -> None:
         self.settle_issues()
         [refusal] = self.meanwhile(self.archive, self.file_issue)
-        self.assertIn("archived", refusal)
+        self.assertIn("requires an active Product", refusal)
         self.assertEqual(self.store.list_issues(product="ummanu"), [])

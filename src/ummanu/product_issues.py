@@ -596,19 +596,20 @@ class ProductIssueStore:
 
     def require_active_product(self, product_id: str) -> None:
         """Refuse an archived Product, and hold back an archive until the open transaction ends."""
-        if self._locked_product_state(product_id, "KEY SHARE") != "active":
+        state = self._hold_product(product_id, "KEY SHARE")
+        if state is None:
+            raise TaskError("not_found", f"product:{product_id} was not found", 2)
+        if state != "active":
             raise TaskError(
                 "validation", f"product:{product_id} is archived; it takes no open issue and no sprint", 2
             )
 
-    def _locked_product_state(self, product_id: str, lock: str) -> str:
-        """The state after every transaction that held the Product's row; `UPDATE` waits for `KEY SHARE`."""
+    def _hold_product(self, product_id: str, lock: str) -> str | None:
+        """The Product's state, its row locked until the transaction ends; `UPDATE` and `KEY SHARE` exclude each other."""
         rows = self.client._query(
             f"SELECT state FROM products WHERE product_id = %s FOR {lock}", (product_id,)
         )
-        if not rows:
-            raise TaskError("not_found", f"product:{product_id} was not found", 2)
-        return str(rows[0][0])
+        return str(rows[0][0]) if rows else None
 
     def list_issues(
         self, *, product: str | None = None, include_closed: bool = False
@@ -1260,7 +1261,7 @@ class ProductIssueStore:
                 raise TaskError("closed", f"{reference} is already archived", 3)
 
             def refuse_unsettled() -> None:
-                self._locked_product_state(product_id, "UPDATE")
+                self._hold_product(product_id, "UPDATE")
                 open_issues = self.list_issues(product=product_id)
                 if open_issues:
                     raise TaskError(
@@ -1357,8 +1358,8 @@ class ProductIssueStore:
             from ummanu.board.models import Actor, Issue, RelatedRefs
 
             def create() -> None:
-                if host.canon.event(request_id) is None:
-                    self.require_active_product(product)
+                # The host reads the Product's state after this.
+                self._hold_product(product, "KEY SHARE")
                 host.create(operation)
 
             try:

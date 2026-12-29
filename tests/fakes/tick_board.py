@@ -27,7 +27,7 @@ class CountingStore(SqlCardClient):
 
     def __init__(self, root):
         self.instance_dir = root
-        self._local = SimpleNamespace(depth=0)
+        self._local = SimpleNamespace(depth=0, on_commit=None)
         self.rows = {}
         self.meta = {}
         self.comments = {}
