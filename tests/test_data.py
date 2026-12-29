@@ -1705,7 +1705,7 @@ class ExportTests(unittest.TestCase):
             with (
                 mock.patch(
                     "ummanu.data.export_board",
-                    side_effect=lambda data_dir_arg, *, instance_dir: (
+                    side_effect=lambda data_dir_arg, *, instance_dir, snapshot: (
                         calls.append("board")
                         or data_module.DataExport(data_dir_arg / "board.json", 1, "board")
                     ),
@@ -1743,10 +1743,12 @@ class ExportTests(unittest.TestCase):
                     ),
                 ) as artifacts,
             ):
-                export_all(data_dir, instance_dir, copy_transcripts=True)
+                export_all(data_dir, instance_dir, copy_transcripts=True, snapshot=mock.sentinel.snapshot)
 
         self.assertEqual(calls, ["memory", "board", "runs", "transcripts", "artifacts"])
-        board.assert_called_once_with(data_dir, instance_dir=instance_dir)
+        board.assert_called_once_with(
+            data_dir, instance_dir=instance_dir, snapshot=mock.sentinel.snapshot
+        )
         transcripts.assert_called_once_with(data_dir, copy=True)
         artifacts.assert_called_once_with(data_dir)
         memory.assert_called_once_with(data_dir, instance_dir)

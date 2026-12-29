@@ -14,7 +14,7 @@ import re
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 from ummanu import _proc
 from ummanu._fsutil import sha256_file, write_text_atomic
@@ -75,14 +75,54 @@ def inspect_source(instance_dir: Path) -> tuple[BoardStoreConfig, dict[str, Any]
     }
 
 
-def create_dump(config: BoardStoreConfig, destination: Path, metadata: dict[str, Any]) -> dict[str, Any]:
-    """Dump the store and count its tables on one snapshot.
+class BoardSnapshot:
+    """The database snapshot of one board export, kept open until `create_dump` has read the same rows.
 
-    Restore compares against the counts, so a commit between count and dump would make the archive
-    unrestorable: one REPEATABLE READ transaction counts and stays open while `pg_dump` reads its snapshot.
+    Restore compares the export with the restored dump, so a commit between the two would make the
+    archive unrestorable. The export's own transaction is not kept: it ends with the export's locks.
+    """
+
+    def __init__(self, config: BoardStoreConfig) -> None:
+        self._config = config
+        self.connection: Any = None
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        if self.connection is not None:
+            self.connection.close()
+
+    def join(self, client: Any) -> None:
+        """Open a transaction on the snapshot of `client`'s open read transaction."""
+        import psycopg
+        from psycopg import sql
+
+        ((name,),) = client._query("SELECT pg_export_snapshot()")
+        try:
+            self.connection = psycopg.connect(self._config.for_role("owner").conninfo(), connect_timeout=5)
+            self.connection.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
+            self.connection.read_only = True
+            self.connection.execute(sql.SQL("SET TRANSACTION SNAPSHOT {}").format(sql.Literal(name)))
+        except psycopg.Error as exc:
+            raise PostgresRecoveryError(
+                "PostgreSQL board snapshot failed: " + str(exc).strip().splitlines()[0]
+            ) from None
+
+
+def create_dump(
+    config: BoardStoreConfig, destination: Path, metadata: dict[str, Any], snapshot: BoardSnapshot
+) -> dict[str, Any]:
+    """Dump the store and count its tables on the snapshot of the board export.
+
+    Restore compares against the counts too, so they are read in the transaction `pg_dump` takes its
+    snapshot from.
     """
     import psycopg
 
+    connection = snapshot.connection
+    if connection is None:
+        raise PostgresRecoveryError("the board export left no snapshot for the PostgreSQL dump")
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.parent.chmod(0o700)
     pgpass = destination.parent / ".pgpass"
@@ -90,31 +130,28 @@ def create_dump(config: BoardStoreConfig, destination: Path, metadata: dict[str,
         write_text_atomic(pgpass, _pgpass(config))
         pgpass.chmod(0o600)
         try:
-            with psycopg.connect(config.for_role("owner").conninfo(), connect_timeout=5) as connection:
-                connection.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
-                connection.read_only = True
-                snapshot = str(connection.execute("SELECT pg_export_snapshot()").fetchone()[0])
-                counts = _table_counts(connection)
-                args = _docker_client_args(destination.parent, pgpass.name) + [
-                    "pg_dump",
-                    "--host",
-                    config.host,
-                    "--port",
-                    str(config.port),
-                    "--username",
-                    config.owner_user,
-                    "--dbname",
-                    config.dbname,
-                    f"--snapshot={snapshot}",
-                    "--format=custom",
-                    "--data-only",
-                    "--no-owner",
-                    "--no-privileges",
-                    "--exclude-table=alembic_version",
-                    f"--file=/backup/{destination.name}",
-                ]
-                _run_client(args, "pg_dump")
-                connection.rollback()
+            name = str(connection.execute("SELECT pg_export_snapshot()").fetchone()[0])
+            counts = _table_counts(connection)
+            args = _docker_client_args(destination.parent, pgpass.name) + [
+                "pg_dump",
+                "--host",
+                config.host,
+                "--port",
+                str(config.port),
+                "--username",
+                config.owner_user,
+                "--dbname",
+                config.dbname,
+                f"--snapshot={name}",
+                "--format=custom",
+                "--data-only",
+                "--no-owner",
+                "--no-privileges",
+                "--exclude-table=alembic_version",
+                f"--file=/backup/{destination.name}",
+            ]
+            _run_client(args, "pg_dump")
+            connection.rollback()
         except psycopg.Error as exc:
             raise PostgresRecoveryError(
                 "PostgreSQL dump snapshot failed: " + str(exc).strip().splitlines()[0]
@@ -128,6 +165,7 @@ def create_dump(config: BoardStoreConfig, destination: Path, metadata: dict[str,
         version = _tool_version("pg_dump")
         return {
             **metadata,
+            "board_export_snapshot": True,
             "table_counts": counts,
             "tool_version": version,
             "bytes": destination.stat().st_size,

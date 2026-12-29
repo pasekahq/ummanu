@@ -349,8 +349,8 @@ class PostgresRecoveryIntegrationTests(unittest.TestCase):
         )
         client.connection.close()
 
-    def _exports(self, data_dir: Path, instance_dir: Path, **_kwargs) -> dict[str, DataExport]:
-        board = export_board(data_dir, instance_dir=instance_dir)
+    def _exports(self, data_dir: Path, instance_dir: Path, *, snapshot=None, **_kwargs) -> dict[str, DataExport]:
+        board = export_board(data_dir, instance_dir=instance_dir, snapshot=snapshot)
         (data_dir / "memory" / "export.ndjson").write_text("", encoding="utf-8")
         runs = data_dir / "runs"
         for name, body in (
@@ -741,6 +741,35 @@ class PostgresRecoveryIntegrationTests(unittest.TestCase):
         # Counts, then normalized parity against the restored store; either refusal raises.
         restore_postgres_backup(result.archive, self.target_instance)
         self.assertTrue((self.root / "target-data" / "postgres-restore.json").is_file())
+
+    def test_a_board_write_between_the_export_and_the_dump_leaves_a_restorable_archive(self) -> None:
+        self._seed()
+
+        def exports(data_dir: Path, instance_dir: Path, **kwargs) -> dict[str, DataExport]:
+            result = self._exports(data_dir, instance_dir, **kwargs)
+            client = SqlCardClient(self.source_config.for_role("app"), self.source_instance)
+            owner = TaskWriter(client, data_dir=data_dir)
+            owner.comment(
+                role="owner", actor="owner", reference="ummanu-2", body="late", request_id="late-comment"
+            )
+            client.connection.close()
+            return result
+
+        with (
+            mock.patch("ummanu.backup._claimed_workspace_from_cwd", return_value=None),
+            mock.patch("ummanu.backup._pipeline_status", return_value={"paused": False}),
+            mock.patch("ummanu.backup._pipeline_action", return_value=None),
+            mock.patch("ummanu.backup.export_all", side_effect=exports),
+        ):
+            (result,) = create_backups(self.source_instance)
+        self.assertEqual(verify_backup(result.archive).warnings, [])
+
+        restore_postgres_backup(result.archive, self.target_instance)
+        restored = SqlCardClient(self.target_config.for_role("read"), self.target_instance)
+        self.addCleanup(restored.close)
+        self.assertEqual(
+            restored._query("SELECT count(*) FROM requests WHERE request_id = %s", ("late-comment",)), [(0,)]
+        )
 
     def test_an_archive_restores_where_the_default_heads_differ(self) -> None:
         self._seed()

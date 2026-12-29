@@ -41,6 +41,7 @@ from ummanu.runtime.paths import PIPELINE_STATE_DIR
 from ummanu.tasks import TaskReader, task_audit_for
 
 if TYPE_CHECKING:
+    from ummanu.board.postgres_recovery import BoardSnapshot
     from ummanu.po.attachments import AttachmentInventory
     from ummanu.po.queue import QueueCapture
 
@@ -117,12 +118,13 @@ def export_board(
     instance_dir: Path,
     reader: TaskReader | None = None,
     sprint_client: Any = None,
+    snapshot: BoardSnapshot | None = None,
 ) -> DataExport:
     data_dir = data_dir.expanduser().resolve()
     board_dir = data_dir / "board"
     _ensure_dir(board_dir, "board data dir")
     cards, history, sprints, outbox, po, owner_events, queue, attachments = _read_board_cut(
-        data_dir, instance_dir, reader, sprint_client
+        data_dir, instance_dir, reader, sprint_client, snapshot
     )
     from ummanu.board.po_attachments_checkpoint import (
         ATTACHMENTS_CHECKPOINT_FILE,
@@ -343,6 +345,7 @@ def _read_board_cut(
     instance_dir: Path,
     reader: TaskReader | None,
     sprint_client: Any,
+    snapshot: BoardSnapshot | None = None,
 ) -> tuple[
     list[dict[str, Any]],
     list[dict[str, Any]],
@@ -358,7 +361,7 @@ def _read_board_cut(
     The PO queue's mutation boundary, which image publication shares, is taken before the bulk lane and
     the snapshot, held while the PO rows, the queue and the captured sessions' image list are read, and
     released before the other reads. Image bytes are read after the cut. The bulk lane covers reads only,
-    never publication or Git.
+    never publication or Git. `snapshot` joins the cut, for a dump of the same rows after it.
     """
     from ummanu.board.sql_cards import SqlCardClient
     from ummanu.dispatch.ownership import bulk_lane
@@ -392,6 +395,8 @@ def _read_board_cut(
                     data_dir, [row["session_id"] for row in po["po_sessions"]]
                 )
             capture_window.close()
+            if snapshot is not None and isinstance(client, SqlCardClient):
+                snapshot.join(client)
             audit_owner = task_audit_for(client, data_dir)
             audit = audit_owner.status()
             if not audit["ok"]:
@@ -863,10 +868,11 @@ def export_all(
     instance_dir: Path,
     *,
     copy_transcripts: bool = False,
+    snapshot: BoardSnapshot | None = None,
 ) -> dict[str, DataExport]:
     return {
         "memory": export_memory(data_dir, instance_dir),
-        "board": export_board(data_dir, instance_dir=instance_dir),
+        "board": export_board(data_dir, instance_dir=instance_dir, snapshot=snapshot),
         "runs": export_runs(data_dir),
         "transcripts": export_transcripts(data_dir, copy=copy_transcripts),
         "artifacts": export_artifacts(data_dir),

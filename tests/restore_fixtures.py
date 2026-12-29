@@ -28,6 +28,7 @@ ENGINE_DUMP_METADATA: dict[str, Any] = {
     "alembic_head": "0007_card_transport_key",
     "restore_purpose": "local recovery",
     "source_endpoint_id": "a" * 64,
+    "board_export_snapshot": True,
     "table_counts": {"tasks": 1},
 }
 #: A custom-format dump starts with this signature; verify reads nothing past it.
@@ -51,7 +52,7 @@ def fake_engine_dump() -> Iterator[mock.MagicMock]:
     is about the archive around the dump, so the dump is a fixed custom-format stand-in.
     """
 
-    def dump(_config: object, destination: Path, details: dict[str, Any]) -> dict[str, Any]:
+    def dump(_config: object, destination: Path, details: dict[str, Any], _snapshot: object) -> dict[str, Any]:
         destination.write_bytes(ENGINE_DUMP_BYTES)
         component = engine_dump_component()
         component.pop("path")

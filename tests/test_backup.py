@@ -17,6 +17,7 @@ from unittest import mock
 from tests.origin_checkpoint_fixtures import obligations, write_outbox
 from tests.restore_fixtures import (
     ENGINE_DUMP_BYTES,
+    ENGINE_DUMP_METADATA,
     _restore_card,
     _write_checksums,
     create_backup,
@@ -53,7 +54,7 @@ class BackupTests(unittest.TestCase):
                 pipeline_calls.append(action)
 
 
-            def fake_export_all(data_dir_arg, instance_dir_arg, *, copy_transcripts):
+            def fake_export_all(data_dir_arg, instance_dir_arg, *, copy_transcripts, snapshot):
                 self.assertFalse(copy_transcripts)
                 # Canon hangs off the repo root, so the export needs it.
                 self.assertEqual(Path(instance_dir_arg).resolve(), instance.resolve())
@@ -223,6 +224,21 @@ class BackupTests(unittest.TestCase):
             )
             self.assertNotIn(b"synthetic-raw-key", bodies)
             self.assertEqual(verify_backup(result.archive).warnings, [])
+
+    def test_an_archive_whose_dump_has_its_own_snapshot_is_warned_about(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _write_instance(root / "instance", root / "ummanu-data")
+            _write_export_surface(root / "ummanu-data")
+            with mock.patch.dict(ENGINE_DUMP_METADATA):
+                del ENGINE_DUMP_METADATA["board_export_snapshot"]
+                result = self._create_full(root / "instance", root / "ummanu-data")
+
+            verified = verify_backup(result.archive)
+
+        self.assertEqual(verified.code, 0, verified.findings)
+        [warning] = verified.warnings
+        self.assertIn("read at different moments", warning)
 
     def test_notes_named_like_generated_files_are_archived_and_verify(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -444,7 +460,7 @@ class BackupTests(unittest.TestCase):
                     raise OSError(errno.EXDEV, os.strerror(errno.EXDEV), str(source), None, str(destination))
                 return real_replace(source, destination, *args, **kwargs)
 
-            def fake_export_all(data_dir_arg, _instance_dir, *, copy_transcripts):
+            def fake_export_all(data_dir_arg, _instance_dir, *, copy_transcripts, snapshot):
                 _write_export_surface(data_dir_arg)
                 return {
                     name: DataExport(data_dir_arg / relative, 1, name)
@@ -1621,7 +1637,7 @@ class PostgresBackupPolicyTests(unittest.TestCase):
                 "table_counts": {"tasks": 1},
             }
 
-            def dump(_config, destination, details):
+            def dump(_config, destination, details, _snapshot):
                 destination.write_bytes(b"PGDMPtest")
                 return {**details, "tool_version": "(PostgreSQL) 16.10", "bytes": 9}
 

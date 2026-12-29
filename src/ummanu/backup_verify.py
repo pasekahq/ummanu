@@ -125,6 +125,12 @@ def _verify_plain_tar(path: Path) -> VerifyResult:
             f"archive contains the raw installation key ({KEY_RELATIVE}): "
             "whoever can read it can open every installation secret"
         )
+    # Archives made before the export and the dump shared one snapshot. The dump is not decoded here.
+    if policy.kind == "full" and not findings and not _dump_shares_export_snapshot(manifest):
+        warnings.append(
+            "the board export and the PostgreSQL dump were read at different moments and are not compared "
+            "here: restore-postgres refuses the archive if the board was written in between"
+        )
     transcript_copy_names = [
         name
         for name in sorted(names)
@@ -143,6 +149,10 @@ def _verify_plain_tar(path: Path) -> VerifyResult:
         warnings,
         manifest if isinstance(manifest, dict) else None,
     )
+
+
+def _dump_shares_export_snapshot(manifest: Any) -> bool:
+    return manifest["components"]["postgres_dump"].get("board_export_snapshot") is True
 
 
 def _policy_from_manifest(manifest: Any) -> BackupPolicy:

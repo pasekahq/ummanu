@@ -86,7 +86,12 @@ def create_backups(
     instance_file = config_file(instance_path.expanduser())
     pause_data_dir = _load_data_dir(instance_file).expanduser().resolve()
     data_dir = data_dir.expanduser().resolve() if data_dir else pause_data_dir
-    from ummanu.board.postgres_recovery import PostgresRecoveryError, inspect_source
+    from ummanu.board.postgres_recovery import (
+        BoardSnapshot,
+        PostgresRecoveryError,
+        create_dump,
+        inspect_source,
+    )
 
     try:
         postgres_config, postgres_metadata = inspect_source(instance_file.parent)
@@ -130,24 +135,30 @@ def create_backups(
                 raise RuntimeError("pipeline pause was not owned by backup create")
 
             init_layout(data_dir)
-            exports = export_all(data_dir, instance_file.parent, copy_transcripts=copy_transcripts)
-
             postgres_dump_path: Path | None = None
-            if "full" in kinds:
-                from ummanu.board.postgres_recovery import create_dump
-
-                # Staging lives beside the archives: the system temp directory may be another filesystem
-                # (EXDEV on the final rename) or, for the dump, invisible to the Docker daemon.
-                dump_staging = Path(
-                    tempfile.mkdtemp(prefix=DUMP_STAGING_PREFIX, suffix=STAGING_SUFFIX, dir=backups_dir)
+            # The pause stops only the pipeline: the owner and the PO still write to the board.
+            with BoardSnapshot(postgres_config) as snapshot:
+                exports = export_all(
+                    data_dir,
+                    instance_file.parent,
+                    copy_transcripts=copy_transcripts,
+                    snapshot=snapshot if "full" in kinds else None,
                 )
-                dump_staging.chmod(0o700)
-                temp_paths.append(dump_staging)
-                postgres_dump_path = dump_staging / "postgres.dump"
-                try:
-                    postgres_metadata = create_dump(postgres_config, postgres_dump_path, postgres_metadata)
-                except PostgresRecoveryError as exc:
-                    raise RuntimeError(str(exc)) from None
+                if "full" in kinds:
+                    # Staging lives beside the archives: the system temp directory may be another filesystem
+                    # (EXDEV on the final rename) or, for the dump, invisible to the Docker daemon.
+                    dump_staging = Path(
+                        tempfile.mkdtemp(prefix=DUMP_STAGING_PREFIX, suffix=STAGING_SUFFIX, dir=backups_dir)
+                    )
+                    dump_staging.chmod(0o700)
+                    temp_paths.append(dump_staging)
+                    postgres_dump_path = dump_staging / "postgres.dump"
+                    try:
+                        postgres_metadata = create_dump(
+                            postgres_config, postgres_dump_path, postgres_metadata, snapshot
+                        )
+                    except PostgresRecoveryError as exc:
+                        raise RuntimeError(str(exc)) from None
 
             staged: list[Path] = []
             for kind, final_archive in zip(kinds, final_archives, strict=True):

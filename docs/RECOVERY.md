@@ -681,10 +681,12 @@ engine-independent set, with the whole board, Done cards included. A `full` arch
 client; its manifest records source Alembic head, server/client version, table counts and purpose. The
 dump covers every board table, the owner events (`owner_events`) and the PO sessions, turns and feed
 included, so `restore-postgres` brings them back. The
-dump is taken after the pipeline pause, and its table counts are taken inside the same exported
-snapshot the dump reads, so rows the pause itself writes are in both or neither. `backup verify`
+dump is taken after the pipeline pause. The board export, the table counts and the dump read one
+database snapshot, so a comment or a PO turn written while the archive is made is in all of them or
+in none. `backup verify`
 checks the manifest's counts are well formed but does not decode the dump; `restore-postgres` is the
-check that the restored rows match them. It also reads the board export as `restore-board` does and
+check that the restored rows match them. An archive whose manifest does not record the shared snapshot
+(`board_export_snapshot`) gets a warning that `restore-postgres` may refuse it. It also reads the board export as `restore-board` does and
 reports one that `restore-board` would refuse on any target; `restore` still unpacks such an archive. No
 archive carries a database password, role secret, `board-store.env` or the memory model cache
 `memory/fastembed-cache` (the index rebuild downloads the model again). Of `secrets/` an archive
