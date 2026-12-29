@@ -70,6 +70,7 @@ from ummanu.dispatch.e2e_stage import (
     create_run_wait,
     identify_run,
     join_decision,
+    past_deadline,
     stage_request_id,
     store_failed,
     utcnow,
@@ -947,7 +948,7 @@ def _settle(
                 try:
                     _create_wait(runtime, project, carrier_ref, state, run)
                 except TaskError as exc:
-                    if store_failed(exc):
+                    if store_failed(exc) and not past_deadline(run):
                         raise
                     _close(
                         run,

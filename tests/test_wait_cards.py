@@ -901,6 +901,20 @@ class TargetReachedTests(DispatcherCase):
         )
         self.assertEqual(result["summary"], "ummanu-7 reached blocked at 2026-09-27T12:10:00Z and is now ready")
 
+    def test_a_result_names_the_column_a_card_moved_on_to_and_an_unreadable_audit_is_an_error(self) -> None:
+        self.arrange(
+            spec(card="ummanu-7", states="blocked,done"), plain_doc("ummanu-7", state="validate")
+        )
+        self.claim()
+        self.board.transition("ummanu-7", "blocked", "2026-09-27T12:10:00Z")
+        self.board.transition("ummanu-7", "ready", "2026-09-27T12:10:20Z")
+        with mock.patch.object(self.board, "events", side_effect=TaskError("backend_unavailable", "down", 1)):
+            self.assertEqual(self.tick()["action"], "wait-waiting")
+        self.assertIn("audit of card ummanu-7 could not be read", self.board.wait_state().error)
+        self.board.transition("ummanu-7", "done", "2026-09-27T12:15:00Z")
+        self.tick()
+        self.assertTrue(self.board.wait_state().result["summary"].endswith("and is now done"))
+
     def test_the_first_terminal_fact_stands(self) -> None:
         self.arrange(
             spec(returns=(f"po-session:{SESSION}",)),

@@ -397,14 +397,19 @@ def _observe_card(runtime: Any, spec: WaitSpec, state: WaitState, now: datetime)
     column = str(card.get("state") or "")
     # The first entry since the wait was created counts, also when the card has left the state again: a
     # tick may come too late to see it there.
-    reached, entered = _first_entry(runtime, spec)
+    try:
+        reached, entered = _first_entry(runtime, spec)
+    except TaskError as exc:
+        if column not in target.states:
+            raise _Transient(f"the audit of card {target.ref} could not be read: {exc.message}") from None
+        reached = entered = ""
     if not reached:
         if column not in target.states:
             _observed(state, f"{target.ref} is {column}", now)
             return None
         reached, entered = column, _entered_at(runtime, target.ref, column)
     summary = f"{target.ref} reached {reached}"
-    if column not in target.states:
+    if column != reached:
         summary += f" at {entered} and is now {column}"
     _observed(state, summary, now)
     return _Candidate(
@@ -418,18 +423,17 @@ def _observe_card(runtime: Any, spec: WaitSpec, state: WaitState, now: datetime)
 
 def _first_entry(runtime: Any, spec: WaitSpec) -> tuple[str, str]:
     """The first of the target states the card entered after the wait was created, and when; or empty."""
-    try:
-        events = runtime.audit.events(spec.target.ref)
-    except TaskError:
-        return "", ""
     created = parse_utc(spec.created_at, "created_at")
-    for event in events:
+    for event in runtime.audit.events(spec.target.ref, since=created):
         moved = recorded_card_transition(event)
         if moved is None or moved[1] not in spec.target.states:
             continue
         entered = str(event.get("occurred_at") or "")
-        if entered and not _not_after(entered, created):
-            return moved[1], entered
+        try:
+            if parse_utc(entered, "occurred_at") >= created:
+                return moved[1], entered
+        except WaitSpecError:
+            continue
     return "", ""
 
 

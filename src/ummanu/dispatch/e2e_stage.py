@@ -488,6 +488,15 @@ def store_failed(exc: TaskError) -> bool:
     return exc.code in {"backend_unavailable", "backend_error", "po_store_unavailable", "audit_pending"}
 
 
+def past_deadline(run: E2eRun) -> bool:
+    """Whether the run's own deadline, counted from its dispatch, has passed without a wait card."""
+    try:
+        dispatched = wait_card.parse_utc(run.intent_at, "intent_at")
+        return utcnow() >= dispatched + wait_card.parse_duration(run.deadline, "deadline")
+    except wait_card.WaitSpecError:
+        return True
+
+
 def join_decision(runtime: Any, decision: str, ref: str, body: str) -> None:
     """Say once on a budget decision that `ref` waits on it too.
 
@@ -554,7 +563,7 @@ def _settle_run(
             try:
                 _create_wait(runtime, task, state, run)
             except TaskError as exc:
-                if store_failed(exc):
+                if store_failed(exc) and not past_deadline(run):
                     raise
                 _close(
                     run,
@@ -1256,7 +1265,9 @@ def _budget_recheck(
         records,
         payload,
         request_id="-".join(
-            request_token(part) for part in ("dispatcher", "e2e-budget-declined", ref, waiting.decision)
+            request_token(part)
+            # The start of the wait: a card that comes back to the same decision is Blocked again.
+            for part in ("dispatcher", "e2e-budget-declined", ref, waiting.decision, waiting.since)
         ),
         reason=(
             f"No e2e run is dispatched: the e2e budget ({budget} runs) is spent, and the decision "

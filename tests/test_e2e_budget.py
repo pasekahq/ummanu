@@ -449,6 +449,24 @@ class SprintBudgetStageTests(BudgetStageFixture, unittest.TestCase):
         self.assertNotIn("mark", card.get("e2e") or {})
         self.assertEqual(len(self.host.dispatches), 3)
 
+    def test_a_card_that_comes_back_to_a_refused_budget_is_blocked_again(self) -> None:
+        decision = self.spent_with_a_pending_decision()
+        self.hand_to_owner(decision)
+        self.writer.complete(
+            role="po",
+            actor="po",
+            reference=decision,
+            kind="decision",
+            body=DECISION_BODY.format("No more runs."),
+            request_id="po-complete",
+        )
+        for minutes, digit in ((0, "4"), (10, "5"), (20, "5")):
+            self.board.move(self.board.key_of(OTHER), "validate")
+            with self.settled(minutes=minutes):
+                outcomes = [self.stage(OTHER, _sha(digit)) for _ in range(1 if not minutes else 2)]
+            self.assertEqual(outcomes[-1]["status"], "blocked", outcomes)
+            self.assertEqual(self.reader.show(OTHER)["state"], "blocked", f"after {minutes} minutes")
+
     def test_a_crash_between_the_charge_and_the_post_is_recovered_and_not_charged_again(self) -> None:
         self.arrange()
         self.to_green_review()

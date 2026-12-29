@@ -119,8 +119,9 @@ same card. The entry records its ref. The wait card is on the board and in the c
 No other poller exists: the wait card reads the run, and the stage reads only the wait's frozen result,
 copying it into the entry. A store that does not take the wait card (`backend_unavailable`,
 `backend_error`, `po_store_unavailable`, `audit_pending`) leaves the run open, and the next tick creates
-the card under the same request id; any other refusal closes the run and Blocks the card. The decision
-card of a spent budget follows the same rule.
+the card under the same request id, until the adapter's deadline, counted from the dispatch, has passed;
+any other refusal closes the run and Blocks the card. A store that does not take the decision card of a
+spent budget is asked again on the next tick too.
 
 **Outcomes.**
 
@@ -200,7 +201,7 @@ another commit joins again); no second decision is cut. Each tick the stage re-c
   attempt finds the budget spent again and waits on the decision of the new generation;
 - the decision is Done and the budget was not raised: the mark is cleared and the
   card is Blocked with the decision's completion text (`blocked_reason: other`, request id
-  `dispatcher-e2e-budget-declined-<card>-<decision>`): the exhausted budget and completed-without-grant
+  `dispatcher-e2e-budget-declined-<card>-<decision>-<start of the wait>`): the exhausted budget and completed-without-grant
   disposition prevent another run, so no worker round is charged. This does not infer an owner answer;
 - otherwise it keeps waiting.
 

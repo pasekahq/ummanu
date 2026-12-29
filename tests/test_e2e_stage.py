@@ -450,6 +450,19 @@ class E2eStageTests(E2eStageFixture, unittest.TestCase):
         self.assertEqual([card["ref"] for card in self.wait_cards()], [self.wait_ref()])
         self.assertEqual(len(self.host.dispatches), 1)
 
+    def test_a_store_that_never_takes_the_wait_card_ends_the_run_at_its_deadline(self) -> None:
+        self.arrange()
+        self.to_green_review()
+        failure = TaskError("backend_error", "no", 1)
+        with mock.patch.object(TaskWriter, "create", side_effect=failure):
+            with self.assertRaises(TaskError):
+                self.tick()
+            with self.settled(minutes=119), self.assertRaises(TaskError):
+                self.tick()
+            with self.settled(minutes=121):
+                blocked = self.tick()
+        self.assertBlockedAsInfrastructure(blocked, "its wait card could not be created")
+
     def test_a_refused_wait_card_ends_the_run(self) -> None:
         self.wait_create_fails_once("validation")
         self.assertBlockedAsInfrastructure({"status": "blocked"}, "its wait card could not be created")
