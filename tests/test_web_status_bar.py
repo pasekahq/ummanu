@@ -798,7 +798,7 @@ class BarRefreshTests(RouteFixture):
             "|| active.tagName === 'SELECT')) return;"
         )
         typed = script.index("for (const field of document.querySelectorAll(")
-        selector = re.search(r"querySelectorAll\('([^']+)'\)\) if \(field\.value\) return;", script)
+        selector = re.search(r"querySelectorAll\('([^']+)'\)\) if \(field\.value !== field\.defaultValue\) return;", script)
         assert selector is not None
         self.assertIn("textarea", selector.group(1))
         self.assertIn("input:not([type])", selector.group(1))
@@ -1043,7 +1043,7 @@ class RefreshGuardCoversTypedSecretsTests(RouteFixture):
 
     def selector(self) -> str:
         found = re.search(
-            r"querySelectorAll\('([^']+)'\)\) if \(field\.value\) return;", page_assets._REFRESH_SCRIPT
+            r"querySelectorAll\('([^']+)'\)\) if \(field\.value !== field\.defaultValue\) return;", page_assets._REFRESH_SCRIPT
         )
         assert found is not None
         return found.group(1)

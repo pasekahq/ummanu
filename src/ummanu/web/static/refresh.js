@@ -2,8 +2,9 @@
 // Reload every 30 s while nobody is typing, which is what keeps the bottom bar's numbers current
 // on a page nobody touches. Every switch carrying data-refresh-toggle is the same switch -- the
 // bar has one on every page, the dashboard keeps its own -- and the choice is this browser's and is
-// remembered. The guard is the point and is never loosened: focus in a field, or any field holding
-// typed content, cancels the reload, so a half-written /po message is never discarded by it -- and
+// remembered. The guard is the point and is never loosened: focus in a field, any field holding other
+// text than the page came with, or an image attached to a /po message cancels the reload, so a
+// half-written message is never discarded by it -- and
 // a password field counts, because the /po login page's token is typed into one and a tick that
 // cleared it would be the same loss with none of the text on screen to retype from.
 (() => {
@@ -21,7 +22,8 @@
   function reloadIfIdle() {
     const active = document.activeElement;
     if (active && (active.tagName === 'TEXTAREA' || active.tagName === 'INPUT' || active.tagName === 'SELECT')) return;
-    for (const field of document.querySelectorAll('textarea, input[type=text], input[type=password], input[type=search], input[type=email], input[type=url], input[type=number], input:not([type])')) if (field.value) return;
+    for (const field of document.querySelectorAll('textarea, input[type=text], input[type=password], input[type=search], input[type=email], input[type=url], input[type=number], input:not([type])')) if (field.value !== field.defaultValue) return;
+    if (document.querySelector('#po-attached li')) return;
     window.location.reload();
     return true;
   }

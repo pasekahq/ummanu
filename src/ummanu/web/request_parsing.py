@@ -12,12 +12,8 @@ from urllib.parse import parse_qs
 from ummanu.web.routes import FORM_BODY, IMAGE_BODY, Route
 from ummanu.webproto.errors import ValidationRefused
 from ummanu.webproto.journal import DEFAULT_LIMIT, MAX_LIMIT
-from ummanu.webproto.po_ops import MAX_ATTACHMENT_BYTES
 from ummanu.webproto.reads import TASK_SNAPSHOT_EVENTS
 from ummanu.webproto.sprint_reads import NONE_SPELLING
-
-#: The largest request body read; every accepted body is a handful of short fields.
-MAX_BODY_BYTES = 64 * 1024
 
 #: The executor selects' "observer chooses" option; :func:`_pin` turns it into `None` (unpinned).
 EXECUTOR_UNPINNED = ""
@@ -57,9 +53,9 @@ def _payload(route: Route, raw: bytes) -> dict[str, Any]:
     """The body of this request, decoded the way this route says its clients send one."""
     if route.method != "POST":
         return {}
+    if len(raw) > route.max_bytes:
+        raise ValidationRefused(f"this request body is larger than the {route.max_bytes} bytes accepted here")
     if route.body == IMAGE_BODY:
-        if len(raw) > MAX_ATTACHMENT_BYTES:
-            raise ValidationRefused(f"an attachment is at most {MAX_ATTACHMENT_BYTES} bytes")
         return {"data": raw}
     return _form(raw) if route.body == FORM_BODY else _body(raw)
 
@@ -70,8 +66,6 @@ def _form(raw: bytes) -> dict[str, Any]:
     Repeated fields are lists. Blank values are kept: an empty executor select means "observer
     chooses", which must differ from an absent field.
     """
-    if len(raw) > MAX_BODY_BYTES:
-        raise ValidationRefused(f"this request body is larger than the {MAX_BODY_BYTES} bytes accepted here")
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError as exc:
@@ -80,8 +74,6 @@ def _form(raw: bytes) -> dict[str, Any]:
 
 
 def _body(raw: bytes) -> dict[str, Any]:
-    if len(raw) > MAX_BODY_BYTES:
-        raise ValidationRefused(f"this request body is larger than the {MAX_BODY_BYTES} bytes accepted here")
     if not raw.strip():
         raise ValidationRefused("this route takes a JSON object body")
     try:

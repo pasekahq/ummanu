@@ -13,9 +13,32 @@ const form = document.getElementById('po-send');
 // so it is looked up by that association and not only inside the form.
 const button = document.querySelector('button[form="po-send"]');
 let submitted = false;
+// Images picked or pasted and not yet stored, whether a send waits for them, and why one was lost.
+let uploading = 0;
+let held = false;
+let lost = '';
+// The size of the form as the browser will encode it, where a line break is two characters.
+function encodedSize() {
+  const fields = new URLSearchParams();
+  for (const [name, value] of new FormData(form)) fields.append(name, value.replace(/\r?\n/g, '\r\n'));
+  return fields.toString().length;
+}
 if (form) {
   form.addEventListener('submit', (event) => {
     if (submitted) { event.preventDefault(); return; }
+    if (uploading) {
+      event.preventDefault();
+      held = true;
+      say('the message is sent when the image is uploaded');
+      return;
+    }
+    const size = encodedSize();
+    const most = Number(form.dataset.maxBytes);
+    if (size > most) {
+      event.preventDefault();
+      say('not sent: the message takes ' + size + ' bytes as a form and at most ' + most + ' are accepted; shorten it or send it in parts');
+      return;
+    }
     submitted = true;
     if (button) button.disabled = true;
   });
@@ -25,7 +48,7 @@ if (form && draft) {
     if (event.key !== 'Enter' || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return;
     if (event.isComposing || event.keyCode === 229) return;
     event.preventDefault();
-    if (submitted || (!draft.value.trim() && !attachedCount())) return;
+    if (submitted || (!draft.value.trim() && !attachedCount() && !uploading)) return;
     form.requestSubmit();
   });
 }
@@ -35,20 +58,22 @@ function say(text) { if (status) status.textContent = text; }
 const attached = document.getElementById('po-attached');
 const picker = document.getElementById('po-image');
 function attachedCount() { return attached ? attached.querySelectorAll('input[name="attachment"]').length : 0; }
+// The image's list item stands there from the start of its upload.
 async function attach(file) {
-  if (!attached || !file || !file.type.startsWith('image/')) return;
-  say('uploading ' + (file.name || 'image') + '...');
+  const item = document.createElement('li');
+  item.textContent = 'uploading ' + (file.name || 'image') + '...';
+  attached.append(item);
+  say(item.textContent);
   let answer;
   try {
     const response = await fetch('/po/sessions/' + encodeURIComponent(SESSION) + '/attachments', {
       method: 'POST', body: file, headers: { 'Content-Type': file.type },
     });
     answer = await response.json();
-    if (!response.ok) { say('the image was not attached: ' + ((answer.error && answer.error.message) || response.status)); return; }
-  } catch (error) { say('the image was not attached: ' + ((error && error.message) || 'network error')); return; }
-  if (attached.querySelector('input[value="' + answer.name + '"]')) { say('this image is already attached'); return; }
+    if (!response.ok) { item.remove(); lost = 'the image was not attached: ' + ((answer.error && answer.error.message) || response.status); return; }
+  } catch (error) { item.remove(); lost = 'the image was not attached: ' + ((error && error.message) || 'network error'); return; }
+  if (attached.querySelector('input[value="' + answer.name + '"]')) { item.remove(); say('this image is already attached'); return; }
   const source = '/po/sessions/' + encodeURIComponent(SESSION) + '/attachments/' + encodeURIComponent(answer.name);
-  const item = document.createElement('li');
   const field = document.createElement('input');
   field.type = 'hidden'; field.name = 'attachment'; field.value = answer.name;
   const image = document.createElement('img');
@@ -56,13 +81,29 @@ async function attach(file) {
   const remove = document.createElement('button');
   remove.type = 'button'; remove.className = 'quiet'; remove.textContent = 'remove';
   remove.addEventListener('click', () => item.remove());
-  item.append(field, image, remove);
-  attached.append(item);
+  item.replaceChildren(field, image, remove);
   say('image attached');
+}
+// A send asked for meanwhile goes out after the last upload, unless an image was lost: then the owner decides.
+async function attachAll(files) {
+  if (!attached) return;
+  const images = files.filter((file) => file.type.startsWith('image/'));
+  uploading += images.length;
+  for (const file of images) {
+    await attach(file);
+    uploading -= 1;
+  }
+  if (uploading) return;
+  const waited = held;
+  const reason = lost;
+  held = false;
+  lost = '';
+  if (reason) say(reason + (waited ? '; the message was not sent' : ''));
+  else if (waited) form.requestSubmit();
 }
 if (picker) {
   picker.addEventListener('change', async () => {
-    for (const file of [...picker.files]) await attach(file);
+    await attachAll([...picker.files]);
     picker.value = '';
   });
 }
@@ -71,7 +112,7 @@ if (draft) {
     const files = [...((event.clipboardData && event.clipboardData.files) || [])].filter((file) => file.type.startsWith('image/'));
     if (!files.length) return;
     event.preventDefault();
-    for (const file of files) await attach(file);
+    await attachAll(files);
   });
 }
 // The polling baseline is what a page shows, carried by its #po-turn-state: the turn count, the last

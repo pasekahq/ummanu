@@ -30,9 +30,9 @@ addEventListener('message', (event) => {
 });
 </script><pre id="answers"></pre>FRAMES</body>"""
 
-_PROBE = """<script>addEventListener('load', () => {
+_PROBE = """<script>addEventListener('load', async () => {
   const answer = {width: WIDTH};
-  try { answer.value = (() => {PROBE})(); } catch (error) { answer.error = String(error.stack || error); }
+  try { answer.value = await (async () => {PROBE})(); } catch (error) { answer.error = String(error.stack || error); }
   parent.postMessage(answer, '*');
 });</script></body>"""
 
@@ -51,7 +51,7 @@ def require_browser() -> str:
 
 
 def measure(browser: str, page: str, probe: str, widths: tuple[int, ...]) -> dict[int, Any]:
-    """What `probe`, a JavaScript function body, returns on `page` once loaded at each width."""
+    """What `probe`, a JavaScript async function body, returns on `page` once loaded at each width."""
     with tempfile.TemporaryDirectory(prefix="browser-layout-", ignore_cleanup_errors=True) as temporary:
         root = Path(temporary)
         frames = []

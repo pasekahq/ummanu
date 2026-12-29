@@ -7,12 +7,19 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from ummanu.webproto.po_ops import MAX_ATTACHMENT_BYTES
+
 #: Route body encodings: a JSON object (programs) or a submitted form (browsers; the sprint form's
 #: request id lives in the markup, so a double click or retry is one sprint).
 JSON_BODY = "json"
 FORM_BODY = "form"
-#: The raw bytes of one image, up to `MAX_ATTACHMENT_BYTES`.
+#: The raw bytes of one image.
 IMAGE_BODY = "image"
+
+#: The largest body of an ordinary route: a handful of short fields.
+MAX_BODY_BYTES = 64 * 1024
+#: The largest form of one PO message. A form spells a non-Latin letter in six bytes or more.
+MAX_MESSAGE_FORM_BYTES = 512 * 1024
 
 
 @dataclass(frozen=True, slots=True)
@@ -29,6 +36,8 @@ class Route:
     body: str = JSON_BODY
     #: Page routes render a refusal as a page with the same status.
     page: bool = False
+    #: The most bytes a request body may carry.
+    max_bytes: int = MAX_BODY_BYTES
 
     @property
     def segments(self) -> tuple[str, ...]:
@@ -80,9 +89,24 @@ ROUTES: tuple[Route, ...] = (
     Route("GET", "/po", "po_page", "po.po_overview", page=True),
     Route("POST", "/po/sessions", "po_create", "po.po_create_session", body=FORM_BODY, page=True),
     Route("GET", "/po/sessions/{session}", "po_session_page", "po.po_session", page=True),
-    Route("POST", "/po/sessions/{session}/messages", "po_send", "po.po_send", body=FORM_BODY, page=True),
+    Route(
+        "POST",
+        "/po/sessions/{session}/messages",
+        "po_send",
+        "po.po_send",
+        body=FORM_BODY,
+        page=True,
+        max_bytes=MAX_MESSAGE_FORM_BYTES,
+    ),
     # The composer's script uploads a pasted or picked image here before the message names it.
-    Route("POST", "/po/sessions/{session}/attachments", "po_attach", "po.po_attach", body=IMAGE_BODY),
+    Route(
+        "POST",
+        "/po/sessions/{session}/attachments",
+        "po_attach",
+        "po.po_attach",
+        body=IMAGE_BODY,
+        max_bytes=MAX_ATTACHMENT_BYTES,
+    ),
     Route("GET", "/po/sessions/{session}/attachments/{name}", "po_attachment", "po.po_attachment"),
     Route("POST", "/po/sessions/{session}/stop", "po_stop", "po.po_stop", body=FORM_BODY, page=True),
     Route("POST", "/po/sessions/{session}/close", "po_close", "po.po_close", body=FORM_BODY, page=True),

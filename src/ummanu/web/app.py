@@ -20,7 +20,6 @@ from ummanu.web import pages
 from ummanu.web.doctor import DoctorLayer
 from ummanu.web.origin import cross_origin_reason
 from ummanu.web.request_parsing import (
-    MAX_BODY_BYTES,
     _all,
     _blank_submission,
     _decisions,
@@ -42,7 +41,7 @@ from ummanu.web.request_parsing import (
 from ummanu.web.responses import Response, _html, _json, _redirect
 from ummanu.web.routes import (
     CODEX_RESET_FIELDS,
-    IMAGE_BODY,
+    MAX_BODY_BYTES,
     OWNER_EVENT_FIELDS,
     PAUSE_DRAIN_FIELDS,
     PAUSE_RESUME_FIELDS,
@@ -66,7 +65,6 @@ from ummanu.web.statuses import status_for
 from ummanu.webproto.errors import OperationPending, ReadError, RuntimeUnavailable, ValidationRefused
 from ummanu.webproto.journal import MAX_LIMIT
 from ummanu.webproto.owner_events import OwnerEventLayer
-from ummanu.webproto.po_ops import MAX_ATTACHMENT_BYTES
 
 PO_NOT_SERVED = "this web process was built without the PO layers, so /po is not served"
 PROVIDER_OPS_NOT_BUILT = "this web process was built without the provider operation layer"
@@ -219,9 +217,9 @@ class WebApp:
         }
 
     def body_limit(self, method: str, path: str) -> int:
-        """The most bytes the body of this request may carry: an image route's, else a form's."""
+        """The most bytes the body of this request may carry."""
         route, _ = self.match(method, path)
-        return MAX_ATTACHMENT_BYTES if route is not None and route.body == IMAGE_BODY else MAX_BODY_BYTES
+        return MAX_BODY_BYTES if route is None else route.max_bytes
 
     # -- read routes -----------------------------------------------------------------------
 
@@ -898,6 +896,11 @@ def _keeps_request_id(exc: ReadError) -> bool:
 
 
 def _owner_read_feedback(marked: int, document: dict[str, Any]) -> str:
+    if document["source"]["state"] != "available":
+        return (
+            f"Marked {marked} notices read; the events that remain could not be counted: "
+            f"{document['source']['reason']}"
+        )
     held = document["held_count"]
     needs = document["needs_owner_count"]
     return (

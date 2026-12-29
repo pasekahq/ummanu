@@ -13,8 +13,11 @@ function keptId(key, content) {
   return id;
 }
 function forgetId(key) { sessionStorage.removeItem('ummanu.web.request.' + key); }
-async function postJson(url, body) {
-  const response = await fetch(url, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(body)});
+// `retry` tells the reader what to do when no answer came and the outcome is unknown.
+async function postJson(url, body, retry) {
+  let response;
+  try { response = await fetch(url, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(body)}); }
+  catch (error) { return {ok: false, status: 0, answer: {error: {code: 'no answer', message: 'the connection failed, so it is not known whether this was done; ' + retry}}}; }
   let answer = null;
   try { answer = await response.json(); } catch (error) { answer = {error: {code: 'unreadable', message: 'the answer was not JSON (' + response.status + ')'}}; }
   return {ok: response.ok, status: response.status, answer: answer};
@@ -35,7 +38,7 @@ for (const form of document.querySelectorAll('form.act')) form.addEventListener(
   if (kind === 'close' && !window.confirm('Close this sprint? Its remaining cards and issues get the decisions stated, and the closeout is written.')) return;
   body.request_id = keptId(key, JSON.stringify(body));
   tell(out, 'sending...', false);
-  const result = await postJson(form.dataset.action, body);
+  const result = await postJson(form.dataset.action, body, 'sending the same again is safe, it repeats the same request');
   if (!result.ok) { tell(out, result.answer.error.code + ': ' + result.answer.error.message, true); return; }
   forgetId(key);
   const answer = result.answer;
@@ -52,7 +55,7 @@ for (const form of document.querySelectorAll('form.pause')) form.addEventListene
   const body = {};
   for (const field of form.elements) if (field.name) body[field.name] = field.value;
   tell(out, 'sending...', false);
-  const result = await postJson(form.dataset.action, body);
+  const result = await postJson(form.dataset.action, body, 'reload the page to see the state of the pipeline');
   if (!result.ok) { tell(out, result.answer.error.code + ': ' + result.answer.error.message, true); return; }
   const answer = result.answer;
   tell(out, (answer.outcome || answer.kind || 'done') + (answer.state && answer.state.mode ? ' — ' + answer.state.mode : '') + '; reloading', false);

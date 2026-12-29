@@ -394,7 +394,7 @@ class PoWebOperationTests(unittest.TestCase):
         for line in (
             "if (event.key !== 'Enter' || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return;",
             "if (event.isComposing || event.keyCode === 229) return;",
-            "if (submitted || (!draft.value.trim() && !attachedCount())) return;",
+            "if (submitted || (!draft.value.trim() && !attachedCount() && !uploading)) return;",
             "form.requestSubmit();",
             "if (submitted) { event.preventDefault(); return; }",
             "if (button) button.disabled = true;",

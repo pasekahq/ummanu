@@ -690,6 +690,17 @@ class WebTests(unittest.TestCase):
         self.assertEqual(self.post(f"/owner-events/{held.id}/read").status, 409)
         self.assertEqual(self.post(f"/owner-events/{steward.id}/read").status, 303)
 
+    def test_marking_is_reported_when_the_store_fails_before_the_rest_is_counted(self) -> None:
+        with mock.patch.object(self.store, "snapshot", side_effect=OwnerEventsUnavailable("the store went away")):
+            result = self.layer.mark_all_read()
+            response = self.post("/owner-events/read-all")
+            page = self.get("/owner-events", "marked=3")
+        self.assertEqual((result["marked"], result["remaining"], result["held_count"]), (3, None, None))
+        self.assertEqual((response.status, response.headers["Location"]), (303, "/owner-events?marked=0"))
+        self.assertIn("Marked 3 notices read", page)
+        self.assertIn("could not be counted: the store went away", page)
+        self.assertEqual(self.layer.owner_event_list()["notice_count"], 0)
+
     def test_the_bell_leads_to_the_unread_view_in_every_state(self) -> None:
         def bell_href() -> str:
             [href] = re.findall(r'<a class="bell[^"]*" id="owner-bell" href="([^"]*)"', self.get("/doctor"))

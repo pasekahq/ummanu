@@ -100,8 +100,8 @@ tail of its terminal and its journal.
 Card pages carry a comment and a move with reason (a second reason past the sprint's reservation); sprint
 pages carry a comment and, when open, the close. All post to the routes in
 [Protocols](../protocols/web.md#routes) as role `po`, actor `web`. There is no browser `decide`. Every page reloads
-every 30 seconds unless a field has focus or holds typed text — a half-written `/po` message is never
-discarded by it, and a password field counts, so the `/po` token being typed in is never cleared by a
+every 30 seconds unless a field has focus or holds other text than the page came with, or an image is
+attached to an unsent `/po` message — a half-written message is never discarded by it, and a password field counts, so the `/po` token being typed in is never cleared by a
 tick; the checkbox on the bottom bar turns the reload off. A page rendered as the answer to a POST — a refusal, normally — carries no reload at
 all, because reloading one is the browser offering to send the submission again.
 

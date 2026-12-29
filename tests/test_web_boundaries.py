@@ -11,12 +11,13 @@ from http.client import HTTPConnection, HTTPResponse
 from pathlib import Path
 from threading import Thread
 from unittest import mock
+from urllib.parse import urlencode
 
 from tests.web_fakes import Recording
 from ummanu.web import page_shell
 from ummanu.web.app import WebApp
-from ummanu.web.request_parsing import MAX_BODY_BYTES
 from ummanu.web.responses import Response
+from ummanu.web.routes import MAX_BODY_BYTES, MAX_MESSAGE_FORM_BYTES
 from ummanu.web.server import build_server
 from ummanu.webproto import command_reads, pause_reads
 from ummanu.webproto.po_ops import MAX_ATTACHMENT_BYTES
@@ -125,12 +126,34 @@ class BodyFramingTests(unittest.TestCase):
 
 
 class BodyLimitTests(unittest.TestCase):
-    def test_only_the_image_upload_route_reads_a_body_larger_than_a_form(self) -> None:
+    def test_only_an_image_and_a_po_message_may_be_larger_than_a_short_form(self) -> None:
         app = WebApp(*(Recording() for _ in range(8)))
         self.assertEqual(app.body_limit("POST", "/po/sessions/s-1/attachments"), MAX_ATTACHMENT_BYTES)
-        for method, path in (("POST", "/po/sessions/s-1/messages"), ("POST", "/api/pause/drain"), ("POST", "/nowhere")):
+        self.assertEqual(app.body_limit("POST", "/po/sessions/s-1/messages"), MAX_MESSAGE_FORM_BYTES)
+        for method, path in (("POST", "/po/sessions/s-1/title"), ("POST", "/api/pause/drain"), ("POST", "/nowhere")):
             with self.subTest(path=path):
                 self.assertEqual(app.body_limit(method, path), MAX_BODY_BYTES)
+
+    def test_a_long_cyrillic_po_message_arrives_whole(self) -> None:
+        po = Recording()
+        server = build_server(WebApp(*(Recording() for _ in range(8)), po=po), port=0)
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        connection = HTTPConnection(*server.server_address, timeout=10)
+        self.addCleanup(connection.close)
+        text = "я" * 20_000
+        connection.request(
+            "POST",
+            "/po/sessions/s-1/messages",
+            urlencode({"request_id": "r-1", "text": text}),
+            {"Content-Type": "application/x-www-form-urlencoded"},
+        )
+        self.assertEqual(connection.getresponse().status, 303)
+        [(name, arguments)] = po.calls
+        self.assertEqual((name, arguments["text"]), ("po_send", text))
 
 
 class SourceBoundaryTests(unittest.TestCase):

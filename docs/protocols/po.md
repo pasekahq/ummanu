@@ -205,7 +205,8 @@ newest first, each with its class badge (`needs the owner`, `notice`, `stalled`)
 rows highlighted. `?unread=1` from an older link, or any other value, is the unread default. A
 notice's "Mark read" posts `/owner-events/{id}/read`; "Mark all notices read" posts
 `/owner-events/read-all`; both return to the view they were pressed from, and bulk read displays the marked notice count, all remaining needs_owner events, the held count and the
-unheld count that can be read individually (including steward escalations). A board without the table lists no events, with the source `unavailable`, and
+unheld count that can be read individually (including steward escalations), or says that they could not be
+counted when the store fails after the write. A board without the table lists no events, with the source `unavailable`, and
 refuses the two writes (503). From a terminal: `ummanu owner-events list`
 ([Operations](../operations/owner-events.md#owner-events)).
 

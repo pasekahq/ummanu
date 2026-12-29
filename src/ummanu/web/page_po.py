@@ -30,6 +30,7 @@ from ummanu.web.page_parts import (
 )
 from ummanu.web.page_shell import _page
 from ummanu.web.page_values import _mapping
+from ummanu.web.routes import MAX_MESSAGE_FORM_BYTES
 
 PO_NOTICE = (
     "the PO head runs Claude or Codex with full permissions on this host: what is sent here is carried "
@@ -421,7 +422,10 @@ def po_session(
     )
     message = "\n".join(
         [
-            f'<form class="sprint" id="po-send" method="post" action="{base}/messages">',
+            (
+                f'<form class="sprint" id="po-send" method="post" action="{base}/messages" '
+                f'data-max-bytes="{MAX_MESSAGE_FORM_BYTES}">'
+            ),
             f'<input type="hidden" name="request_id" value="{escape(request_id)}">',
             '<div class="field"><label for="po-text">message</label>',
             f'<textarea id="po-text" name="text">{escape(draft)}</textarea>',

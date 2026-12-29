@@ -143,17 +143,30 @@ class OwnerEventLayer:
         return {"schema_version": SCHEMA_VERSION, "kind": "owner_event_read", "event": event.to_json()}
 
     def mark_all_read(self) -> dict[str, Any]:
-        """Every unread notice read; a `needs_owner` event is never touched by this."""
+        """Every unread notice read; a `needs_owner` event is never touched by this.
+
+        Counts that cannot be read after the write are None, with the reason in `source`.
+        """
         try:
             marked = int(self._events().mark_all_read())
         except OwnerEventError as exc:
             raise RuntimeUnavailable(str(exc)) from None
-        remaining = self._events().snapshot()
+        result = {"schema_version": SCHEMA_VERSION, "kind": "owner_events_read", "marked": marked}
+        try:
+            remaining = self._events().snapshot()
+        except OwnerEventError as exc:
+            return {
+                **result,
+                "source": {"state": UNAVAILABLE, "reason": str(exc)},
+                "remaining": None,
+                "needs_owner_count": None,
+                "held": None,
+                "held_count": None,
+            }
         held = [e for e in remaining["unread_events"] if e.get("held") and e.get("class") == "needs_owner"]
         return {
-            "schema_version": SCHEMA_VERSION,
-            "kind": "owner_events_read",
-            "marked": marked,
+            **result,
+            "source": {"state": AVAILABLE, "reason": None},
             "remaining": remaining["unread"],
             "needs_owner_count": remaining.get(
                 "needs_owner_count", sum(e.get("class") == "needs_owner" for e in remaining["unread_events"])
