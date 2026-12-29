@@ -4795,6 +4795,30 @@ class ObserverLifecycleTests(TwoOpenSprintAdmission, unittest.TestCase):
     def test_a_live_head_whose_prompt_was_typed_and_not_submitted_is_replaced(self) -> None:
         self.assert_replaced_once(self.launch_cut_after(("observer-launch", 40)))
 
+    def test_an_unreadable_cursor_only_delays_the_replacement_of_an_unprompted_head(self) -> None:
+        self.launch_cut_after()
+        payload = self.runtime.production_state.load()
+        record = load_observers(payload)["sprint:1"]
+        record.launches, record.pending_launch = 1, 2
+        record.delivery.acknowledged_through = "evt_unplaceable"
+        put_observers(payload, {"sprint:1": record})
+        self.runtime.production_state.save(payload)
+
+        held = self.runtime.production_tick()
+
+        self.assertEqual([row["action"] for row in self.actions(held)], ["observer-cursor-unavailable"])
+        payload = self.runtime.production_state.load()
+        record = load_observers(payload)["sprint:1"]
+        record.delivery.acknowledged_through = ""
+        put_observers(payload, {"sprint:1": record})
+        self.runtime.production_state.save(payload)
+
+        result = self.runtime.production_tick()
+
+        self.assertEqual([row["action"] for row in self.actions(result)], ["observer-relaunched"])
+        self.assertEqual(self.host.stopped_observers, ["observer:sprint:1"])
+        self.assertEqual(self.host.observers, ["sprint:1", "sprint:1"])
+
     def test_a_live_head_that_submitted_its_prompt_is_adopted(self) -> None:
         self.launch_cut_after(("observer-launch", 40), ("observer-launch:submit", 1))
 
