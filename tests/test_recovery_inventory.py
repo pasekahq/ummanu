@@ -84,7 +84,10 @@ class RecoveryInventoryTests(unittest.TestCase):
     def test_fresh_cache_is_reused_and_stale_offline_is_explicit(self) -> None:
         now = time.time()
         recorded = {
-            "used": {"status": "ready", "reason": "cached green", "checked_at": now},
+            "used": {
+                "status": "ready", "reason": "cached green", "checked_at": now,
+                "model_limits": {"opus": {"reason": "spent", "checked_at": now, "until": 4102444800.0}},
+            },
             "never-used": {"status": "ready", "reason": "old green", "checked_at": now - 1000},
         }
         with tempfile.TemporaryDirectory() as tmp:
@@ -96,6 +99,7 @@ class RecoveryInventoryTests(unittest.TestCase):
         rows = {row["resource"]: row for row in snapshot["resources"]}
         self.assertEqual(rows["used"]["source"], "dispatcher-cache")
         self.assertEqual(rows["used"]["state"], "ready")
+        self.assertEqual(rows["used"]["reason"], "cached green; opus is held until 2100-01-01T00:00Z")
         self.assertEqual(rows["never-used"]["state"], "stale")
         self.assertEqual(rows["never-used"]["observed_state"], "ready")
 

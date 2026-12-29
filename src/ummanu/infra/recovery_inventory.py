@@ -13,7 +13,13 @@ from urllib.parse import urlsplit
 
 from ummanu import _proc, head_registry, state_repo
 from ummanu.checkpoint import published_remote, published_repository
-from ummanu.head_health import PROBE_TTL_SECONDS, HeadHealth, HeadReadiness, run_probe
+from ummanu.head_health import (
+    PROBE_TTL_SECONDS,
+    HeadHealth,
+    HeadReadiness,
+    model_limits_text,
+    run_probe,
+)
 from ummanu.infra.github_credential import (
     GITHUB_HOST,
     CredentialError,
@@ -128,7 +134,9 @@ def _resource_rows(report, *, inspect_live: bool, now: float) -> tuple[list[dict
                 else None,
                 "state": readiness.status,
                 "observed_state": observed_state,
-                "reason": readiness.reason,
+                "reason": "; ".join(
+                    filter(None, (readiness.reason, model_limits_text(recorded.get(name), now)))
+                ),
                 "source": source,
                 "freshness": freshness,
                 "observed_at": _rfc3339(readiness.checked_at),

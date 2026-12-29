@@ -463,16 +463,20 @@ class HeadHealth:
         """Write a probe's verdict, unless a newer one landed while the probe ran: then that one stands.
 
         `before` is the resource's entry read before the probe, whose start is `verdict.checked_at`.
-        `clear_limits` drops the entry's `model_limits` with it.
+        `clear_limits` drops the entry's `model_limits` too, also under a newer `ready` verdict.
         """
         with directory_lock(self.path.parent):
             cache = self._load()
             entry = cache.get(verdict.resource)
             replaced = isinstance(entry, dict) and entry != before
-            if replaced and _float(entry.get("checked_at")) >= verdict.checked_at:
-                return _cached_readiness(verdict.resource, entry)
+            newer = replaced and _float(entry.get("checked_at")) >= verdict.checked_at
             if clear_limits and isinstance(entry, dict):
-                entry.pop("model_limits", None)
+                if not newer or entry.get("status") in LAUNCH_ALLOWED_STATUSES:
+                    entry.pop("model_limits", None)
+                if newer:
+                    write_json(self.path, cache)
+            if newer:
+                return _cached_readiness(verdict.resource, entry)
             self._put(cache, verdict)
         self._notify(verdict)
         return verdict
@@ -556,6 +560,16 @@ def _model_limit(resource: str, entry: Any, model: str, now: float) -> HeadReadi
     return None
 
 
+def model_limits_text(entry: Any, now: float) -> str:
+    """The unexpired model limits of a cache entry for an operator, or ""."""
+    limits = entry.get("model_limits") if isinstance(entry, dict) else None
+    return "; ".join(
+        f"{family} is held until {until_text(until)}"
+        for family, limit in (limits if isinstance(limits, dict) else {}).items()
+        if isinstance(limit, dict) and (until := _float(limit.get("until"))) > now
+    )
+
+
 def _cache_entry(previous: Any, verdict: HeadReadiness) -> dict[str, Any]:
     """`verdict` as a cache entry carrying the resource's last status change and its model limits.
 
@@ -572,7 +586,8 @@ def _cache_entry(previous: Any, verdict: HeadReadiness) -> dict[str, Any]:
         if isinstance(limit, dict) and _float(limit.get("until")) > verdict.checked_at
     }
     family = limited_model(verdict.reason) if verdict.status == "exhausted" and verdict.until else ""
-    if family:
+    # A refusal without a usable date only backs off, so it never shortens a limit the provider dated.
+    if family and _float(limits.get(family, {}).get("until")) < verdict.until:
         limits[family] = {
             "reason": verdict.reason,
             "checked_at": verdict.checked_at,

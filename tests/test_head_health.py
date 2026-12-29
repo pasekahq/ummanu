@@ -140,6 +140,24 @@ class HeadHealthTests(unittest.TestCase):
                 self.assertEqual(health.check("opus-head").launch_allowed, allowed)
                 self.assertEqual(health.red_resources(model="opus") == {}, allowed)
 
+    def test_a_ready_reprobe_ends_the_limit_when_another_probe_was_stored_first(self) -> None:
+        health, _refused, _until = self._refused_for_opus()
+
+        def probe(*_args, **_kwargs):
+            HeadHealth(None, Path(self.tmpdir.name)).record("claude-sub", "ready", "probe succeeded")
+            return subprocess.CompletedProcess("probe", 0, "", "")
+
+        with mock.patch("ummanu.head_health._proc.run_isolated", side_effect=probe):
+            self.assertTrue(health.reprobe("claude-sub").launch_allowed)
+            self.assertTrue(health.check("opus-head").launch_allowed)
+
+    def test_an_undated_refusal_does_not_shorten_a_dated_limit(self) -> None:
+        health, refused, until = self._refused_for_opus()
+        health.record("claude-sub", "exhausted", "You've hit your Opus limit", until=refused + 4560)
+        health.record("claude-sub", "ready", "probe succeeded")
+
+        self.assertEqual(health.red_resources(model="opus")["claude-sub"].until, until)
+
     def test_concurrent_writers_lose_no_verdict(self) -> None:
         def write(name: str) -> None:
             HeadHealth(None, Path(self.tmpdir.name)).record(name, "exhausted", "spent", until=time.time() + 600)

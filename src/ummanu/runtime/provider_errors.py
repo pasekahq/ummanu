@@ -71,10 +71,10 @@ _QUOTA_HIT_RE = re.compile(
     re.IGNORECASE,
 )
 # A Claude limit of one model family: "You've hit your Opus limit · resets ...", "Opus weekly limit
-# reached". The account still answers on its other models.
+# reached", "You've reached your Fable limit for this week". The account still answers on its other models.
 _MODEL_FAMILIES = ("opus", "sonnet", "haiku", "fable")
 _MODEL_LIMIT_RE = re.compile(
-    rf"hit your (?:[a-z0-9-]+ )?({'|'.join(_MODEL_FAMILIES)})\b[a-z0-9 -]{{0,16}}limit"
+    rf"(?:hit|reached) your (?:[a-z0-9-]+ )?({'|'.join(_MODEL_FAMILIES)})\b[a-z0-9 -]{{0,16}}limit"
     rf"|\b({'|'.join(_MODEL_FAMILIES)})(?: [a-z0-9-]+)? limit reached",
     re.IGNORECASE,
 )
@@ -141,7 +141,11 @@ class ProviderError:
 def is_quota_text(text: str) -> bool:
     """Whether a provider message says the subscription's usage limit is spent."""
     lowered = (text or "").lower()
-    return any(marker in lowered for marker in _QUOTA_MARKERS) or bool(_QUOTA_HIT_RE.search(text or ""))
+    return (
+        any(marker in lowered for marker in _QUOTA_MARKERS)
+        or bool(_QUOTA_HIT_RE.search(text or ""))
+        or bool(limited_model(text))
+    )
 
 
 def limited_model(text: str) -> str:

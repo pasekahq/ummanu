@@ -28,6 +28,7 @@ from ummanu.runtime.head.local_pty import protocol
 from ummanu.runtime.provider_errors import (
     KIND_AUTH,
     KIND_PLAN,
+    KIND_QUOTA,
     KIND_RATE_LIMIT,
     KIND_RECONNECT,
     KIND_SERVER,
@@ -91,12 +92,14 @@ class ClassifierTests(unittest.TestCase):
             ("You've hit your Opus limit · resets Dec 31, 1am (UTC)", "opus"),
             ("You've hit your weekly Sonnet limit · resets 1am (UTC)", "sonnet"),
             ("Opus weekly limit reached ∙ resets 3pm", "opus"),
-            ("Opus limit reached ∙ resets 3pm", "opus"),
+            ("Sonnet limit reached ∙ resets 3pm", "sonnet"),
+            ("You've reached your Fable limit for this week.", "fable"),
             ("claude-opus-high: You've hit your weekly limit · resets 1am (UTC)", ""),
             ("claude/opus: 5-hour limit reached ∙ resets 3pm", ""),
         ):
             with self.subTest(text=text):
                 self.assertEqual(limited_model(text), family)
+                self.assertEqual(classify_provider_error(text).kind, KIND_QUOTA)
 
     def test_what_is_not_a_provider_error_is_not_classified(self) -> None:
         for text in (
