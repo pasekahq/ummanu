@@ -67,6 +67,8 @@ class ObserverDelivery:
     # Heads replaced for refusing this batch's wakes or for standing still over it; only an acknowledgement
     # clears it.
     replacements: int = 0
+    # The run of the last head counted there for standing still.
+    replaced_run_id: str = ""
     next_at: float = 0.0
     reason: str = ""
     # Cumulative observer-wake evidence is distinct from per-batch retries and card-head counters.
@@ -107,6 +109,7 @@ class ObserverDelivery:
             "last_failure_at": self.last_failure_at,
             "last_failure_method": self.last_failure_method,
             "last_evidence": dict(self.last_evidence),
+            **({"replaced_run_id": self.replaced_run_id} if self.replaced_run_id else {}),
         }
 
     @classmethod
@@ -133,6 +136,7 @@ class ObserverDelivery:
             deadline=_float(payload.get("deadline")),
             attempts=_int(payload.get("attempts")),
             replacements=_int(payload.get("replacements")),
+            replaced_run_id=str(payload.get("replaced_run_id") or ""),
             next_at=_float(payload.get("next_at")),
             reason=str(payload.get("reason") or ""),
             wake_attempts=_int(payload.get("wake_attempts")),

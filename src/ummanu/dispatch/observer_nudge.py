@@ -206,17 +206,19 @@ def _fail_stalled_observer(
     """Replace a head whose provider cursor stands still, on the replacement budget of its batch.
 
     The budget is the one `_fail_delivery` spends. Past it the head is held and looked at again on the wake
-    backoff, so one batch cannot take a new head every few ticks. A terminal episode is a head whose
-    replacement was counted and did not come up: it is tried again, not counted twice.
+    backoff, so one batch cannot take a new head every few ticks. A head whose replacement was counted and
+    did not come up is tried again, not counted twice.
     """
     delivery = record.delivery
-    if not record.wake_liveness.terminal:
+    stalled_run = str(record.head_run.get("run_id") or "")
+    if delivery.replaced_run_id != stalled_run:
         if delivery.replacements >= OBSERVER_MAX_REPLACEMENTS:
-            outcome = _defer_delivery(record, ref, reason, method="nudge", woken=False)
+            outcome = _defer_delivery(record, ref, reason, method="progress")
             # The last head spent its chance by standing still: no wake retries are left to wait for.
             delivery.attempts = max(delivery.attempts, observer_wake_max_attempts())
             return _hold_unreachable_observer(runtime, ref, record, outcome)
         delivery.replacements += 1
+        delivery.replaced_run_id = stalled_run
     return _replace_observer_for_no_progress(runtime, payload, observers, ref, record, event, reason=reason)
 
 
@@ -284,8 +286,12 @@ def _wake_for_event(
         _begin_observer_wake_liveness(record)
     if _precontract_unbound_observer_source(record):
         return _adopt_precontract_unbound_observer(runtime, payload, observers, ref, record, event, now=now)
+    held_for_stall = (
+        observer_unreachable(record)
+        and record.wake_liveness.busy_attempts >= CONTINUATION_NO_PROGRESS_BUSY_ATTEMPTS
+    )
     provider_observation = _observe_observer_wake_progress(record, runtime, now=now)
-    if provider_observation == "progressed" and observer_unreachable(record):
+    if provider_observation == "progressed" and held_for_stall:
         # The held head works after all. A new stall holds it again, without another replacement.
         delivery.attempts = 0
         _set_observer_state(record, "running")

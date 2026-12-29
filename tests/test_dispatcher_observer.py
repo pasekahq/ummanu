@@ -1006,6 +1006,37 @@ class ObserverLifecycleTests(TwoOpenSprintAdmission, unittest.TestCase):
         record = self.observers()["sprint:1"]
         self.assertEqual((record.launches, record.state), (3, "unreachable"))
 
+    def test_a_head_that_stalls_again_before_any_replacement_came_up_is_counted_once(self) -> None:
+        self._stall_every_observer()
+        cursors = itertools.count()
+        with mock.patch.object(self.host, "stop_observer", side_effect=HostError("terminal is busy")):
+            for _ in range(3):
+                for _ in range(6):
+                    self.runtime.production_tick()
+                    self.expire_wake_retry()
+                moved = f"cursor:{next(cursors)}"
+                self.host.observer_provider_progress = lambda record, moved=moved: self.observer_progress(  # type: ignore[method-assign]
+                    record, moved
+                )
+        record = self.observers()["sprint:1"]
+        self.assertEqual((record.launches, record.delivery.replacements), (1, 1))
+
+    def test_a_head_held_for_refused_wakes_is_not_released_by_progress(self) -> None:
+        self._stall_every_observer()
+        self.host.observer_status_result = {"last_activity": time.time(), "idle": True}
+        with mock.patch.object(self.host, "nudge_observer", side_effect=HostError("wake refused")):
+            for _ in range(20):
+                self.runtime.production_tick()
+                self.expire_wake_retry()
+                self.age_delivery(observer_ack_deadline_seconds() + 1, deadline=True)
+            self.host.observer_provider_progress = lambda record: self.observer_progress(  # type: ignore[method-assign]
+                record, "cursor:moved"
+            )
+            self.runtime.production_tick()
+            held = self.runtime.production_tick()
+        [fence] = self.actions(held, "observer-fence")
+        self.assertEqual(fence["observer_reason"], "observer_unreachable")
+
     def test_a_resume_is_read_while_a_batch_given_before_waits_for_a_busy_head(self) -> None:
         self._stall_every_observer()
         for _ in range(14):

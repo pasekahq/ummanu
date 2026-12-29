@@ -44,6 +44,7 @@ def _reset_delivery_to_idle(
     delivery.deadline = 0.0
     delivery.attempts = 0
     delivery.replacements = 0
+    delivery.replaced_run_id = ""
     delivery.next_at = 0.0
     delivery.reason = ""
 
@@ -55,7 +56,7 @@ def _acknowledge_delivery_from_resume(delivery: ObserverDelivery, resumes: list[
     a resume naming it is proof of the turn whatever the dispatcher observed of the send.
     """
 
-    # A waiting batch has an id only when a head was given it before.
+    # A waiting batch may already be with the head, when only its repeat found the head busy.
     if delivery.stage not in {
         DeliveryStage.WAITING_FOR_IDLE,
         DeliveryStage.DELIVERY_INTENT,
@@ -154,9 +155,9 @@ def _delivery_subject(method: str) -> str:
     """The name sprint evidence keeps a delivery under.
 
     A wake is a prompt sent into a head already up; a launch delivery is the prompt a replacement head is
-    brought up with.
+    brought up with. `progress` is no delivery: a held head was looked at and stood still.
     """
-    return "observer-launch" if method == "launch" else "observer-wake"
+    return {"launch": "observer-launch", "progress": "observer-progress"}.get(method, "observer-wake")
 
 
 def _count_delivery_attempt(delivery: ObserverDelivery, method: str) -> None:
@@ -203,15 +204,14 @@ def _defer_delivery(
     *,
     method: str = "",
     evidence: dict[str, Any] | None = None,
-    woken: bool = True,
 ) -> dict[str, Any]:
     """Put a failed delivery's batch on a capped exponential backoff.
 
-    It counts as a failed delivery unless `woken` is off: a held head was only looked at, not woken.
+    It counts as a failed delivery unless `method` is `progress`.
     """
 
     delivery = record.delivery
-    failed = _count_delivery_failure if woken else _note_delivery_failure
+    failed = _note_delivery_failure if method == "progress" else _count_delivery_failure
     failed(delivery, method or delivery.method or "nudge", reason, evidence)
     delivery.stage = DeliveryStage.RETRY_DEFERRED
     delivery.attempts += 1
