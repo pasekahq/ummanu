@@ -49,7 +49,7 @@ from ummanu.po.workspace import workspace_dir
 from ummanu.runtime.codex_preflight import CodexHomeLoginMissing, resolve_codex_home
 from ummanu.runtime.head.local_pty import protocol
 from ummanu.runtime.head.local_pty.client import HeadHandle, spawn_head
-from ummanu.runtime.head.local_pty.journal import RUN_EXITED, RUN_STARTED, read_events
+from ummanu.runtime.head.local_pty.journal import RUN_EXITED, RUN_STARTED, RUN_STOPPING, read_events
 from ummanu.runtime.head.local_pty.scoped_lifecycle import ScopedHeadLifecycle
 from ummanu.runtime.head.memory import MemoryScopeError
 from ummanu.runtime.head.spec import HeadSpec, load_head_specs
@@ -356,6 +356,8 @@ class ScopedPoProcess:
         self.pid = handle.head_pid
         self._supervisor_identity = process_identity(handle.supervisor_pid)
         self.head_loss_reason: str | None = None
+        # The supervisor was told to stop this head, as systemd does when the service or the host goes down.
+        self.stopped = False
 
     def wait(self, timeout: float | None = None) -> int:
         deadline = None if timeout is None else time.monotonic() + timeout
@@ -376,6 +378,8 @@ class ScopedPoProcess:
                         if event.get("head_pid") != self.handle.head_pid:
                             break
                         self.head_loss_reason = event.get("head_loss_reason")
+                        started = max((start["seq"] for start in starts), default=0)
+                        self.stopped = any(stop["seq"] > started for stop in reading.of_kind(RUN_STOPPING))
                         code = event.get("exit_code")
                         number = event.get("signal")
                         return int(code) if code is not None else -int(number or 0)
@@ -1014,9 +1018,7 @@ class PoRunner:
             raise RunnerError("captured source turns cannot be recovered or re-run")
         outcome = self._pending_outcome(turn.session_id, turn.seq)
         if outcome is not None:
-            if outcome.get("thread_id"):
-                self.store.set_cli_session_id(turn.session_id, outcome["thread_id"])
-            return self._terminal(turn.session_id, turn.seq, None)
+            return self._commit_ended(turn.session_id, turn.seq, outcome)
         alive = still_running(turn.pid, turn.process_identity)
         scoped = self._cleanup_turn_scope(turn.session_id, turn.seq)
         if restored is not None:
@@ -1158,6 +1160,7 @@ class PoRunner:
                 code,
                 files,
                 head_loss_reason=getattr(final_process, "head_loss_reason", None),
+                stopped=getattr(final_process, "stopped", False),
                 start=start,
             )
         except Exception as exc:  # noqa: BLE001 - a waiter must never leave a turn running without a word
@@ -1171,8 +1174,8 @@ class PoRunner:
                     )
                 else:
                     print(
-                        f"ummanu po: turn {session.session_id}/{seq} ended and its outcome is saved; recovery "
-                        f"commits it: {type(exc).__name__}: {exc}",
+                        f"ummanu po: turn {session.session_id}/{seq} has a saved outcome for recovery to "
+                        f"commit: {type(exc).__name__}: {exc}",
                         file=sys.stderr,
                     )
             except Exception as nested:  # noqa: BLE001 - the store itself is what failed
@@ -1279,20 +1282,30 @@ class PoRunner:
         files: TurnFiles,
         *,
         head_loss_reason: str | None = None,
+        stopped: bool = False,
         start: OutputStart,
     ) -> None:
-        """Commit the outcome of an ended turn, saved first so that a store that fails here loses nothing."""
+        """Commit the outcome of an ended turn, saved first so that a store that fails here loses nothing.
+
+        The failure of a CLI that was stopped from outside is not saved: when the store went down with it,
+        recovery re-runs the turn the shutdown cut off.
+        """
         with self.admission.locked(), self._lock:
             outcome = self._read_outcome(session, code, files, head_loss_reason=head_loss_reason, start=start)
-            self._remember_outcome(session.session_id, seq, outcome)
-            if self.store.turn(session.session_id, seq).state != RUNNING:
-                return
-            if outcome.get("thread_id"):
-                self.store.set_cli_session_id(session.session_id, outcome["thread_id"])
-            native = outcome.get("restore_native_id")
-            if native is not None and native != self.store.session(session.session_id).cli_session_id:
-                outcome = {"state": INTERRUPTED, "reason": UNCERTAIN}
-            self._terminal(session.session_id, seq, outcome)
+            cut_off = stopped or code in (-signal.SIGTERM, 128 + signal.SIGTERM)
+            if outcome["state"] != FAILED or not cut_off:
+                self._remember_outcome(session.session_id, seq, outcome)
+            if self.store.turn(session.session_id, seq).state == RUNNING:
+                self._commit_ended(session.session_id, seq, outcome)
+
+    def _commit_ended(self, session_id: str, seq: int, outcome: dict[str, Any]) -> bool:
+        """Commit what `_read_outcome` answered for a running turn, with what it tells about the session."""
+        if outcome.get("thread_id"):
+            self.store.set_cli_session_id(session_id, outcome["thread_id"])
+        native = outcome.get("restore_native_id")
+        if native is not None and native != self.store.session(session_id).cli_session_id:
+            outcome = {"state": INTERRUPTED, "reason": UNCERTAIN}
+        return self._terminal(session_id, seq, outcome)
 
     def _read_outcome(
         self,
@@ -1314,7 +1327,10 @@ class PoRunner:
             resolved = claude_resolved_model(stdout)
         else:
             answer, missing = self._codex_final_answer(files)
-            resolved = codex_resolved_model(self.codex_home(), session.cli_session_id or thread_id)
+            try:
+                resolved = codex_resolved_model(self.codex_home(), session.cli_session_id or thread_id)
+            except CodexHomeLoginMissing:
+                resolved = None  # the model's name is not worth the answer
         outcome: dict[str, Any] = {"resolved_model": resolved}
         if thread_id and not session.cli_session_id:
             outcome["thread_id"] = thread_id

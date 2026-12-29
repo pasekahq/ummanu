@@ -63,8 +63,10 @@ all reach the same terminal operation. It verifies the row is still running,
 records/selects terminal intent, proves empty, and commits the selected outcome
 to the store with the owner lock held throughout. When the CLI exits, its answer or
 failure is read from the turn's files and recorded as that intent before the store is
-asked anything, so a store that fails at that moment only delays the commit; a provider
-refusal is the exception, since the turn may still move to another account. Owner interruption overrides
+asked anything, so a store that fails at that moment only delays the commit. Two failures
+are not recorded early, and recovery re-runs the turn if the store stays away: a provider
+refusal, since the turn may still move to another account, and a CLI that was stopped with
+the service or the host. Owner interruption overrides
 uncommitted completion or failure. A stop after committed completion sees no
 running turn and changes nothing. Recovery consumes that same intent and operation,
 retaining a successful answer or interruption rather than rerunning the input.

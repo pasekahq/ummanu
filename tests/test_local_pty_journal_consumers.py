@@ -240,6 +240,18 @@ class RetainedJournalConsumerTests(unittest.TestCase):
         self.assertEqual(sleeps, [0.05], "the complete exit in the torn reading was not success")
         alive.assert_called_once_with(30, "exact-supervisor")
 
+    def test_po_exit_tells_a_head_that_was_stopped_from_one_that_ended_by_itself(self):
+        with j.JournalWriter(self.path, "run") as writer:
+            writer.append(j.RUN_STARTED, head_pid=self.handle().head_pid)
+            writer.append(j.RUN_STOPPING, initiator="signal:15", signal=15)
+            writer.append(j.RUN_EXITED, head_pid=self.handle().head_pid, exit_code=1)
+            stopped = ScopedPoProcess(self.handle())
+            self.assertEqual((stopped.wait(timeout=0), stopped.stopped), (1, True))
+            writer.append(j.RUN_STARTED, head_pid=self.handle().head_pid)
+            writer.append(j.RUN_EXITED, head_pid=self.handle().head_pid, exit_code=1)
+        ended = ScopedPoProcess(self.handle())
+        self.assertEqual((ended.wait(timeout=0), ended.stopped), (1, False))
+
     def test_po_persistently_torn_live_tail_times_out_at_callers_deadline(self):
         from ummanu.po import runner
 
