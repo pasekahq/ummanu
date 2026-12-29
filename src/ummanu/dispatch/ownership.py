@@ -13,11 +13,13 @@ import functools
 import hashlib
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
+from ummanu.board.sql_connection import in_transaction
 from ummanu.dispatch.types import HostError
+from ummanu.kernel.errors import TaskError
 
 _locks: dict[str, threading.RLock] = {}
 _guard = threading.Lock()
@@ -34,6 +36,8 @@ ATTEMPT_FLOOR = 1.0
 #: A destructive workspace stage starts only with this much left, so a stage cut short stays rare.
 EFFECT_FLOOR = 0.5
 _LOCK_POLL = 0.01
+#: How long an open board transaction waits for a file lock, and a sprint close for all of its own.
+BOARD_LOCK_WAIT = 30.0
 
 
 class Deferred(HostError):
@@ -110,11 +114,21 @@ def _wait(
 ) -> None:
     """Acquire through `acquire(block)`; an automatic replay polls until its allowance is spent.
 
-    Outside a replay the wait is unbounded; when not `blocking` there is no wait at all.
+    Outside a replay the wait is unbounded, except inside a board transaction; when not `blocking`
+    there is no wait at all. File locks come before the transaction: its advisory lock stops every
+    board write, and PostgreSQL cannot see a deadlock through a file. A wait in the other order
+    therefore ends in a refusal, which rolls the transaction back.
     """
     allowance = _ALLOWANCE.get()
     if allowance is None and blocking:
-        acquire(True)
+        if not in_transaction():
+            acquire(True)
+            return
+        deadline = time.monotonic() + BOARD_LOCK_WAIT
+        while not acquire(False):
+            if time.monotonic() >= deadline:
+                raise _lock_wait_refusal(what)
+            time.sleep(_LOCK_POLL)
         return
     while not acquire(False):
         if not blocking:
@@ -125,6 +139,31 @@ def _wait(
         if left <= 0:
             raise allowance.defer(what)
         time.sleep(min(_LOCK_POLL, left))
+
+
+def _lock_wait_refusal(what: str) -> TaskError:
+    return TaskError(
+        "backend_unavailable",
+        f"another process held {what} for {BOARD_LOCK_WAIT:g} s; nothing was written, "
+        "repeat the same request id",
+        1,
+    )
+
+
+@contextlib.contextmanager
+def locks_in_order(locks: Iterable[tuple[str, contextlib.AbstractContextManager[Any]]]) -> Iterator[None]:
+    """Hold every named lock, taken in the given order within one `BOARD_LOCK_WAIT`."""
+    with contextlib.ExitStack() as held:
+        token = _ALLOWANCE.set(Allowance(BOARD_LOCK_WAIT, reserve=0.0))
+        try:
+            for name, lock in locks:
+                try:
+                    held.enter_context(lock)
+                except Deferred:
+                    raise _lock_wait_refusal(f"the lock of {name}") from None
+        finally:
+            _ALLOWANCE.reset(token)
+        yield
 
 
 def _flocker(handle: Any, mode: int) -> Callable[[bool], bool]:

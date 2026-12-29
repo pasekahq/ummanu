@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +26,7 @@ from ummanu.board.sprint_protocol.shared import (
     SPRINT_CLOSED,
     SPRINT_CLOSEOUT,
     SPRINT_REOPENED,
+    SprintCloseLocks,
     _close_archive_request_id,
     _close_step_request_id,
     _sql_atomic,
@@ -34,9 +35,13 @@ from ummanu.board.sprint_write import SprintMutationReceipt, SprintReopenIntent,
 from ummanu.board.task_protocol.rows import _digest, _now
 from ummanu.board.tick_snapshot import select_cards
 from ummanu.dispatch.cleanup_journal import CleanupJournal
+from ummanu.dispatch.ownership import locks_in_order, reference_lock
 from ummanu.kernel.errors import TaskError
 from ummanu.sprint_observer import encode_observer
 from ummanu.tasks import TaskReader, TaskWriter
+
+#: How often a close starts over because a card arrived between two tries.
+_CLOSE_ATTEMPTS = 5
 
 
 def _already_closed(closes: list[dict[str, Any]], reference: str) -> TaskError:
@@ -47,6 +52,60 @@ def _already_closed(closes: list[dict[str, Any]], reference: str) -> TaskError:
         reason = str(last["payload"].get("reason") or "") or "not stated"
         recorded = f" by {last['actor']['id']} (event {last['event_id']}, reason: {reason})"
     return TaskError("closed", f"sprint {reference} is already closed{recorded}", 3)
+
+
+def _close_with_locks(writer: Any, reference: str, **close: Any) -> dict[str, Any]:
+    """Run the close with the file locks of its cards and issues taken before its transaction.
+
+    Every other writer takes its card's lock first and the board's advisory lock second. The
+    transaction names the locks it needs before it writes; a card that arrived since the last try
+    makes it name more.
+    """
+    held: SprintCloseLocks | None = None
+    for _attempt in range(_CLOSE_ATTEMPTS):
+        with locks_in_order(_close_locks(writer, held)):
+            try:
+                return writer._close_atomic(reference=reference, held=held, **close)
+            except SprintCloseLocks as needed:
+                held = needed
+    raise TaskError(
+        "backend_unavailable",
+        f"cards kept arriving in {reference} while it was being closed; nothing was written, "
+        "repeat the same request id",
+        1,
+    )
+
+
+def _close_locks(writer: Any, held: SprintCloseLocks | None) -> Iterator[tuple[str, Any]]:
+    if held is None:
+        return
+    for card in sorted(held.cards):
+        yield card, reference_lock(writer.data_dir, card)
+    if held.issues and writer.instance is not None:
+        transactions = writer._issue_store().transactions
+        for issue in sorted(held.issues):
+            yield issue, transactions.reference_lock(issue)
+
+
+def _require_close_locks(
+    targets: SprintCloseTargets, decisions: SprintCloseDecisions, held: SprintCloseLocks | None
+) -> None:
+    from ummanu.sprint_close import ALREADY_CLOSED, KEEP_OPEN
+
+    issues = (entry.ref for entry in decisions.issues if entry.verdict not in {KEEP_OPEN, ALREADY_CLOSED})
+    needed = SprintCloseLocks(frozenset((*targets.archive, *targets.remaining)), frozenset(issues))
+    if needed.missing(held):
+        raise needed
+
+
+def _require_staged_close_locks(document: dict[str, Any], held: SprintCloseLocks | None) -> None:
+    payload = (document.get("event") or {}).get("payload") or {}
+    try:
+        targets = SprintCloseTargets.from_document(payload.get("targets"))
+        decisions = SprintCloseDecisions.from_document(payload.get("decisions"))
+    except ValueError:
+        return  # `_run_close` refuses this document before it writes a card.
+    _require_close_locks(targets, decisions, held)
 
 
 class SprintLifecycleMixin:
@@ -73,10 +132,11 @@ class SprintLifecycleMixin:
         self._guard_observer_identity(role=role, actor=actor, reference=reference, request_id=request_id)
         # Admission before the SQL transaction and its advisory lock, the order create takes them in.
         with sprint_admission_lock(self.data_dir):
-            closed = self._close_atomic(
+            closed = _close_with_locks(
+                self,
+                reference,
                 role=role,
                 actor=actor,
-                reference=reference,
                 decisions=decisions,
                 request_id=request_id,
                 reason=reason,
@@ -98,6 +158,7 @@ class SprintLifecycleMixin:
     def _close_atomic(
         self,
         *,
+        held: SprintCloseLocks | None,
         role: str,
         actor: str,
         reference: str,
@@ -113,6 +174,8 @@ class SprintLifecycleMixin:
         intent = SprintCloseIntent(Role(role), actor, reference)
         intent_document = intent.to_document()
         with self.transactions.reference_lock(reference) as lock, held_lock(lock):
+            # Before the cards are read: a card created meanwhile is either among them or refused.
+            self.audit.hold_requests()
             document, committed = self.transactions.existing(
                 request_id,
                 kind=SPRINT_CLOSED,
@@ -122,6 +185,7 @@ class SprintLifecycleMixin:
                 self._check_completed_close(committed, offered, reason=reason, closeout=closeout)
                 return self._close_result(committed)
             if document is not None:
+                _require_staged_close_locks(document, held)
                 self._check_staged_decisions(document, offered)
                 self._check_staged_closeout(document, reason=reason, closeout=closeout)
             if document is None:
@@ -141,6 +205,7 @@ class SprintLifecycleMixin:
                     states=targets.remaining_state_map,
                     issue_states=self._declared_issue_states(list(sprint.issues)),
                 )
+                _require_close_locks(targets, plan, held)
                 self._check_close_decisions_are_writable(plan, role=role, states=targets.remaining_state_map)
                 dod_unmet = self._unmet_dod_at_close(sprint_document, role=role)
                 closeout_plan = self._plan_closeout(

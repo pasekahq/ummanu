@@ -23,6 +23,14 @@ POOL_SIZE = 4
 POOL_WAIT_SECONDS = 10.0
 
 
+_open_transactions = threading.local()
+
+
+def in_transaction() -> bool:
+    """Whether this thread holds an open transaction of any client, and the locks it took there."""
+    return getattr(_open_transactions, "count", 0) > 0
+
+
 class SqlCardError(TaskError):
     """The store cannot answer this board question without guessing.
 
@@ -506,6 +514,7 @@ class SqlConnectionMixin:
         if self._connection is not None and _unusable(self._connection):
             self._discard()
         self._depth = 1
+        _open_transactions.count = getattr(_open_transactions, "count", 0) + 1
         self._local.on_commit = []
         suspect = False
         try:
@@ -548,6 +557,7 @@ class SqlConnectionMixin:
                 self._add_shared_lane(name)
         finally:
             self._depth = 0
+            _open_transactions.count -= 1
             committed_work, self._local.on_commit = self._local.on_commit, None
             self._local.staged = self._local.lanes_added = None
             # Nothing may reuse a connection that died or whose rollback failed (§5.6).

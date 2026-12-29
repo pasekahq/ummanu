@@ -107,7 +107,7 @@ class SprintLifecycleOwnersTests(unittest.TestCase):
               mock.patch.object(sprints.SprintWriter, "_close_atomic", return_value={"event_id": "evt1"}) as step,
               mock.patch.object(lifecycle.owner_events, "record") as event):
             self.assertEqual(writer.close(role="po", actor="po", reference="sprint:1", request_id="r"), {"event_id": "evt1"})
-            step.assert_called_once_with(role="po", actor="po", reference="sprint:1", decisions=None, request_id="r", reason="", closeout="")
+            step.assert_called_once_with(held=None, role="po", actor="po", reference="sprint:1", decisions=None, request_id="r", reason="", closeout="")
             self.assertEqual(event.call_args.args[3], "sprint_closed:sprint:1:evt1")
         self.assertEqual(shared._close_step_request_id("r", "issue", "issue:1"),
                          "r:sprint-close-issue:740a35d7c6631c13a85845da9a134397c3878f38118bed1c5bf5d3cf5a285668")

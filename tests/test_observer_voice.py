@@ -379,6 +379,7 @@ class ObserverSprintCloseTests(SprintWriterFixture):
                 closeout="# closeout",
             )
         close.assert_called_once_with(
+            held=None,
             role="observer",
             actor="observer",
             reference=SPRINT,

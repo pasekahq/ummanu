@@ -194,8 +194,12 @@ resolved routing fields so terminal archival is not blocked; `archive` still ref
 without that `sprint_ref` are not considered. Product and Issue records are never closure targets, even if
 malformed metadata links one to the sprint. The close is one PostgreSQL transaction: a failure rolls back
 every archive, issue close, disposition and status write, and a retry is a fresh close that may state other
-decisions. A repeat of a committed close is answered from its one close event; a repeat stating other
-decisions, another reason or another closeout is refused. Sprints without reservations are closed without
+decisions. The close locks its cards and the issues it closes before that transaction, as every other
+writer of them does. It waits up to 30 s for a write or a workspace cleanup that holds one of them, then
+writes nothing and answers `backend_unavailable` naming it: repeat the same request id. A card created
+meanwhile is either among the cards the close decides on, or refused with `closed`. A repeat of a
+committed close is answered from its one close event; a repeat stating other decisions, another reason or
+another closeout is refused. Sprints without reservations are closed without
 archiving cards and declare no issues, so they need no decisions.
 
 ### The decisions a close carries

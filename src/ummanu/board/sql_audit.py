@@ -561,6 +561,13 @@ class SqlTaskAudit:
 
     # --- locks -----------------------------------------------------------------------
 
+    def hold_requests(self) -> None:
+        """Take the lock of `_locked` for the rest of this thread's open transaction.
+
+        No other board write then commits before it ends, so what it reads stays what it decides on.
+        """
+        self._execute("SELECT pg_advisory_xact_lock(%s)", (_advisory_key("ummanu.board.requests"),))
+
     @contextlib.contextmanager
     def _locked(self) -> Iterator[None]:
         """One advisory lock over the request namespace.
@@ -568,11 +575,11 @@ class SqlTaskAudit:
         It keeps two separate claims from interleaving their read-then-write of one id; statements of
         one mutation transaction are already serialized by their row locks.
         """
-        key = _advisory_key("ummanu.board.requests")
         if self.client._depth:
-            self._execute("SELECT pg_advisory_xact_lock(%s)", (key,))
+            self.hold_requests()
             yield
             return
+        key = _advisory_key("ummanu.board.requests")
         # A session-level lock belongs to one server session, so the lock, the claim and the unlock
         # stay on this thread's one pooled connection.
         with self.client._session():

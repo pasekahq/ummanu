@@ -15,10 +15,11 @@ from typing import TYPE_CHECKING, Any
 
 import yaml
 
-from ummanu._fsutil import file_lock, held_lock
+from ummanu._fsutil import file_lock
 from ummanu.board.backend import entity_id
 from ummanu.board.models import META_ISSUE_GITHUB, GitHubIssueLink, IssueCloseReason, IssueKind, IssuePriority
 from ummanu.board.swimlanes import product_swimlane_id
+from ummanu.dispatch.ownership import _path_lock
 from ummanu.kernel.errors import TaskError
 from ummanu.kernel.identifiers import is_machine_id, machine_id_refusal
 from ummanu.tasks import (
@@ -303,10 +304,10 @@ class ProductIssueTransaction:
             pending = 1
         return {"ok": pending == 0, "pending": pending}
 
-    def reference_lock(self, reference: str):
-        self.directory.mkdir(parents=True, exist_ok=True)
+    def reference_lock(self, reference: str) -> contextlib.AbstractContextManager[None]:
+        """Hold one Product's or Issue's lock, reentrant in one thread; taken before a transaction."""
         digest = hashlib.sha256(reference.encode("utf-8")).hexdigest()
-        return open(self.directory / f".reference-{digest}.lock", "a+", encoding="utf-8")
+        return _path_lock(self.directory / f".reference-{digest}.lock")
 
     def save(self, document: dict[str, Any]) -> None:
         request_id = document.get("request_id")
@@ -997,7 +998,7 @@ class ProductIssueStore:
         finish = self._finish_for(kind)
         intent = staged["intent"]
         event = staged.get("event") if isinstance(staged.get("event"), dict) else {}
-        with self.transactions.reference_lock(str(event.get("ref") or "")) as lock, held_lock(lock):
+        with self.transactions.reference_lock(str(event.get("ref") or "")):
             document, completed = self.transactions.existing(request_id, kind=kind, intent=intent)
             if completed is not None:
                 return self._record_view(staged)
@@ -1024,7 +1025,7 @@ class ProductIssueStore:
             raise
         self._finish_for(str(document.get("kind") or ""))
         event = document.get("event") if isinstance(document.get("event"), dict) else {}
-        with self.transactions.reference_lock(str(event.get("ref") or "")) as lock, held_lock(lock):
+        with self.transactions.reference_lock(str(event.get("ref") or "")):
             if self.audit.committed_event(request_id) is not None:
                 raise TaskError("validation", "that request is already committed; retry it instead", 2)
             trace = self._backend_trace(document)
@@ -1118,7 +1119,7 @@ class ProductIssueStore:
             raise TaskError("validation", "product needs a title and a non-empty unique project set", 2)
         reference = f"product:{product_id}"
         request_id = request_id or str(uuid.uuid4())
-        with self.transactions.reference_lock(reference) as lock, held_lock(lock):
+        with self.transactions.reference_lock(reference):
             self._reject_other_pending_reference_operation(reference, request_id)
             self._reject_other_pending_typed_operation(reference, request_id)
             host = self._host()
@@ -1184,7 +1185,7 @@ class ProductIssueStore:
             raise TaskError("validation", "product edit requires a non-empty reason", 2)
         reference = f"product:{product_id}"
         request_id = request_id or str(uuid.uuid4())
-        with self.transactions.reference_lock(reference) as lock, held_lock(lock):
+        with self.transactions.reference_lock(reference):
             self._reject_other_pending_reference_operation(reference, request_id)
             self._reject_other_pending_typed_operation(reference, request_id)
             from ummanu.board.host import Replace
@@ -1243,7 +1244,7 @@ class ProductIssueStore:
             raise TaskError("validation", "product archive requires a non-empty reason", 2)
         reference = f"product:{product_id}"
         request_id = request_id or str(uuid.uuid4())
-        with self.transactions.reference_lock(reference) as lock, held_lock(lock):
+        with self.transactions.reference_lock(reference):
             self._reject_other_pending_reference_operation(reference, request_id)
             self._reject_other_pending_typed_operation(reference, request_id)
             from ummanu.board.host import TransitionRequest
@@ -1351,7 +1352,7 @@ class ProductIssueStore:
                 2,
             )
         reference = issue_reference(request_id)
-        with self.transactions.reference_lock(reference) as lock, held_lock(lock):
+        with self.transactions.reference_lock(reference):
             self._reject_other_pending_reference_operation(reference, request_id)
             self._reject_other_pending_typed_operation(reference, request_id)
             from ummanu.board.host import Create
@@ -1398,7 +1399,7 @@ class ProductIssueStore:
         if priority not in IssuePriority or not reason.strip():
             raise TaskError("validation", "priority update requires P0-P3 and a non-empty reason", 2)
         request_id = request_id or str(uuid.uuid4())
-        with self.transactions.reference_lock(reference) as lock, held_lock(lock):
+        with self.transactions.reference_lock(reference):
             self._reject_other_pending_reference_operation(reference, request_id)
             self._reject_other_pending_typed_operation(reference, request_id)
             from ummanu.board.host import Replace
@@ -1456,7 +1457,7 @@ class ProductIssueStore:
             raise TaskError("validation", "description append requires a non-empty block and reason", 2)
         request_id = request_id or str(uuid.uuid4())
         body_sha256 = _digest(body)
-        with self.transactions.reference_lock(reference) as lock, held_lock(lock):
+        with self.transactions.reference_lock(reference):
             self._reject_other_pending_reference_operation(reference, request_id)
             self._reject_other_pending_typed_operation(reference, request_id)
             from ummanu.board.host import DescriptionAppend, Replace
@@ -1524,7 +1525,7 @@ class ProductIssueStore:
             raise TaskError("validation", "description edit requires explicit text and a non-empty reason", 2)
         request_id = request_id or str(uuid.uuid4())
         description_sha256 = _digest(description)
-        with self.transactions.reference_lock(reference) as lock, held_lock(lock):
+        with self.transactions.reference_lock(reference):
             self._reject_other_pending_reference_operation(reference, request_id)
             self._reject_other_pending_typed_operation(reference, request_id)
             from ummanu.board.host import DescriptionEdit, Replace
@@ -1612,7 +1613,7 @@ class ProductIssueStore:
         if not reason.strip():
             raise TaskError("validation", "issue edit requires a non-empty reason", 2)
         request_id = request_id or str(uuid.uuid4())
-        with self.transactions.reference_lock(reference) as lock, held_lock(lock):
+        with self.transactions.reference_lock(reference):
             self._reject_other_pending_reference_operation(reference, request_id)
             self._reject_other_pending_typed_operation(reference, request_id)
             from ummanu.board.host import ISSUE_EDIT_FIELDS, FieldEdit, Replace
@@ -1678,7 +1679,7 @@ class ProductIssueStore:
         if not reason.strip():
             raise TaskError("validation", "issue reopen requires a non-empty reason", 2)
         request_id = request_id or str(uuid.uuid4())
-        with self.transactions.reference_lock(reference) as lock, held_lock(lock):
+        with self.transactions.reference_lock(reference):
             self._reject_other_pending_reference_operation(reference, request_id)
             self._reject_other_pending_typed_operation(reference, request_id)
             from ummanu.board.host import TransitionRequest
@@ -1738,7 +1739,7 @@ class ProductIssueStore:
             raise TaskError(
                 "validation", "close reason must be one of: resolved, invalid, duplicate, wont_do", 2
             )
-        with self.transactions.reference_lock(reference) as lock, held_lock(lock):
+        with self.transactions.reference_lock(reference):
             self._reject_other_pending_reference_operation(reference, request_id)
             self._reject_other_pending_typed_operation(reference, request_id)
             from ummanu.board.host import TransitionRequest

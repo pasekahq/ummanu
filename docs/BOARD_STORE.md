@@ -1144,6 +1144,13 @@ instance remote, and recovery reads it back ([Recovery](RECOVERY.md#snapshot-rep
 Any failure rolls back all three. A Product/Issue create that was staged but not finished inside
 the transaction aborts the commit. Sprint operations take `pg_advisory_xact_lock(1600)` first (§4).
 
+File locks come before the transaction: the lock of a card (`dispatch/ownership.py`, `reference_lock`),
+of a Product or an Issue, then `BEGIN`, then the advisory locks. A claim holds the request-namespace
+lock to the commit, so a transaction that waited for a file lock would stop every board write, and
+PostgreSQL cannot see a deadlock that passes through a file. `sprint close` therefore locks its
+cards and the issues it closes first. A wait in the other order ends after `BOARD_LOCK_WAIT` (30 s) in
+`backend_unavailable`, and the transaction rolls back.
+
 Effects outside the database (knowledge closeout commit, head launch) happen after commit and are
 recorded by their own committed events.
 

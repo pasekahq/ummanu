@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import uuid
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
@@ -66,6 +67,16 @@ from ummanu.runtime.references import reference_allocation_lock
 
 def _closing_refs(refs: Sequence[str]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(ref.strip() for ref in refs))
+
+
+def _open_sprint(client: Any, reference: str) -> dict[str, Any]:
+    """The sprint a new card names, refused unless it is open."""
+    from ummanu.sprints import SprintReader
+
+    sprint = SprintReader(client).show(reference, include_cards=False)
+    if sprint["status"] != "open":
+        raise TaskError("closed", "cannot link a new card to a closed or stopped sprint", 3)
+    return sprint
 
 
 def _recorded_admission(
@@ -610,10 +621,18 @@ class TaskCreationMixin:
         }
         # One transaction from the claim to the committed record (§7.1), so the claim, the card and the
         # event stand or fall together and `requests.ref` names the reference allocated in between. A
-        # client without transactions gets no such guarantee.
-        with self._mutation():
+        # client without transactions gets no such guarantee. A reference the caller names may be a live
+        # card's, so its lock comes before the transaction, as every other writer takes it.
+        with (
+            reference_lock(self.data_dir, reference) if reference else contextlib.nullcontext(),
+            self._mutation(),
+        ):
             self.audit.stage(request_id, event)
             try:
+                if sprint and not restoring:
+                    # Asked again: the staged request holds the lock a close takes before it reads its
+                    # cards, so no close can commit between this answer and the card.
+                    _open_sprint(self.client, sprint)
                 created_ref = self._create_backend(
                     project=project,
                     task_type=task_type,
@@ -723,11 +742,7 @@ class TaskCreationMixin:
             self._refuse_unreleasable_dependency(blocked_by, supersedes)
         linked_sprint: dict[str, Any] | None = None
         if sprint:
-            from ummanu.sprints import SprintReader
-
-            linked_sprint = SprintReader(self.client).show(sprint, include_cards=False)
-            if linked_sprint["status"] != "open":
-                raise TaskError("closed", "cannot link a new card to a closed or stopped sprint", 3)
+            linked_sprint = _open_sprint(self.client, sprint)
             # A wait card touches no repository, so no reservation admits or refuses it.
             if project not in linked_sprint.get("reservations", []) and not waits:
                 raise TaskError(

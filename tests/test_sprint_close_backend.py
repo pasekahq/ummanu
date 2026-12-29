@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import contextlib
 import threading
 from pathlib import Path
 from unittest import mock
 
-from tests.fakes.sprints import KEEP_THE_ISSUE_OPEN, SprintFixture
+from tests.fakes.sprints import KEEP_THE_ISSUE_OPEN, SprintFixture, drop_cards
 from ummanu.board.sprint_protocol import reservations
 from ummanu.board.sql_cards import SqlCardClient
+from ummanu.dispatch import ownership
 from ummanu.product_issues import ProductIssueStore
 from ummanu.sprint_observer import head_choice
 from ummanu.sprints import active_sprint_projects
@@ -78,6 +80,186 @@ class SprintCloseBackendTests(SprintFixture):
         guard = TaskWriter(self.client, data_dir=self.tmp.name)
         self.assertEqual(guard.open_sprints_reserving("ummanu"), [])
         self.assertEqual(active_sprint_projects(self.tmp.name), {})
+
+
+class SprintCloseLockOrderTests(SprintFixture):
+    """A close beside another writer. Each case has its own time limit: the defect was a silent hang."""
+
+    CARD = "ummanu-12"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.ref = self._create(goal="ship")["sprint"]["ref"]
+        self.arrange_card_sprint(self.CARD, self.ref)
+        self.other = SqlCardClient(self.client.credentials, Path(self.tmp.name))
+        self.addCleanup(self.other.close)
+        self.cards = TaskWriter(self.other, data_dir=self.tmp.name)
+
+    def close(self, decisions: dict | None = None) -> dict:
+        return self.writer.close(
+            role="po",
+            actor="po",
+            reference=self.ref,
+            decisions=decisions or drop_cards(self.CARD),
+            request_id="close",
+        )
+
+    def move(self, target: str = "blocked") -> dict:
+        return self.cards.move(
+            role="po",
+            actor="po",
+            reference=self.CARD,
+            target=target,
+            reason="waits",
+            sprint_override=True,
+            sprint_override_reason="test",
+            request_id="move",
+        )
+
+    def create(self, **fields: str) -> dict:
+        return self.cards.create(
+            role="po",
+            actor="po",
+            project="ummanu",
+            task_type="code",
+            title="Late",
+            sprint=self.ref,
+            sprint_override=True,
+            sprint_override_reason="test",
+            request_id="late",
+            **fields,
+        )
+
+    def start(self, work) -> tuple[threading.Thread, list]:
+        """Run `work` on its own thread; its result or refusal is the one entry of the list."""
+        outcome: list = []
+
+        def run() -> None:
+            try:
+                outcome.append(work())
+            except TaskError as exc:
+                outcome.append(exc)
+
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        return thread, outcome
+
+    def finish(self, *threads: threading.Thread) -> None:
+        for thread in threads:
+            thread.join(15)
+        self.assertEqual([thread.is_alive() for thread in threads], [False] * len(threads), "deadlock")
+
+    @contextlib.contextmanager
+    def stopped_at(self, owner: object, name: str):
+        """Stop the first call of `owner.name` until the block ends; yields the event of its arrival."""
+        arrived, resume, real = threading.Event(), threading.Event(), getattr(owner, name)
+
+        def stop(*args, **kwargs):
+            if not arrived.is_set():
+                arrived.set()
+                resume.wait(15)
+            return real(*args, **kwargs)
+
+        with mock.patch.object(owner, name, stop):
+            try:
+                yield arrived
+            finally:
+                resume.set()
+
+    def beside(self, owner: object, name: str, first, second) -> tuple[object, object]:
+        """`first` stops at `owner.name`, `second` starts and waits, `first` goes on; both results."""
+        with self.stopped_at(owner, name) as arrived:
+            one, first_outcome = self.start(first)
+            self.assertTrue(arrived.wait(15))
+            two, second_outcome = self.start(second)
+            two.join(1)
+            self.assertTrue(two.is_alive(), f"the second writer did not wait: {second_outcome}")
+        self.finish(one, two)
+        return first_outcome[0], second_outcome[0]
+
+    def test_a_close_waits_for_a_move_that_holds_its_card_and_sees_the_result(self) -> None:
+        moved, closed = self.beside(self.cards.board_host, "transition", self.move, self.close)
+        self.assertEqual(moved["task"]["state"], "blocked")
+        event = self.writer.audit.committed_event("close")
+        self.assertEqual(event["payload"]["targets"]["remaining_states"], {self.CARD: "blocked"})
+        self.assertEqual(closed["disposed_tasks"], [self.CARD])
+
+    def test_a_close_waits_for_a_write_that_holds_its_issue(self) -> None:
+        store = ProductIssueStore(self.other, data_dir=self.tmp.name, instance=self.writer.instance)
+        decisions = {**drop_cards(self.CARD), "issues": RESOLVED["issues"]}
+        edited, closed = self.beside(
+            store,
+            "_host_mutation",
+            lambda: store.update_priority(
+                reference="issue:open", priority="P0", reason="urgent", actor="po", request_id="priority"
+            ),
+            lambda: self.close(decisions),
+        )
+        self.assertEqual(edited["priority"], "P0")
+        self.assertEqual(closed["closed_issues"], ["issue:open"])
+
+    def test_a_card_created_during_a_close_is_refused_and_leaves_nothing(self) -> None:
+        closed, refusal = self.beside(self.writer, "_run_close", self.close, self.create)
+        self.assertEqual(closed["sprint"]["status"], "closed")
+        self.assertEqual(getattr(refusal, "code", refusal), "closed")
+        self.assertEqual(self.client._query("SELECT 1 FROM requests WHERE request_id = 'late'"), [])
+        self.assertEqual(self.client._query("SELECT 1 FROM tasks WHERE title = 'Late'"), [])
+
+    def test_a_close_counts_the_card_that_was_being_created(self) -> None:
+        created, refusal = self.beside(self.cards, "_create_backend", self.create, self.close)
+        self.assertIn(created["task"]["ref"], refusal.message)
+        self.assertEqual(self.sprint(self.ref)["status"], "open")
+        reference = created["task"]["ref"]
+        self.assertEqual(
+            self.close(drop_cards(self.CARD, reference))["disposed_tasks"], sorted([self.CARD, reference])
+        )
+
+    def test_a_create_that_names_a_live_card_waits_for_its_move(self) -> None:
+        moved, refusal = self.beside(
+            self.cards.board_host,
+            "transition",
+            self.move,
+            lambda: TaskWriter(self.client, data_dir=self.tmp.name).create(
+                role="po",
+                actor="po",
+                project="ummanu",
+                task_type="code",
+                title="Taken",
+                reference=self.CARD,
+                request_id="taken",
+            ),
+        )
+        self.assertEqual(moved["task"]["state"], "blocked")
+        self.assertIn("already claimed", refusal.message)
+
+    def test_a_close_whose_card_stays_locked_is_refused_and_stops_no_other_write(self) -> None:
+        with (
+            mock.patch.object(ownership, "BOARD_LOCK_WAIT", 2.0),
+            ownership.reference_lock(Path(self.tmp.name), self.CARD),
+        ):
+            thread, outcome = self.start(self.close)
+            thread.join(0.5)
+            self.cards.comment(role="po", actor="po", reference=self.CARD, body="A note.")
+            self.assertTrue(thread.is_alive(), outcome)
+            self.finish(thread)
+        self.assertEqual(outcome[0].code, "backend_unavailable")
+        self.assertIn(self.CARD, outcome[0].message)
+        self.assertEqual(self.sprint(self.ref)["status"], "open")
+        self.assertEqual(self.close()["sprint"]["status"], "closed")
+
+    def test_an_open_transaction_gives_up_on_a_locked_card(self) -> None:
+        def move_inside() -> dict:
+            with self.other.transaction():
+                return self.move()
+
+        with (
+            mock.patch.object(ownership, "BOARD_LOCK_WAIT", 0.2),
+            ownership.reference_lock(Path(self.tmp.name), self.CARD),
+        ):
+            thread, outcome = self.start(move_inside)
+            self.finish(thread)
+        self.assertEqual(outcome[0].code, "backend_unavailable")
+        self.assertEqual(self.client._query("SELECT 1 FROM requests WHERE request_id = 'move'"), [])
 
 
 class ProductArchiveBackendTests(SprintFixture):
