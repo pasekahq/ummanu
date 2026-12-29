@@ -38,7 +38,7 @@ from ummanu.dispatch.cleanup import (
 )
 from ummanu.dispatch.host import CommandHostRuntime
 from ummanu.dispatch.observer import ObserverRecord
-from ummanu.dispatch.production import ProductionState, _reconcile_production
+from ummanu.dispatch.production import ProductionState, _reconcile_production, _workspace_conflicts
 from ummanu.dispatch.runtime import DispatcherRuntime
 from ummanu.dispatch.state import DispatcherRecord
 from ummanu.dispatch.types import HostError
@@ -1938,6 +1938,97 @@ class OwnedCleanupTests(unittest.TestCase):
         self.assertEqual(records, {})
         self.assertFalse(self.workspace.exists())
         self.assertEqual(self.owner.journal.summary()[0]["status"], "completed")
+
+    def real_host_runtime(self):
+        """This owner behind a real-mode host whose head stops the fixture answers."""
+        host = CommandHostRuntime(
+            self.catalog, self.data, mode="real",
+            production_runtime=registered_production_runtime(self.root),
+        )
+        self.runtime.host = host
+        self.runtime.cleanup = self.owner
+        host.cleanup_owner = self.owner
+        patch = mock.patch.object(host, "head_runtime_for", return_value=self.backend)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def second_card(self):
+        """A healthy active card beside sample-1, with its own worktree."""
+        ref, worker = "sample-2", "sample-2-worker"
+        workspace = self.workspace.with_name(worker)
+        git(self.repo, "worktree", "add", "-b", "pipeline/" + ref, str(workspace), "main")
+        self.tasks[ref] = {**copy.deepcopy(self.task), "id": "task-2", "ref": ref, "state": "in_progress"}
+        return ref, replace(self.record, worker=worker, workspace=str(workspace))
+
+    def recreate_worktree(self):
+        """The same path and branch, removed and added again by hand."""
+        git(self.repo, "worktree", "remove", "--force", str(self.workspace))
+        (self.root / "takes-the-freed-inode").mkdir()
+        git(self.repo, "worktree", "add", str(self.workspace), "pipeline/sample-1")
+
+    def test_a_recreated_worktree_holds_back_only_its_own_cleanup(self):
+        self.real_host_runtime()
+        self.head(generation="")
+        self.task["state"] = "in_progress"
+        healthy, other = self.second_card()
+        records = {self.task["ref"]: self.record, healthy: other}
+        self.flush(records)
+        key = self.owner._remembered[self.task["ref"]]["key"]
+        recorded = self.owner.journal.intent(key)["identity"]
+        self.recreate_worktree()
+
+        other.state = "advanced"
+        later = replace(HeadRun.from_json(self.record.worker_head_run), run_id="run-later")
+        self.record.worker_head_run = later.to_json()
+        self.flush(records)
+
+        saved = json.loads((self.data / "dispatcher" / "production-state.json").read_text())["records"]
+        self.assertEqual(saved[healthy]["state"], "advanced")
+        intent = self.owner.journal.intent(key)
+        self.assertEqual(intent["identity"], recorded)
+        self.assertEqual({head["run_id"] for head in intent["heads"]}, {"run-worker", "run-later"})
+        [conflict] = _workspace_conflicts(self.runtime, records)
+        self.assertEqual((conflict["status"], conflict["ref"]), ("degraded", self.task["ref"]))
+        self.assertIn(str(self.workspace), conflict["reason"])
+        self.assertIn("inode", conflict["reason"])
+        stored = journal_bytes(self.owner.journal)
+        self.flush(records)
+        self.assertEqual(journal_bytes(self.owner.journal), stored)
+
+        # Blocked: its heads stop and the record goes, but the checkout nobody recorded stays.
+        (self.workspace / "file").write_text("new work\n")
+        self.task["state"] = "blocked"
+        outcomes = _reconcile_production(self.runtime, records, {}, {healthy})
+        self.assertEqual([row["action"] for row in outcomes if "action" in row], ["record-removed"])
+        self.assertEqual(set(records), {healthy})
+        self.assertEqual({run for run, _ in self.stops}, {"run-worker", "run-later"})
+        self.assertEqual((self.workspace / "file").read_text(), "new work\n")
+        self.assertEqual(self.owner.journal.intent(key)["status"], "pending")
+        # Ready again: the next attempt records the checkout that is there now.
+        self.assertEqual(self.owner.journal.admission_refusal(self.task["ref"]), "")
+        self.task["state"] = "in_progress"
+        successor = replace(self.record, attempt_id="attempt-2")
+        self.flush({self.task["ref"]: successor})
+        self.assertEqual(_workspace_conflicts(self.runtime, {self.task["ref"]: successor}), [])
+
+    def test_one_failed_cleanup_does_not_end_the_reconciliation_of_the_others(self):
+        self.real_host_runtime()
+        healthy, other = self.second_card()
+        self.tasks[healthy]["state"] = "done"
+        records = {self.task["ref"]: self.record, healthy: other}
+        cleanup = self.owner.cleanup
+
+        def broken(task, record, disposition):
+            if task["ref"] == self.task["ref"]:
+                raise HostError("cleanup evidence unreadable")
+            return cleanup(task, record, disposition)
+
+        with mock.patch.object(self.owner, "cleanup", side_effect=broken):
+            outcomes = _reconcile_production(self.runtime, records, {}, set())
+        failed = [row for row in outcomes if row["status"] == "degraded"]
+        self.assertEqual([(row["ref"], row["action"]) for row in failed], [(self.task["ref"], "cleanup-failed")])
+        self.assertIn("cleanup evidence unreadable", failed[0]["reason"])
+        self.assertEqual(set(records), {self.task["ref"]})
 
     def test_recording_host_uses_inactive_head_lifecycle_without_claiming_git_ownership(self):
         host = FakeHost(self.data / "recording-workspaces")

@@ -1391,6 +1391,11 @@ the heads, as for a card back in Ready, keeps the earlier proof; one that finds 
 settle, or a head the obligation never recorded, revokes it. An older attempt whose workspace cleanup
 already removed settles its own heads and hands the workspace cut again at that path to the live attempt.
 
+A checkout that was removed and added again by hand, or whose disk got another device number, is no longer
+the one the attempt recorded. The card goes on working in it, cleanup never removes it, and every tick
+reports `workspace-identity-conflict` for that card alone, with the fields that differ. Move the card to
+Blocked and, once its heads have stopped, back to Ready: the new attempt records the checkout that is there.
+
 1. Read the project's manifest. This step performs no effect and writes nothing, not even the journal
    or its replay cursor:
 

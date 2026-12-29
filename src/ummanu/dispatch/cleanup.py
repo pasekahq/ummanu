@@ -639,6 +639,20 @@ class CleanupOwner:
         }
         return key
 
+    def identity_conflict(self, reference: str, record: Any) -> str:
+        """Why the record's checkout is not the one its live attempt recorded, or "" when it is."""
+        if not record.workspace or not Path(record.workspace).exists():
+            return ""
+        intent = self.journal.load_intent(_intent_key(reference, str(record.attempt_id or "")))
+        if intent is None or intent["disposition"] != "owned" or not intent.get("identity_conflict"):
+            return ""
+        return (
+            f"the checkout {record.workspace} is not the one recorded for this attempt "
+            f"({', '.join(intent['identity_conflict'])} differ), so cleanup will keep it. The card goes on "
+            "working in it; to give it a clean owner, move the card to Blocked, wait for its heads to "
+            "stop, and move it back to Ready"
+        )
+
     def cleanup(self, task: dict[str, Any], record: Any, disposition: str) -> dict[str, Any]:
         key = self.remember(task, record)
         self.journal.request(task, disposition, record.to_json())
