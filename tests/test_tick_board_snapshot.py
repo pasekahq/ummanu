@@ -302,7 +302,7 @@ class CreateRepairMetadataTests(unittest.TestCase):
                 fresh = self.create(f"fresh-{task_type}", task_type, **fields)["task"]["ref"]
                 lost = TaskError("backend_unavailable", "the board is unavailable", 1)
                 with mock.patch.object(self.store, "_rpc_saveTaskMetadata", side_effect=lost), \
-                        self.assertRaisesRegex(TaskError, "audit repair is required"):
+                        self.assertRaisesRegex(TaskError, "no repair is owed"):
                     self.create(f"lost-{task_type}", task_type, **fields)
                 pending = self.store.audit.pending_event(f"lost-{task_type}")
                 self.assertEqual(self.metadata(pending["ref"]), {})

@@ -897,7 +897,7 @@ class RefusedActivationOnTheBoardTests(DispatcherRuntimeFixture, ReleaseFixture,
         with mock.patch.object(self.writer.audit, "append", side_effect=refuse_operation_audit):
             outcome = self.release_card(record, records, payload)
         self.assertEqual(outcome["status"], "degraded")
-        self.assertIn("audit_pending", outcome["reason"])
+        self.assertIn("no repair is owed", outcome["reason"])
         owed = self.obligation()
         self.assertEqual(self.operations(), [])
         self.assertIsNone(self.writer.audit.committed_event(owed["operation"]["request_id"]))
