@@ -51,6 +51,7 @@ from ummanu.runtime.head.identity import head_process_status
 from ummanu.runtime.head_runtime_backends import build_head_runtime
 from ummanu.runtime.head_runtimes import LOCAL_PTY_RUNTIME
 from ummanu.runtime.paths import env_value
+from ummanu.runtime.redact import scrub_secrets
 from ummanu.runtime.state import AgentState
 
 from .production_telemetry import data_dir as _installation_data_dir
@@ -925,7 +926,14 @@ def run(
     state = AgentState(agent)
     event = variant or "dispatch"
     with state.lock(), _TickReports(agent, state, event, report_board=report_board) as reports:
-        return _tick(agent, variant, ws, state, event, reports)
+        try:
+            return _tick(agent, variant, ws, state, event, reports)
+        except LocalPtyDispatchError:
+            raise  # recorded where it was raised
+        except Exception as exc:
+            reason = scrub_secrets(f"{type(exc).__name__}: {exc}")
+            state.log_run(event, action="supervised-start-failed", result="error", error=reason)
+            raise
 
 
 def _tick(

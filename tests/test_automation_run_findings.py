@@ -88,6 +88,39 @@ class RunFindingsTests(unittest.TestCase):
         self._log("steward", *self._skips(2))
         self.assertEqual(product_cli.automation_run_findings(self.data), [])
 
+    def _codes(self, agent: str, *events: dict) -> list[object]:
+        """The doctor findings of these records, one hour apart, the newest a minute old."""
+        ages = [timedelta(hours=hour, minutes=1) for hour in reversed(range(len(events)))]
+        self._log(agent, *zip(ages, events))
+        return [finding["code"] for finding in product_cli.automation_run_findings(self.data)]
+
+    def test_a_role_that_does_no_work_is_a_finding_until_it_works_again(self) -> None:
+        change = {"event": "precheck", "result": "change"}
+        quiet = {"event": "precheck", "result": "no-change"}
+        refused = {"event": "precheck", "result": "pending-refused", "error": "foreign identity"}
+        no_head = {"event": "dispatch", "action": "no-supervised-head", "result": "error", "error": "all red"}
+        started = {"event": "dispatch", "action": "supervised-started"}
+        advance = {"event": "advance"}
+        starts = [change, started] * 3
+        self.assertEqual(self._codes("retro", refused), ["automation_pending_refused"])
+        self.assertEqual(self._codes("retro", refused, quiet), [])
+        self.assertEqual(self._codes("curator", change, no_head, change), ["automation_start_failed"])
+        self.assertEqual(self._codes("curator", change, no_head, change, started), [])
+        self.assertEqual(self._codes("steward", change, no_head, quiet), [])
+        self.assertEqual(self._codes("retro", *starts), ["automation_starts_without_advance"])
+        self.assertEqual(self._codes("retro", *starts, advance), [])
+        self.assertEqual(self._codes("retro", *starts[2:], advance, *starts[2:]), [])
+
+    def test_a_deep_sweep_that_raised_no_head_is_not_settled_by_the_hourly_stream(self) -> None:
+        failed = {"event": "deep-sweep", "action": "supervised-start-failed", "result": "error", "error": "no pty"}
+        others = [
+            {"event": "precheck", "result": "no-change"},
+            {"event": "dispatch", "action": "supervised-started"},
+            {"event": "advance"},
+        ]
+        self.assertEqual(self._codes("steward", failed, *others), ["automation_start_failed"])
+        self.assertEqual(self._codes("steward", failed, *others, {"event": "deep-sweep-advance"}), [])
+
     def test_no_runs_file_gives_no_finding(self) -> None:
         self.assertEqual(product_cli.automation_run_findings(self.data / "missing"), [])
         self.assertEqual(product_cli.automation_run_findings(None), [])

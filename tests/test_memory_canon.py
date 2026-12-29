@@ -223,6 +223,41 @@ class CanonCase(unittest.TestCase):
         )
 
 
+class DeclaredSupersedesTests(CanonCase):
+    """`supersedes` in the fact file replaces facts like the option does."""
+
+    def propose(self, declared: str, supersedes: list[str] | None = None):
+        text = f"---\nsource: {ACTOR}\nsupersedes: {declared}\n---\nthe new fact\n"
+        return propose_memory_fact(
+            self.data_dir,
+            actor=ACTOR,
+            scope="global",
+            slug="new",
+            fact_file=self.fact_file(text),
+            supersedes=supersedes,
+        )
+
+    def test_the_key_alone_removes_the_old_fact(self):
+        for declared in ("old", "[old]", "global/old"):
+            with self.subTest(declared=declared):
+                self.seed({"global/old.md": "the old fact\n"})
+                (self.facts / "global" / "new.md").unlink(missing_ok=True)
+                proposal = self.propose(declared)
+                self.assertEqual(proposal.supersedes, ("global/old",))
+                commit_memory_proposal(
+                    self.data_dir, self.instance, actor=ACTOR, propose_id=proposal.propose_id
+                )
+                self.assertTrue((self.facts / "global" / "new.md").is_file())
+                self.assertFalse((self.facts / "global" / "old.md").exists())
+
+    def test_the_option_overrides_the_key_and_an_unusable_key_is_refused(self):
+        self.assertEqual(self.propose("old", ["other"]).supersedes, ("global/other",))
+        self.assertEqual(self.propose("''").supersedes, ())
+        for declared in ("7", "{old: 1}", "[7]"):
+            with self.subTest(declared=declared), self.assertRaisesRegex(MemoryValidationError, "supersedes"):
+                self.propose(declared)
+
+
 class AllOrNothingWriteTests(CanonCase):
     """Acceptance 2: a failed or crashed write leaves the canon byte-identical."""
 

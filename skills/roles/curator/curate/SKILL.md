@@ -168,8 +168,8 @@ python3 -P -m ummanu automations curator memory-write \
 - `--file` is the temporary file. Metadata goes in the file's frontmatter (`tags`, `source`, `pinned`,
   `supersedes`) or in flags (`--tags`, `--pinned`, `--supersedes <old-slug>`, `--source`); flags override
   the frontmatter. `created` defaults to today.
-- To replace cards, pass `--supersedes <old-slug>` (comma-separated for several). The helper writes
-  the new card and removes the old ones together.
+- To replace cards, pass `--supersedes <old-slug>` (comma-separated for several) or set `supersedes` in the
+  frontmatter. The helper writes the new card and removes the old ones together.
 
 `created` is the date of the turn in the batch. `source` is the head and the first 8 characters of the
 session id; for a fact taken from personal memory, use the source file name instead of a session id.

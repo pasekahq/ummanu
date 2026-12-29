@@ -37,7 +37,9 @@ commit. An actor commits its own proposal; a `ummanu` or `operator` actor may co
 `curator memory-write` reuses a saved proposal only when the input file contents and write options
 match. A duplicate slug remains a validation error from the writer, with `same_content` indicating
 whether the prepared fact matches the stored bytes under the writer lock. Only a match lets the
-curator report `op: skip`. To replace a card, choose a new slug and pass `--supersedes OLD-ID`.
+curator report `op: skip`. To replace a card, choose a new slug and pass `--supersedes OLD-ID`, or set
+`supersedes` in the fact file's frontmatter; the option overrides the key. A named fact that does not
+exist refuses the write.
 
 Writer operations require an actor and go through the journal protocol; direct edits bypass the audit
 trail. `reindex` changes only the derived index and must not overlap another index writer. Model and

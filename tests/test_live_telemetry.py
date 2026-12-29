@@ -1264,6 +1264,26 @@ class HealthAgentStateTests(unittest.TestCase):
 
         self.assertEqual(problems, ["last 3 head dispatches were busy skips: a standing head holds the role"])
 
+    def test_a_role_that_answers_every_day_and_does_no_work_is_red(self) -> None:
+        change = {"event": "precheck", "result": "change"}
+        failed = {"event": "dispatch", "action": "supervised-start-failed", "result": "error", "error": "no pty"}
+        started = {"event": "dispatch", "action": "supervised-started"}
+        refused = {"event": "precheck", "result": "pending-refused", "error": "foreign identity"}
+        for daily, expected in (
+            ([refused], "foreign identity"),
+            ([change, failed], "no pty"),
+            ([change, started], "3 heads started"),
+        ):
+            with self.subTest(expected=expected):
+                self.write_runs(
+                    "retro",
+                    [{"ts": _ts(24 * 60 * day + 5), **record} for day in (2, 1, 0) for record in daily],
+                )
+
+                problems, _ = health._runs_status("retro", 26 * 3600)
+
+                self.assertTrue(any(expected in problem for problem in problems), problems)
+
     def test_a_fresh_head_after_busy_skips_clears_the_streak(self) -> None:
         skip = {"event": "dispatch", "action": "supervised-busy-skip"}
         self.write_runs(

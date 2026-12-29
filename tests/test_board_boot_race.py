@@ -81,7 +81,9 @@ class PrecheckDeferralTests(unittest.TestCase):
         retention = Retention()
         with (
             mock.patch.object(retro_cli, "STATE", self.state),
-            mock.patch.object(retro_cli.harvest, "harvest", return_value={"sessions": []}),
+            mock.patch.object(
+                retro_cli.harvest, "harvest", return_value={"sessions": [], "memory": [], "pending": {}}
+            ),
         ):
             self.assertEqual(retro_cli.cmd_precheck(retention), 100)
         self.assertEqual(retention.calls, 1)

@@ -224,6 +224,12 @@ three-hourly sweep; the first skip for retro and the steward's deep sweep) with 
 inspect and stop it rather than wait. `ummanu automations health` is red for an agent whose last three head
 dispatches were busy skips. A steward tick refused over a head launched more than `STALE_BUSY_HEAD_SECONDS` (6 h)
 ago closes its report card Blocked with the run id, launch time and refusal; a shorter skip closes it Done.
+Both commands are also red for a role whose ticks answer while it does no work:
+- `automation_pending_refused`: its last precheck refused the pending record, which stays for the operator;
+- `automation_start_failed`: the last dispatch of a stream raised no head (`supervised-start-failed`,
+  `no-supervised-head`, `supervised-owner-conflict`);
+- `automation_starts_without_advance`: three or more heads started in a row and none advanced.
+An advance or a later successful tick clears them.
 Doctor reports `automation_lock_refused` (red) when an agent's latest three or more `runs.jsonl` records are all
 `lock-refused`, naming the holder pid and the first refusal; any later record from a tick clears it. Every
 `runs.jsonl` record carries `source`: `unit:<service>`, `automation:<head scope>` or `manual`.

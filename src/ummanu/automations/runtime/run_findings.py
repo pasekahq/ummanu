@@ -1,7 +1,8 @@
-"""Doctor findings read from a standing agent's own `runs.jsonl`.
+"""Findings read from a standing agent's own `runs.jsonl`, for doctor and `automations health`.
 
 Busy-without-advance: a supervised head answers its role's ticks with busy skips past the threshold
 while nothing advances. Lock-refused: ticks in a row lose the run lock, so its holder is stuck.
+No-work (`no_work`, also red in health): the ticks answer, but the role does nothing.
 """
 
 from __future__ import annotations
@@ -24,6 +25,8 @@ BUSY_WITHOUT_ADVANCE_HOURS = {
 _PROGRESS = {"dispatch": "advance", "deep-sweep": "deep-sweep-advance"}
 #: Consecutive `lock-refused` records that make a red finding.
 LOCK_REFUSED_STREAK = 3
+#: Heads started in a row for one dispatch stream, with no advance, that make a finding.
+STARTS_WITHOUT_ADVANCE = 3
 BUSY_SKIP = "supervised-busy-skip"
 _BUSY = frozenset({BUSY_SKIP, "busy-skip"})
 # A fresh head restarts the clock: its predecessor's stall no longer blocks ticks.
@@ -129,3 +132,55 @@ def lock_refused(agent: str, records: list[dict]) -> dict[str, object] | None:
             f"{len(streak)} ticks in a row refused the run lock since {first.get('ts')}; holder pid {holder}"
         ),
     }
+
+
+def no_work(agent: str, records: list[dict]) -> list[dict[str, object]]:
+    """The findings of a role whose ticks answer while it does no work.
+
+    Its last precheck refused the pending record, the last dispatch of a stream raised no head, or heads
+    keep starting and none advances. An advance settles its stream; a precheck that finds nothing new
+    settles `dispatch`, whose work it looked for.
+    """
+    findings: list[dict[str, object]] = []
+
+    def found(code: str, message: str) -> None:
+        findings.append({"code": code, "agent": agent, "message": message})
+
+    last = next((r for r in reversed(records) if r.get("event") in {"precheck", "advance"}), {})
+    if last.get("result") == "pending-refused":
+        found(
+            "automation_pending_refused",
+            f"the pending record is refused since the precheck of {last.get('ts')}, so no head starts: "
+            f"{last.get('error') or 'no reason recorded'}",
+        )
+    for owner, stream in BUSY_WITHOUT_ADVANCE_HOURS:
+        if owner != agent:
+            continue
+        failure: dict | None = None
+        starts: list[object] = []
+        for record in records:
+            kind, action = record.get("event"), record.get("action")
+            idle = stream == "dispatch" and kind == "precheck" and record.get("result") == "no-change"
+            if kind == _PROGRESS[stream] or idle:
+                failure, starts = None, []
+            elif kind != stream:
+                continue
+            elif action in _STARTED:
+                failure = None
+                starts.append(record.get("ts"))
+            elif action in _BUSY:
+                failure = None
+            elif record.get("result") == "error":
+                failure = record
+        if failure is not None:
+            found(
+                "automation_start_failed",
+                f"{stream}: the last tick raised no head at {failure.get('ts')}: "
+                f"{failure.get('error') or failure.get('action') or 'no reason recorded'}",
+            )
+        if len(starts) >= STARTS_WITHOUT_ADVANCE:
+            found(
+                "automation_starts_without_advance",
+                f"{stream}: {len(starts)} heads started since {starts[0]} without {_PROGRESS[stream]}",
+            )
+    return findings

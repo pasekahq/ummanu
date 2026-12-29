@@ -13,7 +13,7 @@ from unittest import mock
 from tests.support.crash import kill_after
 from ummanu.automations.agents.curator import harvest
 from ummanu.automations.agents.retro import cli
-from ummanu.runtime.state import PRECHECK_SKIP, AgentState
+from ummanu.runtime.state import PRECHECK_DEFERRED, PRECHECK_SKIP, AgentState
 
 
 def claude(text: str) -> str:
@@ -148,6 +148,36 @@ class RetroPendingTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("nothing pending", err)
         self.assertEqual(self._run(cli.cmd_precheck, Retention())[0], PRECHECK_SKIP)
+
+    def test_a_precheck_reads_past_rows_without_text_to_the_turn_behind_them(self) -> None:
+        for memory in ([], [{"head": "claude", "path": str(self.root / "memory.md"), "cwd": "/project"}]):
+            with self.subTest(memory=bool(memory)):
+                (self.root / "memory.md").write_text("a personal note\n", encoding="utf-8")
+                self.state = AgentState("retro", Path(tempfile.mkdtemp(dir=self.root)))
+                with (
+                    mock.patch.object(cli, "STATE", self.state),
+                    mock.patch.object(cli.discover, "all_memory_files", return_value=memory),
+                    mock.patch.dict("os.environ", {"UMMANU_CURATOR_MAX_ROWS_PER_SOURCE": "2"}),
+                ):
+                    self._session(claude_tool() * 5)
+                    self.assertEqual(self._run(cli.cmd_precheck, Retention())[0], PRECHECK_SKIP)
+                    self.assertEqual(
+                        {path: mark["offset"] for path, mark in self.state.load_watermark().items()},
+                        {str(self.transcript): len(claude_tool()) * 5},
+                    )
+                    self._session(claude_tool() * 10 + claude("real"))
+                    self.assertEqual(self._run(cli.cmd_precheck, Retention())[0], 0)
+                    self.assertFalse(self.state.pending_file.exists())
+                    code, out, _ = self._run(cli.cmd_harvest, True, Retention())
+                    self.assertEqual(code, 0)
+                    batch = json.loads(out)["batch"]
+                    self.assertEqual([t["text"] for s in batch["sessions"] for t in s["turns"]], ["real"])
+                    self.assertEqual(len(batch["memory"]), len(memory))
+
+    def test_a_precheck_beside_a_live_run_is_deferred(self) -> None:
+        self._session(claude("one"))
+        with AgentState("retro", self.state.dir).lock():
+            self.assertEqual(self._run(cli.cmd_precheck, Retention())[0], PRECHECK_DEFERRED)
 
     def _legacy(self) -> bytes:
         # The live file's shape: a flat {path: {offset, mtime, size}} map with no version.

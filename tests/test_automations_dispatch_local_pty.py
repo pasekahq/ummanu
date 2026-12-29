@@ -682,6 +682,18 @@ class SupervisedHeadLifetimeTests(MechanicalRoleBackendTestCase):
         self.assertIsNone(self.state.load_head_run())
         self.assertEqual(self.actions(), ["supervised-start-failed"])
 
+    def test_a_tick_that_dies_before_the_launch_records_the_failed_start_once(self) -> None:
+        failure = dispatch.CodexPreflightError("the workspace is untrusted")
+        with (
+            mock.patch.object(dispatch, "_ensure_head_ready", side_effect=failure),
+            self.assertRaises(dispatch.CodexPreflightError),
+        ):
+            self.run_tick(self._registry())
+
+        [record] = self.events()
+        self.assertEqual((record["action"], record["result"]), ("supervised-start-failed", "error"))
+        self.assertIn("the workspace is untrusted", record["error"])
+
     def test_the_record_is_written_the_way_its_neighbours_are(self) -> None:
         """One small file in this agent's own state directory, replaced rather than rewritten."""
         self.raise_one()

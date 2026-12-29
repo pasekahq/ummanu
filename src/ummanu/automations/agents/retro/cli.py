@@ -39,7 +39,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
-from ummanu.runtime.state import PRECHECK_BOARD_UNREACHABLE, PRECHECK_SKIP, AgentState, BoardUnavailable
+from ummanu.runtime.state import (
+    PRECHECK_BOARD_UNREACHABLE,
+    PRECHECK_DEFERRED,
+    PRECHECK_SKIP,
+    AgentState,
+    BoardUnavailable,
+)
 
 from ..curator import discover, harvest
 from . import search_log
@@ -133,6 +139,28 @@ def _set_aside_legacy_pending(identity: dict) -> None:
     )
 
 
+def _precheck_batch(identity: dict) -> dict:
+    """The pending batch, or a fresh scan read on until it finds a turn or has nothing left to read.
+
+    A scan stops at the row limit of each source, so rows without text are settled here and the scan
+    goes on behind them. Memory files alone wake no head: their cursors stay for the next harvest.
+    """
+    if STATE.pending_file.is_file():
+        return _load_pending(identity)[1]
+    while True:
+        batch = harvest.harvest(STATE, identity)
+        if batch["sessions"]:
+            return batch
+        memory = {entry["path"] for entry in batch["memory"]}
+        cursors = {source: cursor for source, cursor in batch["pending"].items() if source not in memory}
+        if not cursors:
+            return batch
+        base = {source: STATE.load_watermark().get(source) for source in cursors}
+        scan = {**batch, "memory": [], "pending": cursors}
+        harvest.advance(STATE, harvest.pending_record(scan, identity, base), identity)
+        harvest.log_malformed(STATE, batch)
+
+
 def _harvest_batch(identity: dict) -> dict:
     """Replay the pending record, or publish a fresh fact-bearing one; the caller holds the lock."""
     if STATE.pending_file.is_file():
@@ -203,18 +231,24 @@ def cmd_advance() -> int:
 
 
 def cmd_precheck(retention: DoneRetention | None = None) -> int:
-    """Exit 0 for new turns, PRECHECK_SKIP for none, PRECHECK_BOARD_UNREACHABLE when the board is down.
+    """Exit 0 for new turns, PRECHECK_SKIP for none, PRECHECK_DEFERRED while another run holds the lock,
+    PRECHECK_BOARD_UNREACHABLE when the board is down.
 
     The gate (scripts/ummanu-agent-gate.sh) retries the last one instead of spending the day's run, and
     treats any other code, a refused pending record or a crash, as an error rather than a skip.
     """
     try:
-        identity = harvest.current_identity()
-        _set_aside_legacy_pending(identity)
-        _cleanup_done(retention)
-        batch = (
-            _load_pending(identity)[1] if STATE.pending_file.is_file() else harvest.harvest(STATE, identity)
-        )
+        try:
+            identity = harvest.current_identity()
+            _set_aside_legacy_pending(identity)
+            _cleanup_done(retention)
+            with STATE.lock():
+                batch = _precheck_batch(identity)
+        except SystemExit as busy:
+            if busy.code:
+                raise
+            # A live run holds the lock; its refusal exits 0, which the gate would read as work.
+            return PRECHECK_DEFERRED
     except BoardUnavailable as e:
         # Not retro's failure, but the day's run has not happened: logged so the loss is visible in
         # runs.jsonl.

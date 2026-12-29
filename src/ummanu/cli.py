@@ -687,7 +687,12 @@ def run_doctor(args: argparse.Namespace) -> int:
             print(f"root filesystem: {finding['message']}")
         elif finding["code"] == "automation_busy_without_advance":
             print(f"{finding['agent']}: {finding['message']}")
-        elif finding["code"] == "automation_lock_refused":
+        elif finding["code"] in {
+            "automation_lock_refused",
+            "automation_pending_refused",
+            "automation_start_failed",
+            "automation_starts_without_advance",
+        }:
             print(f"red: {finding['code']}: {finding['agent']}: {finding['message']}")
         elif finding["code"] == "head_fallback":
             print(f"error: head fallback: {finding['message']}")
@@ -1206,6 +1211,7 @@ def automation_run_findings(data_dir: Path | None) -> list[dict[str, object]]:
         STANDING_AGENTS,
         busy_without_advance,
         lock_refused,
+        no_work,
         read_runs,
     )
 
@@ -1215,6 +1221,7 @@ def automation_run_findings(data_dir: Path | None) -> list[dict[str, object]]:
     for agent in STANDING_AGENTS:
         records = read_runs(data_dir / "automation-state" / agent / "runs.jsonl")
         findings.extend(busy_without_advance(agent, records))
+        findings.extend(no_work(agent, records))
         if (refused := lock_refused(agent, records)) is not None:
             findings.append(refused)
     return findings

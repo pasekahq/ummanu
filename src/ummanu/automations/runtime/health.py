@@ -2,7 +2,7 @@
 
 Prints one line per agent and exits nonzero if any is red. A precheck that found nothing still proves
 the runtime works. Results in `_UNANSWERED_RESULTS` do not: a dead board logs one every tick and would
-otherwise look alive forever. The last `advance` is informational, since a quiet upstream leaves it
+otherwise look alive forever. A role whose ticks answer while no head works is red too (`no_work`). The last `advance` is informational, since a quiet upstream leaves it
 old.
 
 Curator, steward and retro are read from the `runs.jsonl` their `AgentState` writes, the pipeline from
@@ -23,7 +23,7 @@ from ummanu.runtime.paths import component_enabled, configured_product_root, env
 from ummanu.runtime.state import AgentState
 
 from . import production_telemetry
-from .run_findings import read_runs, trailing_busy_skips
+from .run_findings import no_work, read_runs, trailing_busy_skips
 
 _ENV_MAX_AGE_NAME = (
     "UMMANU_HEALTH_MAX_AGE_S" if os.environ.get("UMMANU_HEALTH_MAX_AGE_S") else "TA_HEALTH_MAX_AGE_S"
@@ -189,9 +189,9 @@ def _stale(ts: str, agent: str, max_age_s: int | None = None) -> str | None:
 #: How many head dispatches in a row may be busy skips before health names the agent.
 BUSY_SKIP_STREAK = 3
 
-#: Results of a tick that got no answer: the agent broke, or the board refused every attempt of the gate.
-#: Neither proves the agent alive, so neither sets the freshness clock.
-_UNANSWERED_RESULTS = {"error", "board-unreachable"}
+#: Results of a tick that got no answer: the agent broke, the board refused every attempt of the gate, or
+#: the precheck refused the pending record. None proves the agent alive, so none sets the freshness clock.
+_UNANSWERED_RESULTS = {"error", "board-unreachable", "pending-refused"}
 
 
 def _runs_status(agent: str, max_age_s: int | None = None) -> tuple[list[str], str]:
@@ -212,6 +212,7 @@ def _runs_status(agent: str, max_age_s: int | None = None) -> tuple[list[str], s
     skips = trailing_busy_skips(runs)
     if skips >= BUSY_SKIP_STREAK:
         problems.append(f"last {skips} head dispatches were busy skips: a standing head holds the role")
+    problems += [str(finding["message"]) for finding in no_work(agent, runs)]
     last_advance = next((r for r in reversed(runs) if r.get("event") == "advance"), None)
     tick = last_tick.get("ts", "-")
     adv = last_advance["ts"] if last_advance else "-"
