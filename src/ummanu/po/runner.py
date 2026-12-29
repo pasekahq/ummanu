@@ -528,6 +528,10 @@ class PoRunner:
             return self._owner_outcome(record)
 
     def _remember_outcome(self, session_id: str, seq: int, outcome: dict[str, Any]) -> None:
+        """Save a turn's outcome with its scope owner, without asking the store.
+
+        A turn without a scope has nowhere to keep one.
+        """
         self._terminal(session_id, seq, outcome, settle=False)
 
     @staticmethod
@@ -552,8 +556,9 @@ class PoRunner:
     ) -> bool:
         """Select the outcome, prove the scope empty and commit, all under the owner lock.
 
-        A recorded outcome wins over a later proposal unless that is an interruption. The runner lock
-        serializes turns that have no scope.
+        A recorded outcome wins over a later proposal unless that is an interruption. With `settle` off the
+        proposal is only recorded, and the store is not asked. The runner lock serializes turns that have no
+        scope.
         """
         with self.admission.locked(), self._lock:
             owner = ScopedHeadLifecycle.from_run_dir(self._scope_dir(session_id, seq))
@@ -562,7 +567,7 @@ class PoRunner:
                     return False
                 return self._commit_outcome(session_id, seq, proposed)
             with owner.ownership() as record:
-                if self.store.turn(session_id, seq).state != RUNNING:
+                if settle and self.store.turn(session_id, seq).state != RUNNING:
                     return False
                 selected = self._owner_outcome(record)
                 if proposed is not None and (selected is None or proposed["state"] == INTERRUPTED):
@@ -906,13 +911,9 @@ class PoRunner:
                 environment[PO_REQUEST_ENV] = request_id
         return environment
 
-    def _finish(
-        self, session_id: str, seq: int, state: str, reason: str, *, resolved_model: str | None = None
-    ) -> bool:
+    def _finish(self, session_id: str, seq: int, state: str, reason: str) -> bool:
         """Settle a turn failed or interrupted through `_terminal`."""
-        return self._terminal(
-            session_id, seq, {"state": state, "reason": reason, "resolved_model": resolved_model}
-        )
+        return self._terminal(session_id, seq, {"state": state, "reason": reason})
 
     def _abandon(self, session_id: str, seq: int, process: Any | None, reason: str) -> None:
         """Kill the process group, settle the turn failed and reap.
@@ -1013,6 +1014,8 @@ class PoRunner:
             raise RunnerError("captured source turns cannot be recovered or re-run")
         outcome = self._pending_outcome(turn.session_id, turn.seq)
         if outcome is not None:
+            if outcome.get("thread_id"):
+                self.store.set_cli_session_id(turn.session_id, outcome["thread_id"])
             return self._terminal(turn.session_id, turn.seq, None)
         alive = still_running(turn.pid, turn.process_identity)
         scoped = self._cleanup_turn_scope(turn.session_id, turn.seq)
@@ -1166,6 +1169,12 @@ class PoRunner:
                         FAILED,
                         f"the runner could not settle this turn: {type(exc).__name__}: {exc}",
                     )
+                else:
+                    print(
+                        f"ummanu po: turn {session.session_id}/{seq} ended and its outcome is saved; recovery "
+                        f"commits it: {type(exc).__name__}: {exc}",
+                        file=sys.stderr,
+                    )
             except Exception as nested:  # noqa: BLE001 - the store itself is what failed
                 print(
                     f"ummanu po: turn {session.session_id}/{seq} left running: "
@@ -1272,59 +1281,73 @@ class PoRunner:
         head_loss_reason: str | None = None,
         start: OutputStart,
     ) -> None:
+        """Commit the outcome of an ended turn, saved first so that a store that fails here loses nothing."""
         with self.admission.locked(), self._lock:
+            outcome = self._read_outcome(session, code, files, head_loss_reason=head_loss_reason, start=start)
+            self._remember_outcome(session.session_id, seq, outcome)
             if self.store.turn(session.session_id, seq).state != RUNNING:
                 return
-            stdout = files.stdout.read_bytes()[start.stdout :].decode("utf-8", errors="replace")
-            self._capture_thread_id(session, files.stdout, stdout)
-            if session.cli == "claude":
-                answer, missing = claude_final_answer(stdout)
-                resolved = claude_resolved_model(stdout)
-            else:
-                answer, missing = self._codex_final_answer(files)
-                resolved = codex_resolved_model(
-                    self.codex_home(), session.cli_session_id or codex_thread_id(stdout)
+            if outcome.get("thread_id"):
+                self.store.set_cli_session_id(session.session_id, outcome["thread_id"])
+            native = outcome.get("restore_native_id")
+            if native is not None and native != self.store.session(session.session_id).cli_session_id:
+                outcome = {"state": INTERRUPTED, "reason": UNCERTAIN}
+            self._terminal(session.session_id, seq, outcome)
+
+    def _read_outcome(
+        self,
+        session: Session,
+        code: int,
+        files: TurnFiles,
+        *,
+        head_loss_reason: str | None,
+        start: OutputStart,
+    ) -> dict[str, Any]:
+        """How an ended turn came out, from its files alone: the store is not asked.
+
+        `thread_id` is the Codex conversation the session does not know yet, for whoever commits the outcome.
+        """
+        stdout = files.stdout.read_bytes()[start.stdout :].decode("utf-8", errors="replace")
+        thread_id = codex_thread_id(stdout) if session.cli == "codex" else None
+        if session.cli == "claude":
+            answer, missing = claude_final_answer(stdout)
+            resolved = claude_resolved_model(stdout)
+        else:
+            answer, missing = self._codex_final_answer(files)
+            resolved = codex_resolved_model(self.codex_home(), session.cli_session_id or thread_id)
+        outcome: dict[str, Any] = {"resolved_model": resolved}
+        if thread_id and not session.cli_session_id:
+            outcome["thread_id"] = thread_id
+        if code != 0:
+            reason = f"{session.cli} exited with status {code}"
+            if head_loss_reason:
+                reason = f"{head_loss_reason}: {reason}"
+            tail = self._stderr_tail(files, start.stderr)
+            return {**outcome, "state": FAILED, "reason": f"{reason}: {tail}" if tail else reason}
+        if answer is None:
+            return {**outcome, "state": FAILED, "reason": missing or "no final answer"}
+        restored = self.restored_contexts.context(session.session_id)
+        if restored is not None and restored["phase"] == "launching":
+            native = (
+                thread_id
+                if session.cli == "codex"
+                else next(
+                    (
+                        document.get("session_id")
+                        for document in _json_documents(stdout)
+                        if isinstance(document, dict) and document.get("type") == "result"
+                    ),
+                    None,
                 )
-            if code != 0:
-                reason = (
-                    f"{head_loss_reason}: {session.cli} exited with status {code}"
-                    if head_loss_reason
-                    else f"{session.cli} exited with status {code}"
-                )
-                tail = self._stderr_tail(files, start.stderr)
-                if tail:
-                    reason += f": {tail}"
-                self._finish(session.session_id, seq, FAILED, reason, resolved_model=resolved)
-            elif answer is None:
-                self._finish(
-                    session.session_id, seq, FAILED, missing or "no final answer", resolved_model=resolved
-                )
-            else:
-                outcome: dict[str, Any] = {"state": COMPLETED, "answer": answer, "resolved_model": resolved}
-                restored = self.restored_contexts.context(session.session_id)
-                if restored is not None and restored["phase"] == "launching":
-                    native = (
-                        codex_thread_id(stdout)
-                        if session.cli == "codex"
-                        else next(
-                            (
-                                document.get("session_id")
-                                for document in _json_documents(stdout)
-                                if isinstance(document, dict) and document.get("type") == "result"
-                            ),
-                            None,
-                        )
-                    )
-                    if (
-                        not isinstance(native, str)
-                        or not native
-                        or (session.cli == "claude" and native != session.cli_session_id)
-                        or native != self.store.session(session.session_id).cli_session_id
-                    ):
-                        self._finish(session.session_id, seq, INTERRUPTED, UNCERTAIN)
-                        return
-                    outcome["restore_native_id"] = native
-                self._terminal(session.session_id, seq, outcome)
+            )
+            if (
+                not isinstance(native, str)
+                or not native
+                or (session.cli == "claude" and native != session.cli_session_id)
+            ):
+                return {**outcome, "state": INTERRUPTED, "reason": UNCERTAIN}
+            outcome["restore_native_id"] = native
+        return {**outcome, "state": COMPLETED, "answer": answer}
 
     # --- provider fallback ---------------------------------------------------------------------
 
@@ -1357,12 +1380,9 @@ class PoRunner:
         )
 
     def _provider_failure(
-        self, session: Session, account: PoAccount, code: int, files: TurnFiles, start: OutputStart
+        self, session: Session, code: int, files: TurnFiles, start: OutputStart
     ) -> ProviderError | None:
-        """The provider refusal in a failed turn's output, or None.
-
-        A refusal marks `account`'s resource red until its reset or a bounded backoff.
-        """
+        """The provider refusal in a failed turn's output, or None. Reads the turn's files only."""
         try:
             stdout = files.stdout.read_bytes()[start.stdout :].decode("utf-8", errors="replace")
         except OSError:
@@ -1373,24 +1393,25 @@ class PoRunner:
             answer, _missing = self._codex_final_answer(files)
         if code == 0 and answer is not None:
             return None
-        failure = po_provider_error(session.cli, stdout, self._stderr_tail(files, start.stderr))
-        if failure is not None:
-            resource = account.resource
-            now = time.time()
-            try:
-                HeadHealth(None, self.data_dir, owner_events=self.store).record(
-                    resource,
-                    failure_status(failure.kind),
-                    f"provider error in a PO turn on {session.cli}/{session.model}: {failure.summary}",
-                    now=now,
-                    until=failure_until(failure.kind, failure.reset_at, now),
-                )
-            except Exception as exc:  # noqa: BLE001 - the fallback below does not depend on it
-                print(
-                    f"ummanu po: could not record {resource} red: {type(exc).__name__}: {exc}",
-                    file=sys.stderr,
-                )
-        return failure
+        return po_provider_error(session.cli, stdout, self._stderr_tail(files, start.stderr))
+
+    def _hold_red(self, session: Session, account: PoAccount, failure: ProviderError) -> None:
+        """Mark `account`'s resource red until the refusal's reset or a bounded backoff."""
+        resource = account.resource
+        now = time.time()
+        try:
+            HeadHealth(None, self.data_dir, owner_events=self.store).record(
+                resource,
+                failure_status(failure.kind),
+                f"provider error in a PO turn on {session.cli}/{session.model}: {failure.summary}",
+                now=now,
+                until=failure_until(failure.kind, failure.reset_at, now),
+            )
+        except Exception as exc:  # noqa: BLE001 - the fallback does not depend on it
+            print(
+                f"ummanu po: could not record {resource} red: {type(exc).__name__}: {exc}",
+                file=sys.stderr,
+            )
 
     def _fall_over(
         self,
@@ -1407,11 +1428,15 @@ class PoRunner:
 
         Another ready account of the same CLI comes first when the refusal is the account's or its
         resource was already red; then `fallback_choice`'s CLI. `prompt` is the turn's own input, None to
-        read it from the prompt file. None means the turn stays where it is.
+        read it from the prompt file. None means the turn stays where it is; without a refusal that is
+        answered before the first store call, so `_settle` saves the outcome whatever state the store is in.
         """
         if self.fallback_choice is None:
             return None
         if self.restored_contexts.context(session.session_id) is not None:
+            return None
+        failure = self._provider_failure(session, code, files, start)
+        if failure is None:
             return None
         # Stop kills the process before it commits the interruption. A retry notice in
         # that process's output is not a provider refusal.
@@ -1419,9 +1444,7 @@ class PoRunner:
             if not self._can_retry(session.session_id, seq):
                 return None
             already = HeadHealth(None, self.data_dir).red_resources()
-            failure = self._provider_failure(session, account, code, files, start)
-        if failure is None:
-            return None
+            self._hold_red(session, account, failure)
         choice = self.fallback_choice(session)
         other = choice if choice is not None and choice[0] != session.cli else None
         refused = f"turn {session.session_id}/{seq} refused by {session.cli} on {account.resource} ({failure.summary})"

@@ -619,6 +619,57 @@ class PoTerminalOwnershipTests(unittest.TestCase):
         self.assertEqual(self.state(), po_store.INTERRUPTED)
         self.assertEqual(self.answers(), [])
 
+    def end_during_outage(self, session, code, fails):
+        """The waiter of a finished CLI, with the service's fallback set, while `fails` holds of the store."""
+        self.runner.fallback_choice = lambda _session: ("codex", "gpt", "high")
+        process = SimpleNamespace(wait=lambda: code)
+        with fails:
+            self.runner._wait(session, 1, process, [], self.files, PoAccount("sub"))
+        self.assertEqual(self.settled, [("session", 1)])  # wakes the service's bounded recovery
+
+    def recover_without_a_rerun(self):
+        with mock.patch.object(self.runner, "_run") as run:
+            [turn] = self.runner.recover(rerun=True)
+            self.assertEqual(self.runner.recover(rerun=True), [])
+        run.assert_not_called()
+        return turn
+
+    def test_an_answer_that_meets_one_failed_store_read_is_published_and_the_prompt_runs_once(self) -> None:
+        real, failures = self.store.turn, [po_store.PoStoreError("lost database")]
+
+        def once(*args):
+            if failures:
+                raise failures.pop()
+            return real(*args)
+
+        self.end_during_outage(self.session, 0, mock.patch.object(self.store, "turn", side_effect=once))
+        self.assertEqual(self.state(), po_store.RUNNING)
+        self.assertEqual(self.recover_without_a_rerun().state, po_store.COMPLETED)
+        self.assertEqual(self.answers(), ["late answer"])
+
+    def test_an_answer_that_meets_a_store_outage_is_published_after_it(self) -> None:
+        self.end_during_outage(self.session, 0, mock.patch.object(self.store, "dead", True))
+        self.assertEqual(self.recover_without_a_rerun().state, po_store.COMPLETED)
+        self.assertEqual(self.answers(), ["late answer"])
+
+    def test_a_failure_that_meets_a_store_outage_keeps_its_reason_and_is_not_run_again(self) -> None:
+        self.files.stdout.write_text("")
+        self.files.stderr.write_text("broken pipe")
+        self.end_during_outage(self.session, 3, mock.patch.object(self.store, "dead", True))
+        turn = self.recover_without_a_rerun()
+        self.assertEqual(turn.state, po_store.FAILED)
+        self.assertEqual(turn.reason, "claude exited with status 3: broken pipe")
+
+    def test_a_codex_conversation_that_began_before_an_outage_is_kept_with_its_answer(self) -> None:
+        session = self.store.switch_cli("session", cli="codex", model="gpt", effort="high", cli_session_id=None)
+        self.files.stdout.write_text(json.dumps({"type": "thread.started", "thread_id": "thread-1"}))
+        self.files.last_message.write_text("codex answer")
+        with mock.patch.object(self.runner, "codex_home", return_value=self.root):
+            self.end_during_outage(session, 0, mock.patch.object(self.store, "dead", True))
+        self.assertEqual(self.recover_without_a_rerun().state, po_store.COMPLETED)
+        self.assertEqual(self.answers(), ["codex answer"])
+        self.assertEqual(self.store.session("session").cli_session_id, "thread-1")
+
     def test_owner_lock_contention_retains_row_and_stop_retry_selects_interruption(self) -> None:
         with self.owner.ownership(), self.assertRaises(MemoryScopeError):
             self.runner.stop_turn("session", 1)

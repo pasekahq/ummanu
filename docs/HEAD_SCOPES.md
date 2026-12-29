@@ -61,7 +61,10 @@ PO turns keep a symlink to the canonical supervisor run directory, not another
 copy of the owner. Failed launch, failed waiter start, completion and owner stop
 all reach the same terminal operation. It verifies the row is still running,
 records/selects terminal intent, proves empty, and commits the selected outcome
-to the store with the owner lock held throughout. Owner interruption overrides
+to the store with the owner lock held throughout. When the CLI exits, its answer or
+failure is read from the turn's files and recorded as that intent before the store is
+asked anything, so a store that fails at that moment only delays the commit; a provider
+refusal is the exception, since the turn may still move to another account. Owner interruption overrides
 uncommitted completion or failure. A stop after committed completion sees no
 running turn and changes nothing. Recovery consumes that same intent and operation,
 retaining a successful answer or interruption rather than rerunning the input.
