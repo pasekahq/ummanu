@@ -2327,7 +2327,9 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
         }
 
         def mutation(task: dict[str, Any]) -> Any:
-            if task["state"] not in EDITABLE_STATES:
+            # The staged request holds the store's request lock, which every claim and move takes too, so
+            # only this read is safe from a claim that committed after the caller's.
+            if self.reader.show(reference)["state"] not in EDITABLE_STATES:
                 raise TaskError("edit_forbidden", "edit requires a card in Issues, Ready or Blocked", 3)
             number = _task_number(task)
             update: dict[str, Any] = {}

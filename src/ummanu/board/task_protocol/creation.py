@@ -236,11 +236,7 @@ class TaskCreationMixin:
         )
         # A repeated create answers with its card. The board has moved on since then, so nothing below
         # judges a replay against live state: the sprint, a dependency, an Issue, a session or the clock.
-        recorded = (
-            self.audit.committed_event(request_id) or self.audit.pending_event(request_id)
-            if request_id
-            else None
-        )
+        recorded = self.recorded_request(request_id)
         project = project.strip()
         title = title.strip() if restoring else self._redact_for_board(title.strip())
         description = description if restoring else self._redact_for_board(description)
@@ -320,7 +316,7 @@ class TaskCreationMixin:
                     "PO execution assignment is only for a dispatcher e2e question without sprint or origin",
                     2,
                 )
-            for source in execution_record.sources:
+            for source in execution_record.sources if recorded is None else ():
                 source_card = self.reader.show(source)
                 if source_card.get("type") != "code" or source_card.get("project") != project:
                     raise TaskError(
@@ -670,7 +666,7 @@ class TaskCreationMixin:
             except _CommittedWriteError:
                 raise self._post_effect_refusal("the create") from None
             except Exception:
-                self.audit.discard(request_id)
+                self._discard_after_failure(request_id)
                 raise
             try:
                 task = self.reader.show(created_ref)
@@ -685,6 +681,12 @@ class TaskCreationMixin:
             except OSError:
                 raise self._post_effect_refusal("the create") from None
             return {"action": "created", "task": task, "event_id": event_id, "replayed": False}
+
+    def recorded_request(self, request_id: str | None) -> dict[str, Any] | None:
+        """The record this request id already owns, or None for a new request."""
+        if not request_id:
+            return None
+        return self.audit.committed_event(request_id) or self.audit.pending_event(request_id)
 
     def _admit_create(
         self,

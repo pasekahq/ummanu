@@ -22,7 +22,7 @@ import psycopg
 from tests.fakes.tasks import open_sprint, reader_seed, writer_seed
 from tests.sql_backend_fixtures import CardStoreCase
 from ummanu.board import backend
-from ummanu.board.sql_cards import _COLUMN_ID_BY_STATE
+from ummanu.board.sql_cards import _COLUMN_ID_BY_STATE, SqlCardClient
 from ummanu.board.steward_reports import StewardSignalBoard
 from ummanu.dispatch.ownership import reference_lock
 from ummanu.tasks import TaskError, TaskReader, TaskWriter
@@ -786,26 +786,60 @@ class SqlTaskWriterTests(SqlBoardCase):
         for request_id in ("rq-a", "rq-e"):
             self.assertNothingSurvived(request_id)
 
-    def test_an_edit_waits_for_a_claim_and_is_refused_after_it(self) -> None:
+    def test_an_edit_that_loses_the_race_to_a_claim_is_refused(self) -> None:
         self._set_metadata("ummanu-468", claim="")
-        outcome: list[object] = []
+        dispatcher = SqlCardClient(self.client.credentials, Path(self.tmpdir.name))
+        self.addCleanup(dispatcher.close)
+        stage = self.writer.audit.stage
+        claims = []
+
+        def claim_first(request_id, event) -> None:
+            """The claim commits after the edit read the card and before the edit owns its request."""
+            if not claims:
+                claims.append(
+                    TaskWriter(dispatcher, data_dir=self.tmpdir.name).claim(
+                        role="dispatcher", actor="d", reference="ummanu-468", worker="w"
+                    )
+                )
+            stage(request_id, event)
+
+        with (
+            mock.patch.object(self.writer.audit, "stage", side_effect=claim_first),
+            self.assertRaises(TaskError) as raised,
+        ):
+            self.writer.edit(
+                role="po", actor="po", reference="ummanu-468", description="late", request_id="rq-edit"
+            )
+        self.assertEqual(raised.exception.code, "edit_forbidden")
+        card = self.reader.show("ummanu-468")
+        self.assertEqual((card["state"], card["description"] == "late"), ("in_progress", False))
+        self.assertNothingSurvived("rq-edit")
+
+    def test_an_edit_waits_for_no_card_lock(self) -> None:
+        """A sprint close holds the request lock and then takes card locks, so an edit may not do the reverse."""
+        done = []
 
         def edit() -> None:
-            try:
-                outcome.append(
-                    self.writer.edit(role="po", actor="po", reference="ummanu-468", description="late text")
-                )
-            except TaskError as error:
-                outcome.append(error)
+            done.append(self.writer.edit(role="po", actor="po", reference="ummanu-468", description="new text"))
 
         with reference_lock(Path(self.tmpdir.name), "ummanu-468"):
-            editor = threading.Thread(target=edit)
+            editor = threading.Thread(target=edit, daemon=True)
             editor.start()
-            editor.join(0.5)
-            self.writer.claim(role="dispatcher", actor="d", reference="ummanu-468", worker="w")
-        editor.join()
-        self.assertEqual([getattr(result, "code", result) for result in outcome], ["edit_forbidden"])
-        self.assertNotEqual(self.reader.show("ummanu-468")["description"], "late text")
+            editor.join(30)
+            self.assertEqual(len(done), 1)
+
+    def test_a_failed_statement_answers_with_its_own_cause(self) -> None:
+        original = psycopg.Cursor.execute
+
+        def failing(cursor, query, *args, **kwargs):
+            if str(query).startswith("UPDATE tasks SET "):
+                return original(cursor, "SELECT no_such_column")
+            return original(cursor, query, *args, **kwargs)
+
+        with mock.patch.object(psycopg.Cursor, "execute", failing), self.assertRaises(TaskError) as raised:
+            self.writer.edit(role="po", actor="po", reference="ummanu-468", title="New", request_id="rq-sql")
+        self.assertNotIn("transaction is aborted", str(raised.exception))
+        self.assertNothingSurvived("rq-sql")
 
     def test_a_failed_mutation_leaves_neither_effect_nor_claim(self) -> None:
         from ummanu.tasks import TaskError

@@ -216,12 +216,18 @@ class EntityTests(unittest.TestCase):
         for body, expected in (
             ("### Rotate the key\nthe relay key\n### Pay\nthe host\n# Next\nx", "### Rotate the key\nthe relay key\n### Pay\nthe host"),
             ("#123 needs a decision\n## Next\nx", "#123 needs a decision"),
+            ("---\n### Rotate the key", "---\n### Rotate the key"),
             ("none\n### Why\nall green", None),
+            ("### None", None),
+            ("### Decisions\nnone", None),
             ("-", None),
         ):
             with self.subTest(body=body):
                 self.assertEqual(needs_human_section("## Needs a human\n" + body), expected)
-        self.assertEqual(needs_human_section("Needs a human:\n#7 waits\n### Next\nx"), "#7 waits")
+        self.assertEqual(
+            needs_human_section("**Needs a human**\n### Rotate the key\n#7 waits\n## Next\nx"),
+            "### Rotate the key\n#7 waits",
+        )
 
 
 # --- the stay-unread rule and mark-read -----------------------------------------------------------

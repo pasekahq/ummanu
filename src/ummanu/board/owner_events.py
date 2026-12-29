@@ -196,35 +196,40 @@ def _heading(line: str) -> str:
 
 #: A markdown heading needs a space after its `#` signs; an issue number has none.
 _MARKDOWN_HEADING = re.compile(r"\s*(#{1,6})(?:\s|$)")
-_NOBODY_NEEDED = {"none", "nothing"}
+
+
+def _words(lines: list[str]) -> set[str]:
+    """The lines without their list marks, heading signs and punctuation; blank ones left out."""
+    return {line.strip(" .-*_()#\t").casefold() for line in lines} - {""}
 
 
 def needs_human_section(text: str) -> str | None:
-    """The body of a "Needs a human" section, or None; its sub-headings belong to it.
+    """The body of a "Needs a human" section (heading or own line), or None.
 
-    A section titled by a heading ends at the next heading of its level or a higher one, a section titled
-    by a plain line at any heading. The steward's report always carries the section, so an empty, "none" or
-    "nothing" body counts as none, also when sub-headings follow that word.
+    The section ends at the next heading of its level or a higher one; a title on its own line counts as
+    level two, the level of the report's sections. The steward's report always carries the section, so one
+    that is empty or says only "none" or "nothing", or opens with that word, counts as none.
     """
     lines = str(text or "").splitlines()
     for index, line in enumerate(lines):
         if _heading(line) != NEEDS_HUMAN_HEADING:
             continue
         title = _MARKDOWN_HEADING.match(line)
-        level = len(title.group(1)) if title else 6
+        level = len(title.group(1)) if title else 2
         body: list[str] = []
-        opening: str | None = None
+        sub_headings: list[int] = []
         for following in lines[index + 1 :]:
             if heading := _MARKDOWN_HEADING.match(following):
                 if len(heading.group(1)) <= level:
                     break
-                opening = "\n".join(body) if opening is None else opening
+                sub_headings.append(len(body))
             body.append(following)
-        section = "\n".join(body).strip()
-        opening = section if opening is None else opening.strip()
-        if not section.strip(" .-*_()") or opening.strip(" .-*_()").casefold() in _NOBODY_NEEDED:
+        opening = body[: sub_headings[0]] if sub_headings else body
+        content = [part for at, part in enumerate(body) if at not in sub_headings]
+        said = _words(opening) or _words(content) or _words(body)
+        if said <= {"none", "nothing"}:
             return None
-        return section
+        return "\n".join(body).strip()
     return None
 
 

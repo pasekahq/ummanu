@@ -132,6 +132,27 @@ class TaskCliTests(CardStoreCase):
                 (kwargs["task_type"], kwargs["review"], kwargs["live_impact"]), ("infra", review, live_impact)
             )
 
+    def test_a_repeated_create_is_not_refused_for_a_project_disabled_since(self) -> None:
+        for recorded, expected in (({"kind": "created"}, 0), (None, 2)):
+            writer = mock.Mock()
+            writer.return_value.recorded_request.return_value = recorded
+            writer.return_value.create.return_value = {"action": "created", "replayed": True}
+            with (
+                self.subTest(recorded=recorded),
+                tempfile.TemporaryDirectory() as tmp,
+                mock.patch("ummanu.tasks.TaskWriter", writer),
+                mock.patch("ummanu.task_commands.card_client"),
+                mock.patch.dict("os.environ", {}, clear=True),
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                register_projects(Path(tmp), "id: paused\nenabled: false\n")
+                code = main(
+                    ["task", "create", "--role", "po", "--instance", tmp, "--data-dir", tmp, "--request-id", "r-1",
+                     "--project", "paused", "--type", "infra", "--title", "T"]
+                )
+                self.assertEqual(code, expected)
+
     def test_create_refuses_a_project_no_head_can_run_a_card_on(self) -> None:
         broad = f"broad_check:\n  interpreter: {sys.executable}\n  import_package: {{package}}\n"
         cases = (

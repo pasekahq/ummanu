@@ -700,9 +700,11 @@ def run_task_create(args: argparse.Namespace) -> int:
         dod_item = _dod_item_arg(args)
         admit_role(args.role, args.actor or args.role, CREATE_ROLES)
         _validate_codex_mode_for_create(args)
-        _refuse_unrunnable_project(Path(_instance(args)), args.project, args.type)
-        description = _read_body(args.body_file) if args.body_file else args.description
         writer = TaskWriter(card_client(_instance(args)), data_dir=resolve_data_dir(args))
+        # A repeated create answers with its card, whatever has become of the project since.
+        if not args.request_id or writer.recorded_request(args.request_id) is None:
+            _refuse_unrunnable_project(Path(_instance(args)), args.project, args.type)
+        description = _read_body(args.body_file) if args.body_file else args.description
         return writer.create(
             role=args.role,
             actor=args.actor or args.role,

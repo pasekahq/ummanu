@@ -442,11 +442,9 @@ class RecoveryMixin:
                 "event_id": event_id,
                 "replayed": True,
             }
-        # An edit changes no owner, but its state check must not race with a claim.
         ownership_change = kind in {
             "claimed",
             "moved",
-            "edited",
             "archived",
             "completed",
             "restored",
@@ -492,6 +490,15 @@ class RecoveryMixin:
                 1,
             ) from cause
 
+    def _discard_after_failure(self, request_id: str) -> None:
+        """Drop the staged request of a failed write, without hiding why it failed.
+
+        After a failed SQL statement the transaction takes no further one, and its rollback drops the
+        request anyway.
+        """
+        with contextlib.suppress(TaskError):
+            self.audit.discard(request_id)
+
     def _post_effect_refusal(self, subject: str) -> TaskError:
         """The refusal of a mutation that failed after its effect.
 
@@ -503,7 +510,7 @@ class RecoveryMixin:
         return TaskError(
             "backend_error",
             f"{subject} did not happen: it was rolled back together with its record, "
-            "so nothing was written and no repair is owed",
+            "so nothing was written to the board and no repair is owed",
             1,
         )
 
@@ -544,7 +551,7 @@ class RecoveryMixin:
         except _CommittedWriteError:
             raise self._post_effect_refusal(f"the {kind!r} write") from None
         except Exception:
-            self.audit.discard(request_id)
+            self._discard_after_failure(request_id)
             raise
         try:
             task = self.reader.show(reference)
