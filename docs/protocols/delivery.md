@@ -395,7 +395,11 @@ with no batch; a standing automation at the start of its next tick.
    recorded while it ran. Until then a readiness check probes the resource again once the verdict is an hour
    old (`HELD_VERDICT_REPROBE_SECONDS`): a `ready` probe ends it early, any other answer keeps it. Past it,
    a fresh probe decides. The `openai-sub` and `claude-sub` probes read a spent quota as `status=exhausted`
-   with its reset, too. An `unauthenticated` record raises the owner's `provider_red` notice ([Owner
+   with its reset, too. A limit of one model family ("You've hit your Opus limit") is also kept under the
+   entry's `model_limits` until its reset, because the probe asks Haiku: a `ready` probe then frees the
+   account's other models, while heads and PO turns on that family, or on a profile that names no model,
+   stay held. `ummanu dispatcher resource-reprobe` ends such a limit early when its probe is `ready`.
+   An `unauthenticated` record raises the owner's `provider_red` notice ([Owner
    events](po.md#owner-events-and-the-bell)).
 2. The head is stopped (reviewer: initiator `provider-failure`; worker: the confirmed replacement stop).
 3. The same role is relaunched at once on the next launchable head of its chain: `resolve_head_chain`

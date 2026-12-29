@@ -95,6 +95,51 @@ class HeadHealthTests(unittest.TestCase):
             self.assertEqual(self.health.reprobe("openai-sub").status, "exhausted")
         self.assertEqual(list(self.health.red_resources()), ["openai-sub"])
 
+    def _refused_for_opus(self) -> tuple[HeadHealth, float, float]:
+        """Claude heads of three models on one account, whose Opus limit was hit 61 minutes ago."""
+        models = {"opus-head": "claude-opus-5-5", "sonnet-head": "sonnet", "default-head": ""}
+        catalog = SimpleNamespace(
+            head_profile=lambda head: {"resource": "claude-sub", "model": models[head]},
+            resource=lambda _resource: {"probe": "haiku answers"},
+        )
+        health = HeadHealth(catalog, Path(self.tmpdir.name))
+        refused = time.time() - 3660
+        until = refused + 3 * 86400
+        reason = "provider error in a turn of worker head opus-head: You've hit your Opus limit · resets 1am (UTC)"
+        health.record("claude-sub", "exhausted", reason, now=refused, until=until)
+        return health, refused, until
+
+    def test_a_probe_of_another_model_does_not_end_a_limit_of_one_model(self) -> None:
+        health, refused, until = self._refused_for_opus()
+        ready = subprocess.CompletedProcess("probe", 0, "", "")
+        with (
+            mock.patch("ummanu.head_health._proc.run_isolated", return_value=ready),
+            mock.patch("ummanu.head_health.time.time", return_value=refused + 3660) as clock,
+        ):
+            opus = health.check("opus-head")
+            self.assertEqual((opus.status, opus.until, opus.checked_at), ("exhausted", until, refused))
+            self.assertIn("Opus limit", opus.reason)
+            # A profile that names no model may start Opus; one that names another model does not.
+            self.assertFalse(health.check("default-head").launch_allowed)
+            self.assertTrue(health.check("sonnet-head").launch_allowed)
+            self.assertEqual(health.red_resources(), {})
+            self.assertEqual(list(health.red_resources(model="opus")), ["claude-sub"])
+            self.assertEqual(health.red_resources(model="sonnet"), {})
+
+            clock.return_value = until - 60
+            self.assertFalse(health.check("opus-head").launch_allowed)
+            clock.return_value = until + 1
+            self.assertTrue(health.check("opus-head").launch_allowed)
+
+    def test_a_manual_reprobe_that_is_ready_ends_a_limit_of_one_model(self) -> None:
+        health, _refused, _until = self._refused_for_opus()
+        for code, allowed in ((1, False), (0, True)):
+            answer = subprocess.CompletedProcess("probe", code, "", "")
+            with mock.patch("ummanu.head_health._proc.run_isolated", return_value=answer):
+                health.reprobe("claude-sub")
+                self.assertEqual(health.check("opus-head").launch_allowed, allowed)
+                self.assertEqual(health.red_resources(model="opus") == {}, allowed)
+
     def test_concurrent_writers_lose_no_verdict(self) -> None:
         def write(name: str) -> None:
             HeadHealth(None, Path(self.tmpdir.name)).record(name, "exhausted", "spent", until=time.time() + 600)

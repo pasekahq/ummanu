@@ -129,6 +129,19 @@ class PoAccountFallbackTests(unittest.TestCase):
         self.assertEqual(self.accounts()[-1], ("claude", str(self.swarm)))
         self.assertEqual(len(self.events.rows), 1)
 
+    def test_a_turn_avoids_the_account_whose_limit_is_for_its_model(self) -> None:
+        self.runner.head_specs["claude-sonnet"] = HeadSpec.from_profile(
+            "claude-sonnet", {"adapter": "claude", "model": "sonnet", "effort": "high", "resource": "claude-sub"}
+        )
+        health = HeadHealth(None, self.data)
+        health.record("claude-sub", "exhausted", "You've hit your Opus limit", until=HELD)
+        health.record("claude-sub", "ready", "probe succeeded")
+
+        for model, account in (("opus", str(self.swarm)), ("sonnet", None)):
+            session = self.runner.create_session("claude", model, "high")
+            self.assertEqual(self.run_turn(session.session_id, "hello").state, po_store.COMPLETED)
+            self.assertEqual(self.accounts()[-1], ("claude", account))
+
     def test_a_turn_after_a_stopped_move_goes_on_when_claude_saved_no_conversation(self) -> None:
         session = self.runner.create_session("claude", "opus", "high")
         self.assertEqual(self.run_turn(session.session_id, "remember the plum").state, po_store.COMPLETED)

@@ -815,7 +815,7 @@ class PoRunner:
             )
         else:
             established, text = restored
-        account, passed = self._launch_account(session.cli)
+        account, passed = self._launch_account(session.cli, session.model)
         argv = self.argv(session, files, account, established=established)
         files.directory.mkdir(parents=True, exist_ok=True)
         files.prompt.write_text(text, encoding="utf-8")
@@ -1381,16 +1381,20 @@ class PoRunner:
                 found[spec.resource] = PoAccount(spec.resource, spec.claude_settings)
         return list(found.values()) or [PoAccount(DEFAULT_CLI_RESOURCES[cli])]
 
-    def _launch_account(self, cli: str) -> tuple[PoAccount, HeadReadiness | None]:
-        """The CLI's first account not held red, with the red verdict of its own account when that one is
+    def _red(self, model: str) -> dict[str, HeadReadiness]:
+        """The resources that would refuse a turn on `model` now."""
+        return HeadHealth(None, self.data_dir).red_resources(model=model)
+
+    def _launch_account(self, cli: str, model: str) -> tuple[PoAccount, HeadReadiness | None]:
+        """The CLI's first account not held red for `model`, with the red verdict of its own account when that one is
         passed over; its own account when every one is held red."""
         accounts = self.accounts(cli)
-        red = HeadHealth(None, self.data_dir).red_resources()
+        red = self._red(model)
         ready = next((account for account in accounts if account.resource not in red), accounts[0])
         return ready, (None if ready == accounts[0] else red[accounts[0].resource])
 
-    def _ready_account(self, cli: str, tried: set[str]) -> PoAccount | None:
-        red = HeadHealth(None, self.data_dir).red_resources()
+    def _ready_account(self, cli: str, model: str, tried: set[str]) -> PoAccount | None:
+        red = self._red(model)
         return next(
             (account for account in self.accounts(cli) if account.resource not in tried | red.keys()), None
         )
@@ -1459,20 +1463,20 @@ class PoRunner:
         with self.admission.locked(), self._lock:
             if not self._can_retry(session.session_id, seq):
                 return None
-            already = HeadHealth(None, self.data_dir).red_resources()
+            already = self._red(session.model)
             self._hold_red(session, account, failure)
         choice = self.fallback_choice(session)
         other = choice if choice is not None and choice[0] != session.cli else None
         refused = f"turn {session.session_id}/{seq} refused by {session.cli} on {account.resource} ({failure.summary})"
         target: tuple[str, str, str, PoAccount] | None = None
         if failure.kind in ACCOUNT_FAILURE_KINDS or account.resource in already:
-            same = self._ready_account(session.cli, tried)
+            same = self._ready_account(session.cli, session.model, tried)
             if same is not None:
                 target = (session.cli, session.model, session.effort, same)
         if target is None and other is not None:
             target = self._other_cli(other, tried, refused)
         if target is None:
-            self._no_account(session, seq, (session.cli, *(other[:1] if other else ())))
+            self._no_account(session, seq, ((session.cli, session.model), *((other[:2],) if other else ())))
             return None
         cli, model, effort, joined = target
         with self.admission.locked(), self._lock:
@@ -1502,7 +1506,7 @@ class PoRunner:
             f"ummanu po: {refused}; the session continues on {cli}/{model} on {joined.resource}",
             file=sys.stderr,
         )
-        held = HeadHealth(None, self.data_dir).red_resources().get(account.resource)
+        held = self._red(session.model).get(account.resource)
         self._moved(
             TurnMove(
                 session,
@@ -1523,9 +1527,9 @@ class PoRunner:
     ) -> tuple[str, str, str, PoAccount] | None:
         """fallback_choice's CLI, model and effort on its first ready account, or None with a journal line."""
         cli, model, effort = choice
-        ready = self._ready_account(cli, tried)
+        ready = self._ready_account(cli, model, tried)
         if ready is None:
-            red = HeadHealth(None, self.data_dir).red_resources()
+            red = self._red(model)
             states = ", ".join(
                 f"{account.resource} {red[account.resource].status} until {until_text(red[account.resource].until)}"
                 if account.resource in red
@@ -1548,16 +1552,19 @@ class PoRunner:
                 return None
         return cli, model, effort, ready
 
-    def _no_account(self, session: Session, seq: int, clis: tuple[str, ...]) -> None:
-        """Tell on_no_account when every account of `clis` is held red."""
+    def _no_account(self, session: Session, seq: int, choices: tuple[tuple[str, str], ...]) -> None:
+        """Tell on_no_account when every account of each CLI and model in `choices` is held red."""
         if self.on_no_account is None:
             return
-        red = HeadHealth(None, self.data_dir).red_resources()
-        resources = list(dict.fromkeys(account.resource for cli in clis for account in self.accounts(cli)))
-        if any(resource not in red for resource in resources):
-            return
+        held: dict[str, HeadReadiness] = {}
+        for cli, model in choices:
+            red = self._red(model)
+            for account in self.accounts(cli):
+                if account.resource not in red:
+                    return
+                held.setdefault(account.resource, red[account.resource])
         try:
-            self.on_no_account(session, seq, {resource: red[resource] for resource in resources})
+            self.on_no_account(session, seq, held)
         except Exception as exc:  # noqa: BLE001 - a listener never unsettles a turn
             print(
                 f"ummanu po: after turn {session.session_id}/{seq} found no account: {type(exc).__name__}: {exc}",

@@ -23,6 +23,8 @@ from ummanu.runtime.provider_errors import (
     KIND_RECONNECT,
     KIND_SERVER,
     classify_provider_error,
+    limit_covers,
+    limited_model,
     reset_time,
 )
 from ummanu.runtime.resource_probe import probe_timeout_s
@@ -376,6 +378,10 @@ class HeadHealth:
     processes write the cache, so each write is one locked read-modify-write of its own resource; the
     lock is never held while a probe runs. Every written ``unauthenticated`` verdict raises the owner's
     ``provider_red`` notice in ``owner_events``, when one was given.
+
+    A refusal that names one model family ("You've hit your Opus limit") is also kept under the entry's
+    ``model_limits`` until its reset: the probe asks another model, so its ``ready`` frees the resource
+    but not that family. Only ``reprobe`` clears such a limit early.
     """
 
     def __init__(self, catalog: Any, data_dir: Path, *, owner_events: Any = None) -> None:
@@ -387,12 +393,19 @@ class HeadHealth:
         try:
             profile = self.catalog.head_profile(head)
             resource = str(profile["resource"])
+            model = str(profile.get("model") or "")
         # HostError is the catalog's "no such head": unknown, like any unreadable configuration, so the
         # claim-time walk does not crash.
         except (AttributeError, HostError, KeyError, TypeError, ValueError) as exc:
             return HeadReadiness(
                 "", "unknown", f"head health configuration unavailable: {type(exc).__name__}", time.time()
             )
+        verdict = self._check_resource(resource)
+        if verdict.launch_allowed:
+            return _model_limit(resource, self._load().get(resource), model, time.time()) or verdict
+        return verdict
+
+    def _check_resource(self, resource: str) -> HeadReadiness:
         now = time.time()
         entry = self._load().get(resource)
         # A fresh recorded verdict answers before the probe command is looked up, so it also holds for a
@@ -444,10 +457,13 @@ class HeadHealth:
         self._notify(verdict)
         return verdict
 
-    def _store_probed(self, verdict: HeadReadiness, before: Any) -> HeadReadiness:
+    def _store_probed(
+        self, verdict: HeadReadiness, before: Any, *, clear_limits: bool = False
+    ) -> HeadReadiness:
         """Write a probe's verdict, unless a newer one landed while the probe ran: then that one stands.
 
         `before` is the resource's entry read before the probe, whose start is `verdict.checked_at`.
+        `clear_limits` drops the entry's `model_limits` with it.
         """
         with directory_lock(self.path.parent):
             cache = self._load()
@@ -455,6 +471,8 @@ class HeadHealth:
             replaced = isinstance(entry, dict) and entry != before
             if replaced and _float(entry.get("checked_at")) >= verdict.checked_at:
                 return _cached_readiness(verdict.resource, entry)
+            if clear_limits and isinstance(entry, dict):
+                entry.pop("model_limits", None)
             self._put(cache, verdict)
         self._notify(verdict)
         return verdict
@@ -466,6 +484,8 @@ class HeadHealth:
     def reprobe(self, resource: str) -> HeadReadiness:
         """Probe `resource` now and record the answer, replacing any verdict held before the probe.
 
+        A `ready` answer also ends the limits of single models, whichever model the probe asked: this is
+        the operator's way to end one before its reset.
         Raises `HostError` for a resource the catalog names no probe for.
         """
         probe = str(self.catalog.resource(resource).get("probe") or "")
@@ -473,7 +493,8 @@ class HeadHealth:
             raise HostError(f"resource {resource} has no probe command")
         now = time.time()
         before = self._load().get(resource)
-        return self._store_probed(self._run(resource, probe, now), before)
+        verdict = self._run(resource, probe, now)
+        return self._store_probed(verdict, before, clear_limits=verdict.launch_allowed)
 
     def snapshot(self) -> dict[str, Any]:
         return self._load()
@@ -485,8 +506,13 @@ class HeadHealth:
     def _run(self, resource: str, probe: str, now: float) -> HeadReadiness:
         return run_probe(resource, probe, now)
 
-    def red_resources(self, *, now: float | None = None) -> dict[str, HeadReadiness]:
-        """Every resource held red by an unexpired verdict, read from the cache without probing."""
+    def red_resources(
+        self, *, now: float | None = None, model: str | None = None
+    ) -> dict[str, HeadReadiness]:
+        """Every resource held red by an unexpired verdict, read from the cache without probing.
+
+        With `model`, also every resource whose limit for that model has not been reset yet.
+        """
         moment = time.time() if now is None else now
         held: dict[str, HeadReadiness] = {}
         for resource, entry in self._load().items():
@@ -496,6 +522,10 @@ class HeadHealth:
             status = str(entry.get("status") or "unknown")
             if until > moment and status not in LAUNCH_ALLOWED_STATUSES:
                 held[str(resource)] = _cached_readiness(str(resource), entry)
+            elif model is not None:
+                limit = _model_limit(str(resource), entry, model, moment)
+                if limit is not None:
+                    held[str(resource)] = limit
         return held
 
     def _load(self) -> dict[str, Any]:
@@ -517,14 +547,39 @@ def _cached_readiness(resource: str, entry: dict[str, Any]) -> HeadReadiness:
     )
 
 
+def _model_limit(resource: str, entry: Any, model: str, now: float) -> HeadReadiness | None:
+    """The unexpired limit in a cache entry that refuses `model`, as an exhausted verdict, or None."""
+    limits = entry.get("model_limits") if isinstance(entry, dict) else None
+    for family, limit in (limits if isinstance(limits, dict) else {}).items():
+        if isinstance(limit, dict) and _float(limit.get("until")) > now and limit_covers(family, model):
+            return _cached_readiness(resource, {**limit, "status": "exhausted"})
+    return None
+
+
 def _cache_entry(previous: Any, verdict: HeadReadiness) -> dict[str, Any]:
-    """`verdict` as a cache entry carrying the resource's last status change.
+    """`verdict` as a cache entry carrying the resource's last status change and its model limits.
 
     `last_transition` is `{from, to, from_reason, reason, at}`, kept across verdicts of the same
-    status so a recovery still names the red reason it ended.
+    status so a recovery still names the red reason it ended. `model_limits` is
+    `{family: {reason, checked_at, until}}`, each kept across verdicts until its `until`.
     """
     value = verdict.to_json()
     before = previous if isinstance(previous, dict) else {}
+    kept = before.get("model_limits")
+    limits = {
+        family: limit
+        for family, limit in (kept if isinstance(kept, dict) else {}).items()
+        if isinstance(limit, dict) and _float(limit.get("until")) > verdict.checked_at
+    }
+    family = limited_model(verdict.reason) if verdict.status == "exhausted" and verdict.until else ""
+    if family:
+        limits[family] = {
+            "reason": verdict.reason,
+            "checked_at": verdict.checked_at,
+            "until": verdict.until,
+        }
+    if limits:
+        value["model_limits"] = limits
     old_status = str(before.get("status") or "")
     if old_status and old_status != verdict.status:
         value["last_transition"] = {

@@ -70,6 +70,14 @@ _QUOTA_HIT_RE = re.compile(
     r"hit your [a-z0-9 -]{0,24}limit|(?:usage|weekly|daily|monthly|session|opus|\d+-hour) limit reached",
     re.IGNORECASE,
 )
+# A Claude limit of one model family: "You've hit your Opus limit · resets ...", "Opus weekly limit
+# reached". The account still answers on its other models.
+_MODEL_FAMILIES = ("opus", "sonnet", "haiku", "fable")
+_MODEL_LIMIT_RE = re.compile(
+    rf"hit your (?:[a-z0-9-]+ )?({'|'.join(_MODEL_FAMILIES)})\b[a-z0-9 -]{{0,16}}limit"
+    rf"|\b({'|'.join(_MODEL_FAMILIES)})(?: [a-z0-9-]+)? limit reached",
+    re.IGNORECASE,
+)
 # Codex's 400 for a ChatGPT account whose plan does not include the requested model: "The
 # 'gpt-6.1-sol' model is not supported when using Codex with a ChatGPT account."
 _PLAN_MARKER = "is not supported when using codex with a chatgpt account"
@@ -134,6 +142,21 @@ def is_quota_text(text: str) -> bool:
     """Whether a provider message says the subscription's usage limit is spent."""
     lowered = (text or "").lower()
     return any(marker in lowered for marker in _QUOTA_MARKERS) or bool(_QUOTA_HIT_RE.search(text or ""))
+
+
+def limited_model(text: str) -> str:
+    """The model family a spent limit is for ("opus"), or "" when the message names none."""
+    match = _MODEL_LIMIT_RE.search(text or "")
+    return (match.group(1) or match.group(2)).lower() if match else ""
+
+
+def limit_covers(family: str, model: str) -> bool:
+    """Whether a limit of `family` refuses `model`, a CLI model name or alias.
+
+    A name that shows no family ("", "default") may resolve to the limited one, so it is covered.
+    """
+    named = [known for known in _MODEL_FAMILIES if known in model.lower()]
+    return not named or family in named
 
 
 _MONTHS = {

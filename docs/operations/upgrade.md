@@ -398,8 +398,9 @@ the worker or reviewer profile, the same scan skips that card and reports the lo
 - `unavailable`: do not restart cards; check provider status and re-read after the TTL.
 - `exhausted`: wait for the quota; cards with a fallback already moved.
 - A red verdict with an expiry is probed again every hour and a ready probe ends it early.
+  A limit of one model family (`model_limits` in the entry) lasts until its reset for heads on that family.
   `ummanu dispatcher resource-reprobe --instance <dir> --resource <id>` probes now and records the
-  answer, replacing a held verdict.
+  answer, replacing a held verdict; a ready answer also ends the limits of single models.
 - `probe_broken`: run the registry's probe string by hand under the dispatcher's environment and repair
   what it names; `doctor` prints the failing line.
 

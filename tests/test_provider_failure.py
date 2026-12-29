@@ -35,6 +35,7 @@ from ummanu.runtime.provider_errors import (
     claude_first_turn_failure,
     codex_first_turn_failure,
     codex_turn_failure,
+    limited_model,
     screen_turn_failure,
     summarize_provider_error,
 )
@@ -84,6 +85,18 @@ class ClassifierTests(unittest.TestCase):
                 found = classify_provider_error(text)
                 assert found is not None
                 self.assertEqual((found.kind, found.status), (kind, status))
+
+    def test_a_limit_of_one_model_family_is_told_from_a_limit_of_the_account(self) -> None:
+        for text, family in (
+            ("You've hit your Opus limit · resets Dec 31, 1am (UTC)", "opus"),
+            ("You've hit your weekly Sonnet limit · resets 1am (UTC)", "sonnet"),
+            ("Opus weekly limit reached ∙ resets 3pm", "opus"),
+            ("Opus limit reached ∙ resets 3pm", "opus"),
+            ("claude-opus-high: You've hit your weekly limit · resets 1am (UTC)", ""),
+            ("claude/opus: 5-hour limit reached ∙ resets 3pm", ""),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(limited_model(text), family)
 
     def test_what_is_not_a_provider_error_is_not_classified(self) -> None:
         for text in (
