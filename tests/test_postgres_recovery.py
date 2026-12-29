@@ -668,7 +668,7 @@ class PostgresRecoveryIntegrationTests(unittest.TestCase):
 
         def exports(data_dir: Path, instance_dir: Path, **kwargs) -> dict[str, DataExport]:
             result = self._exports(data_dir, instance_dir, **kwargs)
-            board = data_dir / "board"
+            board = kwargs["snapshot"].board
             cards = json.loads((board / "cards.json").read_text(encoding="utf-8"))["cards"]
             exported.extend(json.loads(json.dumps(cards)))
             # The archive an older producer wrote: task cards carry no record type.
