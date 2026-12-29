@@ -33,7 +33,7 @@ import re
 import secrets as pysecrets
 import stat
 import tempfile
-from collections.abc import Container, Iterator
+from collections.abc import Container, Iterable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -147,9 +147,13 @@ class SetResult:
 
 @dataclass(frozen=True)
 class RemoveResult:
+    """`leftover` is a plaintext env file that no catalog entry writes any more, `deleted` one that is gone."""
+
     secret_id: str
     path: Path
     commit: str
+    leftover: Path | None = None
+    deleted: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -207,6 +211,37 @@ def _store_exists(instance_dir: Path) -> bool:
         return True
     values_dir = secrets_dir(instance_dir) / VALUES_DIRNAME
     return values_dir.is_dir() and any(values_dir.iterdir())
+
+
+def lost_store_files(instance_dir: Path) -> tuple[str, ...]:
+    """The files a half-lost store lacks; empty for a whole store and for none at all."""
+    if not _store_exists(instance_dir):
+        return ()
+    needed = (catalog_path(instance_dir), key_params_path(instance_dir))
+    return tuple(f"{SECRETS_DIR_NAME}/{path.name}" for path in needed if not path.exists())
+
+
+def _file_missing(instance_dir: Path, name: str) -> SecretStoreStateError:
+    if lost_store_files(instance_dir):
+        return SecretStoreStateError(
+            f"{name} is missing while other parts of the secret store remain; put it back from a checkpoint"
+        )
+    return SecretStoreStateError("secret store is not initialized; run `ummanu secret init` first")
+
+
+def refuse_existing_store(instance_dir: Path) -> None:
+    """Refuse `init` over any part of a store: a new key would lock every value sealed with the old one."""
+    if lost := lost_store_files(instance_dir):
+        raise SecretStoreStateError(
+            f"secret store is incomplete: {', '.join(lost)} missing while other parts of it remain. init "
+            "would replace the installation key, and no stored value could be opened again. Put the missing "
+            f"files back from a checkpoint, or move {secrets_dir(instance_dir)} aside to start an empty store"
+        )
+    if is_initialized(instance_dir):
+        raise SecretStoreStateError(
+            "secret store is already initialized; init will not overwrite it. "
+            "Rotating the recovery phrase is a separate operation."
+        )
 
 
 def generate_recovery_phrase(words: int = PHRASE_WORDS) -> str:
@@ -370,9 +405,7 @@ def _read_key_params(instance_dir: Path) -> dict[str, Any]:
     try:
         params = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        raise SecretStoreStateError(
-            "secret store is not initialized; run `ummanu secret init` first"
-        ) from None
+        raise _file_missing(instance_dir, KEY_PARAMS_NAME) from None
     except (OSError, ValueError):
         raise SecretStoreStateError(f"could not read {KEY_PARAMS_NAME}") from None
     if not isinstance(params, dict) or params.get("format") != KEY_PARAMS_FORMAT:
@@ -466,9 +499,7 @@ def load_catalog(instance_dir: Path) -> dict[str, Any]:
     try:
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        raise SecretStoreStateError(
-            "secret store is not initialized; run `ummanu secret init` first"
-        ) from None
+        raise _file_missing(instance_dir, CATALOG_NAME) from None
     except yaml.YAMLError as exc:
         raise SecretStoreStateError(f"{CATALOG_NAME} is invalid: {_safe_yaml_error(exc)}") from None
     except OSError as exc:
@@ -641,11 +672,7 @@ def initialize_store(instance_dir: Path, *, phrase: str, actor: str) -> InitResu
     catalog = {"version": CATALOG_VERSION, "secrets": []}
 
     with _locked_store(instance_dir):
-        if key_params_path(instance_dir).exists() or catalog_path(instance_dir).exists():
-            raise SecretStoreStateError(
-                "secret store is already initialized; init will not overwrite it. "
-                "Rotating the recovery phrase is a separate operation."
-            )
+        refuse_existing_store(instance_dir)
         # Checked before the key exists, so no window holds a key the export would copy.
         _assert_key_not_exported()
         catalog_text = _catalog_text(catalog)
@@ -787,10 +814,14 @@ def redaction_values(instance_dir: Path) -> tuple[str, ...]:
     return tuple(values)
 
 
-def remove_secret(instance_dir: Path, *, secret_id: str, actor: str) -> RemoveResult:
+def remove_secret(
+    instance_dir: Path, *, secret_id: str, actor: str, delete_file: bool = False
+) -> RemoveResult:
     """Drop the catalog entry and its envelope together, all or nothing.
 
-    A missing id is an error: a typo must not hide a secret still stored under its real name.
+    A missing id is an error: a typo must not hide a secret still stored under its real name. After the last
+    secret of an env file no `materialize` visits that file, so its plaintext stays: the result names it,
+    and `delete_file` deletes it.
     """
     actor = _clean_actor(actor)
     secret_id = _clean_secret_id(secret_id)
@@ -800,7 +831,8 @@ def remove_secret(instance_dir: Path, *, secret_id: str, actor: str) -> RemoveRe
         entries = {entry["id"]: dict(entry) for entry in catalog["secrets"]}
         if secret_id not in entries:
             raise SecretStoreStateError(f"no secret named {secret_id!r} in the catalog")
-        del entries[secret_id]
+        removed = entries.pop(secret_id)
+        leftover = _leftover_file(instance_dir, removed, entries.values(), delete=delete_file)
         catalog_text = _catalog_text(_catalog(entries))
         _scan_open_file(f"secrets/{CATALOG_NAME}", catalog_text)
         path = value_path(instance_dir, secret_id)
@@ -813,7 +845,53 @@ def remove_secret(instance_dir: Path, *, secret_id: str, actor: str) -> RemoveRe
             except RuntimeError as exc:
                 raise SecretStoreError(f"could not remove {secret_id!r}: {exc}") from None
         revision = store_revision(instance_dir)
-    return RemoveResult(secret_id=secret_id, path=path, commit=revision)
+        if leftover is not None and delete_file:
+            try:
+                leftover.unlink(missing_ok=True)
+            except OSError as exc:
+                raise SecretStoreError(
+                    f"{secret_id!r} is removed from the store, but its plaintext file {leftover} could not be "
+                    f"deleted ({exc.strerror}); delete it by hand"
+                ) from None
+    return RemoveResult(
+        secret_id=secret_id,
+        path=path,
+        commit=revision,
+        leftover=None if delete_file else leftover,
+        deleted=leftover if delete_file else None,
+    )
+
+
+def _leftover_file(
+    instance_dir: Path, removed: dict[str, Any], remaining: Iterable[dict[str, Any]], *, delete: bool
+) -> Path | None:
+    """The env file on disk that `removed` was the last secret of; `delete` refuses one it may not delete."""
+    if not removed.get("materialize"):
+        return None
+    try:
+        path = materialize_path(instance_dir, removed)
+        shared = any(
+            materialize_path(instance_dir, entry).resolve() == path.resolve()
+            for entry in remaining
+            if entry.get("materialize")
+        )
+    except SecretStoreStateError:
+        # An override of another installation decides the path, so no file can be named as this one's.
+        if delete:
+            raise
+        return None
+    if shared:
+        if delete:
+            raise SecretStoreStateError(
+                f"{path} still holds other secrets, so it is not deleted; remove the secret without that "
+                "option and run `ummanu secret materialize`"
+            )
+        return None
+    if not os.path.lexists(path):
+        return None
+    if delete:
+        _assert_writable_target(instance_dir, path)
+    return path
 
 
 def import_env_file(

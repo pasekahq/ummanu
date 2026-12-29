@@ -151,6 +151,26 @@ class InitCase(SecretStoreCase):
         self.assertEqual(self.store_state(), head)
         self.assertEqual((self.instance_dir / "secrets" / KEY_NAME).read_bytes(), key_before)
 
+    def test_init_refuses_when_any_part_of_a_store_remains(self) -> None:
+        self.initialize()
+        set_secret(self.instance_dir, secret_id="a.token", value=b"v", scope="installation", purpose="p", actor="t")
+        secrets = self.instance_dir / "secrets"
+        for lost in ((CATALOG_NAME, KEY_PARAMS_NAME), (KEY_PARAMS_NAME,), (CATALOG_NAME, KEY_PARAMS_NAME, KEY_NAME)):
+            with self.subTest(lost=lost):
+                kept = {name: (secrets / name).read_bytes() for name in lost}
+                for name in lost:
+                    (secrets / name).unlink()
+                before = self.store_state()
+                with self.assertRaises(SecretStoreStateError) as caught:
+                    initialize_store(self.instance_dir, phrase=self.phrase, actor="tester")
+                self.assertIn(f"incomplete: {', '.join(f'secrets/{n}' for n in lost if n != KEY_NAME)}", str(caught.exception))
+                self.assertEqual(self.store_state(), before)
+                finding = " ".join(secret_store.store_findings(self.instance_dir))
+                self.assertNotIn("secret init", finding)
+                for name, content in kept.items():
+                    (secrets / name).write_bytes(content)
+                (secrets / KEY_NAME).chmod(0o600)
+
 
 class RecoveryPhraseCase(SecretStoreCase):
     def test_generated_phrase_is_from_the_wordlist_and_long_enough(self) -> None:
@@ -1094,6 +1114,34 @@ class RemoveCase(EnvStoreCase):
         )
         self.assertNotIn("secrets/values/example_url.enc.json", self.exported())
 
+    def test_removing_the_last_secret_of_a_file_names_it_and_deletes_it_on_request(self) -> None:
+        secret_store.materialize_secrets(self.instance_dir)
+        self.assertIsNone(remove_secret(self.instance_dir, secret_id="example_url", actor="t").leftover)
+        with self.assertRaisesRegex(SecretStoreStateError, "still holds other secrets"):
+            remove_secret(self.instance_dir, secret_id="example_api_user", actor="t", delete_file=True)
+        self.assertEqual(len(list_secrets(self.instance_dir)), 2)
+        remove_secret(self.instance_dir, secret_id="example_api_user", actor="t")
+        last = remove_secret(self.instance_dir, secret_id="example_api_token", actor="t")
+        self.assertEqual((last.leftover, last.deleted), (self.target, None))
+        self.assertTrue(self.target.exists())
+
+        self.do_import()
+        for secret_id in ("example_url", "example_api_user"):
+            remove_secret(self.instance_dir, secret_id=secret_id, actor="t")
+        last = remove_secret(self.instance_dir, secret_id="example_api_token", actor="t", delete_file=True)
+        self.assertEqual((last.leftover, last.deleted), (None, self.target))
+        self.assertFalse(self.target.exists())
+
+    def test_two_spellings_of_one_file_count_as_one_target(self) -> None:
+        for secret_id, path in (("one", "out/x.env"), ("two", "out/../out/x.env")):
+            set_secret(
+                self.instance_dir, secret_id=secret_id, value=b"v", scope="installation", purpose="p", actor="t",
+                environment=secret_id.upper(), materialize={"target": "file", "path": path},
+            )
+        secret_store.materialize_secrets(self.instance_dir, target="file")
+        with self.assertRaisesRegex(SecretStoreStateError, "still holds other secrets"):
+            remove_secret(self.instance_dir, secret_id="one", actor="t", delete_file=True)
+
     def test_removing_a_secret_that_is_not_there_is_an_error(self) -> None:
         head = self.store_state()
         with self.assertRaises(SecretStoreStateError) as caught:
@@ -1781,6 +1829,30 @@ class SecretCliCase(SecretStoreCase):
         code, out, _ = self.run_cli(["secret", "init", "--instance", str(self.instance_dir)])
         self.assertEqual(code, 3)
         self.assertIn("already initialized", json.loads(out)["message"])
+
+    def test_a_half_lost_store_refuses_init_before_showing_a_phrase(self) -> None:
+        self.initialize()
+        for name in (CATALOG_NAME, KEY_PARAMS_NAME):
+            (self.instance_dir / "secrets" / name).unlink()
+        with mock.patch.object(secret_commands, "generate_recovery_phrase") as generate:
+            code, out, _ = self.run_cli(["secret", "init", "--instance", str(self.instance_dir)])
+        generate.assert_not_called()
+        self.assertEqual(code, 3)
+        self.assertIn("incomplete", json.loads(out)["message"])
+
+    def test_remove_answers_with_the_file_it_leaves_or_deletes(self) -> None:
+        self.initialize()
+        target = self.instance_dir / "only.env"
+        for flags, field, there in ([], "leftover_file", True), (["--delete-file"], "deleted_file", False):
+            set_secret(
+                self.instance_dir, secret_id="only", value=b"v", scope="installation", purpose="p", actor="t",
+                environment="ONLY", materialize={"target": "file", "path": "only.env"},
+            )
+            secret_store.materialize_secrets(self.instance_dir)
+            code, out, _ = self.run_cli(
+                ["secret", "remove", "--instance", str(self.instance_dir), "--id", "only", *flags]
+            )
+            self.assertEqual((code, json.loads(out)[field], target.exists()), (0, str(target), there))
 
     def test_init_refuses_when_not_interactive_before_generating_a_phrase(self) -> None:
         with mock.patch.object(secret_commands, "generate_recovery_phrase") as generate:

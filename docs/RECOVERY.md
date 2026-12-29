@@ -588,7 +588,9 @@ secret's value. With the phrase the key is rebuilt and values return byte for by
 prints a locked/missing report and writes nothing. An envelope the key does not open is reported as
 damaged, by id and with the reason: the files that need it are not written, and the closing status names
 the store as not whole. Like a missing one, a damaged secret fails the command only when `runtime.env`
-needs it. Put back a good copy of the envelope or set the value again. Losing the phrase means reissuing secrets, not
+needs it. Put back a good copy of the envelope or set the value again. A store that lost its catalog or its key
+parameters is reported as incomplete, naming the missing files, and no secret of it is opened. Losing the
+phrase means reissuing secrets, not
 losing the installation. Command contracts are in [Protocols](protocols/installation.md#secrets).
 
 Security boundary: a trusted single-user host. Board and memory endpoints listen on loopback. External

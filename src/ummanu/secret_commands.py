@@ -35,10 +35,10 @@ from ummanu.secret_store import (
     generate_recovery_phrase,
     import_env_file,
     initialize_store,
-    is_initialized,
     list_secrets,
     materialize_secrets,
     normalize_phrase,
+    refuse_existing_store,
     remove_secret,
     set_secret,
 )
@@ -114,6 +114,11 @@ def add_secret_subcommands(subparsers) -> None:
     add_instance_argument(remove_command)
     remove_command.add_argument("--actor", default=DEFAULT_ACTOR)
     remove_command.add_argument("--id", required=True, dest="secret_id")
+    remove_command.add_argument(
+        "--delete-file",
+        action="store_true",
+        help="also delete the env file this secret was the last one of",
+    )
     remove_command.set_defaults(handler=run_secret_remove)
 
     materialize_command = secret_subcommands.add_parser(
@@ -197,12 +202,7 @@ def run_secret_init(args: argparse.Namespace) -> int:
             "or log",
         )
     instance_dir = _instance_dir(args.instance)
-    if is_initialized(instance_dir):
-        return _fail(
-            "init",
-            "state",
-            "secret store is already initialized; init will not overwrite it",
-        )
+    refuse_existing_store(instance_dir)
     words = args.words or 16
     phrase = generate_recovery_phrase(words)
 
@@ -316,8 +316,21 @@ def run_secret_import(args: argparse.Namespace) -> int:
 
 @_secret_command("remove")
 def run_secret_remove(args: argparse.Namespace) -> int:
-    result = remove_secret(_instance_dir(args.instance), secret_id=args.secret_id, actor=args.actor)
-    return {"ok": True, "op": "remove", "id": result.secret_id, "commit": result.commit}
+    result = remove_secret(
+        _instance_dir(args.instance),
+        secret_id=args.secret_id,
+        actor=args.actor,
+        delete_file=args.delete_file,
+    )
+    return {
+        "ok": True,
+        "op": "remove",
+        "id": result.secret_id,
+        "commit": result.commit,
+        # The removed value is still in this file, and no later `materialize` rewrites it.
+        **({"leftover_file": str(result.leftover)} if result.leftover else {}),
+        **({"deleted_file": str(result.deleted)} if result.deleted else {}),
+    }
 
 
 @_secret_command("materialize")

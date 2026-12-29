@@ -123,7 +123,7 @@ python3 -P -m ummanu secret set --instance INSTANCE --id ID --scope SCOPE --purp
 python3 -P -m ummanu secret list --instance INSTANCE
 python3 -P -m ummanu secret import --instance INSTANCE --file ENV_FILE --scope SCOPE \
   --purpose PURPOSE [--materialize runtime-env|file [--materialize-path PATH]]
-python3 -P -m ummanu secret remove --instance INSTANCE --id ID
+python3 -P -m ummanu secret remove --instance INSTANCE --id ID [--delete-file]
 python3 -P -m ummanu secret materialize --instance INSTANCE [--target runtime-env|file]
 ```
 
@@ -161,6 +161,11 @@ unchanged value is never re-encrypted. `list` takes no lock and writes nothing. 
 the lock, writes only the materialisation targets outside `secrets/`, and refuses a target inside the
 live root that the export allowlist would copy. Catalog metadata passes the same
 redaction gate as `state/`; a secret pasted into `purpose` stops the write.
+
+`materialize` visits only files that a catalog entry names, so the file of a removed last secret keeps its
+plaintext. `remove` names it as `leftover_file`; with `--delete-file` it deletes the whole file and answers
+`deleted_file`, and it refuses while other secrets still use that file. `init` refuses when any part of a
+store exists: a new key would lock the values that remain.
 
 The installation key belongs to the installation user. The store does not isolate workers: no broker or
 grants, and the key opens every secret. Store layout and recovery (`locked`/`missing`/`damaged` report):
