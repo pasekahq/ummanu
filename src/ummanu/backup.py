@@ -177,8 +177,13 @@ def create_backups(
                 payload.mkdir()
 
                 _copy_instance_config(instance_file.parent, payload / "instance", data_dir=data_dir)
-                _copy_data_snapshot(data_dir, payload / "ummanu-data", backup_kind=kind)
-                _put_board_snapshot(snapshot, payload / "ummanu-data")
+                _copy_data_snapshot(
+                    data_dir, payload / "ummanu-data", backup_kind=kind, live_queue=snapshot.queue is None
+                )
+                try:
+                    _put_board_snapshot(snapshot, payload / "ummanu-data")
+                except OSError as exc:
+                    raise RuntimeError(f"could not put the board export into the archive: {exc}") from None
                 manifest = _build_versions_manifest(
                     created_at=created_at,
                     backup_kind=kind,
@@ -433,19 +438,24 @@ def _copy_instance_config(source: Path, destination: Path, *, data_dir: Path) ->
     _copy_tree_filtered(source, destination, skip=skip)
 
 
-def _copy_data_snapshot(data_dir: Path, destination: Path, *, backup_kind: BackupKind) -> None:
+def _copy_data_snapshot(
+    data_dir: Path, destination: Path, *, backup_kind: BackupKind, live_queue: bool
+) -> None:
+    """Copy the data directory; without `live_queue` the PO queue, whose files the PO service removes."""
     policy = policy_for(backup_kind)
     if policy is None:
         raise RuntimeError(f"unsupported backup kind: {backup_kind}")
 
     def skip(relative: Path) -> bool:
+        if not live_queue and relative.parts[:1] == (QUEUE_DIR_NAME,):
+            return True
         return should_skip_data_entry(relative, policy=policy)
 
     _copy_tree_filtered(data_dir, destination, skip=skip)
 
 
 def _put_board_snapshot(snapshot: BoardSnapshot, destination: Path) -> None:
-    """Replace the copied live export and PO queue with those of the snapshot the dump was made on."""
+    """Replace the copied live export with the snapshot's, and write the PO queue of the same cut."""
     from ummanu.board.po_attachments_checkpoint import ATTACHMENTS_CHECKPOINT_FILE
     from ummanu.board.po_notes_checkpoint import NOTES_CHECKPOINT_FILE
     from ummanu.board.po_queue_checkpoint import QUEUE_CHECKPOINT_FILE
@@ -456,10 +466,7 @@ def _put_board_snapshot(snapshot: BoardSnapshot, destination: Path) -> None:
     for name in (ATTACHMENTS_CHECKPOINT_FILE, NOTES_CHECKPOINT_FILE, QUEUE_CHECKPOINT_FILE):
         (destination / "board" / name).unlink(missing_ok=True)
     shutil.copytree(snapshot.board, destination / "board", dirs_exist_ok=True)
-    if snapshot.queue is None:
-        return
-    shutil.rmtree(destination / QUEUE_DIR_NAME, ignore_errors=True)
-    if snapshot.queue.present:
+    if snapshot.queue is not None and snapshot.queue.present:
         queue = PoQueue(destination)
         queue.ensure()
         for item in snapshot.queue.inputs:
