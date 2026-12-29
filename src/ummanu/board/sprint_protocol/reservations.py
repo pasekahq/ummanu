@@ -72,18 +72,52 @@ def _replace_active_sprint_projects(data_dir: str | Path, sprints: list[dict[str
 def update_active_sprint_projects(data_dir: str | Path, sprint: SprintAdmission | dict[str, Any]) -> None:
     """Update one sprint's entries in the local reserved-project index."""
     with _sprint_guard_index_lock(data_dir):
-        path = Path(data_dir) / _GUARD_INDEX
-        index = _read_guard_index(path)
-        if index is None and path.exists():
-            # Rebuild stale index key spaces from the board.
-            with _refused_in_head_sandbox():
-                path.unlink()
-            return
-        admission = sprint if isinstance(sprint, SprintAdmission) else SprintAdmission.from_document(sprint)
-        index = (index or SprintReservationIndex()).without_sprint(admission.ref)
-        if admission.is_open:
-            index = index.with_sprint(admission)
-        _write_guard_index(data_dir, index)
+        _index_sprint(data_dir, sprint)
+
+
+def _index_sprint(data_dir: str | Path, sprint: SprintAdmission | dict[str, Any]) -> None:
+    path = Path(data_dir) / _GUARD_INDEX
+    index = _read_guard_index(path)
+    if index is None and path.exists():
+        # Rebuild stale index key spaces from the board.
+        _remove_guard_index(path)
+        return
+    admission = sprint if isinstance(sprint, SprintAdmission) else SprintAdmission.from_document(sprint)
+    index = (index or SprintReservationIndex()).without_sprint(admission.ref)
+    if admission.is_open:
+        index = index.with_sprint(admission)
+    _write_guard_index(data_dir, index)
+
+
+def publish_sprint_reservations(client: Any, data_dir: str | Path, reader: Any, reference: str) -> None:
+    """Index one sprint's reservations as they are once the open transaction has committed.
+
+    The row is read under the index lock, so the last of several writers records the final state. An
+    index that cannot be brought up to date is removed, and the next guard rebuilds it from the board.
+    """
+
+    def publish() -> None:
+        try:
+            with _sprint_guard_index_lock(data_dir):
+                _index_sprint(data_dir, reader.show(reference, include_cards=False))
+        except Exception as failure:  # noqa: BLE001 - the write is committed, whatever stopped the index.
+            path = Path(data_dir) / _GUARD_INDEX
+            try:
+                _remove_guard_index(path)
+            except OSError as exc:
+                raise TaskError(
+                    "backend_error",
+                    f"the write on {reference} is committed, but the reserved-project index {path} could "
+                    f"be neither updated ({failure}) nor removed ({exc}); remove it by hand",
+                    1,
+                ) from None
+
+    client.after_commit(publish)
+
+
+def _remove_guard_index(path: Path) -> None:
+    with _refused_in_head_sandbox():
+        path.unlink(missing_ok=True)
 
 
 @contextmanager

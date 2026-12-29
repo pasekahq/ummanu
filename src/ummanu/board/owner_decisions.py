@@ -12,9 +12,10 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
+from ummanu.kernel.identifiers import is_machine_id
+
 FIELD = "sprint_owner_decisions"
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}\Z")
-_PROJECT = re.compile(r"[a-z][a-z0-9_-]*\Z")
 INPUT_FIELDS = frozenset({"id", "scope", "kind", "value", "quotation"})
 
 
@@ -34,7 +35,7 @@ def parse_decisions(value: Any) -> list[dict[str, Any]]:
             raise ValueError("owner decision requires a non-empty verbatim owner quotation")
         setting = entry["value"]
         if kind == "production":
-            if not isinstance(scope, str) or not _PROJECT.fullmatch(scope) or type(setting) is not bool:
+            if not is_machine_id(scope) or type(setting) is not bool:
                 raise ValueError("production decision needs a registered project scope and boolean value")
         elif kind == "e2e_grant":
             if scope != "sprint" or type(setting) is not int or not 1 <= setting <= 2_147_483_647:
@@ -43,7 +44,7 @@ def parse_decisions(value: Any) -> list[dict[str, Any]]:
             if scope != "sprint" or setting != "no_more_e2e":
                 raise ValueError("e2e_refusal needs scope sprint and value no_more_e2e")
         elif kind == "advance_consent":
-            if scope != "sprint" and (not isinstance(scope, str) or not _PROJECT.fullmatch(scope)):
+            if scope != "sprint" and not is_machine_id(scope):
                 raise ValueError("advance_consent scope must be sprint or a registered project")
             if (
                 not isinstance(setting, dict)

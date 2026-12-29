@@ -752,7 +752,8 @@ same one `entity.updated` event, alone or together with a project change; an emp
 `validation`. `product archive` moves an active Product along the declared active -> archived edge:
 PO-only, a non-empty literal reason, a `[product:archived]` board comment and one `product.archived`
 audit event. Nothing is deleted: the archived Product keeps its title, description, projects and
-history, `product list` shows it with `closed: true`, and it takes no new issue and no edit. A Product
+history, `product list` shows it with `closed: true`, and it takes no new or reopened issue, no sprint
+and no edit. A Product
 with an open issue, or with an open or stopped sprint, is refused as `validation` before any write, so
 its issues are closed or moved to another Product first; archiving an archived Product is `closed`,
 and a repeat of the request id replays. Every new issue requires its Product, one kind (`bug`, `feature`,

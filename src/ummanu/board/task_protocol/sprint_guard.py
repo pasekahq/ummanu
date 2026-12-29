@@ -54,7 +54,7 @@ class SprintGuardMixin:
             role=role, actor=actor, project="", card_sprint=sprint, request_id=request_id, reference=reference
         )
 
-        def payload(task: dict[str, Any]) -> dict[str, Any]:
+        def admissible_sprint(task: dict[str, Any]) -> dict[str, Any]:
             if task["sprint"] != sprint:
                 raise TaskError("validation", "the card does not belong to the named sprint", 2)
             entity = self._sprint_entity(sprint)
@@ -66,17 +66,25 @@ class SprintGuardMixin:
                 raise TaskError("validation", str(exc), 2) from None
             if task["dod_item"] is not None and task["dod_item"] != dod_item:
                 raise TaskError("validation", "the card already links another Definition of Done item", 2)
+            return entity
+
+        if self.audit.committed_event(request_id) is None and self.audit.pending_event(request_id) is None:
+            # Outside the write's transaction, whose rollback would drop the audit record of a refusal.
+            task = self.reader.show(reference)
             self._guard_sprint_write(
                 role=role,
                 actor=actor,
                 project=task["project"],
                 card_sprint=sprint,
-                linked_sprint=entity,
+                linked_sprint=admissible_sprint(task),
                 sprint_override=sprint_override,
                 sprint_override_reason=reason,
                 request_id=request_id,
                 reference=reference,
             )
+
+        def payload(task: dict[str, Any]) -> dict[str, Any]:
+            admissible_sprint(task)
             return identity
 
         def mutate(task: dict[str, Any]) -> None:

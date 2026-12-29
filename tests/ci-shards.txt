@@ -290,6 +290,7 @@ unit tests/test_sprint_admission.py
 unit tests/test_sprint_close_model.py
 unit tests/test_sprint_write.py
 unit tests/test_sprint_dod.py
+integration-web tests/test_sprint_close_backend.py
 integration-web tests/test_sprint_dod_backend.py
 unit tests/test_local_run_policy.py
 integration-web tests/test_sprints_sql_backend.py

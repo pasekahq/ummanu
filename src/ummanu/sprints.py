@@ -41,11 +41,12 @@ from ummanu.board.sprint_protocol.fields import (
 from ummanu.board.sprint_protocol.lifecycle import SprintLifecycleMixin
 from ummanu.board.sprint_protocol.reservations import (
     active_sprint_projects as active_sprint_projects,
+    publish_sprint_reservations,
     refresh_active_sprint_projects as refresh_active_sprint_projects,
     require_active_sprint_projects as require_active_sprint_projects,
     sprint_admission_lock,
     sprint_guard_index_initialized as sprint_guard_index_initialized,
-    update_active_sprint_projects,
+    update_active_sprint_projects as update_active_sprint_projects,
 )
 from ummanu.board.sprint_protocol.settings import SprintSettingsMixin
 from ummanu.board.sprint_protocol.shared import (
@@ -1251,7 +1252,7 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
             event["backend"]["revision"] = "updated_at:" + (sprint.updated_at or "unknown")
             self.transactions.save(document)
             self.transactions.complete(document)
-            update_active_sprint_projects(self.data_dir, sprint.admission())
+            publish_sprint_reservations(self.client, self.data_dir, self.reader, reference)
             return SprintMutationReceipt(SPRINT_CREATED, str(event["event_id"])).to_document(sprint_document)
         except TaskError:
             raise
@@ -1535,7 +1536,7 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
 
         store = ProductIssueStore(self.client, data_dir=self.data_dir, instance=self.instance)
         try:
-            store.show_product(product)
+            store.require_active_product(product)
         except TaskError as exc:
             if exc.code != "not_found":
                 raise
@@ -2247,7 +2248,7 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
         request_id = str(event["request_id"])
         self.audit.stage(request_id, event)
         event_id = self.audit.append(request_id, event)
-        update_active_sprint_projects(self.data_dir, sprint.admission())
+        publish_sprint_reservations(self.client, self.data_dir, self.reader, sprint.ref)
         return SprintMutationReceipt(kind, event_id).to_document(sprint_document)
 
     def _committed(self, kind: str, event: dict[str, Any]) -> dict[str, Any]:
@@ -2264,7 +2265,7 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
         event["backend"]["revision"] = "updated_at:" + (sprint.updated_at or "unknown")
         self.audit.stage(str(event["request_id"]), event)
         event_id = self.audit.append(str(event["request_id"]), event)
-        update_active_sprint_projects(self.data_dir, sprint.admission())
+        publish_sprint_reservations(self.client, self.data_dir, self.reader, sprint.ref)
         return SprintMutationReceipt(kind, event_id).to_document(sprint_document)
 
     def _event(

@@ -61,7 +61,7 @@ class DecisionTests(unittest.TestCase):
             sprint["allowed_productions"] = json.loads(values["sprint_allowed_productions"])
             sprint["e2e"]["budget"] += int(values.get("sprint_e2e_budget_add", 0))
         writer.client.call.side_effect = save
-        with tempfile.TemporaryDirectory() as directory, mock.patch("ummanu.sprints.update_active_sprint_projects"):
+        with tempfile.TemporaryDirectory() as directory:
             writer.data_dir = Path(directory)
             entry = answer("grant-1", "e2e_grant", 2)
             kwargs = {"role": "po", "actor": "po-session", "reference": "sprint:7", "entries": [entry]}
@@ -83,6 +83,7 @@ class DecisionTests(unittest.TestCase):
 
     def test_validation_preserves_verbatim_quotation_and_explicit_bounded_consent(self):
         entries = [answer(), answer("prod", "production", True, "ummanu"),
+                   answer("digit", "production", True, "3d-print"),
                    answer("grant", "e2e_grant", 2),
                    answer("advance", "advance_consent", {"action": "restart", "max_uses": 1}, "ummanu")]
         self.assertEqual(owner_decisions.parse_decisions(entries), entries)

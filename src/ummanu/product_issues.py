@@ -594,6 +594,22 @@ class ProductIssueStore:
         card, meta = self._find(f"product:{product_id}", PRODUCT_TYPE)
         return self._view(card, meta)
 
+    def require_active_product(self, product_id: str) -> None:
+        """Refuse an archived Product, and hold back an archive until the open transaction ends."""
+        if self._locked_product_state(product_id, "KEY SHARE") != "active":
+            raise TaskError(
+                "validation", f"product:{product_id} is archived; it takes no open issue and no sprint", 2
+            )
+
+    def _locked_product_state(self, product_id: str, lock: str) -> str:
+        """The state after every transaction that held the Product's row; `UPDATE` waits for `KEY SHARE`."""
+        rows = self.client._query(
+            f"SELECT state FROM products WHERE product_id = %s FOR {lock}", (product_id,)
+        )
+        if not rows:
+            raise TaskError("not_found", f"product:{product_id} was not found", 2)
+        return str(rows[0][0])
+
     def list_issues(
         self, *, product: str | None = None, include_closed: bool = False
     ) -> list[dict[str, Any]]:
@@ -1240,9 +1256,11 @@ class ProductIssueStore:
             current = host.read(EntityKind.PRODUCT, reference)
             if not isinstance(current, Product):
                 raise TaskError("validation", f"{reference} is not a Product", 2)
-            if known is None:
-                if current.state is not ProductState.ACTIVE:
-                    raise TaskError("closed", f"{reference} is already archived", 3)
+            if known is None and current.state is not ProductState.ACTIVE:
+                raise TaskError("closed", f"{reference} is already archived", 3)
+
+            def refuse_unsettled() -> None:
+                self._locked_product_state(product_id, "UPDATE")
                 open_issues = self.list_issues(product=product_id)
                 if open_issues:
                     raise TaskError(
@@ -1263,6 +1281,12 @@ class ProductIssueStore:
                     raise TaskError(
                         "validation", f"{reference} has a live sprint ({', '.join(live)}); close it first", 2
                     )
+
+            def archive() -> None:
+                if known is None:
+                    refuse_unsettled()
+                host.transition(operation)
+
             try:
                 operation = TransitionRequest(
                     EntityKind.PRODUCT,
@@ -1272,7 +1296,7 @@ class ProductIssueStore:
                     reason,
                     request_id=request_id,
                 )
-                self._host_mutation(lambda: host.transition(operation))
+                self._host_mutation(archive)
             except Exception as exc:  # noqa: BLE001 - normalize the host protocol at this boundary.
                 raise self._host_error(exc) from None
             return self.show_product(product_id)
@@ -1332,6 +1356,11 @@ class ProductIssueStore:
             from ummanu.board.host import Create
             from ummanu.board.models import Actor, Issue, RelatedRefs
 
+            def create() -> None:
+                if host.canon.event(request_id) is None:
+                    self.require_active_product(product)
+                host.create(operation)
+
             try:
                 host = self._host()
                 operation = Create(
@@ -1349,7 +1378,7 @@ class ProductIssueStore:
                     RelatedRefs(related),
                     request_id=request_id,
                 )
-                self._host_mutation(lambda: host.create(operation))
+                self._host_mutation(create)
             except Exception as exc:  # noqa: BLE001 - normalize the host protocol at this boundary.
                 raise self._host_error(exc) from None
             return self.show_issue(reference)
@@ -1665,6 +1694,12 @@ class ProductIssueStore:
                     existing = None
                 if existing is None:
                     raise TaskError("validation", "issue is not closed", 2)
+
+            def reopen() -> None:
+                if host.canon.event(request_id) is None:
+                    self.require_active_product(current.product_ref.removeprefix("product:"))
+                host.transition(operation)
+
             try:
                 operation = TransitionRequest(
                     EntityKind.ISSUE,
@@ -1674,7 +1709,7 @@ class ProductIssueStore:
                     reason,
                     request_id=request_id,
                 )
-                self._host_mutation(lambda: host.transition(operation))
+                self._host_mutation(reopen)
             except Exception as exc:  # noqa: BLE001 - normalize the host protocol at this boundary.
                 raise self._host_error(exc) from None
             return self.show_issue(reference)

@@ -321,6 +321,20 @@ class CardDodStorageTests(SprintFixture):
         self.assertTrue(self.cards.bind_dod(**fields)["replayed"])
         self.assertEqual(self.cards.reader.show("ummanu-12")["dod_item"], "d1")
 
+    def test_a_refused_po_binding_leaves_one_denial_record(self):
+        self.client.save_metadata(12, sprint_ref=self.ref)
+        fields = {"role": "po", "actor": "po", "reference": "ummanu-12",
+                  "sprint": self.ref, "dod_item": "d1", "request_id": "bind-without-override"}
+        for _ in range(2):
+            with self.assertRaises(TaskError) as refused:
+                self.cards.bind_dod(**fields)
+            self.assertEqual(refused.exception.code, "sprint_write_forbidden")
+        denials = [event for event in self.cards.audit.events("ummanu-12") if event["kind"] == "sprint_guard_denied"]
+        self.assertEqual([event["payload"]["operation_request_id"] for event in denials], ["bind-without-override"])
+        self.assertIsNone(self.cards.reader.show("ummanu-12")["dod_item"])
+        bound = self.cards.bind_dod(**fields, sprint_override=True, sprint_override_reason="the owner asked")
+        self.assertEqual(bound["task"]["dod_item"], "d1")
+
     def test_edit_report_rework_and_release_preserve_the_link(self):
         card = self.create_card()["task"]["ref"]
         self.cards.edit(role="observer", actor="observer", reference=card, title="Revised change")

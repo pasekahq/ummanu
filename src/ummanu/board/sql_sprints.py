@@ -895,7 +895,7 @@ class SqlSprintRecords:
         reason: str,
         closeout_document: str | None,
     ) -> None:
-        """Persist the declared terminal decisions under their close request."""
+        """Persist the declared terminal decisions under their close request, the latest close's per subject."""
         self.client._execute(
             "UPDATE sprints SET close_reason=%s, closeout_document=%s WHERE ref=%s",
             (reason or None, closeout_document, reference),
@@ -906,9 +906,14 @@ class SqlSprintRecords:
         ):
             for entry in entries:
                 subject = str(entry["ref"])
+                column = "issue_id" if subject_kind == "issue" else "task_ref"
                 self.client._execute(
                     "INSERT INTO sprint_decisions (sprint_ref,subject_kind,issue_id,task_ref,verdict,actual,reason,request_id,decided_at) "
-                    "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING",
+                    "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) "
+                    f"ON CONFLICT (sprint_ref, {column}) WHERE {column} IS NOT NULL DO UPDATE SET "
+                    "verdict=excluded.verdict, actual=excluded.actual, reason=excluded.reason, "
+                    "request_id=excluded.request_id, decided_at=excluded.decided_at "
+                    "WHERE sprint_decisions.request_id <> excluded.request_id",
                     (
                         reference,
                         subject_kind,
