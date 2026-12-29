@@ -158,9 +158,11 @@ def build_components_manifest(
     *,
     policy: BackupPolicy,
     data_dir: Path,
+    contents: Path,
     exports: dict[str, DataExport],
     postgres_dump: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    """The manifest's components. `contents` is the archive's copy of `data_dir`, whose events are counted."""
     components: dict[str, Any] = {}
     for component in policy.components:
         if component.name == "postgres_dump":
@@ -169,7 +171,7 @@ def build_components_manifest(
             components[component.name] = {"path": component.path, **postgres_dump}
         elif component.name == "board_history":
             try:
-                payload = json.loads((data_dir / component.path).read_text(encoding="utf-8"))
+                payload = json.loads((contents / component.path).read_text(encoding="utf-8"))
                 count = len(payload.get("events", [])) if isinstance(payload, dict) else 0
             except (OSError, ValueError):
                 count = 0

@@ -234,6 +234,8 @@ def export_board(
             raise RuntimeError(f"board export is not restorable: {exc}") from None
         if po is not None:
             _refuse_staged_secrets(staging, instance_dir, notes=notes is not None)
+        if snapshot is not None:
+            snapshot.keep(staging, queue)
         _publish_component_entries(
             staging,
             board_dir,
@@ -361,7 +363,7 @@ def _read_board_cut(
     The PO queue's mutation boundary, which image publication shares, is taken before the bulk lane and
     the snapshot, held while the PO rows, the queue and the captured sessions' image list are read, and
     released before the other reads. Image bytes are read after the cut. The bulk lane covers reads only,
-    never publication or Git. `snapshot` joins the cut, for a dump of the same rows after it.
+    never publication or Git. `snapshot` joins the cut.
     """
     from ummanu.board.sql_cards import SqlCardClient
     from ummanu.dispatch.ownership import bulk_lane

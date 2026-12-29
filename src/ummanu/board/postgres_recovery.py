@@ -11,16 +11,20 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Any, Self
+from typing import TYPE_CHECKING, Any, Self
 
 from ummanu import _proc
 from ummanu._fsutil import sha256_file, write_text_atomic
 from ummanu.board import migrate
 from ummanu.board.provision import IMAGE, POSTGRES_MAJOR, verify_roles
 from ummanu.board.store import BoardStoreConfig, BoardStoreError, resolve
+
+if TYPE_CHECKING:
+    from ummanu.po.queue import QueueCapture
 
 ENGINE = "postgresql"
 DUMP_FORMAT = "custom"
@@ -76,13 +80,17 @@ def inspect_source(instance_dir: Path) -> tuple[BoardStoreConfig, dict[str, Any]
 
 
 class BoardSnapshot:
-    """The database snapshot of one board export, kept open until `create_dump` has read the same rows.
+    """What one board export read, kept for an archive that is built after it.
 
-    Restore compares the export with the restored dump, so a commit between the two would make the
-    archive unrestorable. The export's own transaction is not kept: it ends with the export's locks.
+    Meanwhile the owner and the PO write to the board, a checkpoint replaces `<data>/board` and the PO
+    service takes queued inputs. Restore compares the export with the restored dump, so the archive gets
+    the export's own files, its PO queue and, with a `config`, a dump of its database snapshot. The
+    export's transaction is not kept: it ends with the export's locks.
     """
 
-    def __init__(self, config: BoardStoreConfig) -> None:
+    def __init__(self, directory: Path, config: BoardStoreConfig | None = None) -> None:
+        self.board = directory / "board"
+        self.queue: QueueCapture | None = None
         self._config = config
         self.connection: Any = None
 
@@ -94,7 +102,9 @@ class BoardSnapshot:
             self.connection.close()
 
     def join(self, client: Any) -> None:
-        """Open a transaction on the snapshot of `client`'s open read transaction."""
+        """Open a transaction on the snapshot of `client`'s open read transaction, for the dump."""
+        if self._config is None:
+            return
         import psycopg
         from psycopg import sql
 
@@ -108,6 +118,14 @@ class BoardSnapshot:
             raise PostgresRecoveryError(
                 "PostgreSQL board snapshot failed: " + str(exc).strip().splitlines()[0]
             ) from None
+
+    def keep(self, files: Path, queue: QueueCapture | None) -> None:
+        """Keep the finished export's files and the PO queue of the same cut."""
+        try:
+            shutil.copytree(files, self.board)
+        except OSError as exc:
+            raise PostgresRecoveryError(f"board export could not be kept for the archive: {exc}") from None
+        self.queue = queue
 
 
 def create_dump(

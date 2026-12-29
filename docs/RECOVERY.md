@@ -682,8 +682,9 @@ client; its manifest records source Alembic head, server/client version, table c
 dump covers every board table, the owner events (`owner_events`) and the PO sessions, turns and feed
 included, so `restore-postgres` brings them back. The
 dump is taken after the pipeline pause. The board export, the table counts and the dump read one
-database snapshot, so a comment or a PO turn written while the archive is made is in all of them or
-in none. `backup verify`
+database snapshot, and the archive takes that export's own files and PO queue, not what a checkpoint or
+the PO service leaves in the data directory later. So a comment or a PO turn written while the archive
+is made is in all of them or in none. `backup verify`
 checks the manifest's counts are well formed but does not decode the dump; `restore-postgres` is the
 check that the restored rows match them. An archive whose manifest does not record the shared snapshot
 (`board_export_snapshot`) gets a warning that `restore-postgres` may refuse it. It also reads the board export as `restore-board` does and

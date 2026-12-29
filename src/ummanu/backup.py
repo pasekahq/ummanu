@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ummanu import _proc
 from ummanu._fsutil import fsync_directory, sha256_file
@@ -39,7 +39,11 @@ from ummanu.data import (
     init_layout,
 )
 from ummanu.infra.export_allowlist import is_exported
+from ummanu.po.queue import QUEUE_DIR_NAME, REFUSED, REFUSED_DIR_NAME, PoQueue, write_durably
 from ummanu.runtime.paths import instance_file as config_file
+
+if TYPE_CHECKING:
+    from ummanu.board.postgres_recovery import BoardSnapshot
 
 PIPELINE_PAUSE_REASON = "ummanu backup create"
 PIPELINE_PAUSE_ACTOR = "ummanu-backup"
@@ -136,13 +140,16 @@ def create_backups(
 
             init_layout(data_dir)
             postgres_dump_path: Path | None = None
-            # The pause stops only the pipeline: the owner and the PO still write to the board.
-            with BoardSnapshot(postgres_config) as snapshot:
+            cut_staging = Path(
+                tempfile.mkdtemp(prefix=STAGING_PREFIX, suffix=STAGING_SUFFIX, dir=backups_dir)
+            )
+            temp_paths.append(cut_staging)
+            with BoardSnapshot(cut_staging, postgres_config if "full" in kinds else None) as snapshot:
                 exports = export_all(
                     data_dir,
                     instance_file.parent,
                     copy_transcripts=copy_transcripts,
-                    snapshot=snapshot if "full" in kinds else None,
+                    snapshot=snapshot,
                 )
                 if "full" in kinds:
                     # Staging lives beside the archives: the system temp directory may be another filesystem
@@ -169,16 +176,18 @@ def create_backups(
                 payload = staging / ARCHIVE_ROOT
                 payload.mkdir()
 
+                _copy_instance_config(instance_file.parent, payload / "instance", data_dir=data_dir)
+                _copy_data_snapshot(data_dir, payload / "ummanu-data", backup_kind=kind)
+                _put_board_snapshot(snapshot, payload / "ummanu-data")
                 manifest = _build_versions_manifest(
                     created_at=created_at,
                     backup_kind=kind,
                     instance_file=instance_file,
                     data_dir=data_dir,
+                    contents=payload / "ummanu-data",
                     exports=exports,
                     postgres_dump=postgres_metadata if kind == "full" else None,
                 )
-                _copy_instance_config(instance_file.parent, payload / "instance", data_dir=data_dir)
-                _copy_data_snapshot(data_dir, payload / "ummanu-data", backup_kind=kind)
                 if kind == "full" and postgres_dump_path is not None:
                     engine_dump = payload / "engine" / "postgres.dump"
                     engine_dump.parent.mkdir(parents=True)
@@ -271,6 +280,7 @@ def _build_versions_manifest(
     backup_kind: BackupKind,
     instance_file: Path,
     data_dir: Path,
+    contents: Path,
     exports: dict[str, DataExport],
     postgres_dump: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -294,6 +304,7 @@ def _build_versions_manifest(
         "components": build_components_manifest(
             policy=policy,
             data_dir=data_dir,
+            contents=contents,
             exports=exports,
             postgres_dump=postgres_dump,
         ),
@@ -431,6 +442,29 @@ def _copy_data_snapshot(data_dir: Path, destination: Path, *, backup_kind: Backu
         return should_skip_data_entry(relative, policy=policy)
 
     _copy_tree_filtered(data_dir, destination, skip=skip)
+
+
+def _put_board_snapshot(snapshot: BoardSnapshot, destination: Path) -> None:
+    """Replace the copied live export and PO queue with those of the snapshot the dump was made on."""
+    from ummanu.board.po_attachments_checkpoint import ATTACHMENTS_CHECKPOINT_FILE
+    from ummanu.board.po_notes_checkpoint import NOTES_CHECKPOINT_FILE
+    from ummanu.board.po_queue_checkpoint import QUEUE_CHECKPOINT_FILE
+
+    if not snapshot.board.is_dir():
+        return
+    # An export writes no file for these when there is nothing to capture.
+    for name in (ATTACHMENTS_CHECKPOINT_FILE, NOTES_CHECKPOINT_FILE, QUEUE_CHECKPOINT_FILE):
+        (destination / "board" / name).unlink(missing_ok=True)
+    shutil.copytree(snapshot.board, destination / "board", dirs_exist_ok=True)
+    if snapshot.queue is None:
+        return
+    shutil.rmtree(destination / QUEUE_DIR_NAME, ignore_errors=True)
+    if snapshot.queue.present:
+        queue = PoQueue(destination)
+        queue.ensure()
+        for item in snapshot.queue.inputs:
+            section = queue.directory / REFUSED_DIR_NAME if item.section == REFUSED else queue.directory
+            write_durably(section / item.name, json.dumps(item.document, ensure_ascii=False))
 
 
 def _filtered_entries(source: Path, *, skip: Callable[[Path], bool]) -> Iterator[tuple[Path, Path]]:

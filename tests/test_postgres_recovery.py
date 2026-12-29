@@ -742,8 +742,15 @@ class PostgresRecoveryIntegrationTests(unittest.TestCase):
         restore_postgres_backup(result.archive, self.target_instance)
         self.assertTrue((self.root / "target-data" / "postgres-restore.json").is_file())
 
-    def test_a_board_write_between_the_export_and_the_dump_leaves_a_restorable_archive(self) -> None:
+    def test_writes_and_a_checkpoint_during_a_backup_leave_a_restorable_archive(self) -> None:
         self._seed()
+        from ummanu.po.queue import PoQueue
+        from ummanu.po.store import PoStore
+
+        po = PoStore(self.source_config.for_role("app"))
+        po.create_session(session_id="s1", cli="claude", model="opus", cwd="/tmp/s1", cli_session_id=None, effort="high")
+        queue = PoQueue(self.root / "source-data")
+        queued = queue.put(session_id="s1", text="queued before the export", request_id="queued", source="web")
 
         def exports(data_dir: Path, instance_dir: Path, **kwargs) -> dict[str, DataExport]:
             result = self._exports(data_dir, instance_dir, **kwargs)
@@ -753,6 +760,10 @@ class PostgresRecoveryIntegrationTests(unittest.TestCase):
                 role="owner", actor="owner", reference="ummanu-2", body="late", request_id="late-comment"
             )
             client.connection.close()
+            # The PO service takes the input, then the checkpoint timer replaces the live export.
+            po.claim_turn("s1", queued.text, lambda seq: self.root / f"turn-{seq}", request_id=queued.request_id)
+            queue.remove(queued)
+            export_board(data_dir, instance_dir=instance_dir)
             return result
 
         with (
@@ -761,8 +772,14 @@ class PostgresRecoveryIntegrationTests(unittest.TestCase):
             mock.patch("ummanu.backup._pipeline_action", return_value=None),
             mock.patch("ummanu.backup.export_all", side_effect=exports),
         ):
-            (result,) = create_backups(self.source_instance)
-        self.assertEqual(verify_backup(result.archive).warnings, [])
+            results = create_backups(self.source_instance, backup_kinds=("full", "core"))
+        for result in results:
+            self.assertEqual(verify_backup(result.archive).warnings, [])
+            with tarfile.open(result.archive) as archive:
+                member = archive.extractfile(f"ummanu-backup/ummanu-data/po-queue/{queued.name}")
+                self.assertEqual(json.loads(member.read()), queued.document())
+        result = results[0]
+        self.assertEqual(result.manifest["components"]["postgres_dump"]["table_counts"]["po_turns"], 0)
 
         restore_postgres_backup(result.archive, self.target_instance)
         restored = SqlCardClient(self.target_config.for_role("read"), self.target_instance)
