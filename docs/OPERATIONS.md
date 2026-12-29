@@ -1551,9 +1551,9 @@ Each sprint's decision appears under the `observer-reconcile` step:
 - `observer-relaunched` — the head was replaced (dead pid, exhausted wake retries, or the no-progress
   ladder). A replacement over a quiet queue sets a launch cooldown;
 - `observer-unreachable` — one batch already cost two replacements, for refused wakes or for no progress,
-  and the last head did not take it either. No more heads are launched for it; the head stays, is tried
-  again on the capped wake backoff, and the sprint is fenced (`observer_unreachable`) until the batch is
-  acknowledged;
+  and the last head did not take it either. That head is not replaced for these reasons again (a dead or
+  provider-refused head still is). It is tried again on the capped wake backoff, and the sprint is fenced
+  (`observer_unreachable`) until the head makes progress or acknowledges the batch;
 - `observer-stopped` — the sprint closed or vanished; head stopped, record dropped;
 - `observer-stop-failed` — the host rejected the stop or returned no terminal list; the record stays
   `stop-pending` and the next tick retries;

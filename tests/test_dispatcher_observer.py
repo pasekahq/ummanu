@@ -948,18 +948,86 @@ class ObserverLifecycleTests(TwoOpenSprintAdmission, unittest.TestCase):
             [row["action"] for row in self.actions(released, "observer-fence")], ["observer-fence-cleared"]
         )
 
-    def test_a_stalled_head_that_could_not_be_stopped_does_not_spend_the_replacement_limit(self) -> None:
+    def test_a_stalled_head_that_could_not_be_stopped_is_counted_once(self) -> None:
         self._stall_every_observer()
         with mock.patch.object(self.host, "stop_observer", side_effect=HostError("terminal is busy")):
             for _ in range(12):
                 refused = self.runtime.production_tick()
         self.assertEqual([row["action"] for row in self.actions(refused)], ["observer-launch-deferred"])
         record = self.observers()["sprint:1"]
-        self.assertEqual((record.launches, record.delivery.replacements), (1, 0))
+        self.assertEqual((record.launches, record.delivery.replacements), (1, 1))
 
         replaced = self.runtime.production_tick()
         self.assertEqual([row["action"] for row in self.actions(replaced)], ["observer-relaunched"])
         self.assertEqual(self.observers()["sprint:1"].delivery.replacements, 1)
+
+    def test_a_stop_that_kills_the_stalled_head_but_fails_its_cleanup_still_spends_the_limit(self) -> None:
+        self._stall_every_observer()
+        stop, stopped = self.host.stop_observer, set()
+
+        def kill_then_fail_once(record):
+            if record.head_run["run_id"] not in stopped:
+                stopped.add(record.head_run["run_id"])
+                self.kill_observer()
+                raise HostError("observer cleanup pending")
+            return stop(record)
+
+        with mock.patch.object(self.host, "stop_observer", side_effect=kill_then_fail_once):
+            for _ in range(40):
+                self.runtime.production_tick()
+                self.expire_wake_retry()
+                self.expire_launch_retry()
+
+        record = self.observers()["sprint:1"]
+        self.assertEqual((record.launches, record.delivery.replacements), (3, 2))
+        self.assertEqual(record.state, "unreachable")
+
+    def test_a_held_head_that_makes_progress_again_releases_its_sprint_and_is_held_once_more(self) -> None:
+        self._stall_every_observer()
+        for _ in range(14):
+            self.runtime.production_tick()
+        [fence] = self.actions(self.runtime.production_tick(), "observer-fence")
+        self.assertEqual(fence["observer_reason"], "observer_unreachable")
+        self.assertEqual(self.observers()["sprint:1"].delivery.wake_failures, 0)
+
+        stalled = self.host.observer_provider_progress
+        self.host.observer_provider_progress = lambda record: self.observer_progress(  # type: ignore[method-assign]
+            record, "cursor:moved"
+        )
+        self.runtime.production_tick()
+        released = self.runtime.production_tick()
+        self.assertEqual(
+            [row["action"] for row in self.actions(released, "observer-fence")], ["observer-fence-cleared"]
+        )
+        self.host.observer_provider_progress = stalled  # type: ignore[method-assign]
+        for _ in range(8):
+            self.expire_wake_retry()
+            self.runtime.production_tick()
+        record = self.observers()["sprint:1"]
+        self.assertEqual((record.launches, record.state), (3, "unreachable"))
+
+    def test_a_resume_is_read_while_a_batch_given_before_waits_for_a_busy_head(self) -> None:
+        self._stall_every_observer()
+        for _ in range(14):
+            self.runtime.production_tick()
+        payload = self.runtime.production_state.load()
+        observers = load_observers(payload)
+        observers["sprint:1"].delivery.stage = DeliveryStage.WAITING_FOR_IDLE
+        put_observers(payload, observers)
+        self.runtime.production_state.save(payload)
+        self.acknowledge_delivery(
+            {
+                "selected_step": "read board",
+                "selected_why": "card changed",
+                "rejected_alternatives": "wait",
+                "current_task": "ummanu-510",
+                "dod_state": "open",
+                "next_safe_step": "resume",
+            },
+            request_id="ack-while-waiting",
+        )
+        self.runtime.production_tick()
+        self.assertEqual(self.observers()["sprint:1"].delivery.stage, DeliveryStage.IDLE)
 
     def test_a_refused_observer_is_replaced_on_its_fallback_with_the_launched_profiles_binding(self) -> None:
         """ummanu-108: the declared observer's provider refuses it while a batch is pending.

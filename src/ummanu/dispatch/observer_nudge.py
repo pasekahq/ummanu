@@ -17,10 +17,10 @@ from ummanu.dispatch.observer_delivery import (
     _set_delivery_waiting,
     _wait_for_busy_delivery,
     _wake_pending,
+    observer_unreachable,
 )
 from ummanu.dispatch.observer_head import (
     OBSERVER_MAX_REPLACEMENTS,
-    _head_may_be_running,
     _persist_quietly,
     _set_observer_state,
     observer_ack_deadline_seconds,
@@ -206,23 +206,18 @@ def _fail_stalled_observer(
     """Replace a head whose provider cursor stands still, on the replacement budget of its batch.
 
     The budget is the one `_fail_delivery` spends. Past it the head is held and looked at again on the wake
-    backoff, so one batch cannot take a new head every few ticks.
+    backoff, so one batch cannot take a new head every few ticks. A terminal episode is a head whose
+    replacement was counted and did not come up: it is tried again, not counted twice.
     """
     delivery = record.delivery
-    if delivery.replacements >= OBSERVER_MAX_REPLACEMENTS:
-        outcome = _defer_delivery(record, ref, reason, method="nudge")
-        # The last head spent its chance by standing still: no wake retries are left to wait for.
-        delivery.attempts = max(delivery.attempts, observer_wake_max_attempts())
-        return _hold_unreachable_observer(runtime, ref, record, outcome)
-    stalled_run = str(record.head_run.get("run_id") or "")
-    delivery.replacements += 1
-    replaced = _replace_observer_for_no_progress(
-        runtime, payload, observers, ref, record, event, reason=reason
-    )
-    if _head_may_be_running(record) and str(record.head_run.get("run_id") or "") == stalled_run:
-        # The same head is still up (no ready resource, or its stop was refused), so nothing was replaced.
-        delivery.replacements -= 1
-    return replaced
+    if not record.wake_liveness.terminal:
+        if delivery.replacements >= OBSERVER_MAX_REPLACEMENTS:
+            outcome = _defer_delivery(record, ref, reason, method="nudge", woken=False)
+            # The last head spent its chance by standing still: no wake retries are left to wait for.
+            delivery.attempts = max(delivery.attempts, observer_wake_max_attempts())
+            return _hold_unreachable_observer(runtime, ref, record, outcome)
+        delivery.replacements += 1
+    return _replace_observer_for_no_progress(runtime, payload, observers, ref, record, event, reason=reason)
 
 
 def _adopt_precontract_unbound_observer(
@@ -290,6 +285,10 @@ def _wake_for_event(
     if _precontract_unbound_observer_source(record):
         return _adopt_precontract_unbound_observer(runtime, payload, observers, ref, record, event, now=now)
     provider_observation = _observe_observer_wake_progress(record, runtime, now=now)
+    if provider_observation == "progressed" and observer_unreachable(record):
+        # The held head works after all. A new stall holds it again, without another replacement.
+        delivery.attempts = 0
+        _set_observer_state(record, "running")
     if provider_observation != "disabled":
         # Durable before a pane read can cause a delivery or replacement. A fresh cursor is stronger than an
         # idle screen: this exact observer is already making progress on the batch.

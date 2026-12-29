@@ -278,7 +278,7 @@ def _reconcile_open_sprint(
             return reconcile_outcome(
                 "ok", ref, "observer-waiting", head=record.head, launches=record.launches
             )
-        if record.state in {"waiting", "idle-grace"}:
+        if record.state in {"waiting", "idle-grace", "unreachable"}:
             _set_observer_state(record, "running")
         return reconcile_outcome("ok", ref, "observer-live", head=record.head, launches=record.launches)
     # Recovery runs for unacknowledged work and for a positively dead head, queue or no queue. The fence asks

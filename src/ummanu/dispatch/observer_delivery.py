@@ -55,7 +55,9 @@ def _acknowledge_delivery_from_resume(delivery: ObserverDelivery, resumes: list[
     a resume naming it is proof of the turn whatever the dispatcher observed of the send.
     """
 
+    # A waiting batch has an id only when a head was given it before.
     if delivery.stage not in {
+        DeliveryStage.WAITING_FOR_IDLE,
         DeliveryStage.DELIVERY_INTENT,
         DeliveryStage.AWAITING_ACK,
         DeliveryStage.RETRY_DEFERRED,
@@ -180,6 +182,13 @@ def _count_delivery_failure(
         delivery.launch_delivery_failures += 1
     else:
         delivery.wake_failures += 1
+    _note_delivery_failure(delivery, method, reason, evidence)
+
+
+def _note_delivery_failure(
+    delivery: ObserverDelivery, method: str, reason: str, evidence: dict[str, Any] | None = None
+) -> None:
+    """Keep the last failure's reason, time, method and evidence, without counting an attempt."""
     delivery.last_failure_reason = reason
     delivery.last_failure_at = time.time()
     delivery.last_failure_method = _delivery_subject(method)
@@ -194,11 +203,16 @@ def _defer_delivery(
     *,
     method: str = "",
     evidence: dict[str, Any] | None = None,
+    woken: bool = True,
 ) -> dict[str, Any]:
-    """Count one failed delivery and put its batch on a capped exponential backoff."""
+    """Put a failed delivery's batch on a capped exponential backoff.
+
+    It counts as a failed delivery unless `woken` is off: a held head was only looked at, not woken.
+    """
 
     delivery = record.delivery
-    _count_delivery_failure(delivery, method or delivery.method or "nudge", reason, evidence)
+    failed = _count_delivery_failure if woken else _note_delivery_failure
+    failed(delivery, method or delivery.method or "nudge", reason, evidence)
     delivery.stage = DeliveryStage.RETRY_DEFERRED
     delivery.attempts += 1
     delay = min(
@@ -278,7 +292,7 @@ def _hold_unreachable_observer(
     evidence = (
         f"{delivery.replacements} replaced heads did not take batch {delivery.delivery_id} "
         f"(through {delivery.through_event}); {delivery.wake_failures} wakes failed in total, "
-        f"the last at {delivery.last_failure_method}: {delivery.last_failure_reason}"
+        f"last failure: {delivery.last_failure_reason}"
     )
     _set_observer_state(record, "unreachable", reason=evidence)
     return {
