@@ -442,9 +442,11 @@ class RecoveryMixin:
                 "event_id": event_id,
                 "replayed": True,
             }
+        # An edit changes no owner, but its state check must not race with a claim.
         ownership_change = kind in {
             "claimed",
             "moved",
+            "edited",
             "archived",
             "completed",
             "restored",
@@ -540,20 +542,20 @@ class RecoveryMixin:
         try:
             mutation(task)
         except _CommittedWriteError:
-            raise _audit_repair_required() from None
+            raise self._post_effect_refusal(f"the {kind!r} write") from None
         except Exception:
             self.audit.discard(request_id)
             raise
         try:
             task = self.reader.show(reference)
         except Exception:  # noqa: BLE001 - any post-write read failure is an ambiguous commit.
-            raise _audit_repair_required() from None
+            raise self._post_effect_refusal(f"the {kind!r} write") from None
         event["backend"]["revision"] = _revision(task)
         self.audit.stage(request_id, event)
         try:
             event_id = self.audit.append(request_id, event)
         except OSError:
-            raise _audit_repair_required() from None
+            raise self._post_effect_refusal(f"the {kind!r} write") from None
         return {"action": kind, "task": task, "event_id": event_id, "replayed": False}
 
     def reconcile(

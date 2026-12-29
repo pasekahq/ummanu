@@ -138,6 +138,7 @@ class TaskProtocolAuditTests(unittest.TestCase):
         self.card = {"id": 7, "ref": "p-1", "audit": {"updated_at": "fixed"}}
         self.writer.reader = mock.Mock(show=mock.Mock(side_effect=lambda ref: copy.deepcopy(self.card)))
         self.writer.audit = MemoryAudit()
+        self.writer.client = SimpleNamespace()  # no transactions, so a failed effect stays ambiguous
         self.enterContext(mock.patch.object(self.writer, "_mutation", return_value=contextlib.nullcontext()))
         self.enterContext(mock.patch.object(recovery, "_now", return_value="2026-10-13T00:00:00Z"))
         self.enterContext(mock.patch.object(recovery.uuid, "uuid4", return_value=SimpleNamespace(hex="fixed")))

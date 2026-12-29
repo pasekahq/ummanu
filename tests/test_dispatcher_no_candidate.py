@@ -554,6 +554,12 @@ class CompletionEvidenceParsingTests(unittest.TestCase):
         self.assertIn("both relays", fields["What was done"])
         self.assertIn("## not a heading", fields["How to verify"])
 
+    def test_a_one_line_code_span_of_three_backticks_opens_no_fence(self) -> None:
+        body = "## What was done\n```systemctl restart relay```\n\n## How to verify\nssh relay true\n"
+        fields, refusal = infra_report_fields(body)
+        self.assertEqual(refusal, "")
+        self.assertEqual(fields["How to verify"], "ssh relay true")
+
     def test_the_record_reads_back_what_it_renders(self) -> None:
         fields, _ = infra_report_fields(INFRA_REPORT)
         task = {

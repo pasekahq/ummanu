@@ -64,6 +64,27 @@ from ummanu.projects.integration_base import integration_base_refusal, seed_ref_
 from ummanu.runtime.references import reference_allocation_lock
 
 
+def _closing_refs(refs: Sequence[str]) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(ref.strip() for ref in refs))
+
+
+def _recorded_admission(
+    recorded: Mapping[str, Any], *, head: str, review_head: str, pinned: bool, override_reason: str
+) -> tuple[str, str, dict[str, str]]:
+    """The heads and the override payload a replay compares, as admission settled them the first time.
+
+    A sprint pin fills only a head the caller left out, and an override is recorded only when a sprint
+    held the project.
+    """
+    payload = recorded.get("payload")
+    payload = payload if isinstance(payload, Mapping) else {}
+    if pinned:
+        head = head or str(payload.get("head") or "")
+        review_head = review_head or str(payload.get("review_head") or "")
+    override = {"sprint_override_reason": override_reason} if "sprint_override_reason" in payload else {}
+    return head, review_head, override
+
+
 class TaskCreationMixin:
     """Card creation: role and field admission, sprint guard, reference allocation and the create write."""
 
@@ -213,6 +234,13 @@ class TaskCreationMixin:
             CREATE_ROLES | {Role.DISPATCHER} if dispatcher_creates else CREATE_ROLES,
             actor=actor,
         )
+        # A repeated create answers with its card. The board has moved on since then, so nothing below
+        # judges a replay against live state: the sprint, a dependency, an Issue, a session or the clock.
+        recorded = (
+            self.audit.committed_event(request_id) or self.audit.pending_event(request_id)
+            if request_id
+            else None
+        )
         project = project.strip()
         title = title.strip() if restoring else self._redact_for_board(title.strip())
         description = description if restoring else self._redact_for_board(description)
@@ -251,7 +279,6 @@ class TaskCreationMixin:
         # Whether review runs is the review choice; who reviews is the reviewer head and the sprint pin.
         # Only a caller contradicting itself is refused.
         review = review.strip()
-        explicit_review_head = review_head
         if review:
             try:
                 review_value = TaskReview(review)
@@ -348,7 +375,7 @@ class TaskCreationMixin:
             )
         wait_request = _wait_request(wait)
         spec: wait_card.WaitSpec | None = None
-        if waits:
+        if waits and recorded is None:
             # Inside a PO turn a wait with no --wait-return reports to the session of that turn.
             returns = wait_request.get("returns") or (
                 [wait_card.PO_SESSION_PREFIX + origin_record["session"]] if origin_record else []
@@ -366,7 +393,7 @@ class TaskCreationMixin:
                     "a card:<ref> return address is the dispatcher's own; it is not a --wait-return",
                     2,
                 )
-        elif wait_request:
+        elif wait_request and not waits:
             raise TaskError(
                 "validation", f"the --wait-* flags belong to a wait card; a {task_type} card takes none", 2
             )
@@ -379,12 +406,13 @@ class TaskCreationMixin:
         # The production an operation card touches, checked against the registry `sprint create
         # --allow-production` reads, and refused on every other kind.
         registered = None
-        if task_type_value is TaskType.OPERATION and touches_production not in ("", NO_PRODUCTION):
-            from ummanu.product_issues import registered_projects
+        if recorded is None:
+            if task_type_value is TaskType.OPERATION and touches_production not in ("", NO_PRODUCTION):
+                from ummanu.product_issues import registered_projects
 
-            registered = registered_projects(self.instance_dir)
-        if refusal := production_create_refusal(task_type, touches_production, registered):
-            raise TaskError("validation", refusal, 2)
+                registered = registered_projects(self.instance_dir)
+            if refusal := production_create_refusal(task_type, touches_production, registered):
+                raise TaskError("validation", refusal, 2)
         if live_impact and task_type_value is not TaskType.RESEARCH:
             raise TaskError(
                 "validation", f"--live-impact is a research attribute; a {task_type} card cannot carry it", 2
@@ -456,79 +484,54 @@ class TaskCreationMixin:
                     "a seed requires --supersedes naming the predecessor card it inherits from",
                     2,
                 )
-            if blocked_by:
-                self._refuse_unreleasable_dependency(blocked_by, supersedes)
-        linked_sprint: dict[str, Any] | None = None
-        if sprint:
-            from ummanu.sprints import SprintReader
-
-            linked_sprint = SprintReader(self.client).show(sprint, include_cards=False)
-            if linked_sprint["status"] != "open":
-                raise TaskError("closed", "cannot link a new card to a closed or stopped sprint", 3)
-            # A wait card touches no repository, so no reservation admits or refuses it.
-            if project not in linked_sprint.get("reservations", []) and not waits:
-                raise TaskError(
-                    "sprint_project_unreserved",
-                    f"project {project!r} is not reserved by sprint {sprint}",
-                    3,
-                )
-            # A PO-executed or wait card has no head to pin: the PO service or the dispatcher runs it.
-            if not restoring and not headless:
-                pinned_head, pinned_review = self._sprint_executor_pins(
-                    sprint_ref=sprint,
-                    head=head,
-                    review_head=review_head,
-                    sprint=linked_sprint,
-                )
-                head, review_head = pinned_head or "", pinned_review or ""
-            if review_value is TaskReview.SKIPPED:
-                self._refuse_unpinned_reviewer_on_skipped(
-                    sprint_ref=sprint, review_head=explicit_review_head, sprint=linked_sprint
-                )
-        elif review_value is TaskReview.SKIPPED:
-            self._refuse_unpinned_reviewer_on_skipped(sprint_ref="", review_head=explicit_review_head)
-        try:
-            sprint_dod.card_item(linked_sprint, dod_item, required=not restoring)
-        except ValueError as exc:
-            raise TaskError("validation", str(exc), 2) from None
-        closing = self._closing_issues(closes_issues, sprint=sprint, linked_sprint=linked_sprint)
         if budget_event not in {"", "recreated_task", "hotfix"}:
             raise TaskError("validation", "budget event must be recreated_task or hotfix", 2)
         if budget_event and not sprint:
             raise TaskError("validation", "budget event requires a linked sprint", 2)
-        if spec is not None:
-            # The session of the running turn is not asked about: it is the one creating the card.
-            self._refuse_unknown_po_sessions(
-                session
-                for session in wait_card.po_sessions(spec.returns)
-                if not origin_record or session != origin_record["session"]
-            )
-
         request_id = request_id or str(uuid.uuid4())
-        override_payload = self._guard_sprint_write(
-            role=role,
-            actor=actor,
-            project=project,
-            card_sprint=sprint,
-            linked_sprint=linked_sprint,
-            sprint_override=sprint_override,
-            sprint_override_reason=sprint_override_reason,
-            request_id=request_id,
-            reference=reference,
-            steward_report=steward_report,
-            po_card=headless,
-        )
-        # Admission follows ownership; Issues proposals and restores are not new work.
-        # The PO may cut a card outside every sprint; the dispatcher decides at admission whether it
-        # runs. The dispatcher's e2e wait follows its code card, which may belong to no sprint.
-        if (
-            target == "ready"
-            and not sprint
-            and not restoring
-            and not override_payload
-            and role not in {"po", "dispatcher"}
-        ):
-            raise TaskError("validation", "task creation requires an open sprint", 2)
+        if recorded is None:
+            head, review_head, closing, override_payload = self._admit_create(
+                role=role,
+                actor=actor,
+                project=project,
+                target=target,
+                reference=reference,
+                blocked_by=blocked_by,
+                supersedes=supersedes,
+                head=head,
+                review_head=review_head,
+                review=review_value,
+                sprint=sprint,
+                dod_item=dod_item,
+                closes_issues=closes_issues,
+                sprint_override=sprint_override,
+                sprint_override_reason=sprint_override_reason,
+                request_id=request_id,
+                restoring=restoring,
+                steward_report=steward_report,
+                waits=waits,
+                headless=headless,
+                wait_returns=spec.returns if spec is not None else (),
+                origin_session=origin_record["session"] if origin_record else "",
+            )
+        else:
+            # The caller's own identity is no board state, so a replay proves it like a first create.
+            self._guard_observer_identity(
+                role=role,
+                actor=actor,
+                project=project,
+                card_sprint=sprint,
+                request_id=request_id,
+                reference=reference,
+            )
+            head, review_head, override_payload = _recorded_admission(
+                recorded,
+                head=head,
+                review_head=review_head,
+                pinned=bool(sprint) and not restoring and not headless,
+                override_reason=sprint_override_reason if sprint_override else "",
+            )
+            closing = _closing_refs(closes_issues)
         payload: dict[str, Any] = {
             "project": project,
             "task_type": task_type,
@@ -665,14 +668,14 @@ class TaskCreationMixin:
                             values={**CLEAR_MARK, OWNER_ESCALATION: ""},
                         )
             except _CommittedWriteError:
-                raise _audit_repair_required() from None
+                raise self._post_effect_refusal("the create") from None
             except Exception:
                 self.audit.discard(request_id)
                 raise
             try:
                 task = self.reader.show(created_ref)
             except Exception:  # noqa: BLE001 - any post-create read failure is an ambiguous commit.
-                raise _audit_repair_required() from None
+                raise self._post_effect_refusal("the create") from None
             event["task_id"] = task["id"]
             event["ref"] = created_ref
             event["backend"]["revision"] = _revision(task)
@@ -680,8 +683,106 @@ class TaskCreationMixin:
             try:
                 event_id = self.audit.append(request_id, event)
             except OSError:
-                raise _audit_repair_required() from None
+                raise self._post_effect_refusal("the create") from None
             return {"action": "created", "task": task, "event_id": event_id, "replayed": False}
+
+    def _admit_create(
+        self,
+        *,
+        role: str,
+        actor: str,
+        project: str,
+        target: str,
+        reference: str,
+        blocked_by: str,
+        supersedes: str,
+        head: str,
+        review_head: str,
+        review: TaskReview,
+        sprint: str,
+        dod_item: str,
+        closes_issues: Sequence[str],
+        sprint_override: bool,
+        sprint_override_reason: str,
+        request_id: str,
+        restoring: bool,
+        steward_report: bool,
+        waits: bool,
+        headless: bool,
+        wait_returns: Sequence[str],
+        origin_session: str,
+    ) -> tuple[str, str, tuple[str, ...], dict[str, str]]:
+        """Admit a new card against the live board: its dependency, sprint, Issues and reservations.
+
+        Answers the heads the sprint pins, the Issues the card closes and the granted override payload.
+        """
+        review_head_asked = review_head
+        if blocked_by and not restoring:
+            self._refuse_unreleasable_dependency(blocked_by, supersedes)
+        linked_sprint: dict[str, Any] | None = None
+        if sprint:
+            from ummanu.sprints import SprintReader
+
+            linked_sprint = SprintReader(self.client).show(sprint, include_cards=False)
+            if linked_sprint["status"] != "open":
+                raise TaskError("closed", "cannot link a new card to a closed or stopped sprint", 3)
+            # A wait card touches no repository, so no reservation admits or refuses it.
+            if project not in linked_sprint.get("reservations", []) and not waits:
+                raise TaskError(
+                    "sprint_project_unreserved",
+                    f"project {project!r} is not reserved by sprint {sprint}",
+                    3,
+                )
+            # A PO-executed or wait card has no head to pin: the PO service or the dispatcher runs it.
+            if not restoring and not headless:
+                pinned_head, pinned_review = self._sprint_executor_pins(
+                    sprint_ref=sprint,
+                    head=head,
+                    review_head=review_head,
+                    sprint=linked_sprint,
+                )
+                head, review_head = pinned_head or "", pinned_review or ""
+            if review is TaskReview.SKIPPED:
+                self._refuse_unpinned_reviewer_on_skipped(
+                    sprint_ref=sprint, review_head=review_head_asked, sprint=linked_sprint
+                )
+        elif review is TaskReview.SKIPPED:
+            self._refuse_unpinned_reviewer_on_skipped(sprint_ref="", review_head=review_head_asked)
+        try:
+            sprint_dod.card_item(linked_sprint, dod_item, required=not restoring)
+        except ValueError as exc:
+            raise TaskError("validation", str(exc), 2) from None
+        closing = self._closing_issues(closes_issues, sprint=sprint, linked_sprint=linked_sprint)
+        # The session of the running turn is not asked about: it is the one creating the card.
+        self._refuse_unknown_po_sessions(
+            session for session in wait_card.po_sessions(wait_returns) if session != origin_session
+        )
+
+        override_payload = self._guard_sprint_write(
+            role=role,
+            actor=actor,
+            project=project,
+            card_sprint=sprint,
+            linked_sprint=linked_sprint,
+            sprint_override=sprint_override,
+            sprint_override_reason=sprint_override_reason,
+            request_id=request_id,
+            reference=reference,
+            steward_report=steward_report,
+            po_card=headless,
+        )
+        # Admission follows ownership; Issues proposals and restores are not new work.
+        # The PO may cut a card outside every sprint; the dispatcher decides at admission whether it
+        # runs. The dispatcher's e2e wait follows its code card, which may belong to no sprint.
+        if (
+            target == "ready"
+            and not sprint
+            and not restoring
+            and not override_payload
+            and role not in {"po", "dispatcher"}
+        ):
+            raise TaskError("validation", "task creation requires an open sprint", 2)
+        return head, review_head, closing, override_payload
 
     def create_steward_report(
         self,
@@ -830,7 +931,7 @@ class TaskCreationMixin:
         self, refs: Sequence[str], *, sprint: str, linked_sprint: Mapping[str, Any] | None
     ) -> tuple[str, ...]:
         """The Issues a new card closes: each is open and, on a sprint card, declared by that sprint."""
-        closing = tuple(dict.fromkeys(ref.strip() for ref in refs))
+        closing = _closing_refs(refs)
         for ref in closing:
             if not ref.startswith("issue:") or ref == "issue:":
                 raise TaskError("validation", f"--closes-issue takes issue:<id>, not {ref!r}", 2)

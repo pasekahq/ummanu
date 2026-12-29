@@ -49,6 +49,8 @@ RESEARCH_TRANSFER_SUFFIXES = frozenset({".md", ".txt", ".csv"})
 RESEARCH_TRANSFER_FILE_CAP_BYTES = 256 * 1024
 RESEARCH_TRANSFER_TOTAL_CAP_BYTES = 2 * 1024 * 1024
 
+#: A code fence. Backticks after the backtick run make the line inline code, not a fence.
+CODE_FENCE = re.compile(r"\s*(?:`{3,}(?!.*`)|~{3})")
 _HEADING_RE = re.compile(r"^(#{1,6})[ \t]+(.*?)[ \t#]*$")
 
 
@@ -103,7 +105,7 @@ def _sections(body: str) -> dict[str, str]:
     current: list[str] | None = None
     fence = False
     for line in body.splitlines():
-        if line.lstrip().startswith(("```", "~~~")):
+        if CODE_FENCE.match(line):
             fence = not fence
         match = None if fence else _HEADING_RE.match(line.strip())
         if match and len(match.group(1)) <= 2:

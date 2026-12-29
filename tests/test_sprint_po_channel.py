@@ -63,6 +63,9 @@ class ObserverRequestAdmissionTests(unittest.TestCase):
             with self.subTest(body=body):
                 self.assertFalse(requests_po(body))
 
+    def test_a_one_line_code_span_hides_no_request_after_it(self):
+        self.assertTrue(requests_po("```ummanu status```\nPO: decide the route"))
+
     def test_typed_wait_roundtrips_without_changing_historical_six_field_readback(self):
         old = dict.fromkeys(RESUME_FIELDS, "ordinary analysis")
         legacy = SprintResume.from_legacy(old, required=True, now=lambda: "2026-10-05T00:00:00Z")

@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextlib
 import json
 import tempfile
+import threading
 import unittest
 from datetime import UTC, datetime
 from pathlib import Path
@@ -23,6 +24,7 @@ from tests.sql_backend_fixtures import CardStoreCase
 from ummanu.board import backend
 from ummanu.board.sql_cards import _COLUMN_ID_BY_STATE
 from ummanu.board.steward_reports import StewardSignalBoard
+from ummanu.dispatch.ownership import reference_lock
 from ummanu.tasks import TaskError, TaskReader, TaskWriter
 
 
@@ -738,13 +740,7 @@ class SqlTaskWriterTests(SqlBoardCase):
         exist on this backend; it only actually did not once the whole create became one
         transaction.
 
-        What it still asserts about the *refusal* is the create's own contract and not this
-        card's: `audit_pending` here says "backend write committed; audit repair is required"
-        beside two `count(*) = 0` checks that prove the opposite, and secretary-1591 repaired that
-        sentence only for the two paths its observer decision named — the transition and Done
-        retention (`TaskWriter._post_effect_refusal`).  The create, `_write_effect` and
-        `_marker_write` still answer the old sentence, and the report of that round carries it as
-        a finding rather than changing it here.
+        The refusal says so too: nothing was written and no repair is owed.
         """
         with (
             mock.patch.object(
@@ -756,7 +752,7 @@ class SqlTaskWriterTests(SqlBoardCase):
         ):
             self._create(request_id="rq-create-2", title="A card that must not survive")
 
-        self.assertEqual(raised.exception.code, "audit_pending")
+        self.assertNoRepairIsOwed(raised.exception)
         self.assertEqual(
             self.client._query("SELECT count(*) FROM requests WHERE request_id = %s", ("rq-create-2",)),
             [(0,)],
@@ -767,6 +763,49 @@ class SqlTaskWriterTests(SqlBoardCase):
             ),
             [(0,)],
         )
+
+    def test_a_failed_archive_or_edit_says_that_nothing_was_written(self) -> None:
+        self._set_metadata("ummanu-468", claim="")
+        refused = TaskError("backend_error", "refused", 1)
+        with (
+            mock.patch.object(type(self.client), "_rpc_closeTask", side_effect=refused),
+            self.assertRaises(TaskError) as raised,
+        ):
+            self.writer.archive(role="po", actor="po", reference="ummanu-468", reason="old", request_id="rq-a")
+        self.assertNoRepairIsOwed(raised.exception)
+        with (
+            mock.patch.object(type(self.client), "_rpc_saveTaskMetadata", side_effect=refused),
+            self.assertRaises(TaskError) as raised,
+        ):
+            self.writer.edit(
+                role="po", actor="po", reference="ummanu-468", title="New", head="codex", request_id="rq-e"
+            )
+        self.assertNoRepairIsOwed(raised.exception)
+        card = self.reader.show("ummanu-468")
+        self.assertEqual((card["closed"], card["title"] == "New", card["comments"]), (False, False, []))
+        for request_id in ("rq-a", "rq-e"):
+            self.assertNothingSurvived(request_id)
+
+    def test_an_edit_waits_for_a_claim_and_is_refused_after_it(self) -> None:
+        self._set_metadata("ummanu-468", claim="")
+        outcome: list[object] = []
+
+        def edit() -> None:
+            try:
+                outcome.append(
+                    self.writer.edit(role="po", actor="po", reference="ummanu-468", description="late text")
+                )
+            except TaskError as error:
+                outcome.append(error)
+
+        with reference_lock(Path(self.tmpdir.name), "ummanu-468"):
+            editor = threading.Thread(target=edit)
+            editor.start()
+            editor.join(0.5)
+            self.writer.claim(role="dispatcher", actor="d", reference="ummanu-468", worker="w")
+        editor.join()
+        self.assertEqual([getattr(result, "code", result) for result in outcome], ["edit_forbidden"])
+        self.assertNotEqual(self.reader.show("ummanu-468")["description"], "late text")
 
     def test_a_failed_mutation_leaves_neither_effect_nor_claim(self) -> None:
         from ummanu.tasks import TaskError

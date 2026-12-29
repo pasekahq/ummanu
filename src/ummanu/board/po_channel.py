@@ -11,6 +11,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from ummanu.board.completion_evidence import CODE_FENCE
+
 
 def names_po_card(card: str, current_task: str, sprint: Mapping[str, Any]) -> bool:
     """Whether `card` is named in the resume's `current_task` text or is a current card of the sprint."""
@@ -66,7 +68,7 @@ def requests_po(text: str) -> bool:
     active = []
     for line in text.splitlines():
         line = line.strip()
-        if line.startswith(("```", "~~~")):
+        if CODE_FENCE.match(line):
             fenced = not fenced
             continue
         if fenced or line.startswith(">"):

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import re
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from datetime import datetime
@@ -193,22 +194,35 @@ def _heading(line: str) -> str:
     return line.strip().lstrip("#").strip().strip("*_").strip().rstrip(":").strip().casefold()
 
 
-def needs_human_section(text: str) -> str | None:
-    """The body of a "Needs a human" section (heading or own line) up to the next markdown heading, or None.
+#: A markdown heading needs a space after its `#` signs; an issue number has none.
+_MARKDOWN_HEADING = re.compile(r"\s*(#{1,6})(?:\s|$)")
+_NOBODY_NEEDED = {"none", "nothing"}
 
-    The steward's report always carries the section, so an empty, "none" or "nothing" body counts as none.
+
+def needs_human_section(text: str) -> str | None:
+    """The body of a "Needs a human" section, or None; its sub-headings belong to it.
+
+    A section titled by a heading ends at the next heading of its level or a higher one, a section titled
+    by a plain line at any heading. The steward's report always carries the section, so an empty, "none" or
+    "nothing" body counts as none, also when sub-headings follow that word.
     """
     lines = str(text or "").splitlines()
     for index, line in enumerate(lines):
         if _heading(line) != NEEDS_HUMAN_HEADING:
             continue
+        title = _MARKDOWN_HEADING.match(line)
+        level = len(title.group(1)) if title else 6
         body: list[str] = []
+        opening: str | None = None
         for following in lines[index + 1 :]:
-            if following.lstrip().startswith("#"):
-                break
+            if heading := _MARKDOWN_HEADING.match(following):
+                if len(heading.group(1)) <= level:
+                    break
+                opening = "\n".join(body) if opening is None else opening
             body.append(following)
         section = "\n".join(body).strip()
-        if section.strip(" .-*_()").casefold() in {"", "none", "nothing"}:
+        opening = section if opening is None else opening.strip()
+        if not section.strip(" .-*_()") or opening.strip(" .-*_()").casefold() in _NOBODY_NEEDED:
             return None
         return section
     return None

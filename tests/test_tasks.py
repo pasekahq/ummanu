@@ -1044,7 +1044,7 @@ class TaskWriterTests(BoardFixture, CardStoreCase):
         self.add_comment("ummanu-468", "first")
         with (
             self.board_loses_reply("createComment"),
-            self.assertRaisesRegex(TaskError, "audit repair"),
+            self.assertRaisesRegex(TaskError, "no repair is owed"),
         ):
             self.writer.restore_comment(
                 reference="ummanu-468",
@@ -1062,7 +1062,7 @@ class TaskWriterTests(BoardFixture, CardStoreCase):
 
         with (
             self.board_loses_reply("createComment"),
-            self.assertRaisesRegex(TaskError, "audit repair"),
+            self.assertRaisesRegex(TaskError, "no repair is owed"),
         ):
             self.writer.restore_comment(
                 reference="ummanu-468",
@@ -1191,6 +1191,33 @@ class TaskWriterTests(BoardFixture, CardStoreCase):
         created = self.create_kind("ummanu-766", "code", blocked_by="ummanu-762")
 
         self.assertEqual(created["task"]["blocked_by"], "ummanu-762")
+
+    def test_a_repeated_create_answers_with_its_card_after_the_board_moved_on(self) -> None:
+        """The answer to a create was lost; what it was admitted against has changed since."""
+        self.add_card(reference="ummanu-762", title="Predecessor", state="ready", metadata={"project": "ummanu"})
+        first = self.create_kind("ummanu-766", "code", blocked_by="ummanu-762")
+        self.assertFalse(first["replayed"])
+
+        self.place_card("ummanu-762", "blocked")
+        before = self.board_snapshot()
+        repeated = self.create_kind("ummanu-766", "code", blocked_by="ummanu-762")
+        self.assertEqual((repeated["replayed"], repeated["task"]["ref"]), (True, "ummanu-766"))
+        self.assertEqual(repeated["event_id"], first["event_id"])
+
+        closed = {"ref": "sprint:test", "status": "closed", "reservations": [], "dod": sprint_dod.section(None)}
+        with mock.patch("ummanu.sprints.SprintReader.show", return_value=closed), as_observer("sprint:test"):
+            repeated = self.writer.create(
+                role="observer", actor="observer", project="ummanu", task_type="code", title="code card",
+                reference="ummanu-766", request_id="create-ummanu-766", sprint="sprint:test", blocked_by="ummanu-762",
+            )
+        self.assertTrue(repeated["replayed"])
+        # The request id still binds the request: another title under it is refused.
+        with self.assertRaisesRegex(TaskError, "belongs to another operation"), self.open_sprint() as sprint:
+            self.writer.create(
+                role="observer", actor="observer", project="ummanu", task_type="code", title="another card",
+                reference="ummanu-766", request_id="create-ummanu-766", sprint=sprint, blocked_by="ummanu-762",
+            )
+        self.assertBoardUnchanged(before)
 
     def test_create_accepts_a_review_override_in_both_directions(self) -> None:
         self.create_kind("ummanu-540", "code", review="skipped")
@@ -1497,6 +1524,20 @@ class TaskWriterTests(BoardFixture, CardStoreCase):
             self.create_in(no_sprint, "ummanu-569", "research", target="issues", role="retro", review_head="claude-review")
         self.assertEqual(raised.exception.code, "validation")
         self.assertBoardUnchanged(before)
+
+    def test_a_repeated_create_keeps_the_heads_its_sprint_pinned_the_first_time(self) -> None:
+        fields = {
+            "role": "observer", "actor": "observer", "project": "ummanu", "task_type": "code", "title": "T",
+            "reference": "ummanu-572", "request_id": "pinned-create", "sprint": "sprint:test",
+        }
+        with self.pinned_sprint():
+            self.writer.create(**fields)
+        with self.open_sprint():
+            repeated = self.writer.create(**fields)
+            self.assertTrue(repeated["replayed"])
+            self.assertEqual(repeated["task"]["routing"]["review_head_override"], "claude-review")
+            with self.assertRaisesRegex(TaskError, "belongs to another operation"):
+                self.writer.create(**fields, review_head="other")
 
     def test_edit_of_a_skipped_card_in_a_pinned_sprint_keeps_the_pin(self) -> None:
         self.create_in(self.pinned_sprint(), "ummanu-570", "infra")
