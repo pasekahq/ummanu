@@ -51,11 +51,11 @@ from ummanu import state_repo
 from ummanu._fsutil import files_revision
 from ummanu.config import _safe_yaml_error, validate
 from ummanu.infra.export_allowlist import is_exported
-from ummanu.memory.canon import CanonTransaction, canon_transaction, recover_canon_undo
+from ummanu.memory.canon import UNDO_DIR, CanonTransaction, canon_transaction, recover_canon_undo
 from ummanu.runtime import role_env
 from ummanu.runtime.paths import INSTANCE_CONFIG_NAME, INSTANCE_ENV, env_value
 from ummanu.runtime.redact import looks_like_credential, redact
-from ummanu.runtime_env import RuntimeEnvError, parse_env_value
+from ummanu.runtime_env import RuntimeEnvError, instance_runtime_env_path, parse_env_value
 from ummanu.secret_words import RECOVERY_WORDS
 
 CATALOG_NAME = "catalog.yaml"
@@ -210,12 +210,15 @@ def _store_exists(instance_dir: Path) -> bool:
     ):
         return True
     values_dir = secrets_dir(instance_dir) / VALUES_DIRNAME
-    return values_dir.is_dir() and any(values_dir.iterdir())
+    return values_dir.is_dir() and any(path.name.endswith(VALUE_SUFFIX) for path in values_dir.iterdir())
 
 
 def lost_store_files(instance_dir: Path) -> tuple[str, ...]:
-    """The files a half-lost store lacks; empty for a whole store and for none at all."""
-    if not _store_exists(instance_dir):
+    """The files a half-lost store lacks; empty for a whole store and for none at all.
+
+    An interrupted write is not a loss: the next store write restores what it left.
+    """
+    if not _store_exists(instance_dir) or (secrets_dir(instance_dir) / UNDO_DIR).exists():
         return ()
     needed = (catalog_path(instance_dir), key_params_path(instance_dir))
     return tuple(f"{SECRETS_DIR_NAME}/{path.name}" for path in needed if not path.exists())
@@ -229,7 +232,14 @@ def _file_missing(instance_dir: Path, name: str) -> SecretStoreStateError:
     return SecretStoreStateError("secret store is not initialized; run `ummanu secret init` first")
 
 
-def refuse_existing_store(instance_dir: Path) -> None:
+def check_no_store(instance_dir: Path) -> None:
+    """Refuse `init` before it shows a phrase; an interrupted earlier write is restored first."""
+    instance_dir = _live_root(instance_dir)
+    with _locked_store(instance_dir):
+        _refuse_existing_store(instance_dir)
+
+
+def _refuse_existing_store(instance_dir: Path) -> None:
     """Refuse `init` over any part of a store: a new key would lock every value sealed with the old one."""
     if lost := lost_store_files(instance_dir):
         raise SecretStoreStateError(
@@ -604,6 +614,8 @@ def store_findings(instance_dir: Path) -> tuple[str, ...]:
         secrets = ()
     else:
         findings.extend(f"secret store: {item}" for item in store_divergence(instance_dir))
+        if not secrets and lost_store_files(instance_dir):
+            findings.append(f"secret store: {_file_missing(instance_dir, KEY_PARAMS_NAME)}")
 
     path = key_path(instance_dir)
     wide_permissions = False
@@ -672,7 +684,7 @@ def initialize_store(instance_dir: Path, *, phrase: str, actor: str) -> InitResu
     catalog = {"version": CATALOG_VERSION, "secrets": []}
 
     with _locked_store(instance_dir):
-        refuse_existing_store(instance_dir)
+        _refuse_existing_store(instance_dir)
         # Checked before the key exists, so no window holds a key the export would copy.
         _assert_key_not_exported()
         catalog_text = _catalog_text(catalog)
@@ -868,30 +880,38 @@ def _leftover_file(
     """The env file on disk that `removed` was the last secret of; `delete` refuses one it may not delete."""
     if not removed.get("materialize"):
         return None
-    try:
+    path = _known_target(instance_dir, removed)
+    if delete:
+        # Raises where the path is not this installation's to write.
         path = materialize_path(instance_dir, removed)
-        shared = any(
-            materialize_path(instance_dir, entry).resolve() == path.resolve()
-            for entry in remaining
-            if entry.get("materialize")
-        )
-    except SecretStoreStateError:
-        # An override of another installation decides the path, so no file can be named as this one's.
-        if delete:
-            raise
+    if path is None:
         return None
-    if shared:
+    targets = (_known_target(instance_dir, entry) for entry in remaining if entry.get("materialize"))
+    if any(target is not None and os.path.realpath(target) == os.path.realpath(path) for target in targets):
         if delete:
             raise SecretStoreStateError(
                 f"{path} still holds other secrets, so it is not deleted; remove the secret without that "
                 "option and run `ummanu secret materialize`"
             )
         return None
-    if not os.path.lexists(path):
+    if not path.is_file():
         return None
     if delete:
         _assert_writable_target(instance_dir, path)
     return path
+
+
+def _known_target(instance_dir: Path, entry: dict[str, Any]) -> Path | None:
+    """The env file an entry names, for a report; None when its path means nothing on this host.
+
+    An override that `materialize` would refuse is ignored: the installation's own file is the one at stake.
+    """
+    try:
+        return materialize_path(instance_dir, entry)
+    except SecretStoreStateError:
+        if entry["materialize"].get("target") == MATERIALIZE_RUNTIME_ENV:
+            return instance_runtime_env_path(instance_dir)
+        return None
 
 
 def import_env_file(
@@ -1005,7 +1025,8 @@ def materialize_secrets(
 ) -> tuple[MaterializeResult, ...]:
     """Write every materializing secret into its env file, in the catalog's `materialize.order`.
 
-    Each target file is written whole, so a variable dropped from the catalog is gone from it. `target`
+    Each target file is written whole, so a variable dropped from the catalog is gone from it, as long as
+    another entry still names the file (`remove_secret` reports the one no entry names). `target`
     narrows to one kind of target; `paths` lets recovery skip a file one of whose secrets is unreadable
     rather than publish it with a line missing.
     """
@@ -1081,7 +1102,12 @@ def materialize_path(instance_dir: Path, entry: dict[str, Any]) -> Path:
             )
         return path
     if target == MATERIALIZE_FILE:
-        path = Path(str(instruction.get("path", ""))).expanduser()
+        try:
+            path = Path(str(instruction.get("path", ""))).expanduser()
+        except RuntimeError as exc:
+            raise SecretStoreStateError(
+                f"secret {entry.get('id')!r} names a file that cannot be resolved here: {exc}"
+            ) from None
         if not str(path):
             raise SecretStoreStateError(f"secret {entry.get('id')!r} materializes to a file with no path")
         return path if path.is_absolute() else instance_dir / path
@@ -1388,6 +1414,8 @@ def _assert_writable_target(instance_dir: Path, path: Path) -> None:
         relative = path.resolve().relative_to(instance_dir.resolve())
     except ValueError:
         return
+    if relative.parts[:1] == (SECRETS_DIR_NAME,):
+        raise SecretStoreStateError(f"materialization target {relative} lies inside the secret store itself")
     if is_exported(relative.as_posix()):
         raise SecretStoreError(
             f"materialization target {relative} is a live-root path the snapshot export copies; "

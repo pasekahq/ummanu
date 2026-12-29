@@ -32,13 +32,13 @@ from ummanu.secret_store import (
     SecretStoreError,
     SecretStoreStateError,
     SecretStoreValidationError,
+    check_no_store,
     generate_recovery_phrase,
     import_env_file,
     initialize_store,
     list_secrets,
     materialize_secrets,
     normalize_phrase,
-    refuse_existing_store,
     remove_secret,
     set_secret,
 )
@@ -202,7 +202,7 @@ def run_secret_init(args: argparse.Namespace) -> int:
             "or log",
         )
     instance_dir = _instance_dir(args.instance)
-    refuse_existing_store(instance_dir)
+    check_no_store(instance_dir)
     words = args.words or 16
     phrase = generate_recovery_phrase(words)
 
@@ -327,7 +327,7 @@ def run_secret_remove(args: argparse.Namespace) -> int:
         "op": "remove",
         "id": result.secret_id,
         "commit": result.commit,
-        # The removed value is still in this file, and no later `materialize` rewrites it.
+        # No later `materialize` rewrites this file, so what it holds of removed secrets stays.
         **({"leftover_file": str(result.leftover)} if result.leftover else {}),
         **({"deleted_file": str(result.deleted)} if result.deleted else {}),
     }

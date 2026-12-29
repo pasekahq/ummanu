@@ -164,8 +164,9 @@ redaction gate as `state/`; a secret pasted into `purpose` stops the write.
 
 `materialize` visits only files that a catalog entry names, so the file of a removed last secret keeps its
 plaintext. `remove` names it as `leftover_file`; with `--delete-file` it deletes the whole file and answers
-`deleted_file`, and it refuses while other secrets still use that file. `init` refuses when any part of a
-store exists: a new key would lock the values that remain.
+`deleted_file`. The deletion is refused while other secrets still use that file, and where the environment
+overrides `runtime.env` with a file `materialize` would refuse. `init` refuses when any part of a store
+exists: a new key would lock the values that remain.
 
 The installation key belongs to the installation user. The store does not isolate workers: no broker or
 grants, and the key opens every secret. Store layout and recovery (`locked`/`missing`/`damaged` report):

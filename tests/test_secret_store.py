@@ -5,6 +5,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -1132,6 +1133,41 @@ class RemoveCase(EnvStoreCase):
         self.assertEqual((last.leftover, last.deleted), (None, self.target))
         self.assertFalse(self.target.exists())
 
+    def test_a_path_or_override_that_cannot_be_used_hides_no_leftover_and_blocks_no_removal(self) -> None:
+        def store(secret_id: str, path: str) -> None:
+            set_secret(
+                self.instance_dir, secret_id=secret_id, value=b"v", scope="installation", purpose="p", actor="t",
+                environment=secret_id.upper(), materialize={"target": "file", "path": path},
+            )
+
+        store("only", "only.env")
+        secret_store.materialize_secrets(self.instance_dir, target="file")
+        store("lost", "~no-such-user-here/x.env")
+        own = self.instance_dir / "runtime.env"
+        own.write_text(LIVE_RUNTIME_ENV, encoding="utf-8")
+        with mock.patch.dict(os.environ, {"UMMANU_INSTANCE": str(self.instance_dir.parent)}):
+            only = remove_secret(self.instance_dir, secret_id="only", actor="t")
+            self.assertEqual(only.leftover, self.instance_dir / "only.env")
+            self.assertIsNone(remove_secret(self.instance_dir, secret_id="lost", actor="t").leftover)
+            for secret_id in ("example_url", "example_api_user"):
+                remove_secret(self.instance_dir, secret_id=secret_id, actor="t")
+            with self.assertRaisesRegex(SecretStoreStateError, "does not bind"):
+                remove_secret(self.instance_dir, secret_id="example_api_token", actor="t", delete_file=True)
+            last = remove_secret(self.instance_dir, secret_id="example_api_token", actor="t")
+            self.assertEqual(last.leftover, own)
+
+    def test_no_target_inside_the_store_is_written_or_deleted(self) -> None:
+        set_secret(
+            self.instance_dir, secret_id="bad", value=b"v", scope="installation", purpose="p", actor="t",
+            environment="BAD", materialize={"target": "file", "path": f"secrets/{KEY_NAME}"},
+        )
+        before = self.store_state()
+        with self.assertRaisesRegex(SecretStoreStateError, "inside the secret store"):
+            secret_store.materialize_secrets(self.instance_dir, target="file")
+        with self.assertRaisesRegex(SecretStoreStateError, "inside the secret store"):
+            remove_secret(self.instance_dir, secret_id="bad", actor="t", delete_file=True)
+        self.assertEqual(self.store_state(), before)
+
     def test_two_spellings_of_one_file_count_as_one_target(self) -> None:
         for secret_id, path in (("one", "out/x.env"), ("two", "out/../out/x.env")):
             set_secret(
@@ -1839,6 +1875,25 @@ class SecretCliCase(SecretStoreCase):
         generate.assert_not_called()
         self.assertEqual(code, 3)
         self.assertIn("incomplete", json.loads(out)["message"])
+
+    def test_init_goes_on_after_an_earlier_init_was_killed_half_way(self) -> None:
+        killed = Path(self.tmpdir.name) / "killed"
+        write = secret_store._write
+
+        def copy_before_the_catalog(transaction, path, text) -> None:
+            if path.name == CATALOG_NAME:
+                shutil.copytree(self.instance_dir / "secrets", killed)
+            write(transaction, path, text)
+
+        with mock.patch.object(secret_store, "_write", side_effect=copy_before_the_catalog):
+            self.initialize()
+        shutil.rmtree(self.instance_dir / "secrets")
+        shutil.copytree(killed, self.instance_dir / "secrets")
+        self.assertTrue((self.instance_dir / "secrets" / KEY_NAME).exists())
+        self.assertIn("ummanu secret init", " ".join(secret_store.store_findings(self.instance_dir)))
+        secret_store.check_no_store(self.instance_dir)
+        self.initialize()
+        self.assertTrue(secret_store.is_initialized(self.instance_dir))
 
     def test_remove_answers_with_the_file_it_leaves_or_deletes(self) -> None:
         self.initialize()

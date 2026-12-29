@@ -138,24 +138,18 @@ def recover_secrets(
     writes neither the key file nor any env file.
     """
     instance_dir = Path(instance_dir)
-    if lost := lost_store_files(instance_dir):
-        listed = () if not catalog_path(instance_dir).exists() else list_secrets(instance_dir)
-        return SecretRecovery(
-            store_present=True,
-            unlocked=False,
-            locked=tuple(_describe(instance_dir, entry) for entry in listed),
-            lost_files=lost,
-        )
-    if not is_initialized(instance_dir):
+    lost = lost_store_files(instance_dir)
+    if not lost and not is_initialized(instance_dir):
         return SecretRecovery(store_present=False, unlocked=False)
 
-    entries = [dict(entry) for entry in list_secrets(instance_dir)]
+    catalogued = not lost or catalog_path(instance_dir).exists()
+    entries = [dict(entry) for entry in list_secrets(instance_dir)] if catalogued else []
     missing = tuple(
         _describe(instance_dir, entry)
         for entry in entries
         if not value_path(instance_dir, entry["id"]).is_file()
     )
-    key = _unlock(instance_dir, phrase, dry_run=dry_run)
+    key = None if lost else _unlock(instance_dir, phrase, dry_run=dry_run)
     if key is None:
         stored = {record["id"] for record in missing}
         return SecretRecovery(
@@ -163,6 +157,7 @@ def recover_secrets(
             unlocked=False,
             locked=tuple(_describe(instance_dir, entry) for entry in entries if entry["id"] not in stored),
             missing=missing,
+            lost_files=lost,
         )
 
     unopened = damaged_values(instance_dir, key)
