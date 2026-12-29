@@ -110,7 +110,8 @@ def _comment_event(events: list[dict[str, Any]], reference: str, comment_id: str
 def _event_position(events: list[dict[str, Any]], event_id: str) -> int:
     """An event's index in the committed stream, or `-1`.
 
-    The whole stream, never a sprint's slice: delivery cursors are installation-wide event ids.
+    The events must hold the ones the cursors name: a cursor is an installation-wide event id and may
+    name an event of another sprint's card (`SprintReadLayer._journal`).
     """
     if not event_id:
         return -1

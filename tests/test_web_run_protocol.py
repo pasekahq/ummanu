@@ -63,6 +63,7 @@ from ummanu.webproto import (
     store_io,
     workspaces,
 )
+from ummanu.webproto.admission import admit
 from ummanu.webproto.agents import AGENT_STATES
 from ummanu.webproto.boundary import GUARDED, IMPLEMENTATION_FAILURES, ProtocolBoundary, operations
 from ummanu.webproto.errors import (
@@ -466,6 +467,24 @@ class IdempotencyTests(ProductRuntimeFixture):
             self.start(request_id="req-second")
         self.assertIn("unsettled product run", str(refused.exception))
         self.assertEqual(len(self.runtime.starts), 1)
+
+    def test_a_start_that_passed_the_gate_beside_another_is_refused_at_its_claim(self) -> None:
+        faster = iter(["req-faster"])
+
+        def beaten(ref, **sources):
+            admission = admit(ref, **sources)
+            for request_id in faster:
+                self.start(request_id=request_id)
+            return admission
+
+        with mock.patch("ummanu.webproto.ops.admit", beaten), self.assertRaises(OwnerConflict) as refused:
+            self.start(request_id="req-slower")
+
+        self.assertIn("unsettled product run", str(refused.exception))
+        self.assertEqual(len(self.runtime.starts), 1)
+        self.assertEqual(len(list((self.data_dir / "webproto" / "workspaces").iterdir())), 1)
+        # The refused request owns nothing, so it is admitted once the card is free.
+        self.assertIsNone(RunStore(self.data_dir).by_request("req-slower"))
 
     def test_a_review_is_idempotent_on_its_own_request_id(self) -> None:
         worker = self._settled_worker()
@@ -2271,6 +2290,7 @@ class StoreTests(ProductRuntimeFixture):
                 role="worker",
                 profile=WORKER_PROFILE,
             ),
+            admit=lambda: None,
         )
         names = [path.name for path in (self.data_dir / "webproto" / "runs" / "requests").iterdir()]
         self.assertEqual(len(names), 1)
@@ -2288,6 +2308,7 @@ class StoreTests(ProductRuntimeFixture):
                 role="worker",
                 profile=WORKER_PROFILE,
             ),
+            admit=lambda: None,
         )
         first, owed = store.settle(run.run_id, "finished", "done", now=1.0)
         second, owed_again = store.settle(run.run_id, "process_failed", "no", now=2.0)

@@ -21,6 +21,7 @@ import json
 import os
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -414,10 +415,14 @@ class RunStore:
         request_id: str,
         build: Any,
         *,
+        admit: Callable[[], None],
         operation: str = "",
         fingerprint: str = "",
     ) -> tuple[ProductRun, bool]:
         """The run this request id owns, creating it under the lock when it owns none yet.
+
+        `admit` raises when the card may carry no new run. It is asked under the lock, so of two starts
+        that both passed the earlier gate only one creates a run.
 
         `build` gets a fresh run id and returns the record, so every path is durable before any
         process exists. The boolean is True only for the call that created the run; a repeat spawns
@@ -428,6 +433,7 @@ class RunStore:
             existing = self.by_request(request_id, operation=operation, fingerprint=fingerprint)
             if existing is not None:
                 return existing, False
+            admit()
             run = build(new_run_id())
             if not isinstance(run, ProductRun):
                 raise RunStoreError("a product run record is built as a ProductRun")

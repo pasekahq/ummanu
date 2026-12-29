@@ -71,7 +71,7 @@ def admit(
     _refuse_dispatcher_lane(reference, str(card.get("state") or ""))
     _refuse_dispatcher_record(reference, production_state)
     runs = tuple(store.for_ref(reference))
-    _refuse_open_run(reference, runs)
+    refuse_open_run(reference, runs)
     return Admission(ref=reference, project=project, card=card, binding=binding, runs=runs)
 
 
@@ -155,7 +155,7 @@ def _refuse_dispatcher_record(ref: str, production_state: Path) -> None:
         )
 
 
-def _refuse_open_run(ref: str, runs: tuple[ProductRun, ...]) -> None:
+def refuse_open_run(ref: str, runs: tuple[ProductRun, ...]) -> None:
     """Refuse while any run of this card is not over; decided by `run.ended` alone, never the outcome."""
     open_runs = [run for run in runs if not run.ended]
     if open_runs:

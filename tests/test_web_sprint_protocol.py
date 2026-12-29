@@ -1966,6 +1966,20 @@ class ClosedSprintTruthTests(SprintProtocolFixture):
                 self.assertEqual({field: entry["budget"][field] for field in fields}, expected)
 
 
+@contextlib.contextmanager
+def asked_references(board: Any) -> Any:
+    """The reference sets the committed audit was read for, `None` for a read of the whole of it."""
+    audit_type = type(task_audit_for(board))
+    original, asked = audit_type.events, []
+
+    def recording(audit, *args, **kwargs):
+        asked.append(kwargs.get("references"))
+        return original(audit, *args, **kwargs)
+
+    with mock.patch.object(audit_type, "events", recording):
+        yield asked
+
+
 class CommentFixture(SprintProtocolFixture):
     """One open sprint and the pieces both comment suites drive.
 
@@ -2291,6 +2305,20 @@ class CommentDeliveryTests(CommentFixture):
                 delivery = self.delivery_of(self.comment_id)
                 self.assertEqual(delivery["state"], DELIVERY_UNKNOWN)
                 self.assertIn("evt_gone", delivery["reason"])
+
+    def test_the_read_asks_the_audit_for_this_sprint_only(self) -> None:
+        self.delivery_record(acknowledged_through=self.comment_id)
+        with asked_references(self.board) as asked:
+            self.assertEqual(self.delivery_of(self.comment_id)["state"], DELIVERY_HANDED_OVER)
+        self.assertEqual(asked, [{self.reference}])
+
+    def test_a_cursor_on_a_card_that_left_the_sprint_is_still_placed(self) -> None:
+        moved = {"event_id": "evt_moved_away", "kind": "moved", "ref": "ummanu-9009", "outcome": "success"}
+        task_audit_for(self.board).append("evt_moved_away", {"request_id": "evt_moved_away", **moved})
+        self.delivery_record(acknowledged_through="evt_moved_away")
+        with asked_references(self.board) as asked:
+            self.assertEqual(self.delivery_of(self.comment_id)["state"], DELIVERY_HANDED_OVER)
+        self.assertEqual(asked, [{self.reference}, {self.reference, "ummanu-9009"}])
 
     def test_the_states_are_the_six_and_none_of_them_is_acceptance(self) -> None:
         """Criterion 5, as a property of the vocabulary rather than of one document.
@@ -3273,6 +3301,15 @@ class CloseOperationTests(CloseFixture):
         self.assertEqual(later["kind"], "sprint_close_result")
         self.assertEqual(validate(later, "web-sprint", later["kind"]), [])
         self.assertEqual(later["close"], answered["result"]["close"])
+
+    def test_the_result_asks_the_audit_for_this_sprint_only(self) -> None:
+        answered = self.close()
+
+        with asked_references(self.board) as asked:
+            later = self.reads().sprint_close_result(self.reference, answered["event_id"])
+
+        self.assertEqual(later["close"]["state"], sprint_sections.CLOSE_RECORDED)
+        self.assertEqual(asked, [{self.reference}])
 
     def test_the_operation_re_decides_nothing_and_the_writer_keeps_every_rule(self) -> None:
         """A close short of a decision is refused by the writer, before anything at all is written."""

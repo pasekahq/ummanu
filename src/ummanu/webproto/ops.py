@@ -32,7 +32,7 @@ from ummanu.runtime.local_pty_head import JOURNAL_NAME
 from ummanu.runtime.prompt_document import worker_style
 from ummanu.tasks import task_audit_for
 from ummanu.webproto import run_events, run_state as run_state_reads, sources
-from ummanu.webproto.admission import Admission, admit
+from ummanu.webproto.admission import Admission, admit, refuse_open_run
 from ummanu.webproto.errors import (
     OwnerConflict,
     ReadError,
@@ -510,7 +510,13 @@ class OperationLayer(InstallationLayer):
             )
 
         try:
-            return store.claim(request_id, build, operation=operation, fingerprint=fingerprint)
+            return store.claim(
+                request_id,
+                build,
+                admit=lambda: refuse_open_run(ref, tuple(store.for_ref(ref))),
+                operation=operation,
+                fingerprint=fingerprint,
+            )
         except RequestMismatch as exc:
             raise ValidationRefused(str(exc)) from None
         except RunStoreError as exc:

@@ -26,7 +26,7 @@ from __future__ import annotations
 import functools
 import json
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +35,7 @@ from ummanu.board.models import CardState
 from ummanu.board.sprint_read import public_current_tasks
 from ummanu.config import InstanceReport, validate_instance
 from ummanu.dispatch.headless import headless_cards
+from ummanu.dispatch.observer_audit import _cursor_refs
 from ummanu.dispatch.observer_view import observer_snapshot
 from ummanu.head_registry import HeadRegistryConfigError, installed_heads, installed_pair
 from ummanu.kernel.errors import TaskError
@@ -266,7 +267,9 @@ class SprintReadLayer(ProtocolBoundary):
                 "reading what happened to a comment needs the identifier the write answered with"
             )
         report, installation = self._installation(now=now)
-        read = self._read_once(report, installation, self.data_dir(report), now=now)
+        read = self._read_once(
+            report, installation, self.data_dir(report), now=now, sprint=reference, own_events=True
+        )
         row, view = _find(read, reference)
         if row is None and read.answered(SOURCE_SPRINTS):
             raise TaskNotFound(f"the board holds no sprint {reference!r}")
@@ -304,7 +307,9 @@ class SprintReadLayer(ProtocolBoundary):
                 "reading what a close decided needs the identifier the close answered with"
             )
         report, installation = self._installation(now=now)
-        read = self._read_once(report, installation, self.data_dir(report), now=now)
+        read = self._read_once(
+            report, installation, self.data_dir(report), now=now, sprint=reference, own_events=True
+        )
         row, view = _find(read, reference)
         if row is None and read.answered(SOURCE_SPRINTS):
             raise TaskNotFound(f"the board holds no sprint {reference!r}")
@@ -417,9 +422,13 @@ class SprintReadLayer(ProtocolBoundary):
         now: float,
         listing: frozenset[str] | None = None,
         sprint: str | None = None,
+        own_events: bool = False,
     ) -> SourceSet:
         """Read each source once, preserving independent failures of cards, rows and audit.
         Scope journal reads to selected sprints' current work and structured delivery facts.
+
+        `own_events` also reads the events of `sprint` itself, whether or not it has ended or its row
+        could be read, and those its observer's delivery cursors name.
         """
         client = self._client()
         liveness = self._production(data_dir, now=now)
@@ -446,14 +455,13 @@ class SprintReadLayer(ProtocolBoundary):
             else None,
         )
         production: _Production | None = liveness.value if liveness.answered else None
-        journal = self._journal(
-            client=client,
-            now=now,
-            # With no rows the slice is empty; the journal's mark then comes from the store's probe.
-            references=(
-                None if listing is None and sprint is None else _journal_references(rows or [], linked)
-            ),
-        )
+        # With no rows the slice is empty; the journal's mark then comes from the store's probe.
+        references = None if listing is None and sprint is None else _journal_references(rows or [], linked)
+        cursors: set[str] = set()
+        if own_events and sprint and references is not None:
+            references.add(sprint)
+            cursors = _delivery_cursors(production, sprint)
+        journal = self._journal(client=client, now=now, references=references, cursors=cursors)
         try:
             if rows is None:
                 raise refused or LookupError("the sprint board answered nothing")
@@ -552,15 +560,24 @@ class SprintReadLayer(ProtocolBoundary):
         client: Any,
         now: float,
         references: set[str] | None = None,
+        cursors: Collection[str] = (),
     ) -> Reading:
         """The committed audit via `task_audit_for` (`docs/BOARD_STORE.md` §7.3), or a slice of it.
 
         With `references` the store filters to those refs. An empty slice still goes through the
         store's bounded probe, so the journal's mark is always backed by a real attempt.
+
+        `cursors` are event ids the reader places among those events. One that names an event outside
+        the slice, such as one of a card since moved to another sprint, widens it by that event's ref.
         """
         try:
             audit = task_audit_for(client)
             events = audit.events() if references is None else audit.events(references=references)
+            missing = set(cursors) - {str(event.get("event_id") or "") for event in events}
+            if references is not None and missing:
+                named = _cursor_refs(audit, missing) - references
+                if named:
+                    events = audit.events(references=references | named)
         except Exception as exc:  # noqa: BLE001 -- confined to this source read
             return Reading(
                 SOURCE_JOURNAL,
@@ -773,6 +790,15 @@ def _in_work(refs: list[str], linked: list[dict[str, Any]] | None) -> list[str]:
 def _naming(held: dict[str, Any] | None, card: str) -> dict[str, Any] | None:
     """A sprint row or view narrowed to one of its current cards."""
     return None if held is None else {**held, "current_task": card}
+
+
+def _delivery_cursors(production: _Production | None, reference: str) -> set[str]:
+    """The event ids this sprint's observer delivery stands on, as the dispatcher's record names them."""
+    row = production.observers.get(reference) if production is not None else None
+    delivery = (row or {}).get("delivery")
+    if not isinstance(delivery, dict):
+        return set()
+    return {str(delivery.get(name) or "") for name in ("acknowledged_through", "through_event")} - {""}
 
 
 def _journal_references(rows: list[dict[str, Any]], linked: dict[str, list[dict[str, Any]]]) -> set[str]:

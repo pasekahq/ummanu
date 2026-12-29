@@ -291,7 +291,8 @@ or spawned. Order:
 5. the dispatcher's durable production state holds no record for the card; an unreadable state file
    refuses too;
 6. this layer holds no run for the card that is not over (decided by `ended` only). A run whose cleanup
-   could not be confirmed is not over.
+   could not be confirmed is not over. This is asked again under the run store's lock as the request id
+   is claimed, so of two simultaneous starts only one raises a head.
 
 Refusals in 3–6 are `owner_conflict`. The dispatcher state is read, never written.
 
