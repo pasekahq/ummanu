@@ -2315,10 +2315,20 @@ class CommentDeliveryTests(CommentFixture):
     def test_a_cursor_on_a_card_that_left_the_sprint_is_still_placed(self) -> None:
         moved = {"event_id": "evt_moved_away", "kind": "moved", "ref": "ummanu-9009", "outcome": "success"}
         task_audit_for(self.board).append("evt_moved_away", {"request_id": "evt_moved_away", **moved})
-        self.delivery_record(acknowledged_through="evt_moved_away")
-        with asked_references(self.board) as asked:
-            self.assertEqual(self.delivery_of(self.comment_id)["state"], DELIVERY_HANDED_OVER)
-        self.assertEqual(asked, [{self.reference}, {self.reference, "ummanu-9009"}])
+        for state, cursor in (
+            (DELIVERY_HANDED_OVER, {"acknowledged_through": "evt_moved_away"}),
+            (DELIVERY_WAITING, {"stage": "awaiting_ack", "through_event": "evt_moved_away", "delivery_id": "d"}),
+        ):
+            with self.subTest(state=state):
+                self.delivery_record(**cursor)
+                with asked_references(self.board) as asked:
+                    self.assertEqual(self.delivery_of(self.comment_id)["state"], state)
+                self.assertEqual(asked, [{self.reference}, {self.reference, "ummanu-9009"}])
+
+    def test_a_sprint_board_nobody_can_read_leaves_the_comment_saved(self) -> None:
+        with mock.patch.object(sprints_module.SprintReader, "list", side_effect=TaskError("backend_unavailable", "down", 1)):
+            document = self.reads().sprint_comment_delivery(self.reference, self.comment_id)
+        self.assertEqual(document["comment"]["state"], COMMENT_SAVED)
 
     def test_the_states_are_the_six_and_none_of_them_is_acceptance(self) -> None:
         """Criterion 5, as a property of the vocabulary rather than of one document.

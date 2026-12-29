@@ -36,6 +36,7 @@ from tests.fakes.dispatcher import dispatcher_seed
 from tests.fakes.tasks import SEED_COLUMN
 from tests.sql_backend_fixtures import card_store
 from tests.support.dead_pid import dead_pid
+from ummanu._fsutil import try_file_lock
 from ummanu.cli import main
 from ummanu.config import validate
 from ummanu.runtime.head.identity import publish_heartbeat
@@ -485,6 +486,23 @@ class IdempotencyTests(ProductRuntimeFixture):
         self.assertEqual(len(list((self.data_dir / "webproto" / "workspaces").iterdir())), 1)
         # The refused request owns nothing, so it is admitted once the card is free.
         self.assertIsNone(RunStore(self.data_dir).by_request("req-slower"))
+
+    def test_the_claim_asks_for_an_open_run_under_the_store_lock(self) -> None:
+        store = RunStore(self.data_dir)
+        locked: list[bool] = []
+
+        def admitted() -> None:
+            with try_file_lock(store.lock_path) as acquired:
+                locked.append(not acquired)
+
+        store.claim(
+            "req",
+            lambda run_id: ProductRun(
+                run_id=run_id, request_id="req", ref="r", project="p", role="worker", profile=WORKER_PROFILE
+            ),
+            admit=admitted,
+        )
+        self.assertEqual(locked, [True])
 
     def test_a_review_is_idempotent_on_its_own_request_id(self) -> None:
         worker = self._settled_worker()
@@ -2290,7 +2308,6 @@ class StoreTests(ProductRuntimeFixture):
                 role="worker",
                 profile=WORKER_PROFILE,
             ),
-            admit=lambda: None,
         )
         names = [path.name for path in (self.data_dir / "webproto" / "runs" / "requests").iterdir()]
         self.assertEqual(len(names), 1)
@@ -2308,7 +2325,6 @@ class StoreTests(ProductRuntimeFixture):
                 role="worker",
                 profile=WORKER_PROFILE,
             ),
-            admit=lambda: None,
         )
         first, owed = store.settle(run.run_id, "finished", "done", now=1.0)
         second, owed_again = store.settle(run.run_id, "process_failed", "no", now=2.0)

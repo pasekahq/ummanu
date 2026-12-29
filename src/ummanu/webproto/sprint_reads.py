@@ -456,9 +456,9 @@ class SprintReadLayer(ProtocolBoundary):
         )
         production: _Production | None = liveness.value if liveness.answered else None
         # With no rows the slice is empty; the journal's mark then comes from the store's probe.
-        references = None if listing is None and sprint is None else _journal_references(rows or [], linked)
+        references = _journal_references(rows or [], linked)
         cursors: set[str] = set()
-        if own_events and sprint and references is not None:
+        if own_events and sprint:
             references.add(sprint)
             cursors = _delivery_cursors(production, sprint)
         journal = self._journal(client=client, now=now, references=references, cursors=cursors)
@@ -559,12 +559,11 @@ class SprintReadLayer(ProtocolBoundary):
         *,
         client: Any,
         now: float,
-        references: set[str] | None = None,
+        references: set[str],
         cursors: Collection[str] = (),
     ) -> Reading:
-        """The committed audit via `task_audit_for` (`docs/BOARD_STORE.md` §7.3), or a slice of it.
-
-        With `references` the store filters to those refs. An empty slice still goes through the
+        """The slice of the committed audit about `references`, via `task_audit_for`
+        (`docs/BOARD_STORE.md` §7.3); the store filters it, never this reader. An empty slice still goes through the
         store's bounded probe, so the journal's mark is always backed by a real attempt.
 
         `cursors` are event ids the reader places among those events. One that names an event outside
@@ -572,9 +571,9 @@ class SprintReadLayer(ProtocolBoundary):
         """
         try:
             audit = task_audit_for(client)
-            events = audit.events() if references is None else audit.events(references=references)
+            events = audit.events(references=references)
             missing = set(cursors) - {str(event.get("event_id") or "") for event in events}
-            if references is not None and missing:
+            if missing:
                 named = _cursor_refs(audit, missing) - references
                 if named:
                     events = audit.events(references=references | named)

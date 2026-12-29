@@ -415,7 +415,7 @@ class RunStore:
         request_id: str,
         build: Any,
         *,
-        admit: Callable[[], None],
+        admit: Callable[[], None] | None = None,
         operation: str = "",
         fingerprint: str = "",
     ) -> tuple[ProductRun, bool]:
@@ -433,7 +433,8 @@ class RunStore:
             existing = self.by_request(request_id, operation=operation, fingerprint=fingerprint)
             if existing is not None:
                 return existing, False
-            admit()
+            if admit is not None:
+                admit()
             run = build(new_run_id())
             if not isinstance(run, ProductRun):
                 raise RunStoreError("a product run record is built as a ProductRun")
