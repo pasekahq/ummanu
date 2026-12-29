@@ -1559,7 +1559,8 @@ Each sprint's decision appears under the `observer-reconcile` step:
   `stop-pending` and the next tick retries;
 - `observer-launch-deferred` — resource not ready, role skill not delivered, bring-up failed, or an old
   terminal could not be closed; the reason is on the record and the next tick retries;
-- `observer-adopted` — a launch intent from a dead tick names a live pid; that head is accepted;
+- `observer-adopted` — a launch intent from a dead tick names a live pid; that head is accepted. A live
+  head whose journal proves it was never given its launch prompt is stopped and launched again instead;
 - `observer-launch-pending` — a launch intent is still inside its pid-wait window;
 - `observer-launch-skipped` — a drain is in progress; a deferred record is created so the sprint is
   visible, and the head launches after `resume`;

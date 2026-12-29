@@ -424,6 +424,29 @@ def head_run_end(
     return run_end(events, heartbeat_state=heartbeat_state, launched_boot=launched_boot)
 
 
+def head_run_prompt_unsent(root: str | os.PathLike[str], run_id: str) -> bool:
+    """Whether this run's own journal proves that no prompt was ever submitted to its head.
+
+    A composer prompt is typed first and submitted by a keystroke of its own, so a line without that
+    keystroke is unsent too. Only a whole journal proves an absence: one that is missing, unreadable,
+    damaged or shortened by retention answers False.
+    """
+    if not run_id:
+        return False
+    try:
+        reading = head_run_journal_read(protocol.run_dir_for(root, run_id))
+    except OSError:
+        return False
+    if reading.truncated_tail or reading.malformed or reading.partial_head or not reading.ordered:
+        return False
+    if not reading.of_kind(local_pty.RUN_STARTED):
+        return False
+    return not any(
+        str(event.get("subject") or "").endswith(":submit") and event.get("bytes")
+        for event in reading.of_kind(local_pty.INPUT_ACCEPTED)
+    )
+
+
 def _last_event_at(address: _Address) -> float:
     """The head's own clock, as the newest thing its journal has to say about it."""
     events = local_pty.read_tail(address.journal_path).events

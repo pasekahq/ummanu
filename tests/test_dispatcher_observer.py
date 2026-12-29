@@ -109,7 +109,7 @@ from ummanu.runtime.head import (
     operations as head_ops,
 )
 from ummanu.runtime.head.identity import current_boot_id
-from ummanu.runtime.head.local_pty import journal as head_journal
+from ummanu.runtime.head.local_pty import journal as head_journal, protocol
 from ummanu.runtime.provider_errors import KIND_QUOTA, ProviderError
 from ummanu.runtime.role_env import (
     OBSERVER_GENERATION_ENV,
@@ -4745,6 +4745,63 @@ class ObserverLifecycleTests(TwoOpenSprintAdmission, unittest.TestCase):
         live = self.runtime.production_tick()
 
         self.assertEqual([action["action"] for action in self.actions(live)], ["observer-live"])
+        self.assertEqual(self.host.observers, ["sprint:1"])
+
+    def launch_cut_after(self, *submitted: tuple[str, int]) -> str:
+        """The run of one launch whose tick died with the head up and these inputs on its terminal."""
+        self.open_sprint()
+        bring_up = self.host.prepare_observer
+
+        def preflight(head, *, run_id, **identity):
+            return HeadRun(run_id=run_id, spec=HeadSpec(profile_id=head, adapter="codex"), **identity)
+
+        self.host.preflight_codex_run = preflight  # type: ignore[attr-defined]
+
+        def cut(*args, **kwargs):
+            bring_up(*args, **kwargs)
+            raise KeyboardInterrupt
+
+        with mock.patch.object(self.host, "prepare_observer", cut), self.assertRaises(KeyboardInterrupt):
+            self.runtime.production_tick()
+        intent = self.observers()["sprint:1"]
+        self.assertEqual((intent.state, self.host.observers), ("launching", ["sprint:1"]))
+        run_id = str(intent.head_run["run_id"])
+        journal = protocol.run_dir_for(self.host._local_pty_root(), run_id) / protocol.JOURNAL_NAME
+        journal.parent.mkdir(parents=True)
+        with head_journal.JournalWriter(journal, run_id) as writer:
+            writer.append(head_journal.RUN_STARTED, head_pid=os.getpid())
+            for subject, size in submitted:
+                writer.append(head_journal.INPUT_ACCEPTED, subject=subject, bytes=size, complete=True)
+        return run_id
+
+    def assert_replaced_once(self, run_id: str) -> None:
+        result = self.runtime.production_tick()
+
+        self.assertEqual([row["action"] for row in self.actions(result)], ["observer-launched"])
+        self.assertEqual(self.host.stopped_observers, ["observer:sprint:1"])
+        record = self.observers()["sprint:1"]
+        self.assertNotEqual(record.head_run["run_id"], run_id)
+        self.assertEqual((record.state, record.launches, record.abandoned_handle), ("running", 1, False))
+        kinds = [event["kind"] for event in self.audit.events("sprint:1")]
+        self.assertEqual(kinds.count(EVENT_LAUNCHED), 1)
+
+        self.runtime.production_tick()
+
+        self.assertEqual(self.host.observers, ["sprint:1", "sprint:1"])
+
+    def test_a_live_head_that_was_never_given_its_prompt_is_replaced_not_adopted(self) -> None:
+        self.assert_replaced_once(self.launch_cut_after())
+
+    def test_a_live_head_whose_prompt_was_typed_and_not_submitted_is_replaced(self) -> None:
+        self.assert_replaced_once(self.launch_cut_after(("observer-launch", 40)))
+
+    def test_a_live_head_that_submitted_its_prompt_is_adopted(self) -> None:
+        self.launch_cut_after(("observer-launch", 40), ("observer-launch:submit", 1))
+
+        result = self.runtime.production_tick()
+
+        self.assertEqual([row["action"] for row in self.actions(result)], ["observer-adopted"])
+        self.assertEqual(self.host.stopped_observers, [])
         self.assertEqual(self.host.observers, ["sprint:1"])
 
     def test_a_live_foreign_observer_heartbeat_is_fenced_without_a_stop_or_relaunch(self) -> None:

@@ -57,6 +57,7 @@ from ummanu.runtime.head import (
     HeadSpec,
 )
 from ummanu.runtime.head_runtime_backends import is_legacy_record
+from ummanu.runtime.local_pty_head import head_run_prompt_unsent
 from ummanu.runtime.prompt_document import PromptDocumentError
 
 OBSERVER_WORKSPACE_DIR = OBSERVER_REPO_NAME
@@ -349,6 +350,19 @@ class ObserverHostMixin:
             # ingress persisted.
             "head_run": lifecycle_run.to_json(),
         }
+
+    def observer_prompt_unsent(self, record: Any) -> bool:
+        """Whether this observer's head is proven to have been started and never given its prompt.
+
+        Only a head that takes its prompt after it is up can be left without one; any other carries it on
+        its command line.
+        """
+        if self.mode == "noop":
+            return False
+        run = _durable_head_run(getattr(record, "head_run", None))
+        if run is None or not run.spec.prompt_after_start:
+            return False
+        return head_run_prompt_unsent(self._local_pty_root(), run.run_id)
 
     def stop_observer(self, record: Any) -> None:
         """End one observer head and give back what its bring-up took."""

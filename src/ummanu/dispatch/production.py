@@ -817,6 +817,7 @@ class _ProbeHost(_ProbeReads):
             "local_run_snapshot_for_round",
             "observer_activity_epoch",
             "observer_pid_file",
+            "observer_prompt_unsent",
             "observer_provider_failure",
             "observer_provider_progress",
             "observer_status",

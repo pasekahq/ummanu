@@ -385,3 +385,43 @@ class HeadRunEndTests(unittest.TestCase):
         ):
             with self.subTest(state=state, boot=boot):
                 self.assertIsNone(self.end(heartbeat_state=state, launched_boot=boot))
+
+
+class HeadRunPromptUnsentTests(unittest.TestCase):
+    """`head_run_prompt_unsent` answers True only on a whole journal that holds no submitted prompt."""
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.path = self.root / "run" / protocol.JOURNAL_NAME
+        self.path.parent.mkdir()
+
+    def write(self, *inputs, started=True):
+        with j.JournalWriter(self.path, "run") as writer:
+            if started:
+                writer.append(j.RUN_STARTED, head_pid=20)
+            for subject, size in inputs:
+                writer.append(j.INPUT_ACCEPTED, subject=subject, bytes=size)
+
+    def unsent(self):
+        return views.head_run_prompt_unsent(self.root, "run")
+
+    def test_a_started_head_without_a_submit_is_unsent(self):
+        self.write()
+        self.assertTrue(self.unsent())
+        self.write(("observer-launch", 40), ("observer-launch:submit", 0), started=False)
+        self.assertTrue(self.unsent())
+
+    def test_a_submitted_prompt_is_not_unsent(self):
+        self.write(("observer-launch", 40), ("observer-launch:submit", 1))
+        self.assertFalse(self.unsent())
+
+    def test_a_journal_that_cannot_prove_an_absence_is_not_unsent(self):
+        self.assertFalse(self.unsent())
+        self.write(started=False)
+        self.assertFalse(self.unsent())
+        self.write()
+        whole = self.path.read_bytes()
+        for name, damaged in (("torn", whole + b'{"seq"'), ("malformed", whole + b"not json\n")):
+            with self.subTest(name):
+                self.path.write_bytes(damaged)
+                self.assertFalse(self.unsent())

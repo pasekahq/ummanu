@@ -436,6 +436,31 @@ class LocalPtyObserverPromptTests(unittest.TestCase):
         self.assertEqual(len(submitted), 2, submitted)
         self.assertIn("SPRINT.md", submitted[1])
 
+    def test_a_head_cut_before_its_prompt_reads_as_unsent_and_a_prompted_one_does_not(self) -> None:
+        def as_codex(record: ObserverRecord) -> ObserverRecord:
+            spec = {**record.head_run["spec"], "adapter": "codex"}
+            return replace(record, head_run={**record.head_run, "spec": spec})
+
+        with (
+            mock.patch.object(CommandHostRuntime, "_head_transport", side_effect=KeyboardInterrupt),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            self._launch()
+        (cut,) = (self.root / "data" / "heads").glob("*")
+        head_run = HeadRun(
+            run_id=cut.name,
+            spec=HeadSpec(profile_id=PROFILE, adapter="codex"),
+            workspace=str(self.root),
+            task_ref=TaskRef.sprint("sprint:1459"),
+        ).to_json()
+        self.assertTrue(self.host.observer_prompt_unsent(ObserverRecord(sprint="sprint:1459", head_run=head_run)))
+        self._reap()
+        shutil.rmtree(self.host.observer_workspace("sprint:1459"))
+
+        _launched, record = self._launch()
+
+        self.assertFalse(self.host.observer_prompt_unsent(as_codex(record)))
+
     def test_head_status_reads_a_local_pty_observer_from_its_own_backend(self) -> None:
         _launched, record = self._launch()
         payload: dict[str, Any] = {}

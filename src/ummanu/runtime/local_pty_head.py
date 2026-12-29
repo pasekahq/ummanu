@@ -141,6 +141,7 @@ from ummanu.runtime.local_pty_journal import (
     head_run_journal_read as head_run_journal_read,
     head_run_journal_tail as head_run_journal_tail,
     head_run_loss_reason as head_run_loss_reason,
+    head_run_prompt_unsent as head_run_prompt_unsent,
     head_run_screen_lines as head_run_screen_lines,
     head_run_turn_reading as head_run_turn_reading,
 )

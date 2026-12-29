@@ -784,6 +784,7 @@ class FakeHost:
 
     _card_audit = CommandHostRuntime._card_audit
     head_run_end = CommandHostRuntime.head_run_end
+    observer_prompt_unsent = CommandHostRuntime.observer_prompt_unsent
     _local_pty_root = CommandHostRuntime._local_pty_root
     _select_revision_bound_worker_feedback = CommandHostRuntime._select_revision_bound_worker_feedback
     _validated_worker_prerequisites = CommandHostRuntime._validated_worker_prerequisites
