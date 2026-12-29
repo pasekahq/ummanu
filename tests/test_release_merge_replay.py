@@ -11,7 +11,7 @@ from unittest import mock
 
 from tests.production_runtime_fixtures import registered_production_runtime
 from tests.support.git import git
-from ummanu.dispatch import gate, post_merge, release_lifecycle
+from ummanu.dispatch import gate, post_merge, production_checkout, release_lifecycle
 from ummanu.dispatch.gate_types import GATE_TRANSPORT_MAX_ATTEMPTS
 from ummanu.dispatch.host import CommandHostRuntime
 from ummanu.dispatch.state import DispatcherRecord
@@ -248,9 +248,9 @@ class ReleaseMerge(unittest.TestCase):
                 self.runtime, TASK, self.record, self.records, self.payload, "attempt-1"
             )
 
-    def push_foreign_commit(self) -> str:
+    def push_foreign_commit(self, branch: str = BRANCH) -> str:
         with tempfile.TemporaryDirectory(dir=self.root) as clone:
-            git(self.root, "clone", "-q", "-b", BRANCH, str(self.root / "origin.git"), clone)
+            git(self.root, "clone", "-q", "-b", branch, str(self.root / "origin.git"), clone)
             git(
                 Path(clone),
                 "-c",
@@ -263,7 +263,7 @@ class ReleaseMerge(unittest.TestCase):
                 "-m",
                 "foreign",
             )
-            git(Path(clone), "push", "-q", "origin", BRANCH)
+            git(Path(clone), "push", "-q", "origin", branch)
             return git(Path(clone), "rev-parse", "HEAD")
 
     def assert_landed_once(self, outcome: dict) -> None:
@@ -296,6 +296,51 @@ class LocalPushTests(ReleaseMerge):
         self.assertEqual(outcome["to"], "post_merge_ci")
         self.assertEqual(self.remote_main(), self.reviewed)
         self.assertEqual(post_merge.watches(self.payload)[REF]["merge_sha"], self.reviewed)
+
+    def test_a_failed_production_refresh_keeps_the_watch_and_finishes_next_tick(self) -> None:
+        self.enterContext(mock.patch.object(self.host, "_is_production_checkout", return_value=True))
+        with mock.patch.object(
+            production_checkout, "advance", side_effect=HostError("post-merge fast-forward failed: diverged")
+        ):
+            outcome = self.release()
+        self.assertEqual(outcome["status"], "degraded", outcome)
+        self.assertIn("post-merge fast-forward failed", outcome["reason"])
+        self.restart()
+        self.assertEqual(self.release()["to"], "post_merge_ci")
+        self.assertEqual(post_merge.watches(self.payload)[REF]["merge_sha"], self.reviewed)
+
+    def test_a_crash_after_the_push_lands_the_same_commit_behind_a_moved_base(self) -> None:
+        with (
+            mock.patch.object(self.host, "_refresh_checkout", side_effect=KeyboardInterrupt),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            self.release()
+        other = self.push_foreign_commit("main")
+        self.restart()
+
+        outcome = self.release()
+
+        self.assertEqual(outcome.get("to"), "post_merge_ci", outcome)
+        self.assertEqual(post_merge.watches(self.payload)[REF]["merge_sha"], self.reviewed)
+        self.assertEqual((self.head(), self.remote_main()), (self.reviewed, other))
+
+    def test_a_remote_that_does_not_say_whether_the_push_landed_is_asked_again(self) -> None:
+        self.record.release_merge_intent = {"sha": self.reviewed, "attempts": 1}
+        remote, away = self.root / "origin.git", self.root / "away.git"
+        remote.rename(away)
+        self.assertEqual(self.release()["status"], "degraded")
+        self.terminal.assert_not_called()
+        away.rename(remote)
+        self.assertEqual(self.release()["to"], "post_merge_ci")
+
+    def test_a_card_for_another_base_leaves_the_local_default_branch_alone(self) -> None:
+        seed = self.remote_main()
+        git(self.workspace, "push", "-q", "origin", "main:develop")
+        task = {**TASK, "workspace": {"base_branch": "develop"}}
+        landing = self.host.complete_green(task, self.record)
+        self.assertEqual((landing.base, landing.sha), ("develop", self.reviewed))
+        self.assertEqual(git(self.root / "origin.git", "rev-parse", "develop"), self.reviewed)
+        self.assertEqual(git(self.root / "checkout", "rev-parse", "main"), seed)
 
 
 class MergeReplayTests(ReleaseMerge):
@@ -373,6 +418,27 @@ class MergeReplayTests(ReleaseMerge):
             outcome = self.release()
         self.assertEqual((outcome["status"], outcome["reason"]), ("blocked", "merge failed"))
         self.assertEqual(post_merge.watches(self.payload), {})
+
+    def test_a_queued_pull_request_is_watched_only_once_it_is_merged(self) -> None:
+        self.github.merge_lands = False
+        self.assertEqual(self.release()["status"], "pending")
+        self.assertEqual(post_merge.watches(self.payload), {})
+        self.restart()
+        self.assertEqual(self.release()["status"], "pending")
+        self.github.merge_lands = True
+        self.github.merge(["gh", "pr", "merge"])
+        self.github.merges = 1
+        self.restart()
+        self.assert_landed_once(self.release())
+
+    def test_a_queued_pull_request_that_never_merges_blocks_the_card(self) -> None:
+        self.github.merge_lands = False
+        self.release()
+        self.record.release_merge_intent["accepted_at"] -= post_merge.ceiling_seconds()
+        outcome = self.release()
+        self.assertEqual((outcome["status"], outcome["reason"]), ("blocked", "merge not landed"))
+        self.assertIn("merge queue", self.terminal.call_args.kwargs["reason"])
+        self.assertEqual((self.github.merges, post_merge.watches(self.payload)), (1, {}))
 
     def test_a_runtime_refusal_after_the_merge_keeps_the_watch_and_finishes_next_tick(self) -> None:
         self.host.refused_boundaries = ["release-after"]

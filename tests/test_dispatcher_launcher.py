@@ -82,6 +82,9 @@ class _RecordingMergeHost(CommandHostRuntime):
         if args[:3] == ["gh", "pr", "view"] and "baseRefName,isDraft" in args:
             view = {"baseRefName": self.pr_base, "isDraft": self.pr_draft}
             return subprocess.CompletedProcess(args, 0, json.dumps(view), "")
+        if args[:3] == ["gh", "pr", "list"]:
+            row = {"headRefOid": REVIEWED_SHA, "baseRefName": self.pr_base, "mergeCommit": {"oid": "e" * 40}}
+            return subprocess.CompletedProcess(args, 0, json.dumps([row]), "")
         return subprocess.CompletedProcess(args, 0, "", "")
 
 
@@ -115,7 +118,15 @@ class _FakeGhMergeHost(CommandHostRuntime):
 
     def _run(self, args, label, *, cwd=None):  # type: ignore[override]
         if args and args[0] == "gh":
-            stdout = json.dumps({"baseRefName": self.pr_base, "isDraft": False}) if args[:3] == ["gh", "pr", "view"] else ""
+            stdout = ""
+            if args[:3] == ["gh", "pr", "view"]:
+                stdout = json.dumps({"baseRefName": self.pr_base, "isDraft": False})
+            elif args[:3] == ["gh", "pr", "merge"]:
+                self.merged = args[args.index("--match-head-commit") + 1]
+            elif args[:3] == ["gh", "pr", "list"]:
+                commit = {"oid": "e" * 40}
+                row = {"headRefOid": self.merged, "baseRefName": self.pr_base, "mergeCommit": commit}
+                stdout = json.dumps([row])
             return subprocess.CompletedProcess(list(args), 0, stdout, "")
         return super()._run(args, label, cwd=cwd)
 

@@ -777,8 +777,9 @@ class DispatcherRecord:
     gate_published_ref: PersistedGatePublishedRef = field(default_factory=PersistedGatePublishedRef)
     # The pull request base repair under way: its `number` and the `base` it had. Empty is none.
     gate_retarget: dict[str, Any] = field(default_factory=dict)
-    # The pull request merge this release asked GitHub for: its exact `sha` and the count of `attempts`.
-    # Written before the request, so a later tick can ask whether that merge landed.
+    # The merge this release asked the remote for: its exact `sha`, the count of `attempts` and, once
+    # GitHub accepted the merge command, `accepted_at`. Written before the request, so a later tick can
+    # ask whether that merge landed.
     release_merge_intent: dict[str, Any] = field(default_factory=dict)
     # The last checkout a mechanical gate or red review rejected in this attempt, classified from the
     # structured result before any card comment. A same-SHA report may retry the gate after an

@@ -6,6 +6,7 @@ import os
 import shutil
 import stat
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -40,7 +41,13 @@ from ummanu.dispatch.production_checkout import ProductionActivationRefused
 from ummanu.dispatch.state import DispatcherRecord, attempt_request_id as _attempt_request_id
 from ummanu.dispatch.targeted_review import open_targeted_review
 from ummanu.dispatch.tick_telemetry import tick_stage
-from ummanu.dispatch.types import GateTransportError, HostError, MergeLanding, ReleaseLandedError
+from ummanu.dispatch.types import (
+    GateTransportError,
+    HostError,
+    MergeLanding,
+    MergeNotLanded,
+    ReleaseLandedError,
+)
 from ummanu.knowledge_write import (
     KnowledgeError,
     KnowledgeValidationError,
@@ -412,6 +419,10 @@ def release_parked(
         if not landed and record.release_merge_intent:
             with tick_stage("release_gate"):
                 landed = runtime.host.release_landed(task, record)
+    except MergeNotLanded as exc:
+        return _await_accepted_merge(
+            runtime, task, record, records, payload, attempt_id, exc, step="assessment"
+        )
     except GateTransportError as exc:
         return _release_gate_unanswered(runtime, task, record, records, payload, attempt_id, exc)
     if not landed:
@@ -498,6 +509,46 @@ def _admit_release_gate(
             review_outcome=post_review,
             e2e_reconciliation=reconciliation,
         )
+
+
+def _await_accepted_merge(
+    runtime: Any,
+    task: dict[str, Any],
+    record: DispatcherRecord,
+    records: dict[str, DispatcherRecord],
+    payload: dict[str, Any],
+    attempt_id: str,
+    exc: MergeNotLanded,
+    *,
+    step: str,
+) -> dict[str, Any]:
+    """Wait for a merge GitHub accepted but has not made, as long as a post-merge watch waits; then Blocked."""
+    ceiling = post_merge.ceiling_seconds()
+    if time.time() - record.release_merge_intent["accepted_at"] < ceiling:
+        return {
+            "status": "pending",
+            "step": step,
+            "pilot_ref": task["ref"],
+            "attempt_id": attempt_id,
+            "action": "release-merge-accepted",
+            "reason": f"{exc}; the next tick asks again",
+        }
+    return block_merge_path(
+        runtime,
+        task,
+        record,
+        records,
+        payload,
+        attempt_id,
+        blocked_reason="gate",
+        action="merge-not-landed-blocked",
+        reason=(
+            f"{exc} within {ceiling // 60} min. A merge queue may still hold the pull request or have "
+            "dropped it: read its state on GitHub before anything else"
+        ),
+        step=step,
+        outcome="merge not landed",
+    )
 
 
 def _release_gate_unanswered(
@@ -742,6 +793,8 @@ def release_effect(
                 )
         except ReleaseLandedError as exc:
             landing, landed_refusal = exc.landing, scrub_host_output(str(exc))
+        except MergeNotLanded as exc:
+            return _await_accepted_merge(runtime, task, record, records, payload, attempt_id, exc, step=step)
         except GateTransportError as exc:
             attempts = int(record.release_merge_intent["attempts"])
             detail = scrub_host_output(str(exc))
@@ -753,7 +806,7 @@ def release_effect(
                     "attempt_id": attempt_id,
                     "action": "release-merge-unanswered",
                     "reason": (
-                        f"GitHub did not answer a step of the merge (attempt {attempts}/{GATE_TRANSPORT_MAX_ATTEMPTS}): "
+                        f"the remote did not answer a step of the merge (attempt {attempts}/{GATE_TRANSPORT_MAX_ATTEMPTS}): "
                         f"{detail}; the next tick asks whether it landed before anything else"
                     ),
                 }
@@ -766,7 +819,7 @@ def release_effect(
                 attempt_id,
                 blocked_reason="gate",
                 action="merge-unanswered-blocked",
-                reason=f"GitHub did not answer the merge steps in {attempts} attempts: {detail}",
+                reason=f"the remote did not answer the merge steps in {attempts} attempts: {detail}",
                 step=step,
                 outcome="merge unanswered",
             )

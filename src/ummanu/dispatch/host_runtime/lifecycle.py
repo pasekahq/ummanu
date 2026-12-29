@@ -179,10 +179,16 @@ class HeadLifecycleMixin:
             self.commit_state()
 
     def commit_release_merge_intent(self, record: DispatcherRecord, sha: str) -> None:
-        """Persist that a release is about to ask GitHub for the pull request merge of `sha`, once more."""
+        """Persist that a release is about to ask the remote to land `sha`, once more."""
         asked = record.release_merge_intent
         attempts = int(asked["attempts"]) if asked.get("sha") == sha else 0
         record.release_merge_intent = {"sha": sha, "attempts": attempts + 1}
+        if self.commit_state is not None:
+            self.commit_state()
+
+    def commit_release_merge_accepted(self, record: DispatcherRecord) -> None:
+        """Persist when GitHub accepted the merge command: the start of the wait for the merge itself."""
+        record.release_merge_intent["accepted_at"] = time.time()
         if self.commit_state is not None:
             self.commit_state()
 

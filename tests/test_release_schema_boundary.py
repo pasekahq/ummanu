@@ -152,6 +152,10 @@ class _ReleaseHost(CommandHostRuntime):
             if args[:3] == ["gh", "pr", "merge"]:
                 git(self.workspace, "push", "--quiet", "origin", f"{BRANCH}:main")
                 return subprocess.CompletedProcess(list(args), 0, "", "")
+            if args[:3] == ["gh", "pr", "list"]:
+                head = git(self.workspace, "rev-parse", BRANCH)
+                row = {"headRefOid": head, "baseRefName": "main", "mergeCommit": {"oid": head}}
+                return subprocess.CompletedProcess(list(args), 0, json.dumps([row]), "")
             if "mergeCommit" in args:
                 return subprocess.CompletedProcess(list(args), 0, git(self.workspace, "rev-parse", BRANCH) + "\n", "")
             return subprocess.CompletedProcess(list(args), 0, json.dumps({"baseRefName": "main", "isDraft": False}), "")

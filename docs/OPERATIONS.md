@@ -1860,9 +1860,10 @@ On release the dispatcher:
    the one its green gate attested when review is skipped (`gh pr merge --merge --match-head-commit`).
    Otherwise pushes that same commit to the card's integration base, fast-forward only; a diverged base is
    rejected, never forced or resolved.
-2. Fast-forwards the project's local checkout onto the new tip (for the product repository this deploys
-   the checkout it runs from). A card based on another card's branch lands on that base; the checkout is
-   refreshed only from the default branch, and a failed refresh there does not send the card back.
+2. Fast-forwards the project's local checkout onto the new tip of the default branch (for the product
+   repository this deploys the checkout it runs from). A card for another integration base lands on that
+   base, and the checkout is still refreshed only from the default branch. A failed refresh does not send
+   the card back.
    The production checkout the dispatcher runs from moves only after the board store is at the new
    tip's schema: the tip is pinned by commit id, its own owed migrations (only those declaring
    `release_safety = "additive"`) are applied under the migration lock with a bounded wait, and then the

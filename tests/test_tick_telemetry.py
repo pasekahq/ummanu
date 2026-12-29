@@ -828,7 +828,7 @@ RELEASE_SHA = "a" * 40
 #: 15.354 s the production release of 81442 left unclassified, plus 3 ms no stage names.
 RELEASE_LEAVES = {
     "merge pr base": 600, "merge pr": 5601, "merge push": 5601, "post-merge fetch": 800,
-    "post-merge fast-forward": 1200, "post-merge commit": 500,
+    "post-merge fast-forward": 1200, "merge pr landed": 500,
     "runtime:release-before": 150, "runtime:release-after": 150, "gate": 3000, "teardown": 1500, "stop": 300,
 }
 
@@ -866,7 +866,11 @@ class _ReleaseHost(CommandHostRuntime):
         return self.leaf(label)
 
     def _run(self, args, label, *, cwd=None):
-        stdout = {"merge pr base": json.dumps({"baseRefName": "main", "isDraft": False}), "post-merge commit": RELEASE_SHA + "\n"}.get(label, "")
+        merged = {"headRefOid": RELEASE_SHA, "baseRefName": "main", "mergeCommit": {"oid": "e" * 40}}
+        stdout = {
+            "merge pr base": json.dumps({"baseRefName": "main", "isDraft": False}),
+            "merge pr landed": json.dumps([merged]),
+        }.get(label, "")
         return self.leaf(label, SimpleNamespace(stdout=stdout, stderr="", returncode=0))
 
     def gate_check(self, task, record):
@@ -971,8 +975,8 @@ class ReleaseStageTests(unittest.TestCase):
         outcome, card, telemetry = self.tick(self.assess())
         self.assertEqual(outcome["to"], "post_merge_ci")
         self.assertEqual(self.host.calls, [
-            "gate", "runtime:release-before", "merge pr base", "merge pr", "post-merge fetch",
-            "post-merge fast-forward", "post-merge commit", "runtime:release-after", "teardown",
+            "gate", "runtime:release-before", "merge pr base", "merge pr", "merge pr landed",
+            "post-merge fetch", "post-merge fast-forward", "runtime:release-after", "teardown",
         ])
         self.assertEqual(card["ms"], 15354.0)
         # Before these stages the same release read flush 0, flush_lock 0, flush_write 100 and
@@ -980,7 +984,7 @@ class ReleaseStageTests(unittest.TestCase):
         self.assertEqual(card["stages"], {
             "flush": 0.0, "flush_lock": 0.0, "flush_write": 100.0,
             "assessment": 450.0, "release_e2e": 0.0, "release_gate": 3400.0, "release_runtime": 300.0,
-            "release_merge": 6201.0, "release_refresh": 2000.0, "release_landed": 500.0,
+            "release_merge": 6701.0, "release_refresh": 2000.0, "release_landed": 0.0,
             "release_teardown": 1500.0, "release_terminal": 900.0, "unclassified": 3.0,
         })
         self.assertEqual(card["save_records"], 2)
@@ -995,7 +999,7 @@ class ReleaseStageTests(unittest.TestCase):
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
             cli._print_tick_measurements({"tick_statistics": tick_statistics(telemetry), "last_tick": shown})
-        self.assertIn("release_merge 6201 ms, release_refresh 2000 ms, release_landed 500 ms", output.getvalue())
+        self.assertIn("release_merge 6701 ms, release_refresh 2000 ms, release_landed 0 ms", output.getvalue())
 
     def test_a_push_release_names_the_push_as_its_merge(self):
         self.host = self.runtime.host = _ReleaseHost(self.root, self.clock, ci="local")
@@ -1033,7 +1037,7 @@ class ReleaseStageTests(unittest.TestCase):
         self.assertEqual(card["stages"], {
             "flush": 0.0, "flush_lock": 0.0, "flush_write": 50.0,
             "assessment": 450.0, "release_e2e": 0.0, "release_gate": 3400.0, "release_runtime": 150.0,
-            "release_merge": 6201.0, "release_refresh": 2000.0, "release_landed": 500.0,
+            "release_merge": 6701.0, "release_refresh": 2000.0, "release_landed": 0.0,
             "release_terminal": 300.0, "unclassified": 3.0,
         })
         self.runtime.writer.comment.side_effect = self.board(100, {})
@@ -1059,8 +1063,8 @@ class ReleaseStageTests(unittest.TestCase):
         self.assertEqual(outcome["to"], "post_merge_ci")
         self.assertEqual(card["stages"], {
             "lifecycle": 0.0, "flush": 0.0, "flush_lock": 0.0, "flush_write": 100.0,
-            "release_runtime": 300.0, "release_merge": 6201.0, "release_refresh": 2000.0,
-            "release_landed": 500.0, "release_teardown": 1500.0, "release_terminal": 900.0,
+            "release_runtime": 300.0, "release_merge": 6701.0, "release_refresh": 2000.0,
+            "release_landed": 0.0, "release_teardown": 1500.0, "release_terminal": 900.0,
             "unclassified": 3.0,
         })
 

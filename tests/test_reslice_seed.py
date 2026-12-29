@@ -512,6 +512,9 @@ class _MergeHost(CommandHostRuntime):
         self.runs.append(list(args))
         if args[:3] == ["gh", "pr", "view"] and "baseRefName,isDraft" in args:
             return subprocess.CompletedProcess(args, 0, json.dumps({"baseRefName": self.pr_base, "isDraft": False}), "")
+        if args[:3] == ["gh", "pr", "list"]:
+            row = {"headRefOid": REVIEWED_SHA, "baseRefName": self.pr_base, "mergeCommit": {"oid": "e" * 40}}
+            return subprocess.CompletedProcess(args, 0, json.dumps([row]), "")
         return subprocess.CompletedProcess(args, 0, "", "")
 
 
@@ -809,11 +812,11 @@ class NonGithubPublishTests(unittest.TestCase):
             any(command.endswith(f"push origin {REVIEWED_SHA}:refs/heads/develop") for command in commands),
             commands,
         )
-        self.assertTrue(
-            any(command.endswith("merge --ff-only origin/develop") for command in commands), commands
-        )
         self.assertFalse(any(command.endswith(":refs/heads/main") for command in commands), commands)
-        self.assertFalse(any("origin/main" in command for command in commands), commands)
+        # The local checkout is on `main`, which never takes unreleased commits of another base.
+        self.assertTrue(
+            any(command.endswith("merge --ff-only origin/main") for command in commands), commands
+        )
 
 
 class TopologyRedRoutingTests(DispatcherRuntimeFixture, unittest.TestCase):

@@ -218,6 +218,11 @@ class _Host(CommandHostRuntime):
         if args[:1] == ["gh"]:
             self.gh.append(list(args))
             answer = json.dumps({"baseRefName": "main", "isDraft": False}) if args[:3] == ["gh", "pr", "view"] else ""
+            if args[:3] == ["gh", "pr", "merge"]:
+                self.merged = args[args.index("--match-head-commit") + 1]
+            elif args[:3] == ["gh", "pr", "list"]:
+                row = {"headRefOid": self.merged, "baseRefName": "main", "mergeCommit": {"oid": "e" * 40}}
+                answer = json.dumps([row])
             return subprocess.CompletedProcess(args, 0, answer, "")
         return super()._run(args, label, cwd=cwd)
 

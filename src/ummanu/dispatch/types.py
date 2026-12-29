@@ -140,11 +140,15 @@ class MergeLanding:
 
 
 class ReleaseLandedError(HostError):
-    """The merge landed, then the production runtime was refused; `landing` is what the watch follows."""
+    """The merge landed, then a later step on the production host failed; the watch follows `landing`."""
 
     def __init__(self, message: str, landing: MergeLanding) -> None:
         super().__init__(message)
         self.landing = landing
+
+
+class MergeNotLanded(HostError):
+    """GitHub accepted the merge command, but the pull request is not merged, as in a merge queue."""
 
 
 def review_pane_label(reference: str) -> str:

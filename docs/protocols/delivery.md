@@ -710,14 +710,23 @@ ran. A pull request is merged with `--match-head-commit`, so a commit pushed to 
 last gate read makes GitHub refuse the merge. A project without GitHub CI has that SHA itself pushed
 to the integration base, whatever branch the worker left checked out.
 
-A pull request merge survives a crash or a lost answer. The dispatcher records the SHA it is about to
-merge (`release_merge_intent`) before it asks GitHub. A merge command that failed, and every later
-release tick of that SHA, first asks whether a pull request of the card branch merged exactly that SHA
-into the integration base: if so the release goes on to its post-merge watch without a new gate run or
-a second merge. While GitHub does not say, or a merge step fails without an answer (a network error, a rate limit, a
+A merge survives a crash or a lost answer. The dispatcher records the SHA it is about to land
+(`release_merge_intent`) before it asks the remote. A `gh pr merge` that failed, and every later release
+tick of that SHA on either path, first asks whether it landed: on GitHub, whether a pull request of the
+card branch merged exactly that SHA into the integration base; for a push, whether `origin/<base>`
+contains it. If so the release goes on to its post-merge watch without a new gate run or a second merge.
+While the remote does not say, or a merge step fails without an answer (a network error, a rate limit, a
 5xx), the card stays in Assessment and the release is repeated on the next tick;
-`UMMANU_GATE_TRANSPORT_MAX_ATTEMPTS` unanswered attempts move it to Blocked. A production runtime
-refused right after the merge keeps the watch, and the release goes on with the next tick.
+`UMMANU_GATE_TRANSPORT_MAX_ATTEMPTS` unanswered attempts move it to Blocked.
+
+A `gh pr merge` that succeeds is not a merge yet: with a merge queue it only queues the pull request.
+The watch opens once GitHub reports the pull request merged. Until then the card stays in Assessment,
+without a new gate run or merge command, for at most `UMMANU_POST_MERGE_CI_CEILING_SECONDS`; then it goes
+to Blocked with `merge not landed`, although a queue may still merge it.
+
+A production runtime refused right after the merge, or a failed refresh of the production checkout after
+a push, keeps the watch: that tick is degraded and names the failure, and the release goes on with the
+next tick. The refresh is not repeated; the next release or `ummanu upgrade` moves the checkout.
 
 A release the dispatcher cannot carry out (merge rejected, or pre-merge re-check red while parked)
 takes the card to Blocked with the failure; an infrastructure red of that re-check is
