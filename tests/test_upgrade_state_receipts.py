@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import subprocess
@@ -207,6 +209,32 @@ class RootRunTests(StateReceiptFixture):
         self.assertEqual(len([command for command in self.crossed if "pip" in command]), 2)
         self.assertEqual(self.installs, [])
 
+    def test_the_pulled_release_returns_the_checkout_before_it_reads_the_revision(self) -> None:
+        calls: list[str] = []
+        head = self._git("rev-parse", "HEAD")
+        marker = json.dumps({"before": "a" * 40, "after": head, "changed_paths": []})
+        report = SimpleNamespace(ok=True, instance_path=self.root / "instance" / "instance.yaml")
+        args = SimpleNamespace(
+            instance=str(self.root / "instance"),
+            product_root=str(self.product),
+            base_branch="main",
+            dry_run=False,
+            no_pull=True,
+            host_fixture=None,
+            json=False,
+        )
+        with (
+            mock.patch.dict(os.environ, {"UMMANU_UPGRADE_HANDOFF": marker}),
+            mock.patch.object(upgrade, "validate_instance", return_value=report),
+            mock.patch.object(upgrade, "resolve_runtime_owner", return_value=("operator", self.root)),
+            mock.patch.object(upgrade, "return_to_owner", side_effect=lambda root: calls.append(str(root))),
+            mock.patch.object(upgrade, "_git", side_effect=lambda root, args: calls.append(args[0]) or head),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            upgrade.run_upgrade(args)
+
+        self.assertEqual(calls[:2], [str(self.product), "rev-parse"])
+
     def test_root_stays_root_when_another_account_owns_a_written_path(self) -> None:
         foreign = Path("/")
         self.assertNotEqual(foreign.stat().st_uid, self.product.stat().st_uid)
@@ -220,13 +248,17 @@ class RootRunTests(StateReceiptFixture):
         (self.product / "left").mkdir()
         (self.product / "left" / "file").write_text("", encoding="utf-8")
         (self.product / "left" / "link").symlink_to("/etc/passwd")
+        (self.product / "left" / "vanished").write_text("", encoding="utf-8")
+        (self.product / ".git" / "lock").write_text("", encoding="utf-8")
         (self.product / "outside").write_text("", encoding="utf-8")
         os.link(self.product / "outside", self.product / "other-name")
         real_stat = os.stat
 
         def root_owned(path, *args, **kwargs):
+            if path == "vanished":
+                raise FileNotFoundError(path)
             info = real_stat(path, *args, **kwargs)
-            if path not in ("left", "file", "link", "outside", "other-name"):
+            if path not in ("left", "file", "link", "lock", "outside", "other-name"):
                 return info
             fields = {name: getattr(info, name) for name in ("st_mode", "st_nlink", "st_dev", "st_ino")}
             return SimpleNamespace(st_uid=0, **fields)
@@ -235,9 +267,12 @@ class RootRunTests(StateReceiptFixture):
             mock.patch.object(upgrade_checkout.os, "stat", side_effect=root_owned),
             mock.patch.object(upgrade_checkout.os, "chown") as chown,
         ):
+            upgrade_checkout.step_pull(self.context(dry_run=True))
+            dry_run = {call.args[0] for call in chown.call_args_list}
             upgrade_checkout.step_pull(self.context())
 
-        self.assertEqual({call.args[0] for call in chown.call_args_list}, {"left", "file", "link"})
+        self.assertEqual(dry_run, {"lock"})
+        self.assertEqual({call.args[0] for call in chown.call_args_list}, {"left", "file", "link", "lock"})
         owner = self.product.stat()
         for call in chown.call_args_list:
             self.assertEqual(call.args[1:], (owner.st_uid, owner.st_gid))

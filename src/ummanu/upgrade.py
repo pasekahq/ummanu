@@ -25,6 +25,7 @@ from ummanu.host_apply import (
 from ummanu.installation.upgrade.checkout import (
     _git,
     record_change_plan,
+    return_to_owner,
     step_pull,
 )
 from ummanu.installation.upgrade.dependencies import (
@@ -179,6 +180,8 @@ def run_upgrade(args) -> int:
             marker = json.loads(handoff)
             before = str(marker["before"])
             after = str(marker["after"])
+            # The release that pulled may have done it as root, with a umask that hides the result.
+            return_to_owner(product_root)
             if _git(product_root, ["rev-parse", "HEAD"]) != after:
                 raise ValueError("checkout no longer matches the pulled revision")
             if _git(product_root, ["status", "--porcelain"]):

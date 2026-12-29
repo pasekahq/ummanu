@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import re
@@ -41,11 +42,15 @@ def _owner_to_enter(root: Path, writes: tuple[Path, ...]) -> state_repo.GitChild
     """The account a root caller enters to change the checkout at `root`; None keeps the caller's own.
 
     Root stays root when the repository or a path in `writes` belongs to another account than the
-    checkout, since no single unprivileged account could then write them all.
+    checkout, since no single unprivileged account could then write them all, and when the owner has no
+    account to enter.
     """
     if os.getuid() != 0:
         return None
-    owner = state_repo.git_child_identity(root)
+    try:
+        owner = state_repo.git_child_identity(root)
+    except state_repo.StateRepoError:
+        return None
     admin = _worktree_git_dir(root)
     repository = root / ".git" if admin is None else admin.parent.parent
     written = [path.stat().st_uid for path in (repository, *writes) if path.exists()]
@@ -76,25 +81,27 @@ def run_as_checkout_owner(
     return result
 
 
-def return_to_owner(root: Path, tree: Path) -> None:
-    """Give what root owns under `tree` to the owner of the checkout at `root`; a no-op unless root runs it.
+def return_to_owner(root: Path, subtree: str = "") -> None:
+    """Give what root owns under the checkout at `root`, or its `subtree`, to the checkout's owner.
 
-    Links are not followed, and a file with a second hard link is left alone: its other name may lie
-    outside the checkout.
+    A no-op unless root runs it. Links below `root` are not followed, `subtree` included, and a file with
+    a second hard link is left alone: its other name may lie outside the checkout.
     """
     if os.getuid() != 0:
         return
     try:
-        owner = state_repo.git_child_identity(root)
-        if owner.uid == 0:
+        owner = root.stat()
+        if owner.st_uid == 0:
             return
-        for _path, directories, files, descriptor in os.fwalk(tree.resolve()):
+        for _path, directories, files, descriptor in os.fwalk(root.resolve() / subtree):
             for name in (*directories, *files):
-                info = os.stat(name, dir_fd=descriptor, follow_symlinks=False)
-                if info.st_uid == 0 and (stat.S_ISDIR(info.st_mode) or info.st_nlink == 1):
-                    os.chown(name, owner.uid, owner.gid, dir_fd=descriptor, follow_symlinks=False)
-    except (state_repo.StateRepoError, OSError) as exc:
-        raise GitError(f"could not give {tree} back to the owner of the checkout: {exc}") from None
+                # Git may remove its lock and temporary files during the walk.
+                with contextlib.suppress(FileNotFoundError):
+                    info = os.stat(name, dir_fd=descriptor, follow_symlinks=False)
+                    if info.st_uid == 0 and (stat.S_ISDIR(info.st_mode) or info.st_nlink == 1):
+                        os.chown(name, owner.st_uid, owner.st_gid, dir_fd=descriptor, follow_symlinks=False)
+    except OSError as exc:
+        raise GitError(f"could not give {root} back to its owner: {exc}") from None
 
 
 def _git(root: Path, args: list[str], timeout: int = 120, writes: tuple[Path, ...] = ()) -> str:
@@ -217,8 +224,7 @@ def step_pull(context: UpgradeContext) -> StepResult:
         return context.pull_result
     try:
         # A dry run still fetches, so it needs the repository but not the tree.
-        root = context.product_root
-        return_to_owner(root, root / ".git" if context.dry_run else root)
+        return_to_owner(context.product_root, ".git" if context.dry_run else "")
     except GitError as exc:
         return StepResult("pull", "failed", str(exc))
     if not context.pull:
