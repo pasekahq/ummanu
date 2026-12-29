@@ -13,6 +13,7 @@ from unittest import mock
 from tests.support.crash import kill_after
 from ummanu.automations.agents.curator import harvest
 from ummanu.automations.agents.retro import cli
+from ummanu.automations.runtime.run_findings import lock_refused
 from ummanu.runtime.state import PRECHECK_DEFERRED, PRECHECK_SKIP, AgentState
 
 
@@ -177,7 +178,36 @@ class RetroPendingTests(unittest.TestCase):
     def test_a_precheck_beside_a_live_run_is_deferred(self) -> None:
         self._session(claude("one"))
         with AgentState("retro", self.state.dir).lock():
-            self.assertEqual(self._run(cli.cmd_precheck, Retention())[0], PRECHECK_DEFERRED)
+            for _ in range(3):
+                self.assertEqual(self._run(cli.cmd_precheck, Retention())[0], PRECHECK_DEFERRED)
+        self.assertIsNotNone(lock_refused("retro", self._runs()))
+
+    def test_a_pending_record_of_memory_files_alone_is_work(self) -> None:
+        note = self.root / "memory.md"
+        note.write_text("a personal note\n", encoding="utf-8")
+        entry = {"head": "claude", "path": str(note), "cwd": "/project"}
+        with mock.patch.object(cli.discover, "all_memory_files", return_value=[entry]):
+            self.assertEqual(self._run(cli.cmd_harvest, True, Retention())[0], 0)
+            self.assertTrue(self.state.pending_file.exists())
+            self.assertEqual(self._run(cli.cmd_precheck, Retention())[0], 0)
+            self.assertEqual(self._run(cli.cmd_advance)[0], 0)
+            self.assertEqual(self._run(cli.cmd_precheck, Retention())[0], PRECHECK_SKIP)
+
+    def test_a_precheck_beside_a_transcript_that_keeps_growing_ends(self) -> None:
+        self._session(claude_tool())
+        real = harvest.harvest
+
+        def grow(*args):
+            with self.transcript.open("a", encoding="utf-8") as handle:
+                handle.write(claude_tool())
+            return real(*args)
+
+        with (
+            mock.patch.object(cli.harvest, "harvest", side_effect=grow) as scans,
+            mock.patch.object(cli, "PRECHECK_SCANS", 5),
+        ):
+            self.assertEqual(self._run(cli.cmd_precheck, Retention())[0], PRECHECK_SKIP)
+        self.assertEqual(scans.call_count, 5)
 
     def _legacy(self) -> bytes:
         # The live file's shape: a flat {path: {offset, mtime, size}} map with no version.

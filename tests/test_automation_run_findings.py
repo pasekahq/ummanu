@@ -107,6 +107,8 @@ class RunFindingsTests(unittest.TestCase):
         self.assertEqual(self._codes("curator", change, no_head, change), ["automation_start_failed"])
         self.assertEqual(self._codes("curator", change, no_head, change, started), [])
         self.assertEqual(self._codes("steward", change, no_head, quiet), [])
+        paused = {"event": "dispatch", "action": "paused"}
+        self.assertEqual(self._codes("curator", change, no_head, change, paused), [])
         self.assertEqual(self._codes("retro", *starts), ["automation_starts_without_advance"])
         self.assertEqual(self._codes("retro", *starts, advance), [])
         self.assertEqual(self._codes("retro", *starts[2:], advance, *starts[2:]), [])

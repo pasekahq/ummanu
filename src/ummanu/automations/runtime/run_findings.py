@@ -168,7 +168,7 @@ def no_work(agent: str, records: list[dict]) -> list[dict[str, object]]:
             elif action in _STARTED:
                 failure = None
                 starts.append(record.get("ts"))
-            elif action in _BUSY:
+            elif action in _BUSY or action == "paused":
                 failure = None
             elif record.get("result") == "error":
                 failure = record

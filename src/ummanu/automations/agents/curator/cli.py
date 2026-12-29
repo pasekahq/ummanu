@@ -327,6 +327,7 @@ def cmd_precheck() -> int:
         print("curator: cursor settlement is busy; tick deferred", file=sys.stderr)
         return PRECHECK_DEFERRED
     except harvest.PendingError as exc:
+        STATE.log_run("precheck", result="pending-refused", error=str(exc))
         print(f"curator: {exc}", file=sys.stderr)
         return 1
     if batch["sessions"] or batch["memory"]:

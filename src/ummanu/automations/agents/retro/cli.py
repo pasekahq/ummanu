@@ -51,6 +51,8 @@ from ..curator import discover, harvest
 from . import search_log
 
 STATE = AgentState("retro")
+#: How many scans one precheck may settle, so transcripts that keep growing cannot hold it for ever.
+PRECHECK_SCANS = 200
 
 
 class DoneRetention(Protocol):
@@ -147,7 +149,7 @@ def _precheck_batch(identity: dict) -> dict:
     """
     if STATE.pending_file.is_file():
         return _load_pending(identity)[1]
-    while True:
+    for _ in range(PRECHECK_SCANS):
         batch = harvest.harvest(STATE, identity)
         if batch["sessions"]:
             return batch
@@ -155,10 +157,12 @@ def _precheck_batch(identity: dict) -> dict:
         cursors = {source: cursor for source, cursor in batch["pending"].items() if source not in memory}
         if not cursors:
             return batch
-        base = {source: STATE.load_watermark().get(source) for source in cursors}
+        mark = STATE.load_watermark()
+        base = {source: mark.get(source) for source in cursors}
         scan = {**batch, "memory": [], "pending": cursors}
         harvest.advance(STATE, harvest.pending_record(scan, identity, base), identity)
         harvest.log_malformed(STATE, batch)
+    return batch
 
 
 def _harvest_batch(identity: dict) -> dict:
@@ -241,9 +245,10 @@ def cmd_precheck(retention: DoneRetention | None = None) -> int:
         try:
             identity = harvest.current_identity()
             _set_aside_legacy_pending(identity)
-            _cleanup_done(retention)
             with STATE.lock():
+                _cleanup_done(retention)
                 batch = _precheck_batch(identity)
+                waiting = STATE.pending_file.is_file()
         except SystemExit as busy:
             if busy.code:
                 raise
@@ -260,7 +265,8 @@ def cmd_precheck(retention: DoneRetention | None = None) -> int:
         STATE.log_run("precheck", result="pending-refused", error=str(e))
         print(f"retro: {e}", file=sys.stderr)
         return 1
-    if batch["sessions"]:
+    # A pending record of memory files alone is work too: until it is advanced, no new turn is read.
+    if batch["sessions"] or waiting:
         STATE.log_run("precheck", result="change")
         return 0
     STATE.log_run("precheck", result="no-change")
