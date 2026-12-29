@@ -95,8 +95,8 @@ def publish_sprint_reservations(
 ) -> None:
     """Index one sprint's reservations around the commit of the open transaction.
 
-    An open sprint is added before the commit, so it is never open and missing from the index; a guard
-    checks every entry on the board, so one too many is harmless. An entry is removed only after the commit.
+    An open sprint is added before the commit, so a crash cannot leave it open and unreserved; a guard
+    checks the entry of a rolled-back reopen on the board. An entry is removed only after the commit.
     """
     if sprint.is_open:
         update_active_sprint_projects(data_dir, sprint)
