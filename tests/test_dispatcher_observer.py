@@ -1034,8 +1034,7 @@ class ObserverLifecycleTests(TwoOpenSprintAdmission, unittest.TestCase):
             )
             self.runtime.production_tick()
             held = self.runtime.production_tick()
-        [fence] = self.actions(held, "observer-fence")
-        self.assertEqual(fence["observer_reason"], "observer_unreachable")
+        self.assertEqual([row["action"] for row in self.actions(held, "observer-fence")], ["observer-fenced"])
 
     def test_a_resume_is_read_while_a_batch_given_before_waits_for_a_busy_head(self) -> None:
         self._stall_every_observer()
