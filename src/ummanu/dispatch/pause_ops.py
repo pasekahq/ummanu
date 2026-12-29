@@ -176,20 +176,25 @@ def pause(
                     runtime.production_state.put_records(payload, records)
                     runtime.production_state.save(payload)
             mirror = write_legacy_mirror(mode=resolved, actor=actor, reason=reason, since=since)
-            runtime.pause.save(
-                pause_payload(
-                    mode=resolved,
-                    actor=actor,
-                    reason=reason,
-                    since=since,
-                    stopped_worker=stops.worker,
-                    stopped_reviewer=stops.reviewer,
-                    stopped_observer=stopped_observer,
-                    excluded_worker=stops.excluded,
-                    pending_stops=list(stops.refused),
-                    legacy_mirror=mirror,
-                )
+            flag = pause_payload(
+                mode=resolved,
+                actor=actor,
+                reason=reason,
+                since=since,
+                stopped_worker=stops.worker,
+                stopped_reviewer=stops.reviewer,
+                stopped_observer=stopped_observer,
+                excluded_worker=stops.excluded,
+                pending_stops=list(stops.refused),
+                legacy_mirror=mirror,
             )
+            try:
+                runtime.pause.save(flag)
+            except BaseException:
+                # Without the flag no resume knows the mirror is this pause's own, and the background
+                # roles would stay paused.
+                clear_legacy_mirror(flag)
+                raise
             warnings.extend(
                 _record_operator_stops(runtime, stops.journal, f"pipeline freeze by {actor}: {reason}")
             )
@@ -361,11 +366,22 @@ def settle_interrupted_freeze(
     so a mark it finds is such a mark. None when the card has nothing to bring back and goes on.
     """
     record = records.get(ref)
-    marked = _marked_records({ref: record} if record is not None else {})
-    if not marked:
+    if record is None or not _marked_records({ref: record}):
         return None
+    marked = {ref: record}
     frozen_at = _first_mark(marked)
-    buckets = _resume_heads(runtime, {}, records, payload, marked=marked)
+    marks = (record.paused_worker_at, record.paused_reviewer_at)
+    if record.worker_continuation.red_transition_pending:
+        # The tick finishes this transition itself and launches the next round's worker.
+        buckets: dict[str, list[str]] = {"relaunched": [], "parked": [], "skipped": []}
+        record.paused_worker_at = record.paused_reviewer_at = 0.0
+    else:
+        try:
+            buckets = _resume_heads(runtime, {}, records, payload, marked=marked)
+        except Exception:
+            # The next tick tries again; a head that came up after all is then found and parked.
+            record.paused_worker_at, record.paused_reviewer_at = marks
+            raise
     _refresh_watchdog_windows(marked, frozen_at)
     runtime.save_records(payload, records)
     if not buckets["relaunched"] and not buckets["skipped"]:
@@ -374,7 +390,7 @@ def settle_interrupted_freeze(
         "status": "degraded" if buckets["skipped"] else "ok",
         "step": "interrupted-freeze",
         "pilot_ref": ref,
-        "attempt_id": records[ref].attempt_id if ref in records else "",
+        "attempt_id": record.attempt_id,
         "action": "heads-restored",
         "reason": "a freeze stopped this card's heads and no pause is in effect",
         **buckets,
@@ -620,9 +636,10 @@ def _resume_heads(
         if record is None:
             skipped.append(f"{ref}:reviewer")
             continue
-        if record.review_handle or record.review_leaf or launch_intent(record):
-            # A failed resume is retried by the next tick's TTL check, and relaunching a head that is
-            # back would double it. An unresolved intent is the tick's own recovery to settle.
+        if record.review_handle or record.review_leaf or record.review_pid_file or launch_intent(record):
+            # An adopted head may be known by its heartbeat alone. A failed resume is retried by the next
+            # tick's TTL check, and relaunching a head that is back would double it. An unresolved intent is
+            # the tick's own recovery to settle.
             record.paused_reviewer_at = 0.0
             parked.append(f"{ref}:reviewer")
             continue
@@ -651,7 +668,7 @@ def _resume_heads(
         if record is None:
             skipped.append(f"{ref}:worker")
             continue
-        if record.handle or record.worker_leaf or launch_intent(record):
+        if record.handle or record.worker_leaf or record.worker_pid_file or launch_intent(record):
             record.paused_worker_at = 0.0
             parked.append(f"{ref}:worker")
             continue
