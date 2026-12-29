@@ -235,8 +235,13 @@ def _file_missing(instance_dir: Path, name: str) -> SecretStoreStateError:
 def check_no_store(instance_dir: Path) -> None:
     """Refuse `init` before it shows a phrase; an interrupted earlier write is restored first."""
     instance_dir = _live_root(instance_dir)
-    with _locked_store(instance_dir):
-        _refuse_existing_store(instance_dir)
+    if not secrets_dir(instance_dir).is_dir():
+        return  # Nothing to restore, and a declined init leaves no lock file behind.
+    try:
+        with _locked_store(instance_dir):
+            _refuse_existing_store(instance_dir)
+    except OSError as exc:
+        raise SecretStoreError(f"could not lock {instance_dir}: {exc.strerror}") from None
 
 
 def _refuse_existing_store(instance_dir: Path) -> None:
@@ -886,7 +891,13 @@ def _leftover_file(
         path = materialize_path(instance_dir, removed)
     if path is None:
         return None
-    targets = (_known_target(instance_dir, entry) for entry in remaining if entry.get("materialize"))
+    targets = []
+    for entry in remaining:
+        if entry.get("materialize"):
+            targets.append(_known_target(instance_dir, entry))
+            if entry["materialize"].get("target") == MATERIALIZE_RUNTIME_ENV:
+                # Under an override the installation's own file still holds what was written before it.
+                targets.append(instance_runtime_env_path(instance_dir))
     if any(target is not None and os.path.realpath(target) == os.path.realpath(path) for target in targets):
         if delete:
             raise SecretStoreStateError(
@@ -894,11 +905,13 @@ def _leftover_file(
                 "option and run `ummanu secret materialize`"
             )
         return None
-    if not path.is_file():
-        return None
     if delete:
         _assert_writable_target(instance_dir, path)
-    return path
+    try:
+        there = path.is_file()
+    except OSError:
+        there = True  # It cannot be inspected, so it is named rather than passed over.
+    return path if there and not _is_store_file(instance_dir, path) else None
 
 
 def _known_target(instance_dir: Path, entry: dict[str, Any]) -> Path | None:
@@ -1074,6 +1087,26 @@ def materialize_secrets(
     return tuple(results)
 
 
+def _runtime_env_target(instance_dir: Path) -> Path:
+    path = role_env.installation_runtime_env_path(instance_dir)
+    ambient = env_value(role_env.RUNTIME_ENV_FILE_ENV, nonempty=True)
+    if ambient is None:
+        return path
+    names = " or ".join(role_env.RUNTIME_ENV_FILE_ENVS)
+    override = Path(ambient).expanduser().resolve()
+    if override != path.resolve():
+        raise SecretStoreStateError(
+            f"{names} names {ambient}, but {INSTANCE_ENV} does not bind this environment to "
+            f"{instance_dir}: unset the override to use {path}"
+        )
+    if override.parent != instance_dir.resolve() and (override.parent / INSTANCE_CONFIG_NAME).exists():
+        raise SecretStoreStateError(
+            f"{names} names {ambient}, the file of another installation: unset the override, or "
+            f"drop --runtime-env, to use {instance_dir / 'runtime.env'}"
+        )
+    return path
+
+
 def materialize_path(instance_dir: Path, entry: dict[str, Any]) -> Path:
     """Resolve one catalog entry's materialization target to a path.
 
@@ -1084,23 +1117,12 @@ def materialize_path(instance_dir: Path, entry: dict[str, Any]) -> Path:
     instruction = entry.get("materialize") or {}
     target = instruction.get("target")
     if target == MATERIALIZE_RUNTIME_ENV:
-        path = role_env.installation_runtime_env_path(instance_dir)
-        ambient = env_value(role_env.RUNTIME_ENV_FILE_ENV, nonempty=True)
-        if ambient is None:
-            return path
-        names = " or ".join(role_env.RUNTIME_ENV_FILE_ENVS)
-        override = Path(ambient).expanduser().resolve()
-        if override != path.resolve():
-            raise SecretStoreStateError(
-                f"{names} names {ambient}, but {INSTANCE_ENV} does not bind this environment to "
-                f"{instance_dir}: unset the override to use {path}"
-            )
-        if override.parent != instance_dir.resolve() and (override.parent / INSTANCE_CONFIG_NAME).exists():
-            raise SecretStoreStateError(
-                f"{names} names {ambient}, the file of another installation: unset the override, or "
-                f"drop --runtime-env, to use {instance_dir / 'runtime.env'}"
-            )
-        return path
+        try:
+            return _runtime_env_target(instance_dir)
+        except SecretStoreError:
+            raise
+        except (OSError, RuntimeError) as exc:
+            raise SecretStoreStateError(f"the runtime env override cannot be used here: {exc}") from None
     if target == MATERIALIZE_FILE:
         try:
             path = Path(str(instruction.get("path", ""))).expanduser()
@@ -1400,6 +1422,13 @@ def _assert_one_secret_per_line(path: Path, entries: list[dict[str, Any]]) -> No
         seen[order] = entry["id"]
 
 
+def _is_store_file(instance_dir: Path, path: Path) -> bool:
+    """Whether a target is the store's own: its key, catalog, key parameters, values or undo journal."""
+    root = os.path.realpath(secrets_dir(instance_dir))
+    relative = Path(os.path.relpath(os.path.realpath(path), root))
+    return relative.parts[0] in {KEY_NAME, CATALOG_NAME, KEY_PARAMS_NAME, VALUES_DIRNAME, UNDO_DIR}
+
+
 def _assert_writable_target(instance_dir: Path, path: Path) -> None:
     """Refuse a target the snapshot export would copy, or that is not a plain file."""
     try:
@@ -1414,8 +1443,8 @@ def _assert_writable_target(instance_dir: Path, path: Path) -> None:
         relative = path.resolve().relative_to(instance_dir.resolve())
     except ValueError:
         return
-    if relative.parts[:1] == (SECRETS_DIR_NAME,):
-        raise SecretStoreStateError(f"materialization target {relative} lies inside the secret store itself")
+    if _is_store_file(instance_dir, path):
+        raise SecretStoreStateError(f"materialization target {relative} is a file of the secret store itself")
     if is_exported(relative.as_posix()):
         raise SecretStoreError(
             f"materialization target {relative} is a live-root path the snapshot export copies; "

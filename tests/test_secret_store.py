@@ -1156,17 +1156,51 @@ class RemoveCase(EnvStoreCase):
             last = remove_secret(self.instance_dir, secret_id="example_api_token", actor="t")
             self.assertEqual(last.leftover, own)
 
-    def test_no_target_inside_the_store_is_written_or_deleted(self) -> None:
+    def test_a_file_that_cannot_be_inspected_is_named_and_removal_goes_on(self) -> None:
+        for secret_id, path in (("far", "/far/x.env"), ("near", "near.env")):
+            set_secret(
+                self.instance_dir, secret_id=secret_id, value=b"v", scope="installation", purpose="p", actor="t",
+                environment=secret_id.upper(), materialize={"target": "file", "path": path},
+            )
+        (self.instance_dir / "near.env").write_text("NEAR=v\n", encoding="utf-8")
+        with mock.patch.dict(os.environ, {"UMMANU_RUNTIME_ENV_FILE": "~no-such-user-here/r.env"}):
+            near = remove_secret(self.instance_dir, secret_id="near", actor="t")
+        self.assertEqual(near.leftover, self.instance_dir / "near.env")
+        is_file = Path.is_file
+
+        def closed_directory(path: Path) -> bool:
+            if path == Path("/far/x.env"):
+                raise PermissionError("denied")
+            return is_file(path)
+
+        with mock.patch.object(Path, "is_file", autospec=True, side_effect=closed_directory):
+            far = remove_secret(self.instance_dir, secret_id="far", actor="t")
+        self.assertEqual(far.leftover, Path("/far/x.env"))
+
+    def test_a_file_an_override_hides_is_not_deleted_under_another_secret(self) -> None:
+        own = self.instance_dir / "runtime.env"
+        own.write_text(LIVE_RUNTIME_ENV, encoding="utf-8")
+        set_secret(
+            self.instance_dir, secret_id="a", value=b"v", scope="installation", purpose="p", actor="t",
+            environment="A", materialize={"target": "file", "path": "runtime.env"},
+        )
+        with self.assertRaisesRegex(SecretStoreStateError, "still holds other secrets"):
+            remove_secret(self.instance_dir, secret_id="a", actor="t", delete_file=True)
+        self.assertTrue(own.exists())
+
+    def test_no_file_of_the_store_is_written_named_or_deleted_as_a_target(self) -> None:
         set_secret(
             self.instance_dir, secret_id="bad", value=b"v", scope="installation", purpose="p", actor="t",
             environment="BAD", materialize={"target": "file", "path": f"secrets/{KEY_NAME}"},
         )
         before = self.store_state()
-        with self.assertRaisesRegex(SecretStoreStateError, "inside the secret store"):
+        with self.assertRaisesRegex(SecretStoreStateError, "file of the secret store"):
             secret_store.materialize_secrets(self.instance_dir, target="file")
-        with self.assertRaisesRegex(SecretStoreStateError, "inside the secret store"):
+        with self.assertRaisesRegex(SecretStoreStateError, "file of the secret store"):
             remove_secret(self.instance_dir, secret_id="bad", actor="t", delete_file=True)
         self.assertEqual(self.store_state(), before)
+        self.assertIsNone(remove_secret(self.instance_dir, secret_id="bad", actor="t").leftover)
+        self.assertTrue((self.instance_dir / "secrets" / KEY_NAME).exists())
 
     def test_two_spellings_of_one_file_count_as_one_target(self) -> None:
         for secret_id, path in (("one", "out/x.env"), ("two", "out/../out/x.env")):
@@ -1875,6 +1909,11 @@ class SecretCliCase(SecretStoreCase):
         generate.assert_not_called()
         self.assertEqual(code, 3)
         self.assertIn("incomplete", json.loads(out)["message"])
+
+    def test_the_check_before_the_phrase_leaves_no_file_behind(self) -> None:
+        before = sorted(self.instance_dir.rglob("*"))
+        secret_store.check_no_store(self.instance_dir)
+        self.assertEqual(sorted(self.instance_dir.rglob("*")), before)
 
     def test_init_goes_on_after_an_earlier_init_was_killed_half_way(self) -> None:
         killed = Path(self.tmpdir.name) / "killed"
