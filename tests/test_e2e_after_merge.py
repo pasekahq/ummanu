@@ -37,7 +37,7 @@ from ummanu.dispatch.state import new_attempt_id, now_rfc3339
 from ummanu.dispatch.types import HostError
 from ummanu.po.store import PoStore
 from ummanu.sprints import SprintReader, SprintWriter
-from ummanu.tasks import TaskError, is_significant_card_event
+from ummanu.tasks import TaskError, TaskWriter, is_significant_card_event
 from ummanu.webproto.sprint_waits import card_waits
 
 SPRINT = "sprint:1031"
@@ -1094,6 +1094,52 @@ class BudgetTests(AfterMergeFixture, unittest.TestCase):
         self.assertEqual(self.mark(late)["waiting_on"], decision["ref"])
         self.assertEqual(len(self.comments_on(decision["ref"], f"- {late} waits")), 1)
         self.assertFalse(any(e.event_class == "needs_owner" for e in OwnerEventStore(self.board.credentials).events()))
+
+    def test_a_card_that_merges_again_joins_the_same_decision_again(self) -> None:
+        self.spend_sprint(3)
+        self.three_merged_in_one_run()
+        self.am_tick()
+        [decision] = [card for card in self.reader.list() if card.get("type") == "decision"]
+        late = self.done_card()
+        self.on_main(_sha("d"), _sha("e"))
+        self.merge(late, _sha("d"))
+        self.am_tick()
+        self.board.move(self.board.key_of(decision["ref"]), "in_progress")
+        self.writer.complete(
+            role="po",
+            actor="po",
+            reference=decision["ref"],
+            kind="decision",
+            body="## Decision\n\nNo more runs.\n\n## How to verify\n\n`ummanu task show`\n",
+            request_id="po-complete",
+        )
+        self.am_tick()
+        self.assertEqual((self.mark(late)["state"], self.pending()), ("declined", []))
+
+        self.merge(late, _sha("e"))
+        for _ in range(3):
+            self.assertNotIn("e2e-after-merge-failed", [item["action"] for item in self.am_tick()])
+
+        joined = self.comments_on(decision["ref"], f"{late} (")
+        self.assertEqual([_sha("d") in joined[0], _sha("e") in joined[1], len(joined)], [True, True, 2])
+        self.assertEqual((self.mark(late)["state"], self.pending()), ("declined", []))
+
+    def test_a_store_that_failed_once_keeps_the_paid_run(self) -> None:
+        cards = self.three_merged_in_one_run()
+        real, failures = TaskWriter.create, [TaskError("backend_unavailable", "no", 1)]
+
+        def create(writer: TaskWriter, **fields: Any) -> dict[str, Any]:
+            if failures and fields.get("task_type") == "wait":
+                raise failures.pop()
+            return real(writer, **fields)
+
+        with mock.patch.object(TaskWriter, "create", create):
+            self.am_tick()
+            self.assertEqual(failures, [])
+            self.am_tick()
+        run = self.run_of(cards[-1])
+        self.assertEqual((bool(run.closing), bool(run.wait_ref)), (False, True))
+        self.assertEqual(len(self.host.dispatches), 1)
 
     def test_a_spent_sprint_budget_dispatches_nothing_and_names_every_covered_card(self) -> None:
         self.spend_sprint(3)

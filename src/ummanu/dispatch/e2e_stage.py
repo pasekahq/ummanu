@@ -9,6 +9,7 @@ the run budget are in docs/protocols/e2e.md; `after_merge` projects use `dispatc
 
 from __future__ import annotations
 
+import hashlib
 import secrets
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -479,6 +480,32 @@ def _identify(
     )
 
 
+def store_failed(exc: TaskError) -> bool:
+    """Whether a store did not take a write that it may take next tick, under the same request id.
+
+    Any other refusal is about the write itself and stays.
+    """
+    return exc.code in {"backend_unavailable", "backend_error", "po_store_unavailable", "audit_pending"}
+
+
+def join_decision(runtime: Any, decision: str, ref: str, body: str) -> None:
+    """Say once on a budget decision that `ref` waits on it too.
+
+    The request id carries the text, so a repeat is a replay and the same card with another commit, title
+    or run count is a comment of its own. An id of the card alone refuses the second one on every tick.
+    """
+    said = hashlib.sha256(body.encode()).hexdigest()[:16]
+    runtime.writer.comment(
+        role="dispatcher",
+        actor=runtime.owner,
+        reference=decision,
+        body=body,
+        request_id="-".join(
+            request_token(part) for part in ("dispatcher", "e2e-budget-join", decision, ref, said)
+        ),
+    )
+
+
 def _create_wait(runtime: Any, task: dict[str, Any], state: E2eState, run: E2eRun) -> None:
     """:func:`create_run_wait` in the card's own project and sprint."""
     ref = task["ref"]
@@ -527,6 +554,8 @@ def _settle_run(
             try:
                 _create_wait(runtime, task, state, run)
             except TaskError as exc:
+                if store_failed(exc):
+                    raise
                 _close(
                     run,
                     f"The e2e run {run.run_url} was dispatched, but its wait card could not be created: "
@@ -941,6 +970,8 @@ def _await_decision(
             origin=origin,
         )
     except TaskError as exc:
+        if store_failed(exc):
+            raise
         return _block(
             runtime,
             task,
@@ -991,17 +1022,12 @@ def _decision_card(
         for ref, title, where in waiting:
             if f"- {ref} waits " in str(shown.get("description") or ""):
                 continue
-            runtime.writer.comment(
-                role="dispatcher",
-                actor=runtime.owner,
-                reference=decision,
-                body=(
-                    f"{ref} ({title}) also waits for its e2e run on {where}, and joins this decision: the "
-                    "same answer applies to it."
-                ),
-                request_id="-".join(
-                    request_token(part) for part in ("dispatcher", "e2e-budget-join", decision, ref)
-                ),
+            join_decision(
+                runtime,
+                decision,
+                ref,
+                f"{ref} ({title}) also waits for its e2e run on {where}, and joins this decision: the "
+                "same answer applies to it.",
             )
         return decision
     sprint_route = scope_ref if scope == "sprint" else ""

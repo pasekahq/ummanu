@@ -883,6 +883,24 @@ class TargetReachedTests(DispatcherCase):
         self.assertEqual(self.tick()["action"], "wait-target-reached")
         self.assertEqual(self.board.wait_state().result["summary"], "the time 2026-09-27T12:30:00Z arrived")
 
+    def test_a_state_the_card_only_passed_through_counts_from_the_creation_of_the_wait(self) -> None:
+        self.arrange(
+            spec(card="ummanu-7", states="blocked,done"), plain_doc("ummanu-7", state="validate")
+        )
+        self.board.transition("ummanu-7", "blocked", "2026-09-27T11:50:00Z")
+        self.board.transition("ummanu-7", "validate", "2026-09-27T11:55:00Z")
+        self.assertEqual(self.claim()["action"], "wait-waiting")
+        self.board.transition("ummanu-7", "blocked", "2026-09-27T12:10:00Z")
+        self.board.transition("ummanu-7", "ready", "2026-09-27T12:10:20Z")
+        self.board.transition("ummanu-7", "blocked", "2026-09-27T12:20:00Z")
+        self.board.transition("ummanu-7", "ready", "2026-09-27T12:20:20Z")
+        self.assertEqual(self.tick()["action"], "wait-target-reached")
+        result = self.board.wait_state().result
+        self.assertEqual(
+            result["fact"], {"ref": "ummanu-7", "state": "blocked", "entered_at": "2026-09-27T12:10:00Z"}
+        )
+        self.assertEqual(result["summary"], "ummanu-7 reached blocked at 2026-09-27T12:10:00Z and is now ready")
+
     def test_the_first_terminal_fact_stands(self) -> None:
         self.arrange(
             spec(returns=(f"po-session:{SESSION}",)),

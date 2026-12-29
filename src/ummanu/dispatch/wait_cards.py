@@ -395,19 +395,42 @@ def _observe_card(runtime: Any, spec: WaitSpec, state: WaitState, now: datetime)
             raise _Unreachable(f"card {target.ref} does not exist") from None
         raise _Transient(f"card {target.ref} could not be read: {exc.message}") from None
     column = str(card.get("state") or "")
+    # The first entry since the wait was created counts, also when the card has left the state again: a
+    # tick may come too late to see it there.
+    reached, entered = _first_entry(runtime, spec)
+    if not reached:
+        if column not in target.states:
+            _observed(state, f"{target.ref} is {column}", now)
+            return None
+        reached, entered = column, _entered_at(runtime, target.ref, column)
+    summary = f"{target.ref} reached {reached}"
     if column not in target.states:
-        _observed(state, f"{target.ref} is {column}", now)
-        return None
-    summary = f"{target.ref} reached {column}"
+        summary += f" at {entered} and is now {column}"
     _observed(state, summary, now)
-    entered = _entered_at(runtime, target.ref, column)
     return _Candidate(
         TARGET_REACHED,
-        {"ref": target.ref, "state": column, "entered_at": entered},
+        {"ref": target.ref, "state": reached, "entered_at": entered},
         summary,
         "",
         happened_at=entered,
     )
+
+
+def _first_entry(runtime: Any, spec: WaitSpec) -> tuple[str, str]:
+    """The first of the target states the card entered after the wait was created, and when; or empty."""
+    try:
+        events = runtime.audit.events(spec.target.ref)
+    except TaskError:
+        return "", ""
+    created = parse_utc(spec.created_at, "created_at")
+    for event in events:
+        moved = recorded_card_transition(event)
+        if moved is None or moved[1] not in spec.target.states:
+            continue
+        entered = str(event.get("occurred_at") or "")
+        if entered and not _not_after(entered, created):
+            return moved[1], entered
+    return "", ""
 
 
 def _entered_at(runtime: Any, reference: str, column: str) -> str:

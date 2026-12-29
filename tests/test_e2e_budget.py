@@ -298,6 +298,18 @@ class SprintBudgetStageTests(BudgetStageFixture, unittest.TestCase):
         self.assertEqual(shown_sprint["e2e"]["summary"], "e2e: 3 of 3")
         self.assertEqual(shown_sprint["e2e"]["cards"], [OTHER, THIRD])
 
+    def test_a_store_that_failed_once_does_not_block_the_card_that_needs_a_decision(self) -> None:
+        self.arrange()
+        self.add_code_card(OTHER)
+        self.spend_on_other("1", "2", "3")
+        self.to_green_review()
+        failed = TaskError("backend_unavailable", "no", 1)
+        with mock.patch.object(TaskWriter, "create", side_effect=failed), contextlib.suppress(TaskError):
+            self.tick()
+        self.assertEqual(self.card()["state"], "review")
+        self.assertEqual(self.tick()["action"], "e2e-budget-waiting")
+        self.assertEqual(len(self.decisions()), 1)
+
     def test_a_raise_on_the_owner_s_answer_lets_the_waiting_cards_dispatch_next_tick(self) -> None:
         decision = self.spent_with_a_pending_decision()
         self.hand_to_owner(decision)

@@ -69,7 +69,9 @@ from ummanu.dispatch.e2e_stage import (
     _standing_refusal,
     create_run_wait,
     identify_run,
+    join_decision,
     stage_request_id,
+    store_failed,
     utcnow,
 )
 from ummanu.dispatch.github_ci import name_with_owner as _name_with_owner
@@ -945,6 +947,8 @@ def _settle(
                 try:
                     _create_wait(runtime, project, carrier_ref, state, run)
                 except TaskError as exc:
+                    if store_failed(exc):
+                        raise
                     _close(
                         run,
                         f"The run {run.run_url} was dispatched, but its wait card could not be created: "
@@ -1681,15 +1685,12 @@ def _batch_decision(
         shown = runtime.reader.show(decision)
         for ref in by_ref:
             if f"- {ref} waits " not in str(shown.get("description") or ""):
-                runtime.writer.comment(
-                    role="dispatcher",
-                    actor=runtime.owner,
-                    reference=decision,
-                    body=_cap_line(ref, tasks[ref], str(by_ref[ref]["merge_sha"]), [])
+                join_decision(
+                    runtime,
+                    decision,
+                    ref,
+                    _cap_line(ref, tasks[ref], str(by_ref[ref]["merge_sha"]), [])
                     + "\n\nIt joins the batch: the same disposition applies to it.",
-                    request_id="-".join(
-                        request_token(part) for part in ("dispatcher", "e2e-budget-join", decision, ref)
-                    ),
                 )
         return decision
     commands = [
@@ -1949,19 +1950,12 @@ def _join(
                 ],
             )
         else:
-            runtime.writer.comment(
-                role="dispatcher",
-                actor=runtime.owner,
-                reference=str(wait["decision"]),
-                body=(
-                    _cap_line(ref, task, str(entry["merge_sha"]), [])
-                    + "\n\nIt merged while this decision is open and joins the batch: the same answer applies "
-                    "to it."
-                ),
-                request_id="-".join(
-                    request_token(part)
-                    for part in ("dispatcher", "e2e-budget-join", str(wait["decision"]), ref)
-                ),
+            join_decision(
+                runtime,
+                str(wait["decision"]),
+                ref,
+                _cap_line(ref, task, str(entry["merge_sha"]), [])
+                + "\n\nIt merged while this decision is open and joins the batch: the same answer applies to it.",
             )
         _remark(
             runtime,

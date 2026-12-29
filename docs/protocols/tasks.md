@@ -565,7 +565,8 @@ of the outcome and the fact), before anything is delivered, and it is never over
 
 - `target_reached`: the run completed, whatever its conclusion; a run concluding `failure` is still
   `target_reached`, and the result carries the conclusion, `html_url` and timestamps. For a card, the
-  state it reached; for a time, the time;
+  first of the target states it entered since the wait was created, by the card's audit, also when it has
+  left that state again, else the target state it stands in; for a time, the time;
 - `cancelled`: the card carries a cancel (below);
 - `source_unreachable`: GitHub answered 404, 410, or 403 that is not a rate limit (no access); or the
   named card does not exist. Transient errors (no answer, 5xx, 429, a 403 rate limit, a card read that

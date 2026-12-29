@@ -117,7 +117,10 @@ the adapter's deadline, the code card's sprint (none if it has none), return add
 `card:<code card>`, request id `dispatcher-e2e-wait-<dispatch id>`, so a repeat after a crash is the
 same card. The entry records its ref. The wait card is on the board and in the code card's `task show`.
 No other poller exists: the wait card reads the run, and the stage reads only the wait's frozen result,
-copying it into the entry.
+copying it into the entry. A store that does not take the wait card (`backend_unavailable`,
+`backend_error`, `po_store_unavailable`, `audit_pending`) leaves the run open, and the next tick creates
+the card under the same request id; any other refusal closes the run and Blocks the card. The decision
+card of a spent budget follows the same rule.
 
 **Outcomes.**
 
@@ -188,8 +191,9 @@ The waiting card is not Blocked. It stays in its column (CI or Review, or Assess
 and its entry records `budget_wait` (`decision`, `generation`, `scope`, `since`); `task show` carries
 `e2e.mark`: `e2e: budget spent, waiting on <decision>`, and the tick outcome is `e2e-budget-waiting`
 with `decision` and `mark`. A card that reaches the stage while the budget is still spent joins the
-same decision with one dispatcher comment on it (`dispatcher-e2e-budget-join-<decision>-<card>`); no
-second decision is cut. Each tick the stage re-checks a waiting card first, without reading the gate:
+same decision with one dispatcher comment on it
+(`dispatcher-e2e-budget-join-<decision>-<card>-<digest of the comment>`, so a card that comes back with
+another commit joins again); no second decision is cut. Each tick the stage re-checks a waiting card first, without reading the gate:
 
 - a run is available again (the budget was raised): the mark is cleared, and the stage reads the gate
   and charges the next run as usual. When a raise was spent by other cards first, the card's next

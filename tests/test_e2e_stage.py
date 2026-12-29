@@ -12,6 +12,7 @@ The declaration's own reading and the adapter schema are unit tests in `tests/te
 
 from __future__ import annotations
 
+import contextlib
 import json
 import unittest
 from datetime import UTC, datetime, timedelta
@@ -38,7 +39,7 @@ from ummanu.board.owner_events import OwnerEventStore
 from ummanu.board.wait_card import wait_spec, wait_state
 from ummanu.dispatch import e2e_stage
 from ummanu.dispatch.gate_receipt import ReconcileRefusal
-from ummanu.tasks import TaskWriter
+from ummanu.tasks import TaskError, TaskWriter
 
 
 def setUpModule() -> None:
@@ -434,6 +435,24 @@ class E2eStageTests(E2eStageFixture, unittest.TestCase):
         [wait] = self.wait_cards()
         self.assertEqual(e2e_state(self.card()).runs[0].wait_ref, wait["ref"])
         self.assertEqual(len(self.host.dispatches), 1)
+
+    def wait_create_fails_once(self, code: str) -> dict[str, Any]:
+        self.arrange()
+        self.to_green_review()
+        failure = TaskError(code, "no", 1)
+        with mock.patch.object(TaskWriter, "create", side_effect=failure), contextlib.suppress(TaskError):
+            self.tick()
+        return self.tick()
+
+    def test_a_store_that_failed_once_keeps_the_paid_run(self) -> None:
+        again = self.wait_create_fails_once("backend_unavailable")
+        self.assertEqual(again["action"], "e2e-waiting", again)
+        self.assertEqual([card["ref"] for card in self.wait_cards()], [self.wait_ref()])
+        self.assertEqual(len(self.host.dispatches), 1)
+
+    def test_a_refused_wait_card_ends_the_run(self) -> None:
+        self.wait_create_fails_once("validation")
+        self.assertBlockedAsInfrastructure({"status": "blocked"}, "its wait card could not be created")
 
     def test_a_restart_while_the_run_is_pending_continues_the_card(self) -> None:
         self.to_waiting()
