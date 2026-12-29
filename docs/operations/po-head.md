@@ -412,8 +412,8 @@ the same way with their `closed_at` instead of state and turn, and links back to
 page names its model and effort beside its title and shows the owner's messages, the PO head's final answers
 and each turn's state (`running`, `completed`, `failed` or `interrupted` with its reason), newest first,
 under a message box (Enter sends, Shift+Enter inserts a newline; the form goes out once until its turn
-updates the page; a send during an image upload waits for it, and is dropped with the reason when an image
-is lost). **Every control is one row under that box, never at the end of the feed**, which the
+updates the page; a send during an image upload waits for it, and is taken back when the message is
+changed meanwhile or an image is lost). **Every control is one row under that box, never at the end of the feed**, which the
 newest-first order puts behind the whole scroll: `send` opens the row, and at its far end, set apart from
 `send`, come `stop turn` while a turn runs, `close` while none does, and `new session` always. `close` and
 `new session` are forms of their own and HTML has no nested form, so they stand beside the message form and

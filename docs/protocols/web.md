@@ -20,8 +20,8 @@ the literal resolved address is bound. External access goes only through the gua
 ([below](#publishing-the-pipeline-the-guarded-front)). Pages call operations in-process, so there is no
 second internal HTTP surface.
 
-HTTP/1.1 requests accept at most 64 KiB of body (512 KiB on the PO message route, whose form checks the
-size before it is sent, and 10 MiB on the PO image route) with one decimal
+HTTP/1.1 requests accept at most 64 KiB of body (512 KiB on the PO message route, whose session page
+checks the size before sending, and 10 MiB on the PO image route) with one decimal
 `Content-Length`; `Transfer-Encoding`, ambiguous or malformed lengths and a body shorter than its
 declared length are refused with 400, oversized bodies with 413. Every framing or size refusal closes
 the connection and advertises `Connection: close`, so unread body bytes cannot become another request.

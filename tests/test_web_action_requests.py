@@ -88,10 +88,22 @@ const afterLoss = {sent: sent.length, status: status()};
 paste('late.png');
 enter();
 enter();
-const during = {sent: sent.length, status: status()};
-uploads[2].store('late.png');
+draft.dispatchEvent(new Event('input'));
+uploads[2].store('changed.png');
 await settle();
-return {afterLoss, during, sent};
+const changed = {sent: sent.length, status: status()};
+document.querySelector('#po-attached li:last-child button').click();
+paste('stuck.png');
+document.querySelector('#po-attached li:last-child button').click();
+uploads[3].fail();
+await settle();
+paste('late.png');
+enter();
+enter();
+const during = {sent: sent.length, status: status()};
+uploads[4].store('late.png');
+await settle();
+return {afterLoss, changed, during, sent};
 """
 )
 
@@ -148,6 +160,7 @@ class ComposerTests(unittest.TestCase):
         answer = self.probe(UPLOAD_PROBE)
         self.assertEqual(answer["afterLoss"]["sent"], 0)
         self.assertIn("the message was not sent", answer["afterLoss"]["status"])
+        self.assertEqual(answer["changed"]["sent"], 0)
         self.assertEqual(answer["during"]["sent"], 0)
         self.assertIn("when the image is uploaded", answer["during"]["status"])
         self.assertEqual(

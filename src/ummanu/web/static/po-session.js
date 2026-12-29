@@ -52,6 +52,13 @@ if (form && draft) {
     form.requestSubmit();
   });
 }
+// A waiting send is for the message as it stood: changing it takes the send back.
+function release() {
+  if (!held) return;
+  held = false;
+  say('the message changed and was not sent; send it again when it is ready');
+}
+if (draft) draft.addEventListener('input', release);
 function say(text) { if (status) status.textContent = text; }
 // A picked or pasted image is uploaded at once; the service answers its stored name, and the form sends
 // that name beside the text. Only the name travels with the message, never the bytes.
@@ -61,26 +68,29 @@ function attachedCount() { return attached ? attached.querySelectorAll('input[na
 // The image's list item stands there from the start of its upload.
 async function attach(file) {
   const item = document.createElement('li');
-  item.textContent = 'uploading ' + (file.name || 'image') + '...';
+  const stop = new AbortController();
+  const remove = document.createElement('button');
+  remove.type = 'button'; remove.className = 'quiet'; remove.textContent = 'remove';
+  remove.addEventListener('click', () => { stop.abort(); item.remove(); release(); });
+  const started = 'uploading ' + (file.name || 'image') + '...';
+  item.append(started, remove);
   attached.append(item);
-  say(item.textContent);
+  say(started);
   let answer;
   try {
     const response = await fetch('/po/sessions/' + encodeURIComponent(SESSION) + '/attachments', {
-      method: 'POST', body: file, headers: { 'Content-Type': file.type },
+      method: 'POST', body: file, headers: { 'Content-Type': file.type }, signal: stop.signal,
     });
     answer = await response.json();
+    if (stop.signal.aborted) return;
     if (!response.ok) { item.remove(); lost = 'the image was not attached: ' + ((answer.error && answer.error.message) || response.status); return; }
-  } catch (error) { item.remove(); lost = 'the image was not attached: ' + ((error && error.message) || 'network error'); return; }
+  } catch (error) { if (stop.signal.aborted) return; item.remove(); lost = 'the image was not attached: ' + ((error && error.message) || 'network error'); return; }
   if (attached.querySelector('input[value="' + answer.name + '"]')) { item.remove(); say('this image is already attached'); return; }
   const source = '/po/sessions/' + encodeURIComponent(SESSION) + '/attachments/' + encodeURIComponent(answer.name);
   const field = document.createElement('input');
   field.type = 'hidden'; field.name = 'attachment'; field.value = answer.name;
   const image = document.createElement('img');
   image.className = 'po-thumb'; image.src = source; image.alt = 'attached image';
-  const remove = document.createElement('button');
-  remove.type = 'button'; remove.className = 'quiet'; remove.textContent = 'remove';
-  remove.addEventListener('click', () => item.remove());
   item.replaceChildren(field, image, remove);
   say('image attached');
 }
