@@ -17,9 +17,7 @@ from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
-from ummanu.board.sql_connection import in_transaction
 from ummanu.dispatch.types import HostError
-from ummanu.kernel.errors import TaskError
 
 _locks: dict[str, threading.RLock] = {}
 _guard = threading.Lock()
@@ -42,6 +40,16 @@ BOARD_LOCK_WAIT = 30.0
 
 class Deferred(HostError):
     """The automatic replay's allowance ran out: nothing past this point was attempted or proved."""
+
+
+class LockWaitExpired(HostError):
+    """A bounded wait for a file lock ran out; `SqlConnectionMixin.transaction` names it to its caller."""
+
+    def __init__(self, what: str) -> None:
+        super().__init__(
+            f"another process held {what} for {BOARD_LOCK_WAIT:g} s; nothing was written, "
+            "repeat the same request id"
+        )
 
 
 class Allowance:
@@ -109,6 +117,16 @@ def _check(what: str) -> None:
         raise allowance.defer(what)
 
 
+@contextlib.contextmanager
+def board_transaction() -> Iterator[None]:
+    """Mark this thread as holding an open board transaction, so `_wait` bounds its waits for files."""
+    _held.transactions = getattr(_held, "transactions", 0) + 1
+    try:
+        yield
+    finally:
+        _held.transactions -= 1
+
+
 def _wait(
     what: str, acquire: Callable[[bool], bool], *, blocking: bool = True, publication: bool = False
 ) -> None:
@@ -121,13 +139,13 @@ def _wait(
     """
     allowance = _ALLOWANCE.get()
     if allowance is None and blocking:
-        if not in_transaction():
+        if not getattr(_held, "transactions", 0):
             acquire(True)
             return
         deadline = time.monotonic() + BOARD_LOCK_WAIT
         while not acquire(False):
             if time.monotonic() >= deadline:
-                raise _lock_wait_refusal(what)
+                raise LockWaitExpired(what)
             time.sleep(_LOCK_POLL)
         return
     while not acquire(False):
@@ -141,15 +159,6 @@ def _wait(
         time.sleep(min(_LOCK_POLL, left))
 
 
-def _lock_wait_refusal(what: str) -> TaskError:
-    return TaskError(
-        "backend_unavailable",
-        f"another process held {what} for {BOARD_LOCK_WAIT:g} s; nothing was written, "
-        "repeat the same request id",
-        1,
-    )
-
-
 @contextlib.contextmanager
 def locks_in_order(locks: Iterable[tuple[str, contextlib.AbstractContextManager[Any]]]) -> Iterator[None]:
     """Hold every named lock, taken in the given order within one `BOARD_LOCK_WAIT`."""
@@ -160,7 +169,7 @@ def locks_in_order(locks: Iterable[tuple[str, contextlib.AbstractContextManager[
                 try:
                     held.enter_context(lock)
                 except Deferred:
-                    raise _lock_wait_refusal(f"the lock of {name}") from None
+                    raise LockWaitExpired(f"the lock of {name}") from None
         finally:
             _ALLOWANCE.reset(token)
         yield

@@ -35,7 +35,7 @@ from ummanu.board.sprint_write import SprintMutationReceipt, SprintReopenIntent,
 from ummanu.board.task_protocol.rows import _digest, _now
 from ummanu.board.tick_snapshot import select_cards
 from ummanu.dispatch.cleanup_journal import CleanupJournal
-from ummanu.dispatch.ownership import locks_in_order, reference_lock
+from ummanu.dispatch.ownership import LockWaitExpired, locks_in_order, reference_lock
 from ummanu.kernel.errors import TaskError
 from ummanu.sprint_observer import encode_observer
 from ummanu.tasks import TaskReader, TaskWriter
@@ -63,11 +63,13 @@ def _close_with_locks(writer: Any, reference: str, **close: Any) -> dict[str, An
     """
     held: SprintCloseLocks | None = None
     for _attempt in range(_CLOSE_ATTEMPTS):
-        with locks_in_order(_close_locks(writer, held)):
-            try:
+        try:
+            with locks_in_order(_close_locks(writer, held)):
                 return writer._close_atomic(reference=reference, held=held, **close)
-            except SprintCloseLocks as needed:
-                held = needed
+        except SprintCloseLocks as needed:
+            held = needed
+        except LockWaitExpired as exc:
+            raise TaskError("backend_unavailable", str(exc), 1) from None
     raise TaskError(
         "backend_unavailable",
         f"cards kept arriving in {reference} while it was being closed; nothing was written, "
