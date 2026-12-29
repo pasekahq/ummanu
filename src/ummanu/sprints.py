@@ -1252,7 +1252,7 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
             event["backend"]["revision"] = "updated_at:" + (sprint.updated_at or "unknown")
             self.transactions.save(document)
             self.transactions.complete(document)
-            publish_sprint_reservations(self.client, self.data_dir, self.reader, reference)
+            publish_sprint_reservations(self.client, self.data_dir, self.reader, sprint.admission())
             return SprintMutationReceipt(SPRINT_CREATED, str(event["event_id"])).to_document(sprint_document)
         except TaskError:
             raise
@@ -2248,7 +2248,7 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
         request_id = str(event["request_id"])
         self.audit.stage(request_id, event)
         event_id = self.audit.append(request_id, event)
-        publish_sprint_reservations(self.client, self.data_dir, self.reader, sprint.ref)
+        publish_sprint_reservations(self.client, self.data_dir, self.reader, sprint.admission())
         return SprintMutationReceipt(kind, event_id).to_document(sprint_document)
 
     def _committed(self, kind: str, event: dict[str, Any]) -> dict[str, Any]:
@@ -2265,7 +2265,7 @@ class SprintWriter(SprintSettingsMixin, SprintDodMixin, SprintBudgetMixin, Sprin
         event["backend"]["revision"] = "updated_at:" + (sprint.updated_at or "unknown")
         self.audit.stage(str(event["request_id"]), event)
         event_id = self.audit.append(str(event["request_id"]), event)
-        publish_sprint_reservations(self.client, self.data_dir, self.reader, sprint.ref)
+        publish_sprint_reservations(self.client, self.data_dir, self.reader, sprint.admission())
         return SprintMutationReceipt(kind, event_id).to_document(sprint_document)
 
     def _event(

@@ -12,6 +12,7 @@ from ummanu.board import owner_events, sprint_dod
 from ummanu.board.card_transitions import CardTransitionForbidden, card_transition
 from ummanu.board.models import CardState, IssueKind, IssuePriority, SprintState
 from ummanu.board.roles import Role
+from ummanu.board.sprint_admission import SprintAdmission
 from ummanu.board.sprint_close import (
     SprintCloseConflict,
     SprintCloseDecisions,
@@ -599,7 +600,8 @@ class SprintLifecycleMixin:
             raise TaskError(
                 "audit_pending", "sprint close is pending repair; retry with the same request id", 4
             ) from None
-        publish_sprint_reservations(self.client, self.data_dir, self.reader, str(event["ref"]))
+        closed = SprintAdmission.from_document(self.reader.show(str(event["ref"]), include_cards=False))
+        publish_sprint_reservations(self.client, self.data_dir, self.reader, closed)
         return self._close_result(event)
 
     def _close_declared_issues(
@@ -1002,7 +1004,7 @@ class SprintLifecycleMixin:
             event["backend"]["revision"] = "updated_at:" + (sprint.updated_at or "unknown")
             self.transactions.save(document)
             self.transactions.complete(document)
-            publish_sprint_reservations(self.client, self.data_dir, self.reader, reference)
+            publish_sprint_reservations(self.client, self.data_dir, self.reader, sprint.admission())
             return SprintMutationReceipt(SPRINT_REOPENED, str(event["event_id"])).to_document(sprint_document)
         except TaskError:
             raise

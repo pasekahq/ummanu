@@ -46,7 +46,7 @@ class SprintCloseBackendTests(SprintFixture):
         )
         self.assertEqual([tuple(row) for row in stored], [("resolved", "shipped", "second")])
 
-    def test_a_rolled_back_close_or_reopen_leaves_the_index_as_it_was(self) -> None:
+    def test_a_rolled_back_close_leaves_the_project_reserved(self) -> None:
         with (
             mock.patch.object(self.writer, "_close_result", side_effect=OSError("store lost")),
             self.assertRaisesRegex(TaskError, "rolled back"),
@@ -56,25 +56,28 @@ class SprintCloseBackendTests(SprintFixture):
         self.assertEqual(active_sprint_projects(self.tmp.name), {"ummanu": [self.ref]})
         self.close("closed")
         self.assertEqual(active_sprint_projects(self.tmp.name), {})
-        with (
-            mock.patch(
-                "ummanu.board.sprint_protocol.lifecycle.SprintMutationReceipt",
-                side_effect=OSError("store lost"),
-            ),
-            self.assertRaises(TaskError),
-        ):
-            self.reopen("lost-reopen")
-        self.assertEqual(self.writer.reader.show(self.ref)["status"], "closed")
-        self.assertEqual(active_sprint_projects(self.tmp.name), {})
 
-    def test_an_index_that_cannot_be_written_after_the_commit_is_rebuilt_by_the_next_guard(self) -> None:
+    def test_an_open_sprint_is_indexed_even_when_nothing_runs_after_the_commit(self) -> None:
         self.close("closed")
-        with mock.patch.object(reservations, "_write_guard_index", side_effect=OSError("disk full")):
+        with mock.patch.object(self.client, "after_commit"):
             self.reopen("reopened")
-        self.assertEqual(self.writer.reader.show(self.ref)["status"], "open")
+        self.assertEqual(active_sprint_projects(self.tmp.name), {"ummanu": [self.ref]})
+
+    def test_a_write_over_an_unreadable_index_leaves_the_rebuild_to_the_guard(self) -> None:
+        (Path(self.tmp.name) / reservations._GUARD_INDEX).write_text("not json", encoding="utf-8")
+        self.writer.comment(role="po", actor="po", reference=self.ref, body="A note.")
         self.assertFalse(reservations.sprint_guard_index_initialized(self.tmp.name))
         guard = TaskWriter(self.client, data_dir=self.tmp.name)
         self.assertEqual(guard.open_sprints_reserving("ummanu"), [self.ref])
+
+    def test_a_close_that_cannot_write_the_index_stands_and_the_next_guard_releases_the_project(self) -> None:
+        with mock.patch.object(reservations, "_write_guard_index", side_effect=OSError("disk full")):
+            self.close("closed")
+        self.assertEqual(self.writer.reader.show(self.ref)["status"], "closed")
+        self.assertEqual(active_sprint_projects(self.tmp.name), {"ummanu": [self.ref]})
+        guard = TaskWriter(self.client, data_dir=self.tmp.name)
+        self.assertEqual(guard.open_sprints_reserving("ummanu"), [])
+        self.assertEqual(active_sprint_projects(self.tmp.name), {})
 
 
 class ProductArchiveBackendTests(SprintFixture):

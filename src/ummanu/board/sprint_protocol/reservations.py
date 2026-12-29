@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import os
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any
 
@@ -80,7 +80,8 @@ def _index_sprint(data_dir: str | Path, sprint: SprintAdmission | dict[str, Any]
     index = _read_guard_index(path)
     if index is None and path.exists():
         # Rebuild stale index key spaces from the board.
-        _remove_guard_index(path)
+        with _refused_in_head_sandbox():
+            path.unlink()
         return
     admission = sprint if isinstance(sprint, SprintAdmission) else SprintAdmission.from_document(sprint)
     index = (index or SprintReservationIndex()).without_sprint(admission.ref)
@@ -89,35 +90,26 @@ def _index_sprint(data_dir: str | Path, sprint: SprintAdmission | dict[str, Any]
     _write_guard_index(data_dir, index)
 
 
-def publish_sprint_reservations(client: Any, data_dir: str | Path, reader: Any, reference: str) -> None:
-    """Index one sprint's reservations as they are once the open transaction has committed.
+def publish_sprint_reservations(
+    client: Any, data_dir: str | Path, reader: Any, sprint: SprintAdmission
+) -> None:
+    """Index one sprint's reservations around the commit of the open transaction.
 
-    The row is read under the index lock, so the last of several writers records the final state. An
-    index that cannot be brought up to date is removed, and the next guard rebuilds it from the board.
+    An open sprint is added before the commit, so it is never open and missing from the index; a guard
+    checks every entry on the board, so one too many is harmless. An entry is removed only after the commit.
     """
+    if sprint.is_open:
+        update_active_sprint_projects(data_dir, sprint)
 
-    def publish() -> None:
-        try:
-            with _sprint_guard_index_lock(data_dir):
-                _index_sprint(data_dir, reader.show(reference, include_cards=False))
-        except Exception as failure:  # noqa: BLE001 - the write is committed, whatever stopped the index.
-            path = Path(data_dir) / _GUARD_INDEX
-            try:
-                _remove_guard_index(path)
-            except OSError as exc:
-                raise TaskError(
-                    "backend_error",
-                    f"the write on {reference} is committed, but the reserved-project index {path} could "
-                    f"be neither updated ({failure}) nor removed ({exc}); remove it by hand",
-                    1,
-                ) from None
+    def settle() -> None:
+        # What stays behind on a failure is one entry too many.
+        with suppress(OSError, TaskError), _sprint_guard_index_lock(data_dir):
+            if not sprint_guard_index_initialized(data_dir):
+                return  # The next guard seeds it with every open sprint.
+            # Read under the lock, so the last of several writers records the final state.
+            _index_sprint(data_dir, reader.show(sprint.ref, include_cards=False))
 
-    client.after_commit(publish)
-
-
-def _remove_guard_index(path: Path) -> None:
-    with _refused_in_head_sandbox():
-        path.unlink(missing_ok=True)
+    client.after_commit(settle)
 
 
 @contextmanager
