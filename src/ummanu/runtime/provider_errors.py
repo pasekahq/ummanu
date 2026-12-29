@@ -407,6 +407,10 @@ def _codex_turn_error(value: Any, at: float) -> ProviderError | None:
     return found
 
 
+#: The event types `_codex_turns` and `_codex_turn_open` look at; an event of any other type may be left out.
+CODEX_TURN_EVENTS = ("task_started", "task_complete", "error", "stream_error")
+
+
 def _codex_turns(events: Iterable[Any]) -> list[tuple[ProviderError | None, bool]]:
     """Each completed turn of a Codex rollout, in order: the provider error it ended on, and clean."""
     turns: list[tuple[ProviderError | None, bool]] = []

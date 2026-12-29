@@ -7,13 +7,18 @@ controls launch, delivery, stop, replacement, board state or liveness.
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
+import functools
 import hashlib
 import json
-from collections.abc import Callable, Iterable, Mapping
+import os
+from collections import OrderedDict
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from ummanu.runtime.codex_preflight import (
     EVENT_CHILD_THREAD_EDGE,
@@ -38,12 +43,25 @@ class CodexProviderSourceError(CodexFanoutPolicyError):
 
 @dataclass(frozen=True)
 class SourceLine:
-    """One physical provider event line, including the durable cursor that names it."""
+    """One physical provider event line, including the durable cursor that names it.
+
+    A journal grows to tens of megabytes and most looks need a few of its lines, so a line is hashed and
+    parsed only when asked.
+    """
 
     number: int
     raw: str
-    digest: str
-    event: Any
+
+    @functools.cached_property
+    def digest(self) -> str:
+        return hashlib.sha256(self.raw.encode("utf-8")).hexdigest()
+
+    @functools.cached_property
+    def event(self) -> Any:
+        try:
+            return json.loads(self.raw)
+        except ValueError:  # also a number json refuses to convert
+            return _malformed(self.raw)
 
 
 class CodexProviderEventIngress:
@@ -331,42 +349,124 @@ def _source_descriptor_matches_run(source: Mapping[str, Any], run: HeadRun) -> b
     return all(source.get(name) == value for name, value in expected.items())
 
 
+@dataclass(frozen=True)
+class _Reading:
+    """One journal as last read: `complete` lines and `offset` bytes end with its last newline.
+
+    `tail` is the last of those bytes: a file that still has them there has only grown.
+    """
+
+    identity: tuple[int, int, int, int]
+    offset: int
+    tail: bytes
+    complete: int
+    lines: list[SourceLine]
+
+
+_TAIL_BYTES = 4096
+#: The journals of a worker and its reviewer: one card's looks alternate between these.
+_KEPT_READINGS = 2
+_READINGS: contextvars.ContextVar[OrderedDict[Path, _Reading] | None] = contextvars.ContextVar(
+    "codex_source_readings", default=None
+)
+
+
+@contextlib.contextmanager
+def shared_source_readings() -> Iterator[None]:
+    """Let the looks inside, one tick's, share each journal's reading and add only its new end to it.
+
+    Outside, every look reads the file: a long-lived process keeps no journal in memory.
+    """
+    token = _READINGS.set(OrderedDict())
+    try:
+        yield
+    finally:
+        _READINGS.reset(token)
+
+
+def _read_lines(path: Path) -> list[SourceLine]:
+    readings = _READINGS.get()
+    # Taken out until the read succeeds, so a failed one leaves nothing to build on.
+    known = readings.pop(path, None) if readings is not None else None
+    with path.open("rb") as handle:
+        stat = os.fstat(handle.fileno())
+        identity = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+        if known is None or known.identity != identity:
+            known = _read_on(handle, identity, known, readings)
+    if readings is not None:
+        readings[path] = known
+    return known.lines
+
+
+def _read_on(
+    handle: BinaryIO,
+    identity: tuple[int, int, int, int],
+    known: _Reading | None,
+    readings: OrderedDict[Path, _Reading] | None,
+) -> _Reading:
+    """The journal up to the size in `identity`, adding to `known` when the file only grew since."""
+    size = identity[2]
+    if known is not None:
+        handle.seek(known.offset - len(known.tail))
+        if (
+            known.identity[:2] != identity[:2]
+            or known.identity[2] > size
+            or handle.read(len(known.tail)) != known.tail
+        ):
+            known = None
+            handle.seek(0)
+    while readings and len(readings) >= _KEPT_READINGS:  # before the next one is in memory too
+        readings.popitem(last=False)
+    offset, tail = (known.offset, known.tail) if known is not None else (0, b"")
+    lines = known.lines[: known.complete] if known is not None else []
+    data = handle.read(size - offset)
+    end = data.rfind(b"\n") + 1
+    lines += _numbered(data[:end], len(lines))
+    complete = len(lines)
+    lines += _numbered(data[end:], complete)
+    return _Reading(
+        identity, offset + end, (tail + data[max(0, end - _TAIL_BYTES) : end])[-_TAIL_BYTES:], complete, lines
+    )
+
+
+def _numbered(data: bytes, before: int) -> list[SourceLine]:
+    return [
+        SourceLine(number, raw) for number, raw in enumerate(data.decode("utf-8").splitlines(), before + 1)
+    ]
+
+
 def _read_source(path: Path) -> tuple[dict[str, Any], list[SourceLine]] | None:
     try:
-        raw_lines = path.read_text(encoding="utf-8").splitlines()
+        lines = _read_lines(path)
     except (OSError, UnicodeError):
         return None
-    lines: list[SourceLine] = []
-    meta: dict[str, Any] = {}
-    for number, raw in enumerate(raw_lines, 1):
-        digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
-        try:
-            event: Any = json.loads(raw)
-        except json.JSONDecodeError:
-            event = _malformed(raw)
-        lines.append(SourceLine(number=number, raw=raw, digest=digest, event=event))
-        if not isinstance(event, dict) or event.get("type") != "session_meta" or meta:
+    for line in lines:
+        if '"session_meta"' not in line.raw:
+            continue
+        event = line.event
+        if not isinstance(event, dict) or event.get("type") != "session_meta":
             continue
         payload = event.get("payload")
         payload = payload if isinstance(payload, dict) else {}
         session_id = payload.get("session_id") or payload.get("id") or event.get("session_id")
         cwd = payload.get("cwd") or event.get("cwd")
         if isinstance(session_id, str) and isinstance(cwd, str):
-            meta = {"session_id": session_id, "cwd": cwd}
-    return meta, lines
+            return {"session_id": session_id, "cwd": cwd}, lines
+    return {}, lines
 
 
 def _parent_thread(lines: Iterable[SourceLine], *, session_id: str = "") -> str:
-    parents = [
-        str(_event_view(line.event).get("thread_id") or "")
-        for line in lines
-        if _is_parent_started(_event_view(line.event))
-    ]
-    parents = [parent for parent in parents if parent]
     # The first ``thread.started`` is the root; later ones cannot rewrite it, and `_provider_events`
     # records them as unknown relations. Codex 0.147's interactive journal has no such event: there the
     # ``session_meta`` session id is the root thread id.
-    return parents[0] if parents else session_id
+    for line in lines:
+        if not any(name in line.raw for name in _PARENT_STARTED):
+            continue
+        view = _event_view(line.event)
+        parent = str(view.get("thread_id") or "")
+        if parent and _is_parent_started(view):
+            return parent
+    return session_id
 
 
 def _is_parent_anchor(event: Any, parent_thread_id: str, session_id: str) -> bool:
@@ -533,8 +633,11 @@ def _event_view(event: Any) -> Mapping[str, Any]:
     return event
 
 
+_PARENT_STARTED = ("thread.started", "thread_started")
+
+
 def _is_parent_started(event: Mapping[str, Any]) -> bool:
-    return str(event.get("type") or "") in {"thread.started", "thread_started"}
+    return str(event.get("type") or "") in _PARENT_STARTED
 
 
 def _collaboration_shaped(item_type: str) -> bool:

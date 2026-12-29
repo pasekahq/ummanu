@@ -22,6 +22,7 @@ from ummanu.board.terminal_taxonomy import (
 )
 from ummanu.board.tick_snapshot import current_snapshot, select_cards, tick_snapshot
 from ummanu.checkpoint import checkpoint_snapshot
+from ummanu.codex_provider_events import shared_source_readings
 from ummanu.dispatch import attempt_accounting
 from ummanu.dispatch.claim import claim_ready_task
 from ummanu.dispatch.cleanup import REPLAY_ALLOWANCE as CLEANUP_REPLAY_ALLOWANCE, ownership_lock
@@ -511,7 +512,7 @@ def _production_tick_work(
     auto_resume: dict[str, Any] | None,
 ) -> dict[str, Any]:
     """Own and discard the board view even when a phase raises or returns early."""
-    with tick_snapshot(runtime.reader):
+    with tick_snapshot(runtime.reader), shared_source_readings():
         return _production_tick_with_snapshot(runtime, payload, records, pause, auto_resume)
 
 

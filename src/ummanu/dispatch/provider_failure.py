@@ -30,6 +30,7 @@ from ummanu.dispatch.watchdog import reset_idle as _reset_idle
 from ummanu.head_health import HeadChoice, failure_status, failure_until, until_text
 from ummanu.runtime.head import HeadRun, HeadRunError
 from ummanu.runtime.provider_errors import (
+    CODEX_TURN_EVENTS,
     KIND_AUTH,
     ProviderError,
     claude_turn_failure,
@@ -93,7 +94,9 @@ def provider_failure_for_run(run: HeadRun, *, local_pty_root: Path | None = None
         _source, _path, _stat, lines = bound
         if not any('"task_complete"' in line.raw for line in lines):
             return _none("no turn has completed yet")
-        failure = codex_turn_failure(line.event for line in lines)
+        failure = codex_turn_failure(
+            line.event for line in lines if any(name in line.raw for name in CODEX_TURN_EVENTS)
+        )
         return _failed(run, failure) if failure is not None else _none()
     if adapter == "claude":
         transcript = _claude_bound_source(run)
