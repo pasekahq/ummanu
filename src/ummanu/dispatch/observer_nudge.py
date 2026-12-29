@@ -20,6 +20,7 @@ from ummanu.dispatch.observer_delivery import (
 )
 from ummanu.dispatch.observer_head import (
     OBSERVER_MAX_REPLACEMENTS,
+    _head_may_be_running,
     _persist_quietly,
     _set_observer_state,
     observer_ack_deadline_seconds,
@@ -193,6 +194,37 @@ def _replace_observer_for_provider_failure(
     return replaced
 
 
+def _fail_stalled_observer(
+    runtime: Any,
+    payload: dict[str, Any],
+    observers: dict[str, ObserverRecord],
+    ref: str,
+    record: ObserverRecord,
+    event: dict[str, Any],
+    reason: str,
+) -> dict[str, Any]:
+    """Replace a head whose provider cursor stands still, on the replacement budget of its batch.
+
+    The budget is the one `_fail_delivery` spends. Past it the head is held and looked at again on the wake
+    backoff, so one batch cannot take a new head every few ticks.
+    """
+    delivery = record.delivery
+    if delivery.replacements >= OBSERVER_MAX_REPLACEMENTS:
+        outcome = _defer_delivery(record, ref, reason, method="nudge")
+        # The last head spent its chance by standing still: no wake retries are left to wait for.
+        delivery.attempts = max(delivery.attempts, observer_wake_max_attempts())
+        return _hold_unreachable_observer(runtime, ref, record, outcome)
+    stalled_run = str(record.head_run.get("run_id") or "")
+    delivery.replacements += 1
+    replaced = _replace_observer_for_no_progress(
+        runtime, payload, observers, ref, record, event, reason=reason
+    )
+    if _head_may_be_running(record) and str(record.head_run.get("run_id") or "") == stalled_run:
+        # The same head is still up (no ready resource, or its stop was refused), so nothing was replaced.
+        delivery.replacements -= 1
+    return replaced
+
+
 def _adopt_precontract_unbound_observer(
     runtime: Any,
     payload: dict[str, Any],
@@ -329,14 +361,14 @@ def _wake_for_event(
             liveness.no_progress_evidence = _observer_no_progress_evidence(record, status)
             attempts = liveness.note_busy(now)
             if attempts >= CONTINUATION_NO_PROGRESS_BUSY_ATTEMPTS:
-                return _replace_observer_for_no_progress(
+                return _fail_stalled_observer(
                     runtime,
                     payload,
                     observers,
                     ref,
                     record,
                     event,
-                    reason=(
+                    (
                         "the exact observer provider cursor remained unchanged through "
                         f"{attempts} bounded no-progress observations "
                         f"({liveness.no_progress_evidence})"

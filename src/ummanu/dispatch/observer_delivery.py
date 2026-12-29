@@ -256,7 +256,7 @@ def _wait_for_busy_delivery(
 
 
 def observer_unreachable(record: ObserverRecord) -> bool:
-    """Whether the last replacement one unacknowledged batch may cost has refused its wakes too."""
+    """Whether the last replacement one unacknowledged batch may cost did not take the batch either."""
     delivery = record.delivery
     return (
         delivery.stage != DeliveryStage.IDLE
@@ -276,7 +276,7 @@ def _hold_unreachable_observer(
     """
     delivery = record.delivery
     evidence = (
-        f"{delivery.replacements} replaced heads refused the wakes of batch {delivery.delivery_id} "
+        f"{delivery.replacements} replaced heads did not take batch {delivery.delivery_id} "
         f"(through {delivery.through_event}); {delivery.wake_failures} wakes failed in total, "
         f"the last at {delivery.last_failure_method}: {delivery.last_failure_reason}"
     )

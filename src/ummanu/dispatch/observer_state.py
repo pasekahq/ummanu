@@ -64,7 +64,8 @@ class ObserverDelivery:
     held_since: float = 0.0
     deadline: float = 0.0
     attempts: int = 0
-    # Heads replaced for refusing this batch's wakes; only an acknowledgement clears it.
+    # Heads replaced for refusing this batch's wakes or for standing still over it; only an acknowledgement
+    # clears it.
     replacements: int = 0
     next_at: float = 0.0
     reason: str = ""

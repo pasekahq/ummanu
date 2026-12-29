@@ -262,7 +262,7 @@ def _sprint_verdict(
         return {
             "reason": REASON_UNREACHABLE,
             "message": (
-                f"declared observer {head} refused its wakes through every replacement it may get "
+                f"declared observer {head} did not take its events through every replacement it may get "
                 f"and waits for the owner ({record.delivery.last_failure_reason})"
             ),
             "head": head,

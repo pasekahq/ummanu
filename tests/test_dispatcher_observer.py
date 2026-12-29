@@ -433,6 +433,36 @@ class ObserverLifecycleTests(TwoOpenSprintAdmission, unittest.TestCase):
         self.runtime.production_state.save(payload)
         return Path(str(record.head_run["fanout_policy"]["provider_progress_source"]["root"]))
 
+    def launch_observers_with_a_provider_source(self) -> None:
+        """From here on every launched observer names the provider source its preflight attested."""
+
+        def preflight(head, *, role, workspace, task_ref, pid_file, run_id):
+            spec = HeadSpec.from_profile(head, self.catalog.head_profile(head))
+            run = HeadRun(
+                run_id=run_id, spec=spec, workspace=workspace, task_ref=task_ref, role=role, pid_file=pid_file
+            )
+            policy = accepted_transport_run(
+                head, role=role, workspace=workspace, task_ref=task_ref, pid_file=pid_file, run_id=run_id
+            ).fanout_policy
+            source = {
+                "version": 1,
+                "kind": "codex_session_event_jsonl",
+                "state": "unbound",
+                "root": str(self.data_dir / "codex-sessions"),
+                "baseline": [],
+                **codex_preflight.codex_provider_source_descriptor(run),
+            }
+            return run.with_fanout_policy(
+                {**policy, "provider_source_required": True, "provider_source": source}
+            )
+
+        def attested(*args, _prepare=self.host.prepare_observer, **kwargs):
+            # The run the preflight attested stands, as with the real host.
+            return {name: value for name, value in _prepare(*args, **kwargs).items() if name != "head_run"}
+
+        self.host.preflight_codex_run = preflight  # type: ignore[attr-defined]
+        self.host.prepare_observer = attested  # type: ignore[method-assign]
+
     @staticmethod
     def observer_progress(record: ObserverRecord, cursor: str) -> dict[str, str]:
         run_id, fingerprint = head_run_binding(record.head_run)
@@ -861,6 +891,75 @@ class ObserverLifecycleTests(TwoOpenSprintAdmission, unittest.TestCase):
         self.assertEqual(self.host.calls.count("stop_observer"), 1)
         self.assertNotIn("stop_observer_if_quiescent", self.host.calls)
         self.assertEqual(self.observers()["sprint:1"].launches, 2)
+
+    def _stall_every_observer(self) -> None:
+        """An open batch over heads that all stay busy while their provider cursor stands still."""
+        self.open_sprint()
+        self.board.save_metadata(12, sprint_ref="sprint:1")
+        self.runtime.production_tick()
+        self.install_observer_provider_source()
+        self.launch_observers_with_a_provider_source()
+        self.host.observer_provider_progress = lambda record: self.observer_progress(  # type: ignore[method-assign]
+            record, "cursor:stalled"
+        )
+        self.host.observer_status_result = {"last_activity": time.time(), "idle": False}
+        self.writer.comment(
+            role="dispatcher",
+            actor="dispatcher",
+            reference="ummanu-510",
+            body="card changed",
+            request_id="every-head-stalls-event",
+        )
+
+    def test_a_batch_every_head_stalls_on_stops_replacing_after_two_heads_and_stays_fenced(self) -> None:
+        self._stall_every_observer()
+        actions: list[str] = []
+        for _ in range(60):
+            actions.extend(row["action"] for row in self.actions(self.runtime.production_tick()))
+            self.expire_wake_retry()
+
+        self.assertEqual(actions.count("observer-relaunched"), 2)
+        self.assertEqual(self.host.calls.count("stop_observer"), 2)
+        self.assertEqual(self.observers()["sprint:1"].launches, 3)
+        self.assertEqual(actions[-1], "observer-unreachable")
+        # The held head is looked at again on the wake backoff, not on every tick.
+        self.runtime.production_tick()
+        held = self.runtime.production_tick()
+        self.assertEqual([row["action"] for row in self.actions(held)], ["observer-wake-deferred"])
+        [fence] = self.actions(held, "observer-fence")
+        self.assertEqual(fence["observer_reason"], "observer_unreachable")
+
+        # The last head was only slow: its resume acknowledges the batch and releases the sprint.
+        self.acknowledge_delivery(
+            {
+                "selected_step": "read board",
+                "selected_why": "card changed",
+                "rejected_alternatives": "wait",
+                "current_task": "ummanu-510",
+                "dod_state": "open",
+                "next_safe_step": "resume",
+            },
+            request_id="slow-observer-ack",
+        )
+        self.runtime.production_tick()
+        released = self.runtime.production_tick()
+        self.assertEqual(self.observers()["sprint:1"].delivery.replacements, 0)
+        self.assertEqual(
+            [row["action"] for row in self.actions(released, "observer-fence")], ["observer-fence-cleared"]
+        )
+
+    def test_a_stalled_head_that_could_not_be_stopped_does_not_spend_the_replacement_limit(self) -> None:
+        self._stall_every_observer()
+        with mock.patch.object(self.host, "stop_observer", side_effect=HostError("terminal is busy")):
+            for _ in range(12):
+                refused = self.runtime.production_tick()
+        self.assertEqual([row["action"] for row in self.actions(refused)], ["observer-launch-deferred"])
+        record = self.observers()["sprint:1"]
+        self.assertEqual((record.launches, record.delivery.replacements), (1, 0))
+
+        replaced = self.runtime.production_tick()
+        self.assertEqual([row["action"] for row in self.actions(replaced)], ["observer-relaunched"])
+        self.assertEqual(self.observers()["sprint:1"].delivery.replacements, 1)
 
     def test_a_refused_observer_is_replaced_on_its_fallback_with_the_launched_profiles_binding(self) -> None:
         """ummanu-108: the declared observer's provider refuses it while a batch is pending.
@@ -4901,30 +5000,6 @@ class ObserverLifecycleTests(TwoOpenSprintAdmission, unittest.TestCase):
     def _freeze_over_an_open_batch(self, stage: DeliveryStage) -> None:
         """Freeze and resume over a batch left in `stage`; every head makes provider progress on every tick."""
 
-        def preflight(head, *, role, workspace, task_ref, pid_file, run_id):
-            spec = HeadSpec.from_profile(head, self.catalog.head_profile(head))
-            run = HeadRun(
-                run_id=run_id, spec=spec, workspace=workspace, task_ref=task_ref, role=role, pid_file=pid_file
-            )
-            policy = accepted_transport_run(
-                head, role=role, workspace=workspace, task_ref=task_ref, pid_file=pid_file, run_id=run_id
-            ).fanout_policy
-            source = {
-                "version": 1,
-                "kind": "codex_session_event_jsonl",
-                "state": "unbound",
-                "root": str(self.data_dir / "codex-sessions"),
-                "baseline": [],
-                **codex_preflight.codex_provider_source_descriptor(run),
-            }
-            return run.with_fanout_policy(
-                {**policy, "provider_source_required": True, "provider_source": source}
-            )
-
-        def attested(*args, _prepare=self.host.prepare_observer, **kwargs):
-            # The run the preflight attested stands, as with the real host.
-            return {name: value for name, value in _prepare(*args, **kwargs).items() if name != "head_run"}
-
         cursors = itertools.count()
         self.host.observer_provider_progress = lambda record: self.observer_progress(  # type: ignore[method-assign]
             record, f"cursor:{next(cursors)}"
@@ -4949,8 +5024,7 @@ class ObserverLifecycleTests(TwoOpenSprintAdmission, unittest.TestCase):
         self.runtime.pause_pipeline(mode="freeze", actor="operator", reason="host maintenance")
         self.age_delivery(4 * 60 * 60, deadline=bool(left.deadline))
         self.runtime.resume_pipeline(actor="operator")
-        self.host.preflight_codex_run = preflight  # type: ignore[attr-defined]
-        self.host.prepare_observer = attested  # type: ignore[method-assign]
+        self.launch_observers_with_a_provider_source()
         self.host.observer_status_result = {"last_activity": time.time(), "idle": False}
         resumed = self.runtime.production_tick()
         self.assertEqual([row["action"] for row in self.actions(resumed)], ["observer-relaunched"])
