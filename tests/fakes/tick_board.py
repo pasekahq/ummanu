@@ -44,8 +44,10 @@ class CountingStore(SqlCardClient):
         self.add(4, "done", project="pending", e2e=E2eState(after_merge=AfterMergeMark(SHA, "pending")))
         run = E2eRun("run-archived", SHA, "org/repo", "main", "e2e.yml", "2026-10-07T00:00:00Z",
                      placement="after_merge", covered=[{"ref": "demo-5", "merge_sha": SHA}],
-                     acted=True, resolution="green")
-        self.add(5, "done", closed=True, e2e=E2eState(after_merge_runs=[run]))
+                     acted=True, resolution="red", hotfix="demo-6")
+        # Its hotfix is Blocked without an owner, so every pass still reads the run.
+        self.add(5, "done", closed=True, e2e=E2eState(
+            after_merge=AfterMergeMark(SHA, "red", hotfix="demo-6"), after_merge_runs=[run]))
         self.add(6, "blocked", project="hotfix")
         self.meta[6]["sprint_ref"] = ""
         # The ready wait reaches a future time, so it remains In progress after claiming.

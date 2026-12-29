@@ -219,6 +219,18 @@ class AfterMergeFixture(E2eStageFixture):
         self.merged_at = 1_700_000_000.0
         self.number = 9000
 
+    def cards_read(self) -> list[str]:
+        """Every card one after-merge pass reads by itself."""
+        native, read = type(self.reader).show, []
+
+        def show(reader: Any, reference: str, **options: Any) -> dict[str, Any]:
+            read.append(reference)
+            return native(reader, reference, **options)
+
+        with mock.patch.object(type(self.reader), "show", show):
+            self.am_tick(self._runtime())
+        return read
+
     def retain_done(self, *refs):
         """Native retention of actual old Done episodes, preserving their card type/audit."""
         for ref in refs:
@@ -1306,6 +1318,27 @@ class OutcomeTests(AfterMergeFixture, unittest.TestCase):
         for card in cards:
             self.assertEqual(self.mark(card)["state"], f"red -> {hotfix['ref']}")
 
+    def test_a_finished_run_costs_later_passes_no_card_read(self) -> None:
+        for conclusion in ("success", "failure"):
+            with self.subTest(conclusion):
+                cards, run = self.run_to(conclusion)
+                self.am_tick()
+                self.assertEqual((run.acted, self.run_of(cards[-1]).git_ref_state), (True, "deleted"))
+                self.assertEqual(self.cards_read(), [])
+                self.retain_done(*cards)
+                self.assertEqual(self.cards_read(), [])
+
+    def test_a_red_mark_lost_after_the_run_ended_is_written_again(self) -> None:
+        cards, run = self.run_to("failure")
+        self.am_tick()
+        state = e2e_state(self.reader.show(cards[0]))
+        state.after_merge.state, state.after_merge.hotfix = "covered", ""
+        self.writer.record_e2e_state(role="dispatcher", actor="ummanu-pilot", reference=cards[0], state=state.text())
+
+        self.am_tick()
+
+        self.assertEqual(self.mark(cards[0])["state"], f"red -> {run.hotfix}")
+
     def test_a_replayed_red_outcome_cuts_no_second_hotfix(self) -> None:
         cards, run = self.run_to("failure")
         [hotfix] = self.hotfixes()
@@ -1695,6 +1728,55 @@ class DispositionLifecycleTests(AfterMergeFixture, unittest.TestCase):
         normalized = normalize_board_card(rows[cards[-1]], rows[cards[-1]])
         self.assertEqual(json.loads(normalized["metadata"]["e2e"])["after_merge_runs"][0]["disposition_result"], receipt)
         self.assertTrue(any("E2E disposition" in c["text"] for c in normalize_board_card(rows[run.disposition], rows[run.disposition])["comments"]))
+
+    def test_a_settled_run_is_read_until_its_cards_are_told(self):
+        cards, _run = self.uncertain()
+        self.native_complete(cards[-1], "decline")
+        native = type(self.writer).comment
+
+        def comment(writer, **options):
+            if options["body"].startswith("PO operation"):
+                raise TaskError("backend_error", "board store went away", 1)
+            return native(writer, **options)
+
+        with mock.patch.object(type(self.writer), "comment", comment):
+            self.am_tick(self._runtime())
+        self.assertEqual(self.run_of(cards[-1]).disposition_result["status"], "settled")
+        self.assertEqual(self.comments_on(cards[0], ": settled;"), [])
+        self.assertNotEqual(self.cards_read(), [])
+        for ref in cards:
+            self.assertEqual(len(self.comments_on(ref, ": settled;")), 1)
+        self.assertEqual(self.cards_read(), [])
+
+    def test_a_board_restored_to_before_the_settlement_settles_again(self):
+        cards, run = self.uncertain()
+        before = {ref: e2e_state(self.reader.show(ref)).text() for ref in cards}
+        self.native_complete(cards[-1])
+        with mock.patch.object(e2e_after_merge, "_start", return_value=None):
+            self.am_tick(self._runtime())
+            self.assertEqual(self.run_of(cards[-1]).disposition_result["status"], "settled")
+            # The dispatcher's own state outlives a board recovered from an older checkpoint.
+            for ref, text in before.items():
+                self.writer.record_e2e_state(role="dispatcher", actor="ummanu-pilot", reference=ref, state=text)
+            self.assertIsNone(self.run_of(cards[-1]).disposition_result)
+            self.drop_queue()
+            with mock.patch.object(type(self.writer), "comment", side_effect=TaskError("backend_error", "gone", 1)):
+                self.am_tick(self._runtime())
+            # Settled again, but its cards were not told: the id saved before the restore does not count.
+            self.assertEqual(self.runtime.production_state.load()[e2e_after_merge.TOLD_KEY], [])
+            self.am_tick(self._runtime())
+            self.assertEqual(self.runtime.production_state.load()[e2e_after_merge.TOLD_KEY], [run.dispatch_id])
+        self.assertEqual(self.run_of(cards[-1]).dispatch_id, run.dispatch_id)
+        self.assertEqual(self.run_of(cards[-1]).disposition_result["status"], "settled")
+        self.assertEqual(sorted(self.pending()), sorted(cards))
+
+    def test_a_declined_hotfix_that_stays_blocked_is_not_read_again(self):
+        cards, run = self.uncertain(conclusion="failure", sprint="", count=1)
+        self.native_complete(cards[-1], "decline")
+        self.am_tick(self._runtime())
+        self.am_tick(self._runtime())
+        self.assertEqual(self.reader.show(run.hotfix)["state"], "blocked")
+        self.assertEqual(self.cards_read(), [])
 
     def test_follow_up_owns_red_route_then_its_done_settles_original_operation(self):
         cards, run = self.uncertain(conclusion="failure", sprint="", count=1)

@@ -83,6 +83,8 @@ from ummanu.kernel.errors import TaskError
 
 #: The dispatcher production-state key of every project's after-merge queue.
 AFTER_MERGE_KEY = "e2e_after_merge"
+#: The production-state key of the runs whose settled disposition every covered card was told.
+TOLD_KEY = "e2e_after_merge_told"
 STEP = "e2e-after-merge"
 #: The dispatch-id infix of an after-merge run: `<carrier>-e2e-am-<n>-<random>`.
 DISPATCH_INFIX = e2e_budget.AFTER_MERGE_DISPATCH_INFIX
@@ -251,15 +253,37 @@ def reconcile_after_merge(
             outcomes.append(
                 _outcome("", "e2e-after-merge-route-unread", status="degraded", reason=str(active_exc))
             )
-    # A hotfix create can name a carrier outside the active listing.
-    carriers = {card["ref"] for card in cards if e2e_record.e2e_state(card).after_merge_runs}
+    states = {card["ref"]: e2e_record.e2e_state(card) for card in cards}
+    settled_runs = {
+        run.dispatch_id: (run.disposition_result or {}).get("status") == "settled"
+        for state in states.values()
+        for run in state.after_merge_runs
+    }
+    known = payload.get(TOLD_KEY) or []
+    # The board decides: after a restore from an older checkpoint a run can be unsettled again, and then
+    # its cards are told again.
+    kept = [dispatch_id for dispatch_id in known if settled_runs.get(dispatch_id, True)]
+    if kept != known:
+        payload[TOLD_KEY] = kept
+        runtime.save_records(payload, records)
+    told = {dispatch_id for dispatch_id in kept if dispatch_id in settled_runs}
+    unowned = {
+        card["ref"]
+        for card in cards
+        if card.get("type") == "code"
+        and card.get("state") == CardState.BLOCKED
+        and not card.get("sprint")
+        and not origin_field.po_origin(card)
+    }
+    carriers = {
+        ref
+        for ref, state in states.items()
+        if any(not _finished(run, ref, states, unowned, told) for run in state.after_merge_runs)
+    }
+    # A hotfix create can name a carrier outside the active listing, or a run that does not name it yet.
+    routed: set[str] = set()
     for hotfix in cards:
-        if (
-            hotfix.get("type") != "code"
-            or hotfix.get("state") != CardState.BLOCKED
-            or hotfix.get("sprint")
-            or origin_field.po_origin(hotfix)
-        ):
+        if hotfix["ref"] not in unowned:
             continue
         try:
             for event in runtime.audit.events(hotfix["ref"], kind="created"):
@@ -267,7 +291,9 @@ def reconcile_after_merge(
                 if not request.startswith(e2e_record.AFTER_MERGE_HOTFIX_REQUEST_PREFIX):
                     continue
                 dispatch_id = request.removeprefix(e2e_record.AFTER_MERGE_HOTFIX_REQUEST_PREFIX)
-                carriers.add(dispatch_id.split(DISPATCH_INFIX, 1)[0])
+                if dispatch_id not in told:
+                    routed.add(dispatch_id)
+                    carriers.add(dispatch_id.split(DISPATCH_INFIX, 1)[0])
         except (TaskError, ValueError, TypeError, KeyError) as exc:
             outcomes.append(
                 _outcome(
@@ -283,7 +309,13 @@ def reconcile_after_merge(
     for carrier_ref in sorted(carriers):
         try:
             carrier = runtime.reader.show(carrier_ref)
-            runs = e2e_record.e2e_state(carrier).after_merge_runs
+            current = e2e_record.e2e_state(carrier)
+            runs = [
+                run
+                for run in current.after_merge_runs
+                if run.dispatch_id in routed
+                or not _finished(run, carrier_ref, {**states, carrier_ref: current}, unowned, told)
+            ]
             run_ids = [run.dispatch_id for run in runs]
             settled.update(item["ref"] for run in runs for item in run.covered)
         except (TaskError, ValueError, TypeError, KeyError) as exc:
@@ -328,6 +360,38 @@ def reconcile_after_merge(
             del queues(payload)[project]
             runtime.save_records(payload, records)
     return outcomes
+
+
+def _finished(
+    run: E2eRun, carrier: str, states: dict[str, E2eState], unowned: set[str], told: set[str]
+) -> bool:
+    """Whether nothing is left to do for the run, judged from this pass's listing alone.
+
+    True only for a run acted on whose branch is gone. A covered card the listing does not have counts as
+    owed, and so does a hotfix among the `unowned` Blocked ones.
+    """
+    if not run.acted or (run.git_ref and run.git_ref_state != "deleted"):
+        return False
+    if run.disposition:
+        return run.dispatch_id in told
+    if run.hotfix in unowned:
+        return False
+    red = run.resolution == AM_RED and bool(run.hotfix)
+    if not red and (run.resolution not in {AM_REQUEUED, AM_BLOCKED} or _safe_retry(run)):
+        return True
+    for item in run.covered:
+        state = states.get(item["ref"])
+        if state is None:
+            return False
+        mark = state.after_merge
+        if red and mark is not None and mark.state == AM_RED and mark.hotfix == run.hotfix:
+            continue
+        # A mark that a later merge or run took over is not this run's any more.
+        if e2e_disposition.owns_mark(
+            mark, run=run, carrier=carrier, covered=item, runs=states[carrier].after_merge_runs
+        ):
+            return False
+    return True
 
 
 def _advance(
@@ -499,6 +563,11 @@ def _reconcile_disposition(
                 + hashlib.sha256(json.dumps(publication, sort_keys=True).encode()).hexdigest()[:16],
             ),
         )
+    told = payload.get(TOLD_KEY) or []
+    if effect["status"] == "settled" and dispatch_id not in told:
+        # The receipt never changes again, and a pass cut short before this line repeats the comments.
+        payload[TOLD_KEY] = [*told, dispatch_id]
+        runtime.save_records(payload, records)
     if not changed:
         return None
     return _outcome(
