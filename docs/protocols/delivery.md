@@ -726,7 +726,8 @@ to Blocked with `merge not landed`, although a queue may still merge it.
 
 A production runtime refused once the merge has landed, or a failed refresh of the production checkout after
 a push, keeps the watch: that tick is degraded and names the failure, and the release goes on with the
-next tick. The refresh is not repeated; the next release or `ummanu upgrade` moves the checkout.
+next tick. That release does not refresh the checkout again, nor at all when the runtime was refused
+before a landed merge was replayed; the next release or `ummanu upgrade` moves the checkout.
 
 A release the dispatcher cannot carry out (merge rejected, or pre-merge re-check red while parked)
 takes the card to Blocked with the failure; an infrastructure red of that re-check is

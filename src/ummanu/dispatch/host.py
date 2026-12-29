@@ -1264,6 +1264,9 @@ class CommandHostRuntime(ObserverHostMixin, WorkspaceEnvironmentMixin, HeadLifec
                         ["push", "origin", f"{sha}:refs/heads/{base}"],
                         "merge push",
                     )
+                except ProjectGitAccessError:
+                    # The remote refused the credential, so nothing landed.
+                    raise
                 except HostError:
                     if not self._asked_push_landed(record, project, base, sha):
                         raise

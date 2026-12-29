@@ -15,7 +15,7 @@ from ummanu.dispatch import gate, post_merge, production_checkout, release_lifec
 from ummanu.dispatch.gate_types import GATE_TRANSPORT_MAX_ATTEMPTS
 from ummanu.dispatch.host import CommandHostRuntime
 from ummanu.dispatch.state import DispatcherRecord
-from ummanu.dispatch.types import HostError
+from ummanu.dispatch.types import HostError, ProjectGitAccessError
 
 REF = "sample-1"
 BRANCH = f"pipeline/{REF}"
@@ -345,6 +345,12 @@ class LocalPushTests(ReleaseMerge):
         with mock.patch.object(self.host, "_remote_git_checked", side_effect=lose_the_answer):
             self.assertEqual(self.release()["to"], "post_merge_ci")
         self.assertEqual(post_merge.watches(self.payload)[REF]["merge_sha"], self.reviewed)
+
+    def test_a_push_refused_for_its_credential_blocks_at_once(self) -> None:
+        refused = ProjectGitAccessError("sample", "credential-rejected", "no access")
+        with mock.patch.object(self.host, "_remote_git_checked", side_effect=refused):
+            outcome = self.release()
+        self.assertEqual((outcome["status"], outcome["reason"]), ("blocked", "merge failed"))
 
     def test_a_card_for_another_base_leaves_the_local_default_branch_alone(self) -> None:
         seed = self.remote_main()
