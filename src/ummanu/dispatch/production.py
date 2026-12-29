@@ -43,7 +43,11 @@ from ummanu.dispatch.observer_stop import retry_pending_observer_stops
 from ummanu.dispatch.observer_view import observer_snapshot
 from ummanu.dispatch.origin_returns import reconcile_origin_returns
 from ummanu.dispatch.owner_inbox import publish_owner_events
-from ummanu.dispatch.pause_ops import auto_resume_expired_freeze, retry_pending_head_stops
+from ummanu.dispatch.pause_ops import (
+    auto_resume_expired_freeze,
+    retry_pending_head_stops,
+    settle_interrupted_freeze,
+)
 from ummanu.dispatch.po_cards import completion_state
 from ummanu.dispatch.post_merge import RESULT_WATCHES_KEY, WATCHES_KEY, reconcile_post_merge_watches
 from ummanu.dispatch.provider_failure import is_provider_unavailable_return
@@ -1545,6 +1549,9 @@ def _production_tick_active(
     attempt_id = (
         record.attempt_id if record is not None and record.attempt_id else production_adopt_attempt_id(ref)
     )
+    restored = settle_interrupted_freeze(runtime, ref, records, payload)
+    if restored is not None:
+        return restored
     outcome = runtime._tick_task(task, records, payload, attempt_id)
     return outcome
 

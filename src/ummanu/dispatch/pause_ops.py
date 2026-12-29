@@ -39,6 +39,7 @@ from ummanu.dispatch.observer_stop import freeze_observers, resume_observers
 from ummanu.dispatch.observer_view import observer_snapshot
 from ummanu.dispatch.pause import (
     PAUSE_MODES,
+    PauseMode,
     auto_resume_status,
     clear_legacy_mirror,
     normalize_pause_mode,
@@ -317,22 +318,26 @@ def _resume_under_lock(runtime: Any, *, actor: str) -> tuple[dict[str, Any], dic
     """
     state = runtime.pause.load()
     mode = normalize_pause_mode(state.get("mode"))
+    payload = runtime.production_state.load()
     if not mode:
-        runtime.pause.clear()
-        return {"step": "resume", "action": "noop"}, {}, []
+        if not _marks_stored(payload):
+            runtime.pause.clear()
+            return {"step": "resume", "action": "noop"}, {}, []
+        # A freeze that died before it wrote the flag still stopped these heads.
+        mode = PauseMode.FREEZE
     buckets: dict[str, list[str]] = {"relaunched": [], "parked": [], "skipped": []}
     warnings: list[str] = []
-    payload = runtime.production_state.load()
     if _state_unreadable(payload):
         warnings.append("production state is unreadable: the pause is lifted but no head was relaunched")
     else:
         if mode == "freeze":
             records = runtime.production_state.records(payload)
+            frozen_at = pause_timestamp(state.get("since")) or _first_mark(records)
             buckets = _resume_heads(runtime, state, records, payload)
             # Clearing their freeze marks hands observers back to the tick's reconciliation, the one
             # bring-up path, which already tells a dead head from a live one.
             buckets["observers_resumed"] = resume_observers(payload)
-            _refresh_watchdog_windows(records, pause_timestamp(state.get("since")))
+            _refresh_watchdog_windows(records, frozen_at)
             runtime.production_state.put_records(payload, records)
         payload["resumed_at"] = now_rfc3339()
         payload["resumed_by"] = actor or runtime.owner
@@ -344,6 +349,61 @@ def _resume_under_lock(runtime: Any, *, actor: str) -> tuple[dict[str, Any], dic
         {"legacy_mirror": mirror, **buckets},
         warnings,
     )
+
+
+def settle_interrupted_freeze(
+    runtime: Any, ref: str, records: dict[str, DispatcherRecord], payload: dict[str, Any]
+) -> dict[str, Any] | None:
+    """Bring back the heads of one card that a freeze stopped with no pause left to resume them.
+
+    A freeze marks a record as its head goes down and writes the pause flag last, so one that died in
+    between leaves marks that exempt the card from the wait watchdog for good. Only an unfrozen tick asks,
+    so a mark it finds is such a mark. None when the card has nothing to bring back and goes on.
+    """
+    record = records.get(ref)
+    marked = _marked_records({ref: record} if record is not None else {})
+    if not marked:
+        return None
+    frozen_at = _first_mark(marked)
+    buckets = _resume_heads(runtime, {}, records, payload, marked=marked)
+    _refresh_watchdog_windows(marked, frozen_at)
+    runtime.save_records(payload, records)
+    if not buckets["relaunched"] and not buckets["skipped"]:
+        return None
+    return {
+        "status": "degraded" if buckets["skipped"] else "ok",
+        "step": "interrupted-freeze",
+        "pilot_ref": ref,
+        "attempt_id": records[ref].attempt_id if ref in records else "",
+        "action": "heads-restored",
+        "reason": "a freeze stopped this card's heads and no pause is in effect",
+        **buckets,
+    }
+
+
+def _marks_stored(payload: dict[str, Any]) -> bool:
+    """Whether any stored record carries a freeze mark, read without converting the records.
+
+    A resume with nothing to lift must not refuse over a record this release cannot read.
+    """
+    stored = payload.get("records")
+    return isinstance(stored, dict) and any(
+        isinstance(record, dict) and (record.get("paused_worker_at") or record.get("paused_reviewer_at"))
+        for record in stored.values()
+    )
+
+
+def _marked_records(records: dict[str, DispatcherRecord]) -> dict[str, DispatcherRecord]:
+    """The records on which a freeze marked a head as stopped."""
+    return {
+        ref: record for ref, record in records.items() if record.paused_worker_at or record.paused_reviewer_at
+    }
+
+
+def _first_mark(records: dict[str, DispatcherRecord]) -> float | None:
+    """When the earliest marked head of these records was stopped."""
+    marks = [at for record in records.values() for at in (record.paused_worker_at, record.paused_reviewer_at)]
+    return min((at for at in marks if at), default=None)
 
 
 def pause_status(runtime: Any) -> dict[str, Any]:
@@ -540,12 +600,22 @@ def _resume_heads(
     state: dict[str, Any],
     records: dict[str, DispatcherRecord],
     payload: dict[str, Any],
+    *,
+    marked: dict[str, DispatcherRecord] | None = None,
 ) -> dict[str, list[str]]:
+    """Relaunch the heads this pause lists and those a freeze marked on the records.
+
+    A freeze that died before it wrote its lists leaves only the marks. `marked` narrows them to some of
+    the records; every visited mark is cleared.
+    """
+    marked = _marked_records(records) if marked is None else marked
+    reviewers = {ref for ref, record in marked.items() if record.paused_reviewer_at}
+    workers = {ref for ref, record in marked.items() if record.paused_worker_at}
     relaunched: list[str] = []
     parked: list[str] = []
     skipped: list[str] = []
 
-    for ref in list(state.get("stopped_reviewer") or []):
+    for ref in sorted({*(state.get("stopped_reviewer") or []), *reviewers}):
         record = records.get(ref)
         if record is None:
             skipped.append(f"{ref}:reviewer")
@@ -553,6 +623,7 @@ def _resume_heads(
         if record.review_handle or record.review_leaf or launch_intent(record):
             # A failed resume is retried by the next tick's TTL check, and relaunching a head that is
             # back would double it. An unresolved intent is the tick's own recovery to settle.
+            record.paused_reviewer_at = 0.0
             parked.append(f"{ref}:reviewer")
             continue
         record.paused_reviewer_at = 0.0
@@ -575,12 +646,13 @@ def _resume_heads(
         )
         (relaunched if outcome.get("status") == "ok" else skipped).append(f"{ref}:reviewer")
 
-    for ref in list(state.get("stopped_worker") or []):
+    for ref in sorted({*(state.get("stopped_worker") or []), *workers}):
         record = records.get(ref)
         if record is None:
             skipped.append(f"{ref}:worker")
             continue
         if record.handle or record.worker_leaf or launch_intent(record):
+            record.paused_worker_at = 0.0
             parked.append(f"{ref}:worker")
             continue
         record.paused_worker_at = 0.0

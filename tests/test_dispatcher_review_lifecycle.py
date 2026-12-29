@@ -1556,6 +1556,90 @@ class ProductionPauseTests(unittest.TestCase):
         self.assertEqual(self.host.calls.count("restart_worker"), 1)
         self.assertEqual(self.record().state, "claimed")
 
+    def interrupt_a_freeze_of_two_cards(self) -> str:
+        """Cut a freeze in the stop of the second worker, as saved so far. Returns the second card."""
+        self.catalog.code_caps["ummanu"] = 2
+        self.runtime.production_tick()
+        self.runtime.production_tick()
+        records = self.runtime.production_state.records(self.runtime.production_state.load())
+        self.assertEqual(sorted(records), [self.ref, "ummanu-511"])
+        stop = self.host.stop_head
+
+        def cut(record, kind, initiator="dispatcher"):
+            if self.host.calls.count("stop_head:worker"):
+                self.host.commit_state()
+                raise KeyboardInterrupt
+            stop(record, kind, initiator)
+
+        with mock.patch.object(self.host, "stop_head", cut), self.assertRaises(KeyboardInterrupt):
+            self.pause("freeze")
+        self.assertFalse(self.runtime.pause.path.exists())
+        self.assertEqual(self.record().handle, "")
+        self.assertGreater(self.record().paused_worker_at, 0)
+        return "ummanu-511"
+
+    def test_a_resume_after_an_interrupted_freeze_brings_its_stopped_worker_back(self) -> None:
+        other = self.interrupt_a_freeze_of_two_cards()
+
+        resumed = self.runtime.resume_pipeline(actor="operator")
+
+        self.assertEqual((resumed["action"], resumed["relaunched"]), ("resumed", [f"{self.ref}:worker"]))
+        records = self.runtime.production_state.records(self.runtime.production_state.load())
+        for ref in (self.ref, other):
+            self.assertTrue(records[ref].handle, ref)
+            self.assertEqual(records[ref].paused_worker_at, 0.0, ref)
+
+    def test_the_tick_after_an_interrupted_freeze_brings_its_stopped_worker_back(self) -> None:
+        self.interrupt_a_freeze_of_two_cards()
+
+        result = self.runtime.production_tick()
+
+        [restored] = [row for row in result["actions"] if row["step"] == "interrupted-freeze"]
+        self.assertEqual((restored["pilot_ref"], restored["relaunched"]), (self.ref, [f"{self.ref}:worker"]))
+        self.assertEqual(self.host.calls.count("restart_worker"), 1)
+        self.assertEqual(self.record().paused_worker_at, 0.0)
+
+        self.runtime.production_tick()
+
+        self.assertEqual(self.host.calls.count("restart_worker"), 1)
+
+    def test_a_second_freeze_after_an_interrupted_one_resumes_both_workers(self) -> None:
+        other = self.interrupt_a_freeze_of_two_cards()
+        self.pause("freeze")
+
+        resumed = self.runtime.resume_pipeline(actor="operator")
+
+        self.assertEqual(resumed["relaunched"], [f"{self.ref}:worker", f"{other}:worker"])
+
+    def test_a_freeze_that_cannot_write_its_flag_is_undone_by_the_next_tick(self) -> None:
+        self.drive_into_review()
+        with (
+            mock.patch.object(self.runtime.pause, "save", side_effect=OSError("disk full")),
+            self.assertRaises(OSError),
+        ):
+            self.pause("freeze")
+        self.assertGreater(self.record().paused_reviewer_at, 0)
+
+        result = self.runtime.production_tick()
+
+        [restored] = [row for row in result["actions"] if row["step"] == "interrupted-freeze"]
+        self.assertEqual(restored["relaunched"], [f"{self.ref}:reviewer"])
+        self.assertEqual(self.record().review_handle, f"review:{self.ref}")
+
+    def test_a_resume_clears_the_mark_of_a_card_whose_launch_is_still_open(self) -> None:
+        self.drive_into_review()
+        payload = self.runtime.production_state.load()
+        records = self.runtime.production_state.records(payload)
+        records[self.ref].launch_intent = {"role": "review", "run_id": "open-launch", "head": "reviewer"}
+        records[self.ref].paused_worker_at = time.time()
+        self.runtime.production_state.put_records(payload, records)
+        self.runtime.production_state.save(payload)
+
+        resumed = self.runtime.resume_pipeline(actor="operator")
+
+        self.assertEqual(resumed["parked"], [f"{self.ref}:worker"])
+        self.assertEqual(self.record().paused_worker_at, 0.0)
+
     def test_resume_leaves_a_card_that_reported_during_the_freeze_to_the_tick(self) -> None:
         """A relaunched head would start a fresh turn on work that is already finished."""
         self.runtime.production_tick()

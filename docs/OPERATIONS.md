@@ -1922,6 +1922,10 @@ again. A worker or reviewer it refused to stop is warned about the same way, wit
 the host's reason, and retried by every frozen tick; until then its head line stays `running`. A head
 stopped on a retry comes back with the resume like the others.
 
+A `freeze` that dies or cannot write its flag leaves the pipeline unpaused. The heads it had already
+stopped come back with the next `resume` or the next tick (step `interrupted-freeze`), whichever is first.
+To hold the host still, run `freeze` again.
+
 Switching mode requires `resume` first; a repeat in the same mode is a `noop`. The flag is
 `<data_dir>/dispatcher/pause.json`; background roles read a legacy mirror that `resume` removes only if
 the pause wrote it.
