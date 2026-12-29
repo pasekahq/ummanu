@@ -1148,8 +1148,10 @@ File locks come before the transaction: the lock of a card (`dispatch/ownership.
 of a Product or an Issue, then `BEGIN`, then the advisory locks. A claim holds the request-namespace
 lock to the commit, so a transaction that waited for a file lock would stop every board write, and
 PostgreSQL cannot see a deadlock that passes through a file. `sprint close` therefore locks its
-cards and the issues it closes first. A wait in the other order ends after `BOARD_LOCK_WAIT` (30 s) in
-`backend_unavailable`, and the transaction rolls back.
+cards and the issues it closes first. A wait for a lock of `dispatch/ownership.py` (cards, Products and
+Issues, the cleanup journal) inside a transaction ends after `BOARD_LOCK_WAIT` (30 s) in
+`backend_unavailable`, and the transaction rolls back. Other file locks taken there have no limit: the
+reference allocation, the reservation index and the state repository (`state_repo_lock`).
 
 Effects outside the database (knowledge closeout commit, head launch) happen after commit and are
 recorded by their own committed events.

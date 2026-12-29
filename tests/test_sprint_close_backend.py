@@ -247,6 +247,16 @@ class SprintCloseLockOrderTests(SprintFixture):
         self.assertEqual(self.sprint(self.ref)["status"], "open")
         self.assertEqual(self.close()["sprint"]["status"], "closed")
 
+    def test_a_close_that_waits_for_the_cleanup_journal_says_the_store_was_busy(self) -> None:
+        with (
+            mock.patch.object(ownership, "BOARD_LOCK_WAIT", 0.2),
+            ownership.ownership_lock(Path(self.tmp.name)),
+        ):
+            thread, outcome = self.start(self.close)
+            self.finish(thread)
+        self.assertEqual(outcome[0].code, "backend_unavailable")
+        self.assertEqual(self.close()["sprint"]["status"], "closed")
+
     def test_an_open_transaction_gives_up_on_a_locked_card(self) -> None:
         def move_inside() -> dict:
             with self.other.transaction():

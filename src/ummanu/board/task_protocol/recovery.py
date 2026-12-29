@@ -47,7 +47,7 @@ from ummanu.board.task_protocol.rows import (
 )
 from ummanu.board.task_routing import ACTIVE_STATES
 from ummanu.board.transitions import BoardProtocolError
-from ummanu.dispatch.ownership import bulk_lane, ownership_recovery, reference_lock
+from ummanu.dispatch.ownership import LockWaitExpired, bulk_lane, ownership_recovery, reference_lock
 from ummanu.kernel.errors import TaskError as TaskError
 
 _CANCEL_HINT = "`task cancel --ref <card> --reason <text>` stops its heads, releases it and archives it"
@@ -1086,6 +1086,8 @@ class RecoveryMixin:
 
         try:
             CleanupJournal(self.data_dir).request(task, disposition)
+        except LockWaitExpired:
+            raise  # no live work: the transaction answers that the store was busy.
         except HostError as exc:
             raise TaskError("live_work", str(exc), 3) from exc
 

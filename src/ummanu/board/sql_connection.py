@@ -473,7 +473,7 @@ class SqlConnectionMixin:
                 self._left("the board store transaction's turn")
                 self._left_refuse("the board store transaction's turn")
             try:
-                with board_transaction(), self._transaction():
+                with self._transaction():
                     yield
             except LockWaitExpired as exc:
                 if self._depth:
@@ -511,6 +511,9 @@ class SqlConnectionMixin:
         if self._connection is not None and _unusable(self._connection):
             self._discard()
         self._depth = 1
+        # Ends before the after-commit work, whose waits can no longer roll anything back.
+        marked = contextlib.ExitStack()
+        marked.enter_context(board_transaction())
         self._local.on_commit = []
         suspect = False
         try:
@@ -553,6 +556,7 @@ class SqlConnectionMixin:
                 self._add_shared_lane(name)
         finally:
             self._depth = 0
+            marked.close()
             committed_work, self._local.on_commit = self._local.on_commit, None
             self._local.staged = self._local.lanes_added = None
             # Nothing may reuse a connection that died or whose rollback failed (§5.6).
