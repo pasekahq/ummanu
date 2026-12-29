@@ -2034,11 +2034,81 @@ class OwnedCleanupTests(unittest.TestCase):
         ended = self.owner.replay_one(key)
         self.assertEqual(ended["progress"].get("terminal", {}).get("kind"), "workspace-disappeared", ended["reason"])
 
+    def conflicted(self):
+        """The active card, its worktree cut again by hand and that conflict journaled."""
+        self.real_host_runtime()
+        self.head(generation="")
+        self.task["state"] = "in_progress"
+        records = {self.task["ref"]: self.record}
+        self.flush(records)
+        self.recreate_worktree()
+        self.flush(records)
+        return records, self.owner._remembered[self.task["ref"]]["key"]
+
+    def successor(self):
+        """The next attempt of the same card, live in the checkout that is there now."""
+        run = replace(HeadRun.from_json(self.record.worker_head_run), run_id="run-2")
+        return replace(self.record, attempt_id="attempt-2", worker_head_run=run.to_json())
+
+    def test_a_tip_rewritten_in_the_new_checkout_is_the_one_a_finished_card_proves(self):
+        records, key = self.conflicted()
+        for message in ("first", "rewritten"):
+            git(self.workspace, "reset", "--hard", self.base)
+            git(self.workspace, "commit", "--allow-empty", "-m", message)
+            self.flush(records)
+        tip = git(self.workspace, "rev-parse", "HEAD")
+        git(self.repo, "update-ref", "refs/remotes/origin/pipeline/sample-1", tip)
+        self.task["state"] = "done"
+        _reconcile_production(self.runtime, records, {}, set())
+        git(self.repo, "worktree", "remove", str(self.workspace))
+        ended = self.owner.replay_one(key)
+        self.assertEqual(ended["progress"].get("terminal", {}).get("kind"), "workspace-disappeared", ended["reason"])
+        self.assertEqual(ended["identity"]["tip"], tip)
+
+    def test_an_attempt_whose_successor_already_finished_holds_no_closeout(self):
+        records, key = self.conflicted()
+        git(self.workspace, "commit", "--allow-empty", "-m", "unpublished")
+        self.flush(records)
+        self.task["state"] = "blocked"
+        _reconcile_production(self.runtime, records, {}, set())
+        self.task["state"] = "in_progress"
+        # The claim of attempt 2 rebased the branch, and it landed before attempt 1 was retried.
+        git(self.workspace, "commit", "--amend", "--allow-empty", "-m", "rebased")
+        tip = git(self.workspace, "rev-parse", "HEAD")
+        for ref in ("refs/remotes/origin/pipeline/sample-1", "refs/remotes/origin/main", "refs/heads/main"):
+            git(self.repo, "update-ref", ref, tip)
+        git(self.repo, "reset", "--hard")
+        records = {self.task["ref"]: self.successor()}
+        self.flush(records)
+        self.task["state"] = "done"
+        _reconcile_production(self.runtime, records, {}, set())
+        self.assertFalse(self.workspace.exists())
+        self.state({})
+        self.owner.replay_one(key)
+        self.assertEqual(self.owner._unsettled_cards("sprint:1"), [], self.owner.journal.intent(key)["reason"])
+
+    def test_a_conflict_that_went_away_while_blocked_still_hands_off(self):
+        records, key = self.conflicted()
+        self.task["state"] = "blocked"
+        _reconcile_production(self.runtime, records, {}, set())
+        # As after a second reboot: the checkout has its first identity again.
+        stored = self.owner.journal.load_intent(key)
+        first, second = stored["identity"], stored["identity_conflict"]["identity"]
+        stored["identity"], stored["identity_conflict"]["identity"] = second, first
+        self.owner.journal.save({"intents": {key: stored}})
+        self.task["state"] = "in_progress"
+        self.flush({self.task["ref"]: self.successor()})
+        handed = self.owner.replay_one(key)
+        self.assertEqual(handed["progress"].get("terminal", {}).get("kind"), "attempt-replaced", handed["reason"])
+
     def test_a_checkout_removed_during_the_flush_refuses_no_save(self):
         self.head()
-        with mock.patch.object(cleanup_module, "_identity", side_effect=FileNotFoundError("gone")):
-            self.flush()
-        self.assertTrue((self.data / "dispatcher" / "production-state.json").is_file())
+        for error in (FileNotFoundError("gone"), subprocess.TimeoutExpired("git", 30)):
+            with self.subTest(error=error), mock.patch.object(cleanup_module, "_identity", side_effect=error):
+                self.record.handle = str(error)
+                self.flush()
+                saved = json.loads((self.data / "dispatcher" / "production-state.json").read_text())
+                self.assertEqual(saved["records"][self.task["ref"]]["handle"], str(error))
 
     def test_one_failed_cleanup_does_not_end_the_reconciliation_of_the_others(self):
         self.real_host_runtime()

@@ -590,7 +590,7 @@ class CleanupOwner:
             if Path(record.workspace).absolute() == expected.absolute():
                 try:
                     identity = _identity(Path(binding["repo"]), record.workspace, "pipeline/" + reference)
-                except (HostError, OSError):
+                except (HostError, OSError, ValueError, subprocess.SubprocessError):
                     # Unknown and legacy records, and a checkout that is just being removed, are still
                     # journaled; without proof no effect is authorized.
                     pass
@@ -841,9 +841,7 @@ class CleanupOwner:
             or (card.get("claim") or {}).get("worker") not in (None, record["worker"])
         ):
             raise HostError("cleanup replacement has no matching live attempt identity")
-        # A live attempt whose checkout was cut again by hand journaled the one it went on in.
-        identity = (intent.get("identity_conflict") or intent).get("identity")
-        replacement = other.get("identity")
+        identity, replacement = intent.get("identity"), other.get("identity")
         fields = (
             "repo",
             "common",
@@ -865,6 +863,10 @@ class CleanupOwner:
             if intent["progress"].get("workspace_removed")
             else fields
         )
+        # A live attempt whose checkout was cut again by hand also journaled the one it went on in.
+        went_on = (intent.get("identity_conflict") or {}).get("identity")
+        if went_on and replacement and all(went_on.get(f) == replacement.get(f) for f in fields):
+            identity = went_on
         expected = self.data_dir / "workspaces" / task["project"] / record["worker"]
         binding = self.runtime.catalog.binding(task["project"])
         if (
@@ -1566,14 +1568,15 @@ class CleanupOwner:
 
     def _shared_removal_proof(self, intent: dict[str, Any]) -> str:
         """The intent of this card that already removed exactly this workspace, or ""."""
-        identity = intent["identity"]
+        conflict = intent.get("identity_conflict")
+        mine = [intent["identity"], *([conflict["identity"]] if conflict else [])]
         fields = ("repo", "common", "workspace", "device", "inode", "admin", "gitfile", "branch")
         for key, other in self.journal.read()["intents"].items():
             if (
                 other["task"]["id"] == intent["task"]["id"]
                 and other["progress"].get("workspace_removed")
                 and other.get("identity")
-                and all(other["identity"].get(field) == identity.get(field) for field in fields)
+                and any(all(other["identity"].get(f) == own.get(f) for f in fields) for own in mine)
             ):
                 return key
         return ""
@@ -1787,6 +1790,14 @@ class CleanupOwner:
         have lost keeps the workspace. An admitted removal keeps the tip its proof names.
         """
         identity = intent["identity"]
+        # In a checkout cut again by hand the live attempt went on journaling its tip beside the identity.
+        went_on = (intent.get("identity_conflict") or {}).get("identity") or identity
+        if went_on["tip"] != identity["tip"] and not intent["progress"].get("removal_started"):
+            with self.admission(intent["task"], intent=intent):
+                if self._planned is None:
+                    self.journal.adopt_tip(key, intent, went_on["tip"])
+                identity = intent["identity"] = {**identity, "tip": went_on["tip"]}
+                intent.pop("commit_proof", None)
         workspace, branch = identity.get("workspace"), identity.get("branch")
         if (
             not workspace
@@ -1869,8 +1880,8 @@ class CleanupOwner:
             )
             if fresh != identity:
                 hint = (
-                    "; another checkout stands at " + workspace + ": save what it holds, then remove it "
-                    "with `git worktree remove`"
+                    "; another checkout stands at " + workspace + ": once the card is finished, save what "
+                    "it holds and remove it with `git worktree remove`"
                     if intent.get("identity_conflict")
                     else ""
                 )
