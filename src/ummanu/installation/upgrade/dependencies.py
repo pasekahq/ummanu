@@ -17,6 +17,7 @@ from ummanu.infra.process_receipts import ReceiptError
 from ummanu.installation.upgrade.checkout import (
     _git_tracked_digest,
     _touches,
+    run_as_checkout_owner,
 )
 from ummanu.installation.upgrade.types import (
     DEPENDENCY_PATHS,
@@ -27,6 +28,7 @@ from ummanu.installation.upgrade.types import (
     _memory_unit_prefix,
     _upgrade_receipt_path,
 )
+from ummanu.state_repo import StateRepoError
 
 RUFF_VERSION_RE = re.compile(r"^ruff==([^;\s]+)$")
 
@@ -258,7 +260,8 @@ def step_dependencies(context: UpgradeContext) -> StepResult:
     except ReceiptError as exc:
         return StepResult("dependencies", "failed", f"did not start pip install: {exc}")
     try:
-        _proc.run(
+        run_as_checkout_owner(
+            context.product_root,
             [
                 str(venv_python),
                 "-m",
@@ -268,12 +271,14 @@ def step_dependencies(context: UpgradeContext) -> StepResult:
                 "-e",
                 f"{context.product_root}[{listed}]",
             ],
+            label="pip install",
             timeout=900,
+            writes=(venv,),
             check=True,
         )
     except subprocess.CalledProcessError as exc:
         return StepResult("dependencies", "failed", f"pip install exited {exc.returncode}")
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, StateRepoError, subprocess.TimeoutExpired):
         return StepResult("dependencies", "failed", "pip install could not run")
     context.code_changed = True
     try:

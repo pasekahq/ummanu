@@ -72,6 +72,12 @@ The packaged systemd timers are the only schedule owner of the background roles 
 steward). Before sprint:1459 they ran as Orca automations; upgrade no longer creates, repoints or
 deletes any, and `doctor` does not report them.
 
+A root run changes the product checkout as the checkout's owner: Git and `pip install` cross through
+`runuser` with that account's home and Git credentials, so the owner can run the next upgrade. `pull`
+first gives that owner every file under the checkout that root owns (only those in `.git` under
+`--dry-run`); files with a second hard link are left alone. Git on a role worktree crosses only when one
+account owns the worktree and the product's repository; otherwise it runs as root.
+
 When `pull` advances the checkout, the process re-executes `python -P -m ummanu` from the pulled checkout
 with the same arguments and changed paths, so steps new in that revision run in the same upgrade.
 `--no-pull` runs the current schedule once; `--dry-run` fetches and reports without moving anything.

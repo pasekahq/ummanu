@@ -20,6 +20,7 @@ from ummanu.head_registry import (
 from ummanu.infra import git_worktree
 from ummanu.installation.upgrade.checkout import (
     _git,
+    _worktree_git_dir,
     fast_forward,
     upstream_target,
 )
@@ -573,17 +574,6 @@ def _registered_worktree(product_root: Path, worktree: Path) -> bool:
     )
 
 
-def _worktree_git_dir(worktree: Path) -> Path | None:
-    """Return the linked-worktree administrative directory named by its .git file."""
-    try:
-        line = (worktree / ".git").read_text(encoding="utf-8").strip()
-    except (OSError, UnicodeError):
-        return None
-    if not line.startswith("gitdir: "):
-        return None
-    return Path(line.removeprefix("gitdir: ")).expanduser().resolve()
-
-
 def step_worktrees(context: UpgradeContext) -> StepResult:
     try:
         worktrees = desired_role_worktrees(context.product_root, context.runtime_home)
@@ -630,6 +620,7 @@ def step_worktrees(context: UpgradeContext) -> StepResult:
                     context.product_root,
                     ["worktree", "add", *force, "--detach", str(worktree), "HEAD"],
                     timeout=300,
+                    writes=(worktree.parent,),
                 )
                 _set_runtime_owner(worktree, context.runtime_user)
                 admin = _worktree_git_dir(worktree)
