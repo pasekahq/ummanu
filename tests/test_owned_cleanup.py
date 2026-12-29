@@ -2101,6 +2101,27 @@ class OwnedCleanupTests(unittest.TestCase):
         handed = self.owner.replay_one(key)
         self.assertEqual(handed["progress"].get("terminal", {}).get("kind"), "attempt-replaced", handed["reason"])
 
+    def test_a_replay_never_moves_the_tip_back_to_the_conflicting_checkout(self):
+        records, key = self.conflicted()
+        self.task["state"] = "blocked"
+        _reconcile_production(self.runtime, records, {}, set())
+        stored = self.owner.journal.load_intent(key)
+        # As after a second reboot: the checkout has its first identity again, and a new unpublished commit.
+        git(self.workspace, "commit", "--allow-empty", "-m", "published")
+        published = git(self.workspace, "rev-parse", "HEAD")
+        git(self.repo, "update-ref", "refs/remotes/origin/pipeline/sample-1", published)
+        first, second = stored["identity"], stored["identity_conflict"]["identity"]
+        stored["identity"], stored["identity_conflict"]["identity"] = second, {**first, "tip": published}
+        self.owner.journal.save({"intents": {key: stored}})
+        git(self.workspace, "commit", "--allow-empty", "-m", "unpublished")
+        tip = git(self.workspace, "rev-parse", "HEAD")
+        self.assertEqual(self.owner.replay_one(key)["identity"]["tip"], tip)
+        git(self.workspace, "reset", "--hard", published)
+        kept = self.owner.replay_one(key)
+        self.assertEqual(kept["status"], "preserved", kept["reason"])
+        self.assertIn("branch moved off unpublished commit " + tip, kept["reason"])
+        self.assertTrue(self.workspace.is_dir())
+
     def test_a_checkout_removed_during_the_flush_refuses_no_save(self):
         self.head()
         for error in (FileNotFoundError("gone"), subprocess.TimeoutExpired("git", 30)):

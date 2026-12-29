@@ -281,6 +281,14 @@ def cleanup_record(record: dict[str, Any]) -> dict[str, Any]:
     return copy.deepcopy(_compact_record_runs(kept))
 
 
+def move_tip(intent: dict[str, Any], tip: str) -> None:
+    """Record `tip` as the one to prove, also beside a conflicting checkout, so no replay moves it back."""
+    intent["identity"] = {**intent["identity"], "tip": tip}
+    if conflict := intent.get("identity_conflict"):
+        intent["identity_conflict"] = {**conflict, "identity": {**conflict["identity"], "tip": tip}}
+    intent.pop("commit_proof", None)
+
+
 def _compact_intent(intent: dict[str, Any]) -> None:
     """In place, so the caller's copy and the stored one compare equal afterwards."""
     # Stored lists can predate keying heads by run and generation.
@@ -911,8 +919,7 @@ class CleanupJournal:
             stored.get(field) != intent.get(field) for field in ("identity", "record", "disposition")
         ):
             raise HostError("cleanup intent ownership changed while work was unlocked")
-        stored["identity"] = {**stored["identity"], "tip": tip}
-        stored.pop("commit_proof", None)
+        move_tip(stored, tip)
         with self.targeted({key}):
             self.save(value)
 

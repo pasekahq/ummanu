@@ -60,6 +60,7 @@ from ummanu.dispatch.cleanup_journal import (
     _terminal as _terminal,
     _valid_intent as _valid_intent,
     cleanup_record as cleanup_record,
+    move_tip,
 )
 from ummanu.dispatch.ownership import (
     _ALLOWANCE as _ALLOWANCE,
@@ -1796,8 +1797,8 @@ class CleanupOwner:
             with self.admission(intent["task"], intent=intent):
                 if self._planned is None:
                     self.journal.adopt_tip(key, intent, went_on["tip"])
-                identity = intent["identity"] = {**identity, "tip": went_on["tip"]}
-                intent.pop("commit_proof", None)
+                move_tip(intent, went_on["tip"])
+                identity = intent["identity"]
         workspace, branch = identity.get("workspace"), identity.get("branch")
         if (
             not workspace
@@ -1822,8 +1823,7 @@ class CleanupOwner:
                 raise HostError("cleanup commit retention evidence is unreadable")
             if self._planned is None:
                 self.journal.adopt_tip(key, intent, fresh["tip"])
-            intent["identity"] = fresh
-            intent.pop("commit_proof", None)
+            move_tip(intent, fresh["tip"])
 
     def _remove_workspace(self, intent: dict[str, Any], repo: Path) -> None:
         self._provenance("cleanup-before-worktree-remove")
