@@ -194,7 +194,7 @@ class HeadLifecycleMixin:
 
     def published_shas(self, branch: str) -> set[str]:
         """The last object id each attempt published to `branch`, from the records the cleanup journal keeps."""
-        intents = CleanupJournal(self.data_dir).read()["intents"].values()
+        intents = CleanupJournal(self.data_dir).card_intents(branch.removeprefix("pipeline/")).values()
         kept = (GatePublishedRef.from_json(intent["record"].get("gate_published_ref")) for intent in intents)
         return {entry.sha for entry in kept if entry is not None and entry.branch == branch}
 

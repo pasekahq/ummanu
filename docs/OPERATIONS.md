@@ -1322,7 +1322,7 @@ removable under the cleanup dirtiness rule. Worker and reviewer heads run with
 `PYTHONPYCACHEPREFIX`, `RUFF_CACHE_DIR` and `MYPY_CACHE_DIR` pointing into `.ummanu-task-env/`; the
 broad receipt lands there; and files the editable install creates in the source tree (for example
 `src/*.egg-info/`) are recorded with their exact digests in the cleanup journal's `generated` map right
-after the install. A file that existed before the install, or that a head later rewrites, stays author work.
+after the install, and dropped once the workspace is gone. A file that existed before the install, or that a head later rewrites, stays author work.
 Tests often start child interpreters with an environment built from scratch, which drops
 `PYTHONPYCACHEPREFIX`, so the venv's site-packages also holds `00-ummanu-task-pycache.pth`: it sets
 `sys.pycache_prefix` to `.ummanu-task-env/pycache` for every interpreter of that venv unless an explicit
@@ -1456,7 +1456,8 @@ When a card or sprint starts no head because of `previous cleanup has not verifi
 REF`, never edit the journal files. Find the intent id: `--residue-inventory` without `--project` lists
 every intent under `intents`, observer closeouts included, with `id`, `ref`, `status`, `reason` and
 `next_attempt_at`. Remove the cause the `reason` names, then replay that one intent without waiting for
-its hourly retry:
+its hourly retry. An intent settled over 30 days ago lies in the journal's `settled/` instead of `intents/`,
+and both the list and the replay find it:
 
     ummanu instance-maintenance --instance INSTANCE --settle-cleanup ID
 

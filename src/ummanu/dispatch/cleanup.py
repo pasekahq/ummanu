@@ -42,6 +42,7 @@ from ummanu.dispatch.cleanup_journal import (
     CleanupJournal as CleanupJournal,
     _attempt_due as _attempt_due,
     _begin_attempt as _begin_attempt,
+    _card_settled,
     _compact_heads as _compact_heads,
     _compact_intent as _compact_intent,
     _compact_record_runs as _compact_record_runs,
@@ -1020,7 +1021,7 @@ class CleanupOwner:
             return str(current.get("generation", "")) + ":" + str(current.get("launches", 0))
         # The current record is gone; a later recorded launch still owns the workspace.
         mine = (float(record.get("launched_at") or 0), int(record.get("launches") or 0))
-        for other in self.journal.read()["intents"].values():
+        for other in self.journal.card_intents(intent["task"]["ref"]).values():
             raw = other["record"]
             if (
                 other["task"].get("kind") == "observer"
@@ -1036,25 +1037,17 @@ class CleanupOwner:
         # changes it, and its residue stays visible in the inventory.
         return sorted(
             key
-            for key, other in self.journal.read()["intents"].items()
+            for key, other in self.journal.active_intents().items()
             if other["task"].get("sprint") == sprint
             and other["task"].get("kind") != "observer"
-            and not (
-                other["status"] == "completed"
-                or (
-                    other["status"] == "preserved"
-                    and (other["progress"].get("preservation_verified") or _terminal(other))
-                    and other["progress"].get("heads_stopped")
-                    and other["progress"].get("claim_settled")
-                )
-            )
+            and not _card_settled(other)
         )
 
     def _attempt_owners(self, intent: dict[str, Any]) -> dict[str, dict[str, Any]]:
-        """The card's attempt owners as one journal read found them, by key in order."""
+        """The card's attempt owners as one read of its intents found them, by key in order."""
         return {
             key: other
-            for key, other in sorted(self.journal.read()["intents"].items())
+            for key, other in sorted(self.journal.card_intents(intent["task"]["ref"]).items())
             if other["task"]["id"] == intent["task"]["id"]
             and other["task"].get("kind") != "observer"
             and other["record"].get("attempt_id")
@@ -1572,7 +1565,7 @@ class CleanupOwner:
         conflict = intent.get("identity_conflict")
         mine = [intent["identity"], *([conflict["identity"]] if conflict else [])]
         fields = ("repo", "common", "workspace", "device", "inode", "admin", "gitfile", "branch")
-        for key, other in self.journal.read()["intents"].items():
+        for key, other in self.journal.card_intents(intent["task"]["ref"]).items():
             if (
                 other["task"]["id"] == intent["task"]["id"]
                 and other["progress"].get("workspace_removed")
@@ -2262,6 +2255,10 @@ class CleanupOwner:
                 self._delete_branch(intent, repo, base)
                 intent["progress"]["ref_removed"] = True
             self._settle_claim(intent)
+            if (intent.get("identity") or {}).get("workspace") and self._planned is None:
+                # Housekeeping never undoes a finished attempt: the next removal drops what this one left.
+                with contextlib.suppress(HostError, OSError):
+                    self.journal.forget_generated()
             intent["status"] = "completed"
         except Preserved as exc:
             intent["status"] = "preserved"
@@ -2417,6 +2414,9 @@ class CleanupOwner:
                 report["cursor"] = "advanced"
             except Deferred:
                 report["cursor"] = "unwritten"
+        with contextlib.suppress(HostError, OSError):  # housekeeping: the next replay tries again
+            if self.journal.aged:
+                self.journal.move_settled()
         return result
 
     def _bindings(self, project: str | None = None) -> dict[str, dict[str, Any]]:

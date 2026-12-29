@@ -61,12 +61,8 @@ def close_card_pull_requests(
 
 def _attempt_records(data_dir: Path, reference: str) -> list[dict[str, Any]]:
     """The retained dispatcher records of the card's attempts that had a workspace."""
-    intents = CleanupJournal(data_dir).read()["intents"].values()
-    return [
-        intent["record"]
-        for intent in intents
-        if intent["task"].get("ref") == reference and intent["record"].get("workspace")
-    ]
+    intents = CleanupJournal(data_dir).card_intents(reference).values()
+    return [intent["record"] for intent in intents if intent["record"].get("workspace")]
 
 
 def _recorded_numbers(records: list[dict[str, Any]]) -> list[int]:

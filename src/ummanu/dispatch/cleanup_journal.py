@@ -14,7 +14,7 @@ import math
 import os
 import shutil
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -64,6 +64,10 @@ def _compact_heads(heads: list[dict[str, Any]]) -> list[dict[str, Any]]:
 #: An open obligation is attempted at most once per this many seconds, by every entrypoint, across
 #: restarts and concurrent owners.
 RETRY_COOLDOWN = 3600.0
+#: How long a settled obligation stays among the files every replay scan reads.
+SETTLED_AFTER = 30 * 86400.0
+#: The most settled obligations one replay moves aside, so the ownership lock is held briefly.
+SETTLED_BATCH = 200
 #: Final outcomes decided from current facts: dead ends or a proved transfer of the old obligation.
 TERMINAL_KINDS = (
     "workspace-disappeared",
@@ -88,6 +92,20 @@ def _terminal(intent: dict[str, Any]) -> dict[str, Any] | None:
 
 #: A refusal before any effect, so it buys no cooldown. Matched in stored journals: never reword it.
 CLOSE_UNFINISHED = "observer closeout has no completed close handoff"
+
+
+def _card_settled(intent: dict[str, Any]) -> bool:
+    """Whether the obligation holds nothing back: completed, or preserved with its stop and claim proof."""
+    progress = intent["progress"]
+    return bool(
+        intent["status"] == "completed"
+        or (
+            intent["status"] == "preserved"
+            and (progress.get("preservation_verified") or _terminal(intent))
+            and progress.get("heads_stopped")
+            and progress.get("claim_settled")
+        )
+    )
 
 
 def _next_attempt(intent: dict[str, Any]) -> float | None:
@@ -368,6 +386,11 @@ class CleanupJournal:
     first d hex digits of each path's hash. A bucket that would outgrow the file bound deepens the
     whole map: the meta switch publishes the new depth and only then is the old one removed.
 
+    `settled/<key>.json` holds the obligations settled over `SETTLED_AFTER` ago. Every read by key or
+    card finds them, the replay scan does not; a write moves one back, and until its old file is gone
+    the one in `intents/` counts. The empty `cards/<card hash>-<key>` files only say whose an intent
+    is, so that a read for one card opens no other's: an intent without one is opened instead.
+
     One rename publishes the directory, so it exists only complete. A v1 `cleanup.json` is migrated
     into it once under the ownership lock, then archived beside it and never read again.
     """
@@ -378,6 +401,8 @@ class CleanupJournal:
         self.path = root / "cleanup"
         self.legacy = root / "cleanup.json"
         self.archive = root / "cleanup.v1-archive.json"
+        self._settled = self.path / "settled"
+        self._cards = self.path / "cards"
         self._staging = root / ".cleanup-migrating"
         self._targets: contextvars.ContextVar[set[str] | None] = contextvars.ContextVar(
             "cleanup_targets", default=None
@@ -388,6 +413,8 @@ class CleanupJournal:
         # What `due_keys` last read of each intent file, keyed by the file's stat identity, and how
         # many files its last scan found.
         self._due: dict[str, tuple[tuple[int, ...], dict[str, Any]]] = {}
+        # What that scan found settled long enough to move aside, with the file identity it saw.
+        self.aged: dict[str, tuple[int, ...]] = {}
         self.selection_size = 0
 
     # Layout
@@ -451,20 +478,85 @@ class CleanupJournal:
             if not self._published():
                 return {"version": _LAYOUT_VERSION, "intents": {}, "generated": {}, "replay_cursor": ""}
         meta = self._meta()
-        intents = {}
-        for name in _json_names(self.path / "intents", "cleanup journal read"):
-            _check("cleanup journal read")
-            file = self.path / "intents" / (name + ".json")
-            intent = self._load(file)
-            if not _valid_intent(intent):
-                raise HostError("cleanup evidence has an unsupported shape: " + file.name)
-            intents[file.stem] = intent
         return {
             "version": _LAYOUT_VERSION,
-            "intents": intents,
+            "intents": self._stored_all(self._keys()),
             "generated": self.generated_digests(),
             "replay_cursor": str(meta.get("replay_cursor") or ""),
         }
+
+    def _keys(self) -> set[str]:
+        """The key of every published intent, moved aside or not."""
+        # `settled/` is listed on both sides, so an intent moved either way meanwhile is in one listing.
+        return {
+            key
+            for directory in (self._settled, self.path / "intents", self._settled)
+            for key in _json_names(directory, "cleanup journal read")
+        }
+
+    def _stored(self, key: str) -> dict[str, Any] | None:
+        """The published intent `key` names, moved aside or not; None when there is none."""
+        name = key + ".json"
+        # Looked for in `intents/` again last: it may be written back there between the first two reads.
+        for directory in (self.path / "intents", self._settled, self.path / "intents"):
+            try:
+                intent = self._load(directory / name)
+            except HostError as exc:
+                if isinstance(exc.__cause__, FileNotFoundError):
+                    continue
+                raise
+            if not _valid_intent(intent):
+                raise HostError("cleanup evidence has an unsupported shape: " + name)
+            return intent
+        return None
+
+    def _stored_all(self, keys: Iterable[str]) -> dict[str, dict[str, Any]]:
+        intents = {}
+        for key in sorted(keys):
+            _check("cleanup journal read")
+            intent = self._stored(key)
+            if intent is not None:
+                intents[key] = intent
+        return intents
+
+    def active_intents(self) -> dict[str, dict[str, Any]]:
+        """Every intent but those moved aside, which are all settled."""
+        if not self._published():
+            return self.read()["intents"]
+        self._meta()  # refuses a layout this release does not know
+        return self._stored_all(_json_names(self.path / "intents", "cleanup journal read"))
+
+    def card_intents(self, reference: str) -> dict[str, dict[str, Any]]:
+        """Every intent of one card, or of one sprint's observers, opening no indexed file of another."""
+        if self._published():
+            self._meta()  # refuses a layout this release does not know
+            # Read before the intents: one published meanwhile then counts as not indexed.
+            index = self._index()
+            card = _card_hash(reference)
+            intents = self._stored_all(key for key in self._keys() if index.get(key, card) == card)
+        else:
+            intents = self.read()["intents"]
+        return {key: intent for key, intent in intents.items() if intent["task"].get("ref") == reference}
+
+    def _index(self) -> dict[str, str]:
+        """The card hash each marked key belongs to."""
+        index: dict[str, str] = {}
+        try:
+            scan = os.scandir(self._cards)
+        except FileNotFoundError:
+            return index
+        with scan:
+            for entry in scan:
+                _check("cleanup journal read")
+                card, _, key = entry.name.partition("-")
+                index[key] = card
+        return index
+
+    def _mark(self, key: str, reference: str) -> None:
+        """Name the card of `key`. A lost mark costs a read, so nothing waits for it to be durable."""
+        with contextlib.suppress(OSError):
+            self._cards.mkdir(exist_ok=True)
+            (self._cards / f"{_card_hash(reference)}-{key}").touch()
 
     def load_intent(self, key: str) -> dict[str, Any] | None:
         """One intent, reading only its own file (or the unmigrated v1 document)."""
@@ -472,13 +564,8 @@ class CleanupJournal:
             legacy = self._read_legacy()
             if legacy is not None or not self._published():
                 return copy.deepcopy((legacy or {"intents": {}})["intents"].get(key))
-        path = self._intent_path(key)
-        if not path.exists():
-            return None
-        intent = self._load(path)
-        if not _valid_intent(intent):
-            raise HostError("cleanup evidence has an unsupported shape: " + path.name)
-        return intent
+        self._intent_path(key)  # refuses a malformed key
+        return self._stored(key)
 
     def intent(self, key: str) -> dict[str, Any]:
         intent = self.load_intent(key)
@@ -492,6 +579,8 @@ class CleanupJournal:
         Every key read is appended to `read`, which is always a prefix of the rotation: the
         allowance is checked before each read, and the next replay continues after it, so slow reads
         never starve the attempts. An intent file is read again only when its stat identity changed.
+
+        The scan also marks each intent it opens with its card, and notes what `move_settled` may move.
         """
         read = [] if read is None else read
         if not self._published():
@@ -502,6 +591,8 @@ class CleanupJournal:
             return
         names = _json_names(self.path / "intents", "intent selection")
         self.selection_size = len(names)
+        self.aged = {}
+        index = self._index()
         for key in [key for key in names if key > cursor] + [key for key in names if key <= cursor]:
             try:
                 _check("intent selection")
@@ -515,9 +606,12 @@ class CleanupJournal:
             state = (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size)
             cached = self._due.get(key)
             if cached is None or cached[0] != state:
-                intent = self._load(self.path / "intents" / (key + ".json"))
-                if not _valid_intent(intent):
-                    raise HostError("cleanup evidence has an unsupported shape: " + key + ".json")
+                intent = self._stored(key)
+                if intent is None:
+                    read.append(key)
+                    continue
+                if key not in index:
+                    self._mark(key, str(intent["task"].get("ref") or ""))
                 cached = (
                     state,
                     {
@@ -525,10 +619,13 @@ class CleanupJournal:
                         "retry": intent.get("retry"),
                         "reason": intent.get("reason"),
                         "progress": {"terminal": intent["progress"].get("terminal")},
+                        "settled": _card_settled(intent) and not _attempt_open(intent),
                     },
                 )
                 self._due[key] = cached
             read.append(key)
+            if cached[1]["settled"] and now - stat.st_mtime > SETTLED_AFTER:
+                self.aged[key] = state
             if _attempt_due(cached[1], now):
                 yield key
 
@@ -612,14 +709,45 @@ class CleanupJournal:
     def _write_intent(self, key: str, intent: dict[str, Any]) -> None:
         body = self._encode_intent(key, intent)
         path = self._intent_path(key)
-        try:
-            if path.read_bytes() == body:
-                return
-        except FileNotFoundError:
-            pass
-        except OSError as exc:
-            raise HostError(f"cleanup evidence unreadable: {exc}") from exc
+        settled = self._settled / path.name
+        for stored in (path, settled):
+            try:
+                if stored.read_bytes() == body:
+                    return
+                break
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                raise HostError(f"cleanup evidence unreadable: {exc}") from exc
+        else:
+            self._mark(key, str(intent["task"]["ref"]))
         self._replace(path, body)
+        settled.unlink(missing_ok=True)
+
+    @journal_mutation
+    def move_settled(self) -> int:
+        """Move aside what the last replay scan found settled for `SETTLED_AFTER`; the number moved.
+
+        One changed since the scan stays, and is judged again by the next one. A journal too long for one
+        scan spends the allowance on it every time, so this runs in the tail kept for publications.
+        """
+        moved = 0
+        allowance = _allowance()
+        try:
+            for key, state in list(self.aged.items())[:SETTLED_BATCH]:
+                if allowance is not None and allowance.remaining(publication=True) <= 0:
+                    break
+                if self.intent_state(key) != state:
+                    continue
+                self._settled.mkdir(exist_ok=True)
+                os.rename(self._intent_path(key), self._settled / (key + ".json"))
+                moved += 1
+        finally:
+            self.aged = {}
+            if moved:
+                _fsync_directory(self._settled)
+                _fsync_directory(self.path / "intents")
+        return moved
 
     def _write_meta(self, **changes: Any) -> None:
         meta = {**self._meta(), **changes}
@@ -770,6 +898,31 @@ class CleanupJournal:
     def generated(self, path: Path, body: str | bytes) -> None:
         data = body if isinstance(body, bytes) else body.encode()
         self._record_generated(str(path.absolute()), hashlib.sha256(data).hexdigest())
+
+    @journal_mutation
+    def forget_generated(self) -> None:
+        """Drop the digests of files in workspaces that are gone.
+
+        A digest is recorded after its file is written, so a missing workspace leaves only stale ones.
+        """
+        roots = [root / "workspaces" for root in (self.data_dir.absolute(), self.data_dir.resolve())]
+        gone: dict[Path, bool] = {}
+        directory = _generated_directory(self.path, self._generated_depth())
+        for name in _json_names(directory, "generated digest read"):
+            _check("generated digest read")
+            path = directory / (name + ".json")
+            bucket = self._load(path)
+            if not isinstance(bucket, dict):
+                raise HostError("cleanup evidence has an unsupported shape: generated/" + path.name)
+            kept = {}
+            for file, digest in bucket.items():
+                workspace = _workspace_of(Path(file), roots)
+                if workspace not in gone:
+                    gone[workspace] = _missing(workspace)
+                if not gone[workspace]:
+                    kept[file] = digest
+            if len(kept) != len(bucket):
+                self._replace(path, json.dumps(kept, sort_keys=True).encode())
 
     @journal_mutation
     def set_replay_cursor(self, cursor: str) -> None:
@@ -997,7 +1150,7 @@ class CleanupJournal:
         if not record:
             # A completed or preserved intent keeps its settlement; only a live owned one is
             # requested.
-            value = self.read()
+            value = {"intents": self.card_intents(task["ref"])}
             matches = [
                 key
                 for key, intent in value["intents"].items()
@@ -1065,10 +1218,9 @@ class CleanupJournal:
 
     def admission_refusal(self, reference: str) -> str:
         """Why no head may start for `reference`: an open obligation whose heads may still be alive."""
-        for intent in self.read()["intents"].values():
+        for intent in self.card_intents(reference).values():
             if (
-                intent["task"]["ref"] == reference
-                and intent["status"] in {"pending", "preserved"}
+                intent["status"] in {"pending", "preserved"}
                 and not intent["progress"].get("heads_stopped")
                 and not _never_launched(intent)
             ):
@@ -1078,6 +1230,29 @@ class CleanupJournal:
 
 def _intent_key(ref: str, attempt: str) -> str:
     return hashlib.sha256((ref + ":" + attempt).encode()).hexdigest()
+
+
+def _card_hash(reference: str) -> str:
+    return hashlib.sha256(reference.encode()).hexdigest()[:16]
+
+
+def _missing(path: Path) -> bool:
+    """Whether nothing is there; a path that cannot be looked at is not missing."""
+    try:
+        path.lstat()
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        return False
+    return False
+
+
+def _workspace_of(file: Path, roots: list[Path]) -> Path:
+    """The card workspace (`<root>/<project>/<worker>`) of a generated file; elsewhere, its directory."""
+    for root in roots:
+        if file.is_relative_to(root) and len(parts := file.relative_to(root).parts) > 2:
+            return root / parts[0] / parts[1]
+    return file.parent
 
 
 def _summary_row(key: str, intent: dict[str, Any]) -> dict[str, Any]:

@@ -1164,7 +1164,7 @@ class BoundedCleanupReplayTests(unittest.TestCase):
 
         def load(path):
             # Only the selection's own reads are slow; the attempts read as fast as ever.
-            if sys._getframe(1).f_code.co_name == "due_keys" and path.parent.name == "intents":
+            if sys._getframe(2).f_code.co_name == "due_keys" and path.parent.name == "intents":
                 time.sleep(0.2)
             return native_load(path)
         attempted, ticks = [], []
@@ -1256,8 +1256,8 @@ class BoundedCleanupReplayTests(unittest.TestCase):
         self.production_cleanup_phase()
         self.assertEqual([self.owner.journal.intent(key)["status"] for key in keys], ["completed"] * 2)
 
-    def test_a_slow_whole_journal_proof_defers_without_a_terminal_outcome(self):
-        """The shared-removal proof of a workspace removed outside cleanup reads the whole journal:
+    def test_a_slow_journal_listing_defers_a_proof_without_a_terminal_outcome(self):
+        """The shared-removal proof of a workspace removed outside cleanup lists the whole journal:
         319 intents, each native enumeration step delayed 17 ms (injected latency)."""
         fixture = self.fixture
         key, workspace, _ = fixture.card("glob-1", head=False)
@@ -1272,7 +1272,7 @@ class BoundedCleanupReplayTests(unittest.TestCase):
         git(fixture.repo, "worktree", "remove", str(workspace))
         intents = self.owner.journal.path / "intents"
         reading = threading.local()
-        native_scan, native_read = os.scandir, cleanup_module.CleanupJournal.read
+        native_scan, native_read = os.scandir, cleanup_module.CleanupJournal.card_intents
         enumerated: list[str] = []
 
         class Slow:
@@ -1296,14 +1296,14 @@ class BoundedCleanupReplayTests(unittest.TestCase):
             result = native_scan(path)
             return Slow(result) if getattr(reading, "on", False) and Path(path) == intents else result
 
-        def read(journal):
+        def read(journal, reference):
             reading.on = True
             try:
-                return native_read(journal)
+                return native_read(journal, reference)
             finally:
                 reading.on = False
         with mock.patch.object(os, "scandir", side_effect=scan), \
-                mock.patch.object(cleanup_module.CleanupJournal, "read", read):
+                mock.patch.object(cleanup_module.CleanupJournal, "card_intents", read):
             _, _, elapsed = self.production_cleanup_phase()
         self.assertLess(elapsed, REPLAY_ALLOWANCE + OVERRUN)
         self.assertGreater(len(enumerated), 0)
@@ -1312,7 +1312,7 @@ class BoundedCleanupReplayTests(unittest.TestCase):
         self.assertEqual(intent["status"], "pending")
         self.assertIn("allowance exhausted at cleanup journal read", intent["reason"])
         self.assertNotIn("terminal", intent["progress"])
-        # Read whole an hour on, the proof decides: no shared removal, so a terminal outcome.
+        # Listed whole an hour on, the proof decides: no shared removal, so a terminal outcome.
         self.clock.advance(RETRY_COOLDOWN)
         self.owner = CleanupOwner(fixture.runtime)
         self.production_cleanup_phase()
@@ -1326,7 +1326,7 @@ class BoundedCleanupReplayTests(unittest.TestCase):
         slow_reads: list[int] = []
 
         def load(path):
-            if sys._getframe(1).f_code.co_name == "due_keys" and path.name == keys[0] + ".json":
+            if sys._getframe(2).f_code.co_name == "due_keys" and path.name == keys[0] + ".json":
                 slow_reads.append(1)
                 time.sleep(2.65)
             return native(path)
@@ -1347,6 +1347,25 @@ class BoundedCleanupReplayTests(unittest.TestCase):
         self.assertEqual(len(slow_reads), 2)
         self.assertNotIn("retry", self.owner.journal.intent(keys[0]))
         print("slow first read across cold reloads: " + json.dumps(ticks))
+
+    def test_a_replay_moves_long_settled_intents_out_of_its_own_scan(self):
+        fixture = self.fixture
+        done, _, _ = fixture.card("old-1", head=False)
+        self.assertEqual(self.owner.replay_one(done)["status"], "completed")
+        dirty, workspace, _ = fixture.card("old-2", head=False)
+        (workspace / "work.txt").write_text("unfinished")
+        self.assertEqual(self.owner.replay_one(dirty)["status"], "preserved")
+        active = self.owner.journal.path / "intents"
+        self.replay()
+        self.assertEqual({path.stem for path in active.iterdir()}, {done, dirty})
+        self.clock.advance(cleanup_journal.SETTLED_AFTER + 60)
+        owner = CleanupOwner(fixture.runtime)
+        self.assertEqual([item["status"] for item in self.replay(owner)[0]], ["preserved"])
+        # The settled one is out of the next scan; work kept for a later attempt never is.
+        self.assertEqual({path.stem for path in active.iterdir()}, {dirty})
+        self.assertEqual(owner.journal.intent(done)["status"], "completed")
+        self.assertEqual({row["id"] for row in owner.journal.summary()}, {done, dirty})
+        self.assertEqual(owner.replay_one(done)["status"], "completed")
 
     def test_a_cursor_the_deadline_left_unwritten_is_reported(self):
         fixture = self.fixture

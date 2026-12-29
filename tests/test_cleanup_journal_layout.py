@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import hashlib
 import json
+import shutil
+import time
 import unittest
+from collections.abc import Iterator
 from pathlib import Path
 from unittest import mock
 
 from tests.support import cleanup_journal as journal_fixture
 from tests.support.cleanup_journal import LegacyFixture, head, intent, stored_files
-from ummanu.dispatch import cleanup_journal as cleanup
+from ummanu.dispatch import cleanup_journal as cleanup, ownership
 from ummanu.dispatch.cleanup_journal import INTENT_FILE_LIMIT, CleanupJournal, _intent_key, cleanup_record
 from ummanu.dispatch.tick_telemetry import tick_counting
 from ummanu.dispatch.types import HostError
@@ -116,6 +120,123 @@ class PerIntentLayoutTests(journal_fixture.JournalTestCase):
         self.assertNotIn("retained_evidence", kept["record"])
         self.assertEqual(kept["record"], cleanup_record(stored["record"]))
         self.assertEqual(kept["heads"], stored["heads"])
+
+    @contextlib.contextmanager
+    def opened(self) -> Iterator[set[str]]:
+        """The intent files the journal opens inside, by key."""
+        load, keys = CleanupJournal._load, set()
+
+        def tracked(path: Path) -> object:
+            value = load(path)
+            if path.parent.name in {"intents", "settled"}:
+                keys.add(path.stem)
+            return value
+
+        with mock.patch.object(CleanupJournal, "_load", staticmethod(tracked)):
+            yield keys
+
+    def seed(self, ref: str, status: str) -> str:
+        value = intent(ref, status, baseline=0, events=0, heads=1)
+        key = _intent_key(ref, value["record"]["attempt_id"])
+        self.journal.save({"intents": {key: value}})
+        return key
+
+    def test_a_launch_check_opens_no_other_cards_intent(self) -> None:
+        for n in range(20):
+            self.seed(f"ummanu-{n}", "completed")
+        own = self.seed("ummanu-own", "pending")
+        with self.opened() as keys:
+            self.assertIn("ummanu-own", self.journal.admission_refusal("ummanu-own"))
+            self.assertEqual(self.journal.admission_refusal("ummanu-new"), "")
+        self.assertEqual(keys, {own})
+
+    def test_intents_of_an_older_release_are_opened_until_a_replay_scan_marks_them(self) -> None:
+        old = self.seed("ummanu-old", "pending")
+        other = self.seed("ummanu-other", "completed")
+        shutil.rmtree(self.journal.path / "cards")
+        with self.opened() as keys:
+            self.assertIn("ummanu-old", self.journal.admission_refusal("ummanu-old"))
+        self.assertEqual(keys, {old, other})
+        self.assertEqual(list(self.journal.due_keys(time.time())), [old])
+        with self.opened() as keys:
+            self.assertIn("ummanu-old", self.journal.admission_refusal("ummanu-old"))
+        self.assertEqual(keys, {old})
+
+    def test_only_long_settled_intents_move_aside_and_every_read_still_finds_them(self) -> None:
+        keys = {status: self.seed("ummanu-" + status, status) for status in journal_fixture.STATUSES}
+        before = self.journal.read()["intents"]
+        later = time.time() + cleanup.SETTLED_AFTER - 60
+        list(self.journal.due_keys(later))
+        self.assertEqual(self.journal.move_settled(), 0)
+        list(self.journal.due_keys(later + 120))
+        self.assertEqual(self.journal.move_settled(), 1)
+        moved = keys["completed"]
+        self.assertEqual([path.stem for path in (self.journal.path / "settled").iterdir()], [moved])
+        self.assertEqual(set(self.journal.active_intents()), set(keys.values()) - {moved})
+        self.assertEqual(self.journal.read()["intents"], before)
+        self.assertEqual(self.journal.card_intents("ummanu-completed"), {moved: before[moved]})
+        self.assertEqual(self.journal.intent(moved), before[moved])
+        # An unchanged write leaves it there; a changed one brings it back as the only copy.
+        self.journal.save({"intents": {moved: before[moved]}})
+        self.assertNotIn(moved, self.journal.active_intents())
+        self.journal.commit_intent(moved, {**before[moved], "status": "pending"})
+        self.assertEqual(self.journal.active_intents()[moved]["status"], "pending")
+        self.assertEqual(list((self.journal.path / "settled").iterdir()), [])
+        self.assertIn(moved, list(self.journal.due_keys(time.time())))
+
+    def test_a_scan_that_spent_the_allowance_still_moves_what_it_found(self) -> None:
+        keys = {self.seed(f"ummanu-{n}", "completed") for n in range(3)}
+        list(self.journal.due_keys(time.time() + cleanup.SETTLED_AFTER + 60))
+        allowance = ownership.Allowance(5.0)
+        allowance.deadline = allowance.clock() + allowance.reserve
+        token = ownership._ALLOWANCE.set(allowance)
+        try:
+            self.assertLessEqual(allowance.remaining(), 0)
+            self.assertEqual(self.journal.move_settled(), 3)
+        finally:
+            ownership._ALLOWANCE.reset(token)
+        self.assertEqual(set(self.journal.read()["intents"]), keys)
+
+    def test_a_launch_check_refuses_a_layout_it_does_not_know(self) -> None:
+        self.seed("ummanu-1", "completed")
+        meta = self.journal.path / "meta.json"
+        body = json.loads(meta.read_text())
+        meta.write_text(json.dumps({**body, "version": 3}))
+        for read in (lambda: self.journal.admission_refusal("ummanu-2"), self.journal.active_intents):
+            with self.assertRaisesRegex(HostError, "unsupported shape"):
+                read()
+
+    def test_an_intent_changed_since_the_scan_is_not_moved(self) -> None:
+        key = self.seed("ummanu-1", "completed")
+        list(self.journal.due_keys(time.time() + cleanup.SETTLED_AFTER + 60))
+        other = CleanupJournal(self.data)
+        other.commit_intent(key, {**other.intent(key), "status": "pending"})
+        self.assertEqual(self.journal.move_settled(), 0)
+        self.assertEqual(list(self.journal.active_intents()), [key])
+
+    def test_an_intent_moved_during_a_read_is_still_found(self) -> None:
+        key = self.seed("ummanu-1", "completed")
+        list(self.journal.due_keys(time.time() + cleanup.SETTLED_AFTER + 60))
+        load, moves = CleanupJournal._load, []
+
+        def racing(path: Path) -> object:
+            if path.parent.name == "intents" and not moves:
+                moves.append(CleanupJournal.move_settled(self.journal))
+            return load(path)
+
+        with mock.patch.object(CleanupJournal, "_load", staticmethod(racing)):
+            self.assertEqual(set(self.journal.read()["intents"]), {key})
+        self.assertEqual(moves, [1])
+
+    def test_digests_of_removed_workspaces_are_dropped(self) -> None:
+        root = self.data / "workspaces" / "ummanu"
+        live, nested, gone = root / "a" / "TASK.md", root / "a" / "src" / "x.egg-info" / "PKG-INFO", root / "b" / "TASK.md"
+        (root / "a").mkdir(parents=True)
+        for file in (live, nested, gone, Path("/nowhere/observer/PROMPT.md")):
+            self.journal.generated(file, "body")
+        self.journal.forget_generated()
+        # A file missing from a live workspace can come back with the same bytes.
+        self.assertEqual(set(self.journal.generated_digests()), {str(live), str(nested)})
 
     def test_compaction_reaches_heads_and_every_record_head_run(self) -> None:
         value = intent("ummanu-3", "pending", baseline=1900, events=60, heads=5)

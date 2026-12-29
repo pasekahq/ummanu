@@ -1286,6 +1286,13 @@ class OwnedCleanupTests(unittest.TestCase):
         self.assertFalse(self.workspace.exists())
         self.assertNotIn(str(self.workspace), git(self.repo, "worktree", "list", "--porcelain"))
         self.assertEqual(git(self.repo, "for-each-ref", "--format=%(refname)", "refs/heads/pipeline/"), "")
+        self.assertEqual(self.owner.journal.generated_digests(), {})
+
+    def test_digests_that_cannot_be_dropped_leave_the_cleanup_completed(self):
+        key = self.request()
+        with mock.patch.object(self.owner.journal, "forget_generated", side_effect=PermissionError("read-only")):
+            result = self.owner.replay_one(key)
+        self.assertEqual(result["status"], "completed", result["reason"])
 
     def test_retention_floor_survives_pipeline_generated_artifacts(self):
         """Each piece of real work still keeps the workspace, named in the reason."""
