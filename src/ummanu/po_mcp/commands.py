@@ -1,4 +1,4 @@
-"""`ummanu po-client`: issue, list and revoke the tokens of external PO clients."""
+"""`ummanu po-client` manages the tokens of external PO clients; `ummanu po-mcp-serve` serves the clients."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from ummanu.runtime.cli_composition import add_command_parser
 from ummanu.runtime.paths import add_instance_argument
 
 EXIT_REFUSED = 1
+DEFAULT_PORT = 8078
 SHOWN_ONCE = "The token is not shown again; store it in the client now."
 
 
@@ -37,6 +38,32 @@ def add_po_client_subcommands(subparsers) -> None:
     add_instance_argument(revoke)
     revoke.add_argument("--client", required=True, help="the client id `list` prints")
     revoke.set_defaults(handler=_handler(_revoke))
+
+
+def add_po_mcp_serve_subcommands(subparsers) -> None:
+    command = add_command_parser(subparsers, "po-mcp-serve")
+    add_instance_argument(command)
+    command.add_argument(
+        "--port", type=int, default=DEFAULT_PORT, help=f"the 127.0.0.1 port to bind (default: {DEFAULT_PORT})"
+    )
+    command.set_defaults(handler=_serve)
+
+
+def _serve(args: argparse.Namespace) -> int:
+    try:
+        # Imported here because only this command needs the MCP SDK.
+        from ummanu.po_mcp.server import serve
+    except ModuleNotFoundError as exc:
+        print(f"ummanu po-mcp-serve: {exc}; install the `memory` extra", file=sys.stderr)
+        return EXIT_REFUSED
+    instance = Path(args.instance)
+    try:
+        data_dir = instance_data_dir(instance)
+    except DataDirError as exc:
+        print(f"ummanu po-mcp-serve: {exc}", file=sys.stderr)
+        return EXIT_REFUSED
+    serve(instance, data_dir, args.port)
+    return 0
 
 
 def _handler(

@@ -340,8 +340,8 @@ selective PR execution cannot supply a local broad receipt.
 ## Required setup
 
 A missing required dependency is an infrastructure failure, never a green skip. The one exception:
-the daemon suites of `tests.test_memory_service` and `tests.test_memory_health` skip when
-`ummanu[memory]` is not installed. CI installs memory extras for the suites that can reach those
+the daemon suites of `tests.test_memory_service` and `tests.test_memory_health`, and
+`tests.test_po_mcp_server`, skip when `ummanu[memory]` is not installed. CI installs memory extras for the suites that can reach those
 proofs. `unit` installs only `.[ci,dev]`: coverage and the pinned Ruff used by lint-runner tests.
 The shared Python setup lives in `.github/actions/python-setup`.
 
