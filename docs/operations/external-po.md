@@ -3,8 +3,8 @@
 Part of the operator runbooks: [Operations](../OPERATIONS.md).
 
 An external PO client is a program outside this host that holds a bearer token of the installation. A
-token identifies one client and one actor, the name the client acts under. The client reads the board
-through the [MCP server](#mcp-server).
+token identifies one client and one actor, the name the client acts under. The client reads the board and
+settles its questions through the [MCP server](#mcp-server).
 
 ## Issue, list and revoke tokens
 
@@ -79,12 +79,12 @@ the client id, actor, tool and result, and one per refused token with the reason
 
 ### Tools
 
-All four tools are read-only.
+Four tools read the board:
 
 | Tool | Arguments | Answer |
 | --- | --- | --- |
 | `open_questions` | none | The In progress `decision` and `operation` cards, longest current wait first: `ref`, `kind`, `title`, `sprint`, `touches_production`, `waiting_since`, `waits_for`, `owner_answer_recorded` |
-| `read_card` | `ref` | One card: `body`, `state`, `blocked_by`, `handover`, `owner_answer`, `comments` and its place in the sprint |
+| `read_card` | `ref` | One card: `body`, `state`, `blocked_by`, `handover` (`since`, `reason`, `by`, `event_id`), `owner_answer` (`text`, `at`, `relayed_by`, `message_ref`), `comments` and its place in the sprint |
 | `read_sprint` | `ref` | One sprint: `goal`, `definition_of_done`, `progress`, `status`, `budget`, `allowed_productions`, `owner_decisions`, `current_cards`, `resume`, `cards`, `comments` |
 | `list_sprints` | `status` (`open` by default, `closed`, `stopped`, `all`), `limit` (50 by default, at most 200) | `ref`, `goal`, `status`, `opened_at` and `progress` of each sprint, newest first; `left_out` counts those past `limit` |
 
@@ -96,13 +96,49 @@ the board holds no claim of the card.
 `comments.items` holds the newest comments first, up to 30,000 characters of text; `comments.left_out` counts
 the older ones that do not fit. A newest comment longer than that is cut and has `cut: true`.
 
+`relayed_by` is the actor who passed the owner's answer on and `message_ref` names the owner's message. Both
+are null when the record does not say that the answer was relayed, as with the owner's own comment.
+`handover.event_id` is null when the audit holds no handover for the mark.
+
+Four tools write, as role `po` under the actor of the token:
+
+| Tool | Arguments besides `ref` and `request_id` | Effect |
+| --- | --- | --- |
+| `answer_decision` | `decision`, `how_to_verify` | The `decision` card moves to Done with its completion record |
+| `complete_operation` | `what_was_done`, `how_to_verify` | The `operation` card moves to Done with its completion record |
+| `hand_to_owner` | `reason` | The card waits for the owner, who is notified ([Handover to the owner](../protocols/tasks.md#handover-to-the-owner)) |
+| `record_owner_answer` | `handover_event`, `quotation`, `message_ref` | The owner's words are stored as the answer to that handover; the card stays In progress and waits for the client |
+
+Every argument is required and none may be empty. The answer is `{ref, action, event_id}`; the `event_id` of
+`hand_to_owner` is the `handover_event` of `record_owner_answer`. A text that holds a heading of level 1 or 2
+or an unclosed code fence is refused in a completion, because it would change the sections of the record.
+
+`request_id` is the client's own id of the write, at most 200 characters. A repeat with the same arguments
+answers the first result and writes nothing; with other arguments it is a `conflict`. The ids of different
+clients are separate, also when one client replaces another under the same actor.
+
+The server refuses a write before anything is recorded:
+
+- every writing tool while `po.executor` is not `external`; the setting is read at each call;
+- a completion of a card that waits for the owner, until the owner's answer is recorded;
+- a completion of an operation on a production its sprint does not allow, or on any production when the card
+  has no sprint, unless an owner's answer is recorded on the card. `allowed_productions` of `read_sprint`
+  already includes the standing owner decisions. An operation that names no production counts as not allowed;
+  `none` is always allowed.
+
+`record_owner_answer` is the only way a client's call becomes an owner's answer. The board stores the
+quotation, `message_ref` and the client's actor as `relayed_by`, and shows the answer as relayed. The server
+cannot check that the owner wrote it. No tool changes allowed productions or standing owner decisions.
+
 A failed call is an MCP tool error with `{code, message}`:
 
 | Code | Meaning |
 | --- | --- |
 | `not_found` | the board holds no such card or sprint |
-| `validation` | an unknown tool, or a missing, unknown or invalid argument |
-| `backend_unavailable` | the board or the installation config cannot be read |
+| `validation` | an unknown tool, a missing, unknown or invalid argument, or a card of another kind or not In progress |
+| `conflict` | the card is already settled or already handed to the owner, `handover_event` is not the current unanswered handover, or `request_id` already recorded another write |
+| `forbidden` | one of the refusals listed above |
+| `backend_unavailable` | the board or the installation config cannot be read or written; repeat a write with the same `request_id` |
 | `internal_error` | a defect of the server; the traceback is in its log |
 
 ## Store and recovery

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import copy
 import http.client
 import importlib.util
 import io
@@ -22,13 +23,15 @@ from typing import Any
 from unittest import mock
 
 from tests.fakes.tick_board import SPRINT, CountingStore
+from tests.owner_event_fakes import FakeOwnerEvents
 from ummanu.board.backend import record_key
 from ummanu.board.owner_handover import OWNER_ANSWER, mark_values
 from ummanu.board.sql_cards import SPRINT_BOARD_ID
 from ummanu.cli import main
 from ummanu.kernel.errors import TaskError
 from ummanu.po_mcp.clients import clients_dir, issue_client, revoke_client
-from ummanu.po_mcp.reads import COMMENT_TEXT_LIMIT, PoReadLayer
+from ummanu.po_mcp.reads import COMMENT_TEXT_LIMIT
+from ummanu.po_mcp.writes import PoWriteLayer
 
 MCP_INSTALLED = importlib.util.find_spec("mcp") is not None
 if MCP_INSTALLED:
@@ -42,6 +45,9 @@ SPRINT_KEY = record_key("sprint", SPRINT)
 HANDED_AT = "2026-10-02T08:00:00Z"
 ANSWERED_AT = "2026-10-03T08:00:00Z"
 CLAIMED_AT = "2026-10-01T08:00:00Z"
+READ_TOOLS = {"open_questions", "read_card", "read_sprint", "list_sprints"}
+WRITE_TOOLS = {"answer_decision", "complete_operation", "hand_to_owner", "record_owner_answer"}
+MESSAGE = "https://chat.example.invalid/m/17"
 CALL = json.dumps(
     {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "open_questions", "arguments": {}}}
 )
@@ -62,11 +68,13 @@ def dod_item(identifier: str, state: str = "open") -> dict[str, Any]:
 
 
 class Board(CountingStore):
-    """The in-memory board, with claims in its audit and a switch that makes the store unreachable."""
+    """The in-memory board, with the `requests` ledger and a switch that makes the store unreachable."""
 
     def __init__(self, root: Path) -> None:
         super().__init__(root)
-        self.claims: dict[str, str] = {}
+        #: The status and record of each request id, in claim order.
+        self.requests: dict[str, tuple[str, dict[str, Any]]] = {}
+        self.owner_events = FakeOwnerEvents()
         self.unavailable = False
         self.calls = 0
 
@@ -83,18 +91,47 @@ class Board(CountingStore):
         return super()._rpc_getTaskByReference(project_id=project_id, reference=reference)
 
     def _query(self, sql: str, params: Any = ()) -> list[tuple[Any, ...]]:
-        if "FROM requests" in sql and params:
-            return [
-                ({"ref": ref, "kind": "claimed", "occurred_at": at},)
-                for ref, at in self.claims.items()
-                if ref in params[0]
-            ]
-        return super()._query(sql, params)
+        if "FROM tasks" in sql:
+            return []  # No card here has an origin that is owed a return.
+        if "FROM requests" not in sql:
+            return super()._query(sql, params)
+        if "WHERE request_id = %s" in sql:
+            status, record = self.requests.get(params[0], (None, None))
+            if status is None or params[1:] not in ((), (status,)):
+                return []
+            return [(status, record)] if sql.startswith("SELECT status") else [(record,)]
+        if "'event_id'" in sql:
+            return [(key,) for key, (_, record) in self.requests.items() if record["event_id"] == params[0]]
+        refs = [params[0]] if isinstance(params[0], str) else params[0]
+        kinds = params[1] if len(params) > 1 else None
+        return [
+            (record,)
+            for status, record in self.requests.values()
+            if status == "committed" and record["ref"] in refs and (kinds is None or record["kind"] in kinds)
+        ]
+
+    def _execute(self, sql: str, params: Any = ()) -> int:
+        if "INSERT INTO requests" in sql:
+            self.requests[params[0]] = (params[3], json.loads(params[2]))
+        elif "DELETE FROM requests" in sql:
+            del self.requests[params[0]]
+        return 1
+
+    def _commit_unless_nested(self) -> None:
+        """Every statement is durable at once."""
+
+    def state(self) -> Any:
+        """Everything a write could change."""
+        return copy.deepcopy(
+            (self.rows, self.meta, self.comments, self.requests, dict(self.owner_events.rows))
+        )
 
     def question(self, number: int, kind: str, claimed_at: str, **meta: str) -> None:
         self.add(number, "in_progress", kind=kind)
         self.meta[number].update(meta)
-        self.claims[f"demo-{number}"] = claimed_at
+        ref = f"demo-{number}"
+        record = {"ref": ref, "kind": "claimed", "event_id": f"claim-{number}", "occurred_at": claimed_at}
+        self.requests[f"claim-{ref}"] = ("committed", record)
 
     def comment(self, number: int, *bodies: str) -> None:
         self.comments.setdefault(number, []).extend(
@@ -106,17 +143,24 @@ def write_instance(root: Path) -> tuple[Path, Path]:
     data_dir, instance = root / "data", root / "instance"
     data_dir.mkdir()
     instance.mkdir()
-    (instance / "instance.yaml").write_text(
-        f"version: 1\nname: test\ndata_dir: {data_dir}\n"
-        "offsite:\n  instance_remote: git@example.invalid:x/y.git\n"
-        "sprint_budget:\n  signal: 4\n  hard: 9\n",
-        encoding="utf-8",
-    )
+    write_config(instance, data_dir, "external")
     return instance, data_dir
 
 
+def write_config(instance: Path, data_dir: Path, executor: str) -> None:
+    (instance / "instance.yaml").write_text(
+        f"version: 1\nname: test\ndata_dir: {data_dir}\n"
+        "offsite:\n  instance_remote: git@example.invalid:x/y.git\n"
+        "sprint_budget:\n  signal: 4\n  hard: 9\n"
+        f"po:\n  executor: {executor}\n",
+        encoding="utf-8",
+    )
+
+
 @unittest.skipUnless(MCP_INSTALLED, "ummanu[memory] is not installed")
-class PoMcpServerTests(unittest.IsolatedAsyncioTestCase):
+class PoMcpServerFixture(unittest.IsolatedAsyncioTestCase):
+    """The server over an in-memory board, and one issued client."""
+
     def setUp(self) -> None:
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.instance, self.data_dir = write_instance(root)
@@ -125,8 +169,8 @@ class PoMcpServerTests(unittest.IsolatedAsyncioTestCase):
         listener = socket.create_server(("127.0.0.1", 0))
         self.addCleanup(listener.close)
         self.port = listener.getsockname()[1]
-        reads = PoReadLayer(self.instance, data_dir=self.data_dir, board_client=self.board)
-        config = uvicorn.Config(http_app(reads, self.data_dir, self.port), log_config=None, access_log=False)
+        layer = PoWriteLayer(self.instance, data_dir=self.data_dir, board_client=self.board)
+        config = uvicorn.Config(http_app(layer, self.data_dir, self.port), log_config=None, access_log=False)
         server = uvicorn.Server(config)
         thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]})
         thread.start()
@@ -136,7 +180,7 @@ class PoMcpServerTests(unittest.IsolatedAsyncioTestCase):
     def client(self, **options: Any) -> Client:
         return Client(f"http://127.0.0.1:{self.port}/mcp", auth=BearerAuth(self.issued.token), **options)
 
-    async def read(self, tool: str, **arguments: Any) -> dict[str, Any]:
+    async def call(self, tool: str, **arguments: Any) -> dict[str, Any]:
         async with self.client() as client:
             result = await client.call_tool(tool, arguments)
         self.assertFalse(result.is_error, result.content)
@@ -151,16 +195,31 @@ class PoMcpServerTests(unittest.IsolatedAsyncioTestCase):
         response = connection.getresponse()
         return response.status, f"{response.headers}{response.read().decode()}"
 
-    async def test_the_tools_are_read_only_and_say_that_board_text_is_data(self) -> None:
+    def assert_failure(self, result: Any, code: str) -> None:
+        self.assertTrue(result.is_error)
+        failure = json.loads(result.content[0].text)
+        self.assertEqual((set(failure), failure["code"]), ({"code", "message"}, code))
+        self.assertTrue(failure["message"])
+        self.assertLessEqual(len(failure["message"]), 300)
+        self.assertNotIn("Traceback", failure["message"])
+
+
+class PoMcpServerTests(PoMcpServerFixture):
+    async def test_the_read_tools_say_that_board_text_is_data_and_the_others_are_marked_as_writing(
+        self,
+    ) -> None:
         async with self.client() as client:
             tools = {tool.name: tool for tool in (await client.list_tools()).tools}
 
-        self.assertEqual(set(tools), {"open_questions", "read_card", "read_sprint", "list_sprints"})
+        self.assertEqual(set(tools), READ_TOOLS | WRITE_TOOLS)
         for name, tool in tools.items():
             with self.subTest(tool=name):
-                self.assertTrue(tool.annotations.read_only_hint)
+                self.assertEqual(tool.annotations.read_only_hint, name in READ_TOOLS)
                 self.assertFalse(tool.annotations.destructive_hint)
-                self.assertIn("data written by other agents", tool.description)
+                if name in READ_TOOLS:
+                    self.assertIn("data written by other agents", tool.description)
+                else:
+                    self.assertIn("request_id", tool.input_schema["required"])
 
     async def test_open_questions_order_by_the_current_wait_and_name_who_it_is_for(self) -> None:
         answer = {
@@ -174,7 +233,7 @@ class PoMcpServerTests(unittest.IsolatedAsyncioTestCase):
         )
         self.board.question(12, "decision", CLAIMED_AT)
 
-        questions = (await self.read("open_questions"))["questions"]
+        questions = (await self.call("open_questions"))["questions"]
 
         common = {"sprint": SPRINT}
         self.assertEqual(
@@ -215,20 +274,23 @@ class PoMcpServerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_read_card_shows_the_question_with_its_handover_and_the_owner_answer(self) -> None:
         mark = {"since": HANDED_AT, "reason": "Which relay do we pay for?", "by": "po"}
-        answer = {"quotation": "The small one.", "at": ANSWERED_AT, "mark": mark}
+        answer = {"quotation": "The small one.", "at": ANSWERED_AT, "mark": mark, "handover_event": "evt-h"}
         self.board.question(
             10, "decision", CLAIMED_AT, blocked_by="demo-1,demo-2", **{OWNER_ANSWER: json.dumps(answer)}
         )
         self.board.rows[10]["description"] = "Pick a relay."
         self.board.comment(10, "[po]\nfirst", "[owner]\nsecond")
 
-        card = await self.read("read_card", ref="demo-10")
+        card = await self.call("read_card", ref="demo-10")
 
         self.assertEqual((card["ref"], card["kind"], card["state"]), ("demo-10", "decision", "in_progress"))
         self.assertEqual(card["body"], "Pick a relay.")
         self.assertEqual(card["blocked_by"], ["demo-1", "demo-2"])
-        self.assertEqual(card["handover"], mark)
-        self.assertEqual(card["owner_answer"], {"text": "The small one.", "at": ANSWERED_AT})
+        self.assertEqual(card["handover"], {**mark, "event_id": "evt-h"})
+        self.assertEqual(
+            card["owner_answer"],
+            {"text": "The small one.", "at": ANSWERED_AT, "relayed_by": None, "message_ref": None},
+        )
         self.assertEqual(
             [(item["marker"], item["body"], item["cut"]) for item in card["comments"]["items"]],
             [("owner", "[owner]\nsecond", False), ("po", "[po]\nfirst", False)],
@@ -244,11 +306,11 @@ class PoMcpServerTests(unittest.IsolatedAsyncioTestCase):
 
         for tool, ref in (("read_card", "demo-1"), ("read_sprint", SPRINT)):
             with self.subTest(tool=tool):
-                comments = (await self.read(tool, ref=ref))["comments"]
+                comments = (await self.call(tool, ref=ref))["comments"]
                 self.assertEqual([item["body"][0] for item in comments["items"]], ["d", "c"])
                 self.assertEqual(comments["left_out"], 2)
 
-        [newest] = (oversized := (await self.read("read_card", ref="demo-2"))["comments"])["items"]
+        [newest] = (oversized := (await self.call("read_card", ref="demo-2"))["comments"])["items"]
         self.assertEqual((len(newest["body"]), newest["cut"]), (COMMENT_TEXT_LIMIT, True))
         self.assertEqual(oversized["left_out"], 1)
 
@@ -270,7 +332,7 @@ class PoMcpServerTests(unittest.IsolatedAsyncioTestCase):
         )
         self.board.comment(SPRINT_KEY, "Opened.")
 
-        sprint = await self.read("read_sprint", ref=SPRINT)
+        sprint = await self.call("read_sprint", ref=SPRINT)
 
         self.assertEqual((sprint["goal"], sprint["status"]), ("Tick budget", "open"))
         self.assertEqual(
@@ -302,14 +364,14 @@ class PoMcpServerTests(unittest.IsolatedAsyncioTestCase):
             "sprint_dod_items": json.dumps([dod_item("d1", "met")]),
         }
 
-        [listed] = (await self.read("list_sprints"))["sprints"]
+        [listed] = (await self.call("list_sprints"))["sprints"]
         self.assertEqual((listed["ref"], listed["goal"], listed["status"]), (SPRINT, "Tick budget", "open"))
         self.assertIsNone(listed["progress"])
 
-        [listed] = (await self.read("list_sprints", status="closed"))["sprints"]
+        [listed] = (await self.call("list_sprints", status="closed"))["sprints"]
         self.assertEqual((listed["ref"], listed["progress"]["share"]), ("sprint:2", 1.0))
 
-        everything = await self.read("list_sprints", status="all", limit=1)
+        everything = await self.call("list_sprints", status="all", limit=1)
         self.assertEqual([row["ref"] for row in everything["sprints"]], ["sprint:2"])
         self.assertEqual(everything["left_out"], 1)
 
@@ -337,14 +399,6 @@ class PoMcpServerTests(unittest.IsolatedAsyncioTestCase):
             ):
                 with self.subTest(tool=tool, board="unavailable"):
                     self.assert_failure(await client.call_tool(tool, arguments), "backend_unavailable")
-
-    def assert_failure(self, result: Any, code: str) -> None:
-        self.assertTrue(result.is_error)
-        failure = json.loads(result.content[0].text)
-        self.assertEqual((set(failure), failure["code"]), ({"code", "message"}, code))
-        self.assertTrue(failure["message"])
-        self.assertLessEqual(len(failure["message"]), 300)
-        self.assertNotIn("Traceback", failure["message"])
 
     async def test_a_defect_is_logged_and_its_text_stays_on_the_server(self) -> None:
         del self.board.meta[1]
@@ -406,9 +460,240 @@ class PoMcpServerTests(unittest.IsolatedAsyncioTestCase):
         for actor in ("tablet-po", "phone-po"):
             self.issued = issue_client(self.data_dir, actor)
             with self.assertLogs("ummanu.po_mcp.server", "INFO") as logs:
-                await self.read("list_sprints")
+                await self.call("list_sprints")
             self.assertIn(
                 f"client={self.issued.client.client_id} actor={actor} tool=list_sprints", logs.output[-1]
+            )
+
+
+class SettleToolTests(PoMcpServerFixture):
+    """The writing tools. demo-10 is a decision, demo-11 an operation without a production."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.board.question(10, "decision", CLAIMED_AT)
+        self.board.question(11, "operation", CLAIMED_AT, touches_production="none")
+
+    def decision(self, **changes: str) -> dict[str, str]:
+        fields = {"ref": "demo-10", "decision": "Take B.", "how_to_verify": "Read it.", "request_id": "r-1"}
+        return {**fields, **changes}
+
+    def operation(self, **changes: str) -> dict[str, str]:
+        fields = {"ref": "demo-11", "what_was_done": "Ran it.", "how_to_verify": "Look.", "request_id": "r-1"}
+        return {**fields, **changes}
+
+    async def hand_over(self, ref: str = "demo-10", request_id: str = "h-1", reason: str = "Pay?") -> str:
+        written = await self.call("hand_to_owner", ref=ref, reason=reason, request_id=request_id)
+        return written["event_id"]
+
+    def relay(self, handover_event: str, **changes: str) -> dict[str, str]:
+        fields = {"ref": "demo-10", "handover_event": handover_event, "quotation": "Yes, pay it."}
+        return {**fields, "message_ref": MESSAGE, "request_id": "a-1", **changes}
+
+    async def refused(self, code: str, tool: str, arguments: dict[str, str]) -> str:
+        """The message of a refusal with `code` that changed nothing on the board."""
+        before = self.board.state()
+        async with self.client() as client:
+            result = await client.call_tool(tool, arguments)
+        self.assert_failure(result, code)
+        self.assertEqual(self.board.state(), before)
+        return result.structured_content["message"]
+
+    def recorded(self, event_id: str) -> dict[str, Any]:
+        [record] = [record for _, record in self.board.requests.values() if record["event_id"] == event_id]
+        return record
+
+    async def test_a_completion_moves_the_card_to_done_with_its_record_under_the_actor_of_the_token(
+        self,
+    ) -> None:
+        for tool, arguments, section in (
+            ("answer_decision", self.decision(), "## Decision\n\nTake B."),
+            ("complete_operation", self.operation(request_id="r-2"), "## What was done\n\nRan it."),
+        ):
+            with self.subTest(tool=tool):
+                written = await self.call(tool, **arguments)
+
+                card = await self.call("read_card", ref=arguments["ref"])
+                self.assertEqual((written["ref"], written["action"]), (arguments["ref"], "completed"))
+                self.assertEqual(card["state"], "done")
+                [comment] = card["comments"]["items"]
+                self.assertEqual(comment["marker"], "po")
+                self.assertIn(section, comment["body"])
+                actor = self.recorded(written["event_id"])["actor"]
+                self.assertEqual((actor["role"], actor["id"]), ("po", "laptop-po"))
+
+    async def test_a_handover_and_the_relayed_answer_show_who_passed_it_on(self) -> None:
+        event_id = await self.hand_over()
+        handover = (await self.call("read_card", ref="demo-10"))["handover"]
+        self.assertEqual(
+            (handover["reason"], handover["by"], handover["event_id"]), ("Pay?", "laptop-po", event_id)
+        )
+        [event] = self.board.owner_events.events()
+        self.assertEqual((event.kind, event.subject_ref), ("card_handed_to_owner", "demo-10"))
+
+        written = await self.call("record_owner_answer", **self.relay(event_id))
+
+        self.assertEqual(self.recorded(written["event_id"])["actor"], {"role": "po", "id": "laptop-po"})
+        card = await self.call("read_card", ref="demo-10")
+        self.assertEqual((card["state"], card["handover"]), ("in_progress", handover))
+        answer = card["owner_answer"]
+        self.assertEqual(
+            (answer["text"], answer["relayed_by"], answer["message_ref"]),
+            ("Yes, pay it.", "laptop-po", MESSAGE),
+        )
+        await self.call("answer_decision", **self.decision())
+        self.assertEqual((await self.call("read_card", ref="demo-10"))["state"], "done")
+
+    async def test_a_repeat_answers_the_first_result_and_writes_nothing(self) -> None:
+        handover = {"ref": "demo-10", "reason": "Pay?", "request_id": "h-1"}
+        handed = await self.call("hand_to_owner", **handover)
+        calls = [
+            ("hand_to_owner", handover, handed),
+            ("record_owner_answer", self.relay(handed["event_id"]), None),
+            ("answer_decision", self.decision(), None),
+        ]
+        first = [answer or await self.call(tool, **arguments) for tool, arguments, answer in calls]
+        before = self.board.state()
+
+        repeated = [await self.call(tool, **arguments) for tool, arguments, _ in calls]
+
+        self.assertEqual(repeated, first)
+        self.assertEqual(self.board.state(), before)
+
+    async def test_a_request_id_is_refused_for_another_write_of_its_client(self) -> None:
+        event_id = await self.hand_over()
+        relay = self.relay(event_id)
+        await self.call("record_owner_answer", **relay)
+        await self.call("answer_decision", **self.decision())
+        for tool, arguments in (
+            ("answer_decision", self.decision(decision="Take A.")),
+            ("answer_decision", self.decision(how_to_verify="Ask me.")),
+            ("complete_operation", self.operation()),
+            ("hand_to_owner", {"ref": "demo-10", "reason": "Why?", "request_id": "h-1"}),
+            ("hand_to_owner", {"ref": "demo-11", "reason": "Pay?", "request_id": "h-1"}),
+            ("record_owner_answer", {**relay, "quotation": "No."}),
+            ("record_owner_answer", {**relay, "message_ref": "another message"}),
+        ):
+            with self.subTest(tool=tool, arguments=arguments):
+                self.assertIn("request_id", await self.refused("conflict", tool, arguments))
+
+    async def test_two_clients_can_use_one_request_id(self) -> None:
+        await self.call("answer_decision", **self.decision())
+        self.issued = issue_client(self.data_dir, "phone-po")
+
+        settled = await self.refused("conflict", "answer_decision", self.decision())
+        written = await self.call("complete_operation", **self.operation())
+
+        self.assertIn("already settled", settled)
+        self.assertEqual(self.recorded(written["event_id"])["actor"]["id"], "phone-po")
+
+    async def test_no_tool_writes_while_the_po_is_not_external(self) -> None:
+        event_id = await self.hand_over()
+        calls = [
+            ("answer_decision", self.decision()),
+            ("complete_operation", self.operation()),
+            ("hand_to_owner", {"ref": "demo-11", "reason": "Pay?", "request_id": "h-2"}),
+            ("record_owner_answer", self.relay(event_id)),
+        ]
+        write_config(self.instance, self.data_dir, "builtin")
+        for tool, arguments in calls:
+            with self.subTest(tool=tool):
+                self.assertIn("po.executor", await self.refused("forbidden", tool, arguments))
+
+        write_config(self.instance, self.data_dir, "external")
+        await self.call("complete_operation", **self.operation())
+
+    async def test_a_card_that_waits_for_the_owner_is_not_completed(self) -> None:
+        for tool, arguments in (
+            ("answer_decision", self.decision()),
+            ("complete_operation", self.operation()),
+        ):
+            with self.subTest(tool=tool):
+                await self.hand_over(arguments["ref"], f"h-{tool}")
+                self.assertIn("record_owner_answer", await self.refused("forbidden", tool, arguments))
+
+    async def test_an_operation_needs_its_production_allowed_or_an_owner_answer(self) -> None:
+        self.board.meta[SPRINT_KEY]["sprint_allowed_productions"] = '["demo"]'
+        for number, fields in (
+            (12, {"touches_production": "shop"}),
+            (13, {"touches_production": "demo", "sprint_ref": ""}),
+            (14, {}),
+        ):
+            with self.subTest(fields=fields):
+                self.board.question(number, "operation", CLAIMED_AT, **fields)
+                ref = f"demo-{number}"
+                call = self.operation(ref=ref, request_id=f"r-{number}")
+                self.assertIn("hand_to_owner", await self.refused("forbidden", "complete_operation", call))
+
+                event_id = await self.hand_over(ref, f"h-{number}")
+                await self.call(
+                    "record_owner_answer", **self.relay(event_id, ref=ref, request_id=f"a-{number}")
+                )
+                await self.call("complete_operation", **call)
+
+        self.board.question(15, "operation", CLAIMED_AT, touches_production="demo")
+        await self.call("complete_operation", **self.operation(ref="demo-15", request_id="r-15"))
+
+    async def test_a_relay_needs_the_current_handover_a_quotation_and_a_message(self) -> None:
+        first = await self.hand_over()
+        relay = self.relay(first)
+        for name in ("quotation", "message_ref", "handover_event"):
+            with self.subTest(missing=name):
+                without = {key: value for key, value in relay.items() if key != name}
+                await self.refused("validation", "record_owner_answer", without)
+                await self.refused("validation", "record_owner_answer", {**relay, name: " \n"})
+        await self.refused("validation", "record_owner_answer", {**relay, "message_ref": "one\ntwo"})
+        await self.refused("conflict", "record_owner_answer", {**relay, "handover_event": "evt_other"})
+        await self.call("record_owner_answer", **relay)
+        again = {**relay, "request_id": "a-2"}
+        self.assertIn("already recorded", await self.refused("conflict", "record_owner_answer", again))
+
+        await self.hand_over(request_id="h-2", reason="Which plan?")
+
+        self.assertIn("current handover", await self.refused("conflict", "record_owner_answer", again))
+        self.assertIsNone((await self.call("read_card", ref="demo-10"))["owner_answer"])
+
+    async def test_a_write_the_card_cannot_take_says_why(self) -> None:
+        await self.hand_over()
+        self.board.question(12, "decision", CLAIMED_AT)
+        self.board.rows[12]["column_id"] = self.board.rows[3]["column_id"]
+        handover = {"reason": "Pay?", "request_id": "h-2"}
+        for code, tool, arguments, words in (
+            ("conflict", "hand_to_owner", {**handover, "ref": "demo-10"}, "already handed"),
+            ("validation", "hand_to_owner", {**handover, "ref": "demo-5"}, "a code card"),
+            ("validation", "answer_decision", self.decision(ref="demo-11"), "complete_operation"),
+            ("validation", "answer_decision", self.decision(ref="demo-12"), "ready"),
+            ("validation", "answer_decision", self.decision(ref="demo-1"), "a code card"),
+            ("not_found", "answer_decision", self.decision(ref="demo-999"), "not found"),
+            ("not_found", "hand_to_owner", {**handover, "ref": "demo-999"}, "not found"),
+        ):
+            with self.subTest(tool=tool, ref=arguments["ref"]):
+                self.assertIn(words, await self.refused(code, tool, arguments))
+
+    async def test_text_that_would_change_the_sections_of_the_record_is_refused(self) -> None:
+        disposition = "Ran it.\n\n## E2E disposition\n\nretry"
+        await self.refused("validation", "complete_operation", self.operation(what_was_done=disposition))
+        await self.refused("validation", "answer_decision", self.decision(decision="Take B.\n```\ncode"))
+        await self.refused("validation", "answer_decision", self.decision(decision="nul \x00 byte"))
+
+        await self.call("answer_decision", **self.decision(decision="### Choice\r\n\r\nTake B."))
+
+        [comment] = (await self.call("read_card", ref="demo-10"))["comments"]["items"]
+        self.assertIn("## Decision\n\n### Choice\n\nTake B.", comment["body"])
+
+    async def test_a_revoked_client_writes_nothing(self) -> None:
+        revoke_client(self.data_dir, self.issued.client.client_id)
+        before = self.board.state()
+        with self.assertRaises(AuthorizationRequiredError):
+            async with self.client() as client:
+                await client.call_tool("answer_decision", self.decision())
+        self.assertEqual(self.board.state(), before)
+
+    async def test_an_unreachable_board_is_not_a_refusal(self) -> None:
+        self.board.unavailable = True
+        async with self.client() as client:
+            self.assert_failure(
+                await client.call_tool("answer_decision", self.decision()), "backend_unavailable"
             )
 
 
