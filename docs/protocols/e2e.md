@@ -208,7 +208,7 @@ another commit joins again); no second decision is cut. Each tick the stage re-c
 **The released owner-comment answer.** A sprint also accepts a quoted answer from the PO
 conversation through [Standing owner decisions on a sprint](po.md#standing-owner-decisions-on-a-sprint),
 without a card comment. The released comment adapter works as follows: the owner answers on the decision card with a comment (`task comment --role
-owner`) holding exactly one answer line, parsed in one place (`e2e_budget.owner_answer`):
+owner --actor owner`) holding exactly one answer line, parsed in one place (`e2e_budget.owner_answer`):
 
 ```text
 e2e budget: raise <N>

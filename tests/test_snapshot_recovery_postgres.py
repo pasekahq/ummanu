@@ -744,8 +744,10 @@ class SnapshotRecoveryPostgresTests(_SnapshotRecoveryCase):
             reference="ummanu-3",
             handover_event=self.handovers[3]["event_id"],
             quotation="Use option A",
+            message_ref="https://chat.example/m/17",
             request_id="source-owner-answer",
         )
+        source_card = TaskReader(client).show("ummanu-3")
         writer.escalate_po_card(
             actor="test", reference="ummanu-3", episode=answer["event_id"], reason="Owner help required"
         )
@@ -788,6 +790,13 @@ class SnapshotRecoveryPostgresTests(_SnapshotRecoveryCase):
         )
         self.assertFalse(settled.pinned)
         self.assertFalse(settled.held)
+        restored_card = TaskReader(client).show("ummanu-3")
+        self.assertEqual(restored_card["relayed_owner_answer"]["message_ref"], "https://chat.example/m/17")
+        self.assertEqual(restored_card["relayed_owner_answer"], source_card["relayed_owner_answer"])
+        self.assertEqual(
+            restored_card["extensions"]["extra"]["owner_answer"],
+            source_card["extensions"]["extra"]["owner_answer"],
+        )
         writer = TaskWriter(client, data_dir=data_dir)
         writer.record_owner_answer(
             role="po",

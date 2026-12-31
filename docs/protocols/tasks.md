@@ -485,17 +485,32 @@ and writes nothing, and the same id with another card or reason is refused. `tas
 carry the mark as a top-level `waiting_owner: {since, reason, by}`, and the card page shows a
 `waiting for the owner` chip and the reason.
 
-**The owner's answer.** A genuine owner card comment after the current handover atomically records
-its quotation, clears `waiting_owner` and settles the matching unread owner event. The PO can record
-an answer from its conversation without writing as owner:
+**The owner's answer.** The owner's own card comment after the current handover atomically records
+its quotation, clears `waiting_owner` and settles the matching unread owner event:
 
 ```text
-task record-owner-answer --ref <card> --role po --handover-event <handover event_id> --body-file <quotation-file> --request-id <new-id>
+task comment --ref <card> --role owner --actor owner --body-file <answer-file>
 ```
 
-The quotation must be non-empty and name this card's current unanswered handover. Both channels store
+Role `owner` admits only the actor `owner`, which the CLI never fills in from the role. Any other or
+missing actor is refused with `role_forbidden` (exit status 3) before anything is written, except that a
+repeat of an already committed request ID replays its record. The PO passes on what the owner said
+elsewhere without writing as owner:
+
+```text
+task record-owner-answer --ref <card> --role po --handover-event <handover event_id> --body-file <quotation-file> [--message-ref <reference>] --request-id <new-id>
+```
+
+The quotation must be non-empty and name this card's current unanswered handover. `--message-ref` names
+the owner's message, such as its link: one line, not empty when given (`validation`). Both channels store
 `owner_answer` in the extension bag: the handover and answer audit IDs, exact quotation, original mark,
-PO session and answer time. The card remains In progress. A repeated request replays its recorded
+PO session and answer time. A relayed answer also stores `relayed_by`, the recording actor, and
+`message_ref` when it was given. The board comment, the card page, `task show`
+(`relayed_owner_answer: {relayed_by, message_ref, at}`) and the input to the built-in PO then say that
+the answer was relayed, by whom and from which message. The owner's own comment and an answer stored
+without `relayed_by` show none of this.
+
+The card remains In progress. A repeated request replays its recorded
 answer without satisfying a later handover. Earlier comments and another card's answer grant nothing.
 A new unresolved question requires an explicit new handover and a new request ID.
 
@@ -516,13 +531,24 @@ evidence. A follow-up stopped by the owner waits without escalation. Any other i
 follow-up triggers one immediate escalation for the answer episode. An interrupted initial turn goes
 to Blocked. Another owner turn requires another explicit handover.
 
-Recording an answer applies no standing grant. The PO may quote/reference an already recorded
-standing decision as its basis. New sprint authority goes through `sprint record-owner-decisions`
+Recording an answer, relayed or the owner's own, applies no standing grant. The PO may quote/reference
+an already recorded standing decision as its basis. New sprint authority goes through
+`sprint record-owner-decisions`
 with stable decision IDs, so grants are not spent twice.
 
 The dashboard's card comment form answers too: on a card carrying the mark it posts with role and actor
 `owner` (the web front is behind the owner's password), so the dispatcher forwards it like a CLI owner
 comment; on any other card it posts as `po`.
+
+**How the owner is identified.** Each path rests on a different fact:
+
+- the web page: the owner's front password;
+- `task comment --role owner --actor owner`: the actor name the host account states;
+- `task record-owner-answer`: the quotation and the message reference, under the name of the actor that
+  recorded them.
+
+Every process under the host account can state any actor name, so the CLI form is a rule for honest
+agents and not an authentication.
 
 **The sprint reads `waiting`.** While the sprint's current card is an In progress `decision` or
 `operation` card, `sprint status` (`work.waiting`) and the dashboard's sprint row read `state:

@@ -76,15 +76,14 @@ class CardOperationLayer(InstallationLayer):
         _named(request_id, "a card operation names the request it is made under")
         _named(reference, "a card comment names the card it is put on")
         _named(body, "a card comment carries a non-empty body")
-        written = self._write(
-            lambda writer: writer.comment(
-                role=_comment_role(writer, role, reference, request_id),
-                actor=actor,
-                reference=reference,
-                body=body,
-                request_id=request_id,
+
+        def operation(writer: TaskWriter) -> Any:
+            author_role, author = _comment_author(writer, role, actor, reference, request_id)
+            return writer.comment(
+                role=author_role, actor=author, reference=reference, body=body, request_id=request_id
             )
-        )
+
+        written = self._write(operation)
         return self._document("card_commented", written, request_id=request_id, reference=reference, now=now)
 
     def task_move(
@@ -161,24 +160,27 @@ class CardOperationLayer(InstallationLayer):
         }
 
 
-def _comment_role(writer: TaskWriter, role: str, reference: str, request_id: str) -> str:
-    """The role the dashboard's comment is written as: the owner's on a card that waits for the owner.
+def _comment_author(
+    writer: TaskWriter, role: str, actor: str, reference: str, request_id: str
+) -> tuple[str, str]:
+    """The role and actor the dashboard's comment is written as: the owner's on a card that waits for it.
 
     The web front is behind the owner's password, so a comment on a `waiting_owner` card is the
     owner's answer (forwarded to the PO), never a `po` comment. A repeated request id keeps its first
     comment's role, so a card completed in between does not turn the replay into a conflict.
     """
+    owner = (OWNER_ROLE, OWNER_ROLE)
     if role != "po":
-        return role
+        return role, actor
     recorded = writer.audit.committed_event(request_id) or writer.audit.pending_event(request_id)
     payload = recorded.get("payload") if isinstance(recorded, dict) else None
     if isinstance(payload, dict) and payload.get("marker") in {OWNER_ROLE, "po"}:
-        return str(payload["marker"])
+        return owner if payload["marker"] == OWNER_ROLE else (role, actor)
     try:
         card = writer.reader.show(reference)
     except TaskError:
-        return role
-    return OWNER_ROLE if waiting_owner(card) is not None else role
+        return role, actor
+    return owner if waiting_owner(card) is not None else (role, actor)
 
 
 def _named(value: Any, message: str) -> None:

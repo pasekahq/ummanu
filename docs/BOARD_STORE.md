@@ -1427,7 +1427,8 @@ Nothing renumbers or re-derives an existing reference. Entity identities recorde
 carry another store word and still read back to their number (§2.2).
 
 Owner-turn records in `extensions.extra`: `owner_answer` is JSON text containing the current
-handover audit ID, answer audit ID, verbatim quotation, original mark, PO session and answer time;
+handover audit ID, answer audit ID, verbatim quotation, original mark, PO session and answer time, plus
+`relayed_by` and an optional `message_ref` on an answer recorded with `task record-owner-answer`;
 `owner_escalation` is JSON text containing a persisted claim/answer episode ID and explicit reason.
 Card mutations and their required owner-event creation/settlement share the SQL transaction.
 Released three-field handovers remain valid. The dispatcher accepts an existing released owner

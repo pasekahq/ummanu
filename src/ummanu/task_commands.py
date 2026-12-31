@@ -331,7 +331,7 @@ def add_task_subcommands(subparsers) -> None:
     task_handover.set_defaults(handler=run_task_handover)
     answer = task_subcommands.add_parser(
         "record-owner-answer",
-        help="PO only: record a verbatim owner conversation answer to a current handover; settles attention before completion",
+        help="PO only: relay a verbatim owner answer to a current handover; settles attention before completion",
     )
     answer.add_argument("--ref", required=True)
     answer.add_argument("--role", required=True, choices=(Role.PO.value,))
@@ -345,6 +345,9 @@ def add_task_subcommands(subparsers) -> None:
     )
     answer.add_argument(
         "--body-file", required=True, help="verbatim non-empty owner quotation; records no new standing grant"
+    )
+    answer.add_argument(
+        "--message-ref", help="one line naming the owner's message the quotation comes from, such as its link"
     )
     answer.set_defaults(handler=run_task_owner_answer)
     task_cancel = task_subcommands.add_parser(
@@ -688,7 +691,12 @@ def run_task_comment(args: argparse.Namespace) -> int:
     return _run_task_write(
         args,
         lambda writer, body, actor: writer.comment(
-            role=args.role, actor=actor, reference=args.ref, body=body, request_id=args.request_id
+            role=args.role,
+            # The owner's authorship is stated, never filled in from the role.
+            actor=(args.actor or "") if args.role == OWNER_ROLE else actor,
+            reference=args.ref,
+            body=body,
+            request_id=args.request_id,
         ),
     )
 
@@ -937,6 +945,7 @@ def run_task_owner_answer(args: argparse.Namespace) -> int:
             reference=args.ref,
             handover_event=args.handover_event,
             quotation=body,
+            message_ref=args.message_ref,
             request_id=args.request_id,
         ),
     )

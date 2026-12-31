@@ -37,6 +37,8 @@ from ummanu.board.owner_handover import (
     attention_record,
     owner_answer_event_ids,
     po_episode,
+    relay_line,
+    relayed_owner_answer,
     waiting_owner,
 )
 from ummanu.board.production_rights import (
@@ -413,6 +415,8 @@ def render_owner_answer_input(
         "## Recorded owner answer",
         "",
     ]
+    if (relayed := relayed_owner_answer(task)) is not None:
+        lines += [relay_line(relayed["relayed_by"], relayed["message_ref"]), ""]
     for answer in answers:
         lines += [f"### {answer['created_at'] or 'undated'}", "", answer["body"] or "(empty)", ""]
     lines += [
