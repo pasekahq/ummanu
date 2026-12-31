@@ -23,10 +23,11 @@ from typing import Any
 from unittest import mock
 
 from tests.fakes.tick_board import SPRINT, CountingStore
+from tests.head_registry import write_installed_pair
 from tests.owner_event_fakes import FakeOwnerEvents
 from ummanu.board.backend import record_key
 from ummanu.board.owner_handover import OWNER_ANSWER, mark_values
-from ummanu.board.sql_cards import SPRINT_BOARD_ID
+from ummanu.board.sql_cards import BOARD_ID, SPRINT_BOARD_ID
 from ummanu.cli import main
 from ummanu.kernel.errors import TaskError
 from ummanu.po_mcp.clients import clients_dir, issue_client, revoke_client
@@ -45,8 +46,16 @@ SPRINT_KEY = record_key("sprint", SPRINT)
 HANDED_AT = "2026-10-02T08:00:00Z"
 ANSWERED_AT = "2026-10-03T08:00:00Z"
 CLAIMED_AT = "2026-10-01T08:00:00Z"
-READ_TOOLS = {"open_questions", "read_card", "read_sprint", "list_sprints"}
-WRITE_TOOLS = {"answer_decision", "complete_operation", "hand_to_owner", "record_owner_answer"}
+READ_TOOLS = {"open_questions", "read_card", "read_sprint", "list_sprints", "list_products"}
+SETTLE_TOOLS = {"answer_decision", "complete_operation", "hand_to_owner", "record_owner_answer"}
+WRITE_TOOLS = SETTLE_TOOLS | {"comment", "file_issue", "open_sprint"}
+HEADS = """resources:
+  claude-sub: {account: claude-subscription}
+profiles:
+  first-observer: {adapter: claude, resource: claude-sub}
+  second-observer: {adapter: claude, resource: claude-sub}
+role_defaults: {new_card: first-observer, reviewer: first-observer, observer: first-observer}
+"""
 MESSAGE = "https://chat.example.invalid/m/17"
 CALL = json.dumps(
     {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "open_questions", "arguments": {}}}
@@ -93,6 +102,9 @@ class Board(CountingStore):
     def _query(self, sql: str, params: Any = ()) -> list[tuple[Any, ...]]:
         if "FROM tasks" in sql:
             return []  # No card here has an origin that is owed a return.
+        if "FROM products" in sql:
+            row = self._rpc_getTaskByReference(project_id=BOARD_ID, reference=f"product:{params[0]}")
+            return [] if row is None else [("active" if row["is_active"] else "archived",)]
         if "FROM requests" not in sql:
             return super()._query(sql, params)
         if "WHERE request_id = %s" in sql:
@@ -100,6 +112,8 @@ class Board(CountingStore):
             if status is None or params[1:] not in ((), (status,)):
                 return []
             return [(status, record)] if sql.startswith("SELECT status") else [(record,)]
+        if "WHERE status = 'staged'" in sql:
+            return [(record,) for status, record in self.requests.values() if status == "staged"]
         if "'event_id'" in sql:
             return [(key,) for key, (_, record) in self.requests.items() if record["event_id"] == params[0]]
         refs = [params[0]] if isinstance(params[0], str) else params[0]
@@ -115,6 +129,21 @@ class Board(CountingStore):
             self.requests[params[0]] = (params[3], json.loads(params[2]))
         elif "DELETE FROM requests" in sql:
             del self.requests[params[0]]
+        return 1
+
+    def _rpc_createTask(self, *, project_id: int, reference: str, **fields: Any) -> int:
+        number = super()._rpc_createTask(project_id=project_id, reference=reference, **fields)
+        if project_id == SPRINT_BOARD_ID:
+            key = record_key("sprint", reference)
+            self.rows[key], self.meta[key] = {**self.rows.pop(number), "id": key}, self.meta.pop(number)
+            return key
+        return number
+
+    def _rpc_updateTask(self, *, id: int, **fields: Any) -> bool:
+        self.rows[id].update(fields)
+        return True
+
+    def _rpc_addSwimlane(self, **_fields: Any) -> int:
         return 1
 
     def _commit_unless_nested(self) -> None:
@@ -133,6 +162,24 @@ class Board(CountingStore):
         record = {"ref": ref, "kind": "claimed", "event_id": f"claim-{number}", "occurred_at": claimed_at}
         self.requests[f"claim-{ref}"] = ("committed", record)
 
+    def record(self, number: int, reference: str, title: str, *, closed: bool = False, **meta: str) -> None:
+        """A Product or an Issue row."""
+        self.add(number, "issues", closed=closed)
+        self.rows[number].update(reference=reference, title=title)
+        self.meta[number] = meta
+
+    def product(self, number: int, name: str, *projects: str, closed: bool = False) -> None:
+        fields = {"record_type": "product", "product_id": name, "product_projects": json.dumps(projects)}
+        self.record(number, f"product:{name}", name.title(), closed=closed, **fields)
+
+    def issue(
+        self, number: int, name: str, priority: str = "P1", *, product: str = "demo", closed: bool = False
+    ) -> None:
+        fields = {"record_type": "issue", "issue_product": product, "issue_kind": "bug"}
+        self.record(
+            number, f"issue:{name}", f"Issue {name}", closed=closed, issue_priority=priority, **fields
+        )
+
     def comment(self, number: int, *bodies: str) -> None:
         self.comments.setdefault(number, []).extend(
             {"comment": body, "date_creation": 1_790_000_000 + index} for index, body in enumerate(bodies)
@@ -144,6 +191,13 @@ def write_instance(root: Path) -> tuple[Path, Path]:
     data_dir.mkdir()
     instance.mkdir()
     write_config(instance, data_dir, "external")
+    (instance / "projects").mkdir()
+    for project in ("demo", "shop"):
+        (instance / "projects" / f"{project}.yaml").write_text(
+            f"id: {project}\nrepo: {root / project}\nenabled: true\nadapter: ummanu\ndefault_branch: main\n",
+            encoding="utf-8",
+        )
+    write_installed_pair(instance, HEADS)
     return instance, data_dir
 
 
@@ -202,6 +256,19 @@ class PoMcpServerFixture(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(failure["message"])
         self.assertLessEqual(len(failure["message"]), 300)
         self.assertNotIn("Traceback", failure["message"])
+
+    async def refused(self, code: str, tool: str, arguments: dict[str, Any]) -> str:
+        """The message of a refusal with `code` that changed nothing on the board."""
+        before = self.board.state()
+        async with self.client() as client:
+            result = await client.call_tool(tool, arguments)
+        self.assert_failure(result, code)
+        self.assertEqual(self.board.state(), before)
+        return result.structured_content["message"]
+
+    def recorded(self, event_id: str) -> dict[str, Any]:
+        [record] = [record for _, record in self.board.requests.values() if record["event_id"] == event_id]
+        return record
 
 
 class PoMcpServerTests(PoMcpServerFixture):
@@ -375,6 +442,32 @@ class PoMcpServerTests(PoMcpServerFixture):
         self.assertEqual([row["ref"] for row in everything["sprints"]], ["sprint:2"])
         self.assertEqual(everything["left_out"], 1)
 
+    async def test_list_products_shows_open_issues_by_priority_and_counts_those_past_the_limit(self) -> None:
+        self.board.product(20, "demo", "demo", "shop")
+        self.board.product(21, "empty", "shop")
+        self.board.product(22, "retired", "shop", closed=True)
+        self.board.issue(30, "later", "P2")
+        self.board.issue(31, "urgent", "P0")
+        self.board.issue(32, "gone", "P0", closed=True)
+
+        products = (await self.call("list_products"))["products"]
+
+        issues = [
+            {"ref": "issue:urgent", "title": "Issue urgent", "kind": "bug", "priority": "P0"},
+            {"ref": "issue:later", "title": "Issue later", "kind": "bug", "priority": "P2"},
+        ]
+        demo = {"ref": "product:demo", "title": "Demo", "projects": ["demo", "shop"]}
+        empty = {"ref": "product:empty", "title": "Empty", "projects": ["shop"]}
+        self.assertEqual(
+            products,
+            [
+                {**demo, "issues": issues, "issues_left_out": 0},
+                {**empty, "issues": [], "issues_left_out": 0},
+            ],
+        )
+        [cut, _] = (await self.call("list_products", limit=1))["products"]
+        self.assertEqual(cut, {**demo, "issues": issues[:1], "issues_left_out": 1})
+
     async def test_a_failed_call_carries_a_stable_code(self) -> None:
         cases = [
             ("read_card", {"ref": "demo-999"}, "not_found"),
@@ -396,6 +489,7 @@ class PoMcpServerTests(PoMcpServerFixture):
                 ("read_card", {"ref": "demo-1"}),
                 ("read_sprint", {"ref": SPRINT}),
                 ("list_sprints", {}),
+                ("list_products", {}),
             ):
                 with self.subTest(tool=tool, board="unavailable"):
                     self.assert_failure(await client.call_tool(tool, arguments), "backend_unavailable")
@@ -489,19 +583,6 @@ class SettleToolTests(PoMcpServerFixture):
     def relay(self, handover_event: str, **changes: str) -> dict[str, str]:
         fields = {"ref": "demo-10", "handover_event": handover_event, "quotation": "Yes, pay it."}
         return {**fields, "message_ref": MESSAGE, "request_id": "a-1", **changes}
-
-    async def refused(self, code: str, tool: str, arguments: dict[str, str]) -> str:
-        """The message of a refusal with `code` that changed nothing on the board."""
-        before = self.board.state()
-        async with self.client() as client:
-            result = await client.call_tool(tool, arguments)
-        self.assert_failure(result, code)
-        self.assertEqual(self.board.state(), before)
-        return result.structured_content["message"]
-
-    def recorded(self, event_id: str) -> dict[str, Any]:
-        [record] = [record for _, record in self.board.requests.values() if record["event_id"] == event_id]
-        return record
 
     async def test_a_completion_moves_the_card_to_done_with_its_record_under_the_actor_of_the_token(
         self,
@@ -695,6 +776,200 @@ class SettleToolTests(PoMcpServerFixture):
             self.assert_failure(
                 await client.call_tool("answer_decision", self.decision()), "backend_unavailable"
             )
+
+
+class PlanToolTests(PoMcpServerFixture):
+    """Comments, issues and new sprints. Product demo has one open issue, and no sprint is open."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.board.meta[SPRINT_KEY]["sprint_status"] = "closed"
+        self.board.product(20, "demo", "demo", "shop")
+        self.board.issue(30, "open")
+        self.calls = [
+            ("comment", {"ref": "demo-1", "text": "Use B.", "request_id": "r-card"}),
+            ("comment", {"ref": SPRINT, "text": "Slow down.", "request_id": "r-sprint"}),
+            ("file_issue", self.issue()),
+            ("open_sprint", self.sprint()),
+        ]
+
+    def issue(self, **changes: Any) -> dict[str, Any]:
+        fields = {"product": "product:demo", "kind": "feature", "priority": "P2", "title": "Add a relay"}
+        return {**fields, "description": "It is slow.", "request_id": "r-issue", **changes}
+
+    def sprint(self, **changes: Any) -> dict[str, Any]:
+        fields = {"goal": "Ship the relay", "definition_of_done": ["It runs.", "It is documented."]}
+        scope = {"product": "product:demo", "issues": ["issue:open"], "projects": ["demo"]}
+        return {**fields, **scope, "request_id": "r-open", **changes}
+
+    def occupy(self, **meta: str) -> None:
+        self.board.meta[SPRINT_KEY].update(sprint_status="open", **meta)
+
+    async def test_a_comment_is_the_po_s_under_the_actor_of_the_token(self) -> None:
+        for reader, (tool, arguments) in zip(("read_card", "read_sprint"), self.calls[:2], strict=True):
+            with self.subTest(ref=arguments["ref"]):
+                written = await self.call(tool, **arguments)
+
+                self.assertEqual((written["ref"], written["action"]), (arguments["ref"], "commented"))
+                self.assertEqual(
+                    self.recorded(written["event_id"])["actor"], {"role": "po", "id": "laptop-po"}
+                )
+                [comment] = (await self.call(reader, ref=arguments["ref"]))["comments"]["items"]
+                self.assertEqual(comment["body"], f"[po]\n{arguments['text']}")
+
+    async def test_a_comment_leaves_a_card_waiting_for_the_owner(self) -> None:
+        self.board.question(10, "decision", CLAIMED_AT)
+        await self.call("hand_to_owner", ref="demo-10", reason="Pay?", request_id="h-1")
+        handover = (await self.call("read_card", ref="demo-10"))["handover"]
+
+        await self.call("comment", ref="demo-10", text="[owner]\nYes, pay it.", request_id="r-1")
+
+        card = await self.call("read_card", ref="demo-10")
+        self.assertEqual((card["handover"], card["owner_answer"]), (handover, None))
+        [question] = (await self.call("open_questions"))["questions"]
+        self.assertEqual(question["waits_for"], "owner")
+
+    async def test_a_filed_issue_is_open_in_its_product(self) -> None:
+        written = await self.call("file_issue", **self.issue())
+
+        actor = self.recorded(written["event_id"])["actor"]
+        self.assertEqual((actor["role"], actor["id"]), ("po", "laptop-po"))
+        [product] = (await self.call("list_products"))["products"]
+        self.assertIn(
+            {"ref": written["ref"], "title": "Add a relay", "kind": "feature", "priority": "P2"},
+            product["issues"],
+        )
+        [row] = [row for row in self.board.rows.values() if row["reference"] == written["ref"]]
+        self.assertEqual(row["description"], "It is slow.")
+
+    async def test_an_opened_sprint_has_the_default_observer_and_allows_no_production(self) -> None:
+        written = await self.call("open_sprint", **self.sprint())
+
+        self.assertEqual((written["ref"], written["action"]), ("sprint:2", "created"))
+        self.assertEqual(self.recorded(written["event_id"])["actor"], {"role": "po", "id": "laptop-po"})
+        sprint = await self.call("read_sprint", ref="sprint:2")
+        self.assertEqual((sprint["goal"], sprint["status"]), ("Ship the relay", "open"))
+        self.assertEqual(
+            [(item["text"], item["state"]) for item in sprint["definition_of_done"]["items"]],
+            [("It runs.", "open"), ("It is documented.", "open")],
+        )
+        self.assertEqual((sprint["allowed_productions"], sprint["owner_decisions"]), ([], []))
+        stored = self.board.meta[record_key("sprint", "sprint:2")]
+        self.assertEqual(json.loads(stored["sprint_observer"])["profile"], "first-observer")
+
+    async def test_open_sprint_takes_no_grant_of_the_owner(self) -> None:
+        for name, value in (
+            ("allowed_productions", ["demo"]),
+            ("standing_decisions", []),
+            ("e2e_budget", 9),
+            ("local_run_exceptions", []),
+        ):
+            with self.subTest(argument=name):
+                message = await self.refused("validation", "open_sprint", self.sprint(**{name: value}))
+                self.assertIn("unknown argument", message)
+
+    async def test_a_repeat_answers_the_first_result_and_writes_nothing(self) -> None:
+        first = [await self.call(tool, **arguments) for tool, arguments in self.calls]
+        # Neither a new default head nor what happened to the sprint since changes the request.
+        write_installed_pair(
+            self.instance, HEADS.replace("observer: first-observer}", "observer: second-observer}")
+        )
+        self.board.meta[record_key("sprint", "sprint:2")]["sprint_status"] = "stopped"
+        before = self.board.state()
+
+        repeated = [await self.call(tool, **arguments) for tool, arguments in self.calls]
+
+        self.assertEqual(repeated, first)
+        self.assertEqual(self.board.state(), before)
+
+    async def test_a_request_id_is_refused_for_another_write_of_its_client(self) -> None:
+        for tool, arguments in self.calls:
+            await self.call(tool, **arguments)
+        [card, sprint, issue, opened] = [arguments for _, arguments in self.calls]
+        for tool, arguments in (
+            ("comment", {**card, "text": "Use A."}),
+            ("comment", {**card, "ref": "demo-2"}),
+            ("comment", {**card, "ref": "demo-999"}),
+            ("comment", {**sprint, "ref": "demo-1"}),
+            ("comment", {**card, "ref": SPRINT}),
+            ("comment", {**card, "request_id": "r-open"}),
+            ("file_issue", {**issue, "title": "Add two relays"}),
+            ("file_issue", {**issue, "priority": "P0"}),
+            ("file_issue", {**issue, "request_id": "r-card"}),
+            ("open_sprint", {**opened, "goal": "Ship two relays"}),
+            ("open_sprint", {**opened, "definition_of_done": ["It runs."]}),
+            ("open_sprint", {**opened, "projects": ["shop"]}),
+            ("open_sprint", {**opened, "request_id": "r-card"}),
+            ("open_sprint", {**opened, "request_id": "r-issue"}),
+        ):
+            with self.subTest(tool=tool, arguments=arguments):
+                self.assertIn("request_id", await self.refused("conflict", tool, arguments))
+
+    async def test_two_clients_can_use_one_request_id(self) -> None:
+        laptop = self.issued
+        phone = issue_client(self.data_dir, "phone-po")
+        for tool, arguments in self.calls[:3]:
+            with self.subTest(tool=tool, request_id=arguments["request_id"]):
+                self.issued = laptop
+                mine = await self.call(tool, **arguments)
+                self.issued = phone
+                theirs = await self.call(tool, **arguments)
+                self.assertNotEqual(theirs["event_id"], mine["event_id"])
+                self.assertEqual(self.recorded(theirs["event_id"])["actor"]["id"], "phone-po")
+
+        self.issued = laptop
+        await self.call("open_sprint", **self.sprint())
+        self.issued = phone
+        self.assertIn("sprint:2", await self.refused("conflict", "open_sprint", self.sprint()))
+
+    async def test_no_tool_writes_while_the_po_is_not_external(self) -> None:
+        write_config(self.instance, self.data_dir, "builtin")
+        for tool, arguments in self.calls:
+            with self.subTest(tool=tool, request_id=arguments["request_id"]):
+                self.assertIn("po.executor", await self.refused("forbidden", tool, arguments))
+
+    async def test_a_sprint_is_refused_what_another_open_sprint_holds(self) -> None:
+        self.occupy(sprint_product="demo", sprint_issues='["issue:open"]', sprint_reservations='["demo"]')
+        message = await self.refused("conflict", "open_sprint", self.sprint())
+        self.assertIn("demo held by sprint:1", message)
+        self.assertIn("after it is closed", message)
+
+        with (self.instance / "instance.yaml").open("a", encoding="utf-8") as config:
+            config.write("open_sprint_limit: 2\n")
+        self.occupy(sprint_repositories="[]")
+        message = await self.refused("conflict", "open_sprint", self.sprint(projects=["shop"]))
+        self.assertIn("already the product of open sprint sprint:1", message)
+
+    async def test_a_reference_the_board_does_not_know_says_where_to_look(self) -> None:
+        self.board.issue(31, "closed", closed=True)
+        self.board.product(21, "other", "shop")
+        self.board.product(22, "retired", "shop", closed=True)
+        self.board.issue(32, "foreign", product="other")
+        for code, tool, arguments, words in (
+            ("not_found", "comment", {"ref": "demo-999", "text": "Hi.", "request_id": "r"}, "not found"),
+            ("not_found", "comment", {"ref": "issue:open", "text": "Hi.", "request_id": "r"}, "not found"),
+            ("not_found", "comment", {"ref": "sprint:99", "text": "Hi.", "request_id": "r"}, "not found"),
+            ("validation", "comment", {"ref": "sprint:007", "text": "Hi.", "request_id": "r"}, "reference"),
+            ("not_found", "file_issue", self.issue(product="product:none"), "list_products"),
+            ("validation", "file_issue", self.issue(product="product:retired"), "list_products"),
+            ("validation", "file_issue", self.issue(kind="chore"), "kind"),
+            ("not_found", "open_sprint", self.sprint(product="product:none"), "list_products"),
+            ("not_found", "open_sprint", self.sprint(issues=["issue:none"]), "list_products"),
+            ("validation", "open_sprint", self.sprint(issues=["issue:closed"]), "is closed"),
+            ("validation", "open_sprint", self.sprint(issues=["issue:foreign"]), "belongs to product"),
+            ("validation", "open_sprint", self.sprint(projects=["none"]), "unknown registered project"),
+            ("validation", "open_sprint", self.sprint(definition_of_done=[]), "definition_of_done"),
+            ("validation", "open_sprint", self.sprint(definition_of_done=[" "]), "definition_of_done"),
+        ):
+            with self.subTest(tool=tool, arguments=arguments):
+                self.assertIn(words, await self.refused(code, tool, arguments))
+
+    async def test_an_installation_without_a_default_observer_is_a_fault_and_opens_nothing(self) -> None:
+        write_installed_pair(self.instance, HEADS.replace(", observer: first-observer", ""))
+
+        message = await self.refused("backend_unavailable", "open_sprint", self.sprint())
+
+        self.assertIn("role_defaults.observer", message)
 
 
 @unittest.skipUnless(MCP_INSTALLED, "ummanu[memory] is not installed")

@@ -1,7 +1,8 @@
-"""What an external PO client writes: a completion, a handover to the owner, and the owner's relayed answer.
+"""What an external PO client writes: the answers to its questions, comments, issues and new sprints.
 
-Every write is a `TaskWriter` call as role `po` under the client's actor. This layer adds the rules a client
-may not break and turns a writer refusal into `conflict`, `forbidden`, `validation` or `not_found`.
+Every write is a call of the board's own writer as role `po` under the client's actor. This layer adds the
+rules a client may not break and turns a writer refusal into `conflict`, `forbidden`, `validation` or
+`not_found`.
 """
 
 from __future__ import annotations
@@ -21,11 +22,15 @@ from ummanu.board.owner_handover import (
 from ummanu.board.production_rights import NO_PRODUCTION, is_allowed, touches_production
 from ummanu.board.roles import Role
 from ummanu.board.task_routing import TaskType
+from ummanu.config import InstanceReport
 from ummanu.dispatch.po_executor import EXTERNAL
+from ummanu.head_registry import HeadRegistryConfigError, installed_heads
 from ummanu.kernel.errors import TaskError
 from ummanu.po_mcp.clients import PoClientIdentity
 from ummanu.po_mcp.reads import PoReadLayer
-from ummanu.sprints import SprintReader
+from ummanu.runtime.heads import HeadRegistryError, required_role_default
+from ummanu.sprint_observer import head_choice
+from ummanu.sprints import SPRINT_CREATED, SPRINT_REFERENCE_PREFIX, SprintReader, SprintWriter
 from ummanu.tasks import TaskWriter
 
 VALIDATION = "validation"
@@ -39,10 +44,21 @@ COMPLETION_TOOLS = {
     TaskType.DECISION.value: "answer_decision",
     TaskType.OPERATION.value: "complete_operation",
 }
+#: The client's code for each refusal of the sprint and issue writers; any other code is a fault.
+WRITER_CODES = {
+    "validation": VALIDATION,
+    "not_found": "not_found",
+    "sprint_conflict": CONFLICT,
+    "resource_conflict": CONFLICT,
+}
+REUSED_REQUEST_ID = (
+    "request_id already recorded another write of yours; repeat it only with the same tool and arguments, or "
+    "send a new request_id"
+)
 
 
 class PoWriteLayer(PoReadLayer):
-    """The reads of `PoReadLayer` and the writes that settle a question."""
+    """The reads of `PoReadLayer` and the writes of a product owner."""
 
     def complete(
         self,
@@ -55,7 +71,7 @@ class PoWriteLayer(PoReadLayer):
         request_id: str,
     ) -> dict[str, str]:
         """Move a `decision` or `operation` card to Done with its completion record."""
-        writer = self._writer()
+        writer = self._task_writer(self._external_report())
         body = _completion_body(kind, outcome, how_to_verify)
 
         def admit(card: Mapping[str, Any]) -> None:
@@ -81,7 +97,7 @@ class PoWriteLayer(PoReadLayer):
         self, client: PoClientIdentity, *, ref: str, reason: str, request_id: str
     ) -> dict[str, str]:
         """Leave the card In progress, waiting for the owner; the event id names the handover."""
-        writer = self._writer()
+        writer = self._task_writer(self._external_report())
         return self._settle(
             writer,
             ref,
@@ -108,7 +124,7 @@ class PoWriteLayer(PoReadLayer):
         request_id: str,
     ) -> dict[str, str]:
         """Store the owner's words as the answer to the named handover, relayed by the client's actor."""
-        writer = self._writer()
+        writer = self._task_writer(self._external_report())
         return self._settle(
             writer,
             ref,
@@ -125,16 +141,134 @@ class PoWriteLayer(PoReadLayer):
             ),
         )
 
-    def _writer(self) -> TaskWriter:
-        """A writer for one call, or a refusal while the installation's PO is not external."""
+    def comment(self, client: PoClientIdentity, *, ref: str, text: str, request_id: str) -> dict[str, str]:
+        """Comment on a card or a sprint; on a card that waits for the owner this is no answer."""
+        report = self._external_report()
+        scoped = _scoped(client, request_id)
+        on_sprint = ref.startswith(SPRINT_REFERENCE_PREFIX)
+        writer = self._sprint_writer(report) if on_sprint else self._task_writer(report)
+        if writer.audit.committed_event(scoped) is None:
+            if on_sprint:
+                writer.reader.show(ref, include_cards=False, include_resume_freshness=False)
+            else:
+                self._card(ref)
+        return self._record(
+            writer.audit,
+            scoped,
+            lambda: _result(
+                ref,
+                writer.comment(role=Role.PO, actor=client.actor, reference=ref, body=text, request_id=scoped),
+            ),
+            lambda refusal: refusal,
+        )
+
+    def file_issue(
+        self,
+        client: PoClientIdentity,
+        *,
+        product: str,
+        kind: str,
+        priority: str,
+        title: str,
+        description: str,
+        request_id: str,
+    ) -> dict[str, str]:
+        """File one open issue of an active product; `ref` in the answer is the new issue."""
+        store = self._products(self.data_dir(self._external_report()))
+        scoped = _scoped(client, request_id)
+
+        def write() -> dict[str, str]:
+            if store.audit.committed_event(scoped) is None and store.show_product(product)["closed"]:
+                raise TaskError("validation", f"{product} is archived; it takes no new issue", 2)
+            issue = store.create_issue(
+                role=Role.PO,
+                actor=client.actor,
+                product=product,
+                issue_kind=kind,
+                priority=priority,
+                title=title,
+                description=description,
+                request_id=scoped,
+            )
+            event = store.audit.committed_event(scoped)
+            return {"ref": issue["ref"], "action": "created", "event_id": event["event_id"]}
+
+        return self._record(store.audit, scoped, write, _writer_refusal)
+
+    def open_sprint(
+        self,
+        client: PoClientIdentity,
+        *,
+        goal: str,
+        definition_of_done: list[str],
+        product: str,
+        issues: list[str],
+        projects: list[str],
+        request_id: str,
+    ) -> dict[str, str]:
+        """Open a sprint that allows no production, with the installation's default heads and e2e budget."""
+        writer = self._sprint_writer(self._external_report())
+        scoped = _scoped(client, request_id)
+        asked = {
+            "goal": goal,
+            "dod_items": definition_of_done,
+            "product": product.removeprefix("product:"),
+            "issues": list(dict.fromkeys(issues)),
+            "reservations": list(dict.fromkeys(projects)),
+        }
+        first = writer.audit.committed_event(scoped)
+        if first is not None:
+            return _opened_before(first, asked)
+        try:
+            opened = writer.create(
+                role=Role.PO,
+                actor=client.actor,
+                goal=asked["goal"],
+                dod_items=asked["dod_items"],
+                product=asked["product"],
+                issues=asked["issues"],
+                projects=asked["reservations"],
+                observer=self._default_observer(),
+                request_id=scoped,
+            )
+        except TaskError as exc:
+            # The same call may have committed while this one waited for the admission lock.
+            first = None if exc.exit_code == BACKEND_FAULT else writer.audit.committed_event(scoped)
+            if first is None:
+                raise _writer_refusal(exc) from None
+            return _opened_before(first, asked)
+        return _result(opened["sprint"]["ref"], opened)
+
+    def _default_observer(self) -> dict[str, Any]:
+        try:
+            role_defaults = installed_heads(self._instance_dir())["role_defaults"]
+            return head_choice(required_role_default(role_defaults, "observer"))
+        except (HeadRegistryConfigError, HeadRegistryError) as exc:
+            raise TaskError(
+                "backend_error", f"the installation names no default observer: {exc}", BACKEND_FAULT
+            ) from exc
+
+    def _external_report(self) -> InstanceReport:
+        """The validated installation, or a refusal while its PO is not external."""
         report = self.report()
         if report.instance.get("po", {}).get("executor") != EXTERNAL:
             raise _refusal(
                 FORBIDDEN,
-                "this installation does not take answers from external clients: po.executor in its "
-                "instance.yaml is not external. Only its operator can change that",
+                "this installation takes no writes from external clients: po.executor in its instance.yaml "
+                "is not external. Only its operator can change that",
             )
+        return report
+
+    def _task_writer(self, report: InstanceReport) -> TaskWriter:
         return TaskWriter(self._client(), data_dir=self.data_dir(report))
+
+    def _sprint_writer(self, report: InstanceReport) -> SprintWriter:
+        return SprintWriter(
+            self._client(),
+            data_dir=self.data_dir(report),
+            thresholds=report.instance.get("sprint_budget"),
+            instance=self._instance_dir(),
+        )
 
     def _settle(
         self,
@@ -144,36 +278,45 @@ class PoWriteLayer(PoReadLayer):
         check: Callable[[Mapping[str, Any]], None],
         write: Callable[[str], dict[str, Any]],
     ) -> dict[str, str]:
-        """The result of `write`, or its refusal with a code and a message for the client.
+        """The result of `write` on a question, or its refusal with a code and a message for the client.
 
         `check` raises what the card as it stands says against the write.
         """
+
+        def judge(refusal: TaskError) -> TaskError:
+            if refusal.code in {CONFLICT, FORBIDDEN}:
+                return refusal
+            check(self._card(ref))
+            return _refusal(VALIDATION, refusal.message)
+
+        return self._record(writer.audit, scoped, lambda: _result(ref, write(scoped)), judge)
+
+    @staticmethod
+    def _record(
+        audit: Any,
+        scoped: str,
+        write: Callable[[], dict[str, str]],
+        judge: Callable[[TaskError], TaskError],
+    ) -> dict[str, str]:
+        """The result of `write`, or what `judge` makes of its refusal.
+
+        A refused request that is committed is written again: the same call may have committed while this
+        one waited, and any other call reuses its request id.
+        """
         try:
-            return _result(ref, write(scoped))
+            return write()
         except TaskError as exc:
             if exc.exit_code == BACKEND_FAULT:
                 raise
             refusal = exc
-        if writer.audit.committed_event(scoped) is not None:
-            return self._repeat(ref, scoped, write)
-        if refusal.code in {CONFLICT, FORBIDDEN}:
-            raise refusal
-        check(self._card(ref))
-        raise _refusal(VALIDATION, refusal.message) from refusal
-
-    @staticmethod
-    def _repeat(ref: str, scoped: str, write: Callable[[str], dict[str, Any]]) -> dict[str, str]:
-        """Answer a request that is committed: the same call may have committed while this one waited."""
+        if audit.committed_event(scoped) is None:
+            raise judge(refusal)
         try:
-            return _result(ref, write(scoped))
+            return write()
         except TaskError as exc:
             if exc.exit_code == BACKEND_FAULT:
                 raise
-            raise _refusal(
-                CONFLICT,
-                "request_id already recorded another write of yours; repeat it only with the same tool and "
-                "arguments, or send a new request_id",
-            ) from exc
+            raise _refusal(CONFLICT, REUSED_REQUEST_ID) from exc
 
     def _check_completion(self, card: Mapping[str, Any], kind: str) -> None:
         _check_open(card)
@@ -275,6 +418,31 @@ def _scoped(client: PoClientIdentity, request_id: str) -> str:
 def _result(ref: str, written: Mapping[str, Any]) -> dict[str, str]:
     """What the write recorded, so a repeat answers the same whatever happened to the card since."""
     return {"ref": ref, "action": written["action"], "event_id": written["event_id"]}
+
+
+def _opened_before(first: Mapping[str, Any], asked: Mapping[str, Any]) -> dict[str, str]:
+    """The result of the committed create `first`, or `conflict` when it is not what the client asks.
+
+    Only the client's arguments count: the default observer may have changed since.
+    """
+    if first["kind"] == SPRINT_CREATED:
+        intent = first["payload"].get("intent", {})
+        if all(intent.get(key) == value for key, value in asked.items()):
+            return {"ref": first["ref"], "action": SPRINT_CREATED, "event_id": first["event_id"]}
+    raise _refusal(CONFLICT, REUSED_REQUEST_ID)
+
+
+def _writer_refusal(refusal: TaskError) -> TaskError:
+    """A refusal of the sprint or issue writer with the next step; a fault of the board stays as it is."""
+    code = WRITER_CODES.get(refusal.code)
+    if code is None:
+        return refusal
+    step = (
+        "Comment on that sprint instead, or open yours after it is closed"
+        if code == CONFLICT
+        else "list_products shows the products, projects and open issues"
+    )
+    return _refusal(code, f"{refusal.message}. {step}")
 
 
 def _refusal(code: str, message: str) -> TaskError:

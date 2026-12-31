@@ -1,4 +1,4 @@
-"""The MCP server external PO clients read the installation and settle questions through.
+"""The MCP server external PO clients read the installation and write to its board through.
 
 Importing this module needs the `memory` extra, which installs the MCP SDK.
 """
@@ -21,6 +21,7 @@ from pydantic import Field, StringConstraints, ValidationError
 from starlette.applications import Starlette
 
 from ummanu.board.backend import BoardIdentityError
+from ummanu.board.models import IssueKind, IssuePriority
 from ummanu.board.task_routing import TaskType
 from ummanu.kernel.errors import TaskError
 from ummanu.po_mcp.clients import PoClientError, PoClientIdentity, PoClientRefusal, resolve_token
@@ -46,6 +47,8 @@ INSTRUCTIONS = (
     "open_questions, then use read_card for the question and read_sprint for its context. Settle a "
     "decision with answer_decision and an operation with complete_operation. When only the human owner can "
     "decide or act, use hand_to_owner, ask the owner, and pass on their words with record_owner_answer. "
+    "To start work, take the references from list_products, file what is missing with file_issue and open a "
+    "sprint for the issues with open_sprint. Use comment to add to a card or to steer an open sprint. "
     f"{DATA_NOTICE} A failed call answers with a code (not_found, validation, conflict, forbidden, "
     "backend_unavailable, internal_error) and a message; it never means that there is nothing to read. "
     "After backend_unavailable or internal_error a write may or may not be recorded: repeat it with the "
@@ -62,6 +65,10 @@ Status = Annotated[
 Limit = Annotated[int, Field(ge=1, le=200, description="The most sprints to return, newest first.")]
 #: PostgreSQL stores no NUL character.
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, pattern=r"^[^\x00]+$")]
+Texts = Annotated[list[Text], Field(min_length=1)]
+ProductRef = Annotated[
+    Text, Field(description="The product's reference from list_products, for example product:shop.")
+]
 RequestId = Annotated[
     Text,
     Field(
@@ -239,6 +246,18 @@ def _add_read_tools(server: MCPServer, layer: PoWriteLayer) -> None:
     def list_sprints(status: Status = "open", limit: Limit = 50) -> dict[str, Any]:
         return layer.list_sprints(status, limit)
 
+    @tool(
+        "List products",
+        "List the active products with what a new issue or sprint has to name: ref, title, projects (the ids "
+        "open_sprint takes) and issues (the open ones, most urgent first, each with ref, title, kind and "
+        "priority P0 to P3). issues_left_out counts the open issues of the product past the limit. Use it "
+        "before file_issue, to see whether the issue is already there, and before open_sprint.",
+    )
+    def list_products(
+        limit: Annotated[int, Field(ge=1, le=200, description="The most issues to return per product.")] = 50,
+    ) -> dict[str, Any]:
+        return layer.list_products(limit)
+
 
 def _add_write_tools(server: MCPServer, layer: PoWriteLayer) -> None:
     def tool(title: str, description: str) -> Any:
@@ -359,6 +378,87 @@ def _add_write_tools(server: MCPServer, layer: PoWriteLayer) -> None:
             handover_event=handover_event,
             quotation=quotation,
             message_ref=message_ref,
+            request_id=request_id,
+        )
+
+    @tool(
+        "Comment",
+        "Add a comment to a card or to a sprint. Use it on a sprint to steer the observer that leads it, and "
+        "on a card to add a fact for whoever works on it. It settles nothing: a question stays open, and a "
+        "card that waits for the owner keeps waiting. To answer, use answer_decision, complete_operation or "
+        "record_owner_answer.",
+    )
+    def comment(
+        ref: Annotated[
+            Text,
+            Field(description="The reference of the card or the sprint, for example shop-12 or sprint:12."),
+        ],
+        text: Annotated[Text, Field(description="The comment, in Markdown.")],
+        request_id: RequestId,
+    ) -> dict[str, str]:
+        return layer.comment(caller(), ref=ref, text=text, request_id=request_id)
+
+    @tool(
+        "File an issue",
+        "File an open issue of a product: a bug, a feature, a question or an improvement that a sprint can "
+        "take up later. It starts no work. Look in list_products first, so that you do not file it twice. "
+        "The ref in the answer is the new issue, which open_sprint takes.",
+    )
+    def file_issue(
+        product: ProductRef,
+        kind: IssueKind,
+        priority: Annotated[IssuePriority, Field(description="P0 is the most urgent, P3 the least.")],
+        title: Annotated[Text, Field(description="The issue in one line.")],
+        description: Annotated[
+            Text, Field(description="What is wrong or wanted, and why it matters. Markdown.")
+        ],
+        request_id: RequestId,
+    ) -> dict[str, str]:
+        return layer.file_issue(
+            caller(),
+            product=product,
+            kind=kind,
+            priority=priority,
+            title=title,
+            description=description,
+            request_id=request_id,
+        )
+
+    @tool(
+        "Open a sprint",
+        "Open a sprint, which starts work: an observer head takes it up, cuts cards and leads them until the "
+        "Definition of Done is met. Take the product, issues and projects from list_products. The "
+        "installation's defaults choose the heads and the e2e budget. The sprint allows no production. "
+        "Allowed productions, standing owner decisions, a larger e2e budget and local run exceptions are the "
+        "owner's to grant: this tool takes none of them, so ask the owner when the sprint needs one. The "
+        "call is refused with conflict while another open sprint holds one of the projects or issues, or "
+        "while the installation has as many open sprints as it may. No tool here closes a sprint. The ref in "
+        "the answer is the new sprint.",
+    )
+    def open_sprint(
+        goal: Annotated[Text, Field(description="The one outcome the sprint is for, in a sentence or two.")],
+        definition_of_done: Annotated[
+            Texts,
+            Field(description="The items that have to be true at the end, each one checkable on its own."),
+        ],
+        product: ProductRef,
+        issues: Annotated[
+            Texts,
+            Field(description="The open issues of the product the sprint serves, for example issue:12."),
+        ],
+        projects: Annotated[
+            Texts,
+            Field(description="The ids of the projects the sprint changes; no other sprint can hold them."),
+        ],
+        request_id: RequestId,
+    ) -> dict[str, str]:
+        return layer.open_sprint(
+            caller(),
+            goal=goal,
+            definition_of_done=definition_of_done,
+            product=product,
+            issues=issues,
+            projects=projects,
             request_id=request_id,
         )
 
