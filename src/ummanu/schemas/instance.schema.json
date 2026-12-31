@@ -184,7 +184,7 @@
         },
         "components": {
           "type": "object",
-          "description": "Opt-outs from the shipped runtime components. A component absent here is enabled; the key is the packaged unit name minus host.unit_prefix and the unit suffix, e.g. 'curator' or 'steward-deep-sweep'.",
+          "description": "Opt-outs from the shipped runtime components. A component absent here is enabled, except 'po-mcp', which also needs po.executor: external; the key is the packaged unit name minus host.unit_prefix and the unit suffix, e.g. 'curator' or 'steward-deep-sweep'.",
           "additionalProperties": {
             "type": "object",
             "additionalProperties": false,

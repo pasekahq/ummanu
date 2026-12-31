@@ -157,7 +157,7 @@ def instance_dir(path: Path | str) -> Path:
 
 
 def component_enabled(host: dict[str, Any], component: str) -> bool:
-    """Whether an installation wants a packaged component. An omitted entry means yes."""
+    """Whether `host.components` leaves a packaged component enabled. An omitted entry means yes."""
     components = host.get("components") if isinstance(host, dict) else None
     if not isinstance(components, dict):
         return True

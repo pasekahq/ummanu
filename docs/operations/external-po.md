@@ -38,8 +38,34 @@ python3 -P -m ummanu po-mcp-serve [--instance INSTANCE] [--port N]
 ```
 
 The command serves MCP over streamable HTTP at `http://127.0.0.1:8078/mcp` in the foreground until it is
-stopped. `--port` changes the port; the address is always `127.0.0.1`. It needs the `memory` extra, which
-installs the MCP SDK.
+stopped. `--port` takes 1 to 65535 and changes the port; the address is always `127.0.0.1`.
+It needs the `memory` extra, which installs the MCP SDK.
+
+### The service
+
+An installation whose PO is external runs the command as `ummanu-po-mcp.service`. To switch it on, set the
+executor in `instance.yaml` and upgrade:
+
+```yaml
+po:
+  executor: external
+```
+
+```bash
+ummanu upgrade --instance INSTANCE
+```
+
+The upgrade installs the `memory` extra and the unit, starts it and checks that it refuses a request without
+a token. Every later upgrade restarts it; a call in progress at that moment fails.
+
+To switch it off, set `executor: builtin` or remove the key, and upgrade again: the unit is stopped and
+removed. The client tokens stay until they are revoked. To keep the external executor without this service,
+set `host.components.po-mcp.enabled: false`.
+
+```bash
+systemctl status ummanu-po-mcp.service
+journalctl -u ummanu-po-mcp.service -f
+```
 
 ### Authentication
 

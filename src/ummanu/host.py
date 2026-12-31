@@ -20,6 +20,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from ummanu.dispatch.po_executor import EXTERNAL
 from ummanu.infra.systemd import (
     ACTIVE_STATES,
     ENABLED_STATES,
@@ -34,6 +35,7 @@ from ummanu.runtime.paths import component_enabled, configured_product_root, def
 
 KINDS = ("projects", "units")
 UNIT_SUFFIXES = (".service", ".timer")
+PO_MCP_COMPONENT = "po-mcp"
 # The units this checkout ships, for tests of the shipped canon. Host commands use
 # `default_packaging_root`, the product checkout the installation came from.
 SHIPPED_PACKAGING_ROOT = Path(__file__).resolve().parents[2] / "packaging" / "systemd"
@@ -183,6 +185,22 @@ def foreign_units(host: dict[str, Any]) -> set[str]:
     return set(_str_list(host.get("foreign_units")))
 
 
+def wanted_po_mcp_unit(instance: dict[str, Any]) -> str | None:
+    """The PO MCP service unit this installation runs, or None when it wants none.
+
+    Only an external PO executor has clients to serve; the unit can still be opted out or declared foreign.
+    """
+    po = instance.get("po") if isinstance(instance, dict) else None
+    if not isinstance(po, dict) or po.get("executor") != EXTERNAL:
+        return None
+    host = instance.get("host")
+    prefix = host.get("unit_prefix") if isinstance(host, dict) else None
+    if not isinstance(prefix, str) or not prefix or not component_enabled(host, PO_MCP_COMPONENT):
+        return None
+    unit = f"{prefix}{PO_MCP_COMPONENT}.service"
+    return None if unit in foreign_units(host) else unit
+
+
 def build_plan(
     instance: dict[str, Any],
     bindings: Iterable[dict[str, Any]],
@@ -191,8 +209,8 @@ def build_plan(
 ) -> list[PlannedResource]:
     """Render the supported host surface without consulting the live host.
 
-    Every enabled packaged component produces its units; project bindings and legacy head entries
-    produce nothing.
+    Every enabled packaged component produces its units, the PO MCP server only for an external PO
+    executor; project bindings and legacy head entries produce nothing.
     """
     host = instance.get("host", {}) if isinstance(instance, dict) else {}
     prefix = host.get("unit_prefix", "") if isinstance(host, dict) else ""
@@ -203,7 +221,7 @@ def build_plan(
     if prefix:
         if component_enabled(host, "dispatcher-production"):
             result.extend(_production_dispatcher_units(prefix, digests))
-        result.extend(_packaged_component_units(host, packaged))
+        result.extend(_packaged_component_units(instance, packaged))
     # A declared foreign unit is not ours even when its name overlaps a shipped one. Dropping it here
     # keeps reconcile and doctor in agreement.
     foreign = foreign_units(host)
@@ -240,14 +258,19 @@ def _production_dispatcher_units(prefix: str, digests: dict[str, str]) -> list[P
 
 
 def _packaged_component_units(
-    host: dict[str, Any], packaged: Iterable[PackagedUnit]
+    instance: dict[str, Any], packaged: Iterable[PackagedUnit]
 ) -> list[PlannedResource]:
-    """Every shipped unit of an enabled component, keyed by its own name."""
+    """Every shipped unit the installation wants, keyed by its own name."""
+    host = instance["host"]
+    po_mcp_unit = wanted_po_mcp_unit(instance)
     result: list[PlannedResource] = []
     for unit in packaged:
         if unit.component == "dispatcher-production":
             continue  # planned by _production_dispatcher_units
-        if not component_enabled(host, unit.component):
+        if unit.component == PO_MCP_COMPONENT:
+            if unit.name != po_mcp_unit:
+                continue
+        elif not component_enabled(host, unit.component):
             continue
         result.append(
             _resource(
