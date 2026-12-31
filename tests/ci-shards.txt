@@ -424,3 +424,4 @@ runtime-launch tests/test_head_sandbox.py
 integration-heads tests/test_head_sandbox_verdict.py
 unit tests/test_sprint_stall.py
 unit tests/test_github_issue_claims.py
+unit tests/test_po_clients.py
