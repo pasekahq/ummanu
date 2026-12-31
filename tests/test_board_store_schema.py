@@ -131,6 +131,7 @@ REVISIONS = (
     "0039_sprint_current_task_set",
     "0040_sprint_stalled",
     "0041_issue_github_link",
+    "0042_po_question_waiting",
 )
 
 #: The first revision a release refuses to apply unattended.
@@ -370,7 +371,7 @@ class BoardStoreSchemaTests(unittest.TestCase):
         with self.assertRaises(sa.exc.IntegrityError):
             connection.exec_driver_sql("UPDATE tasks SET state = 'ci' WHERE task_ref = 'ummanu-1'")
         connection.rollback()
-        self.assertEqual(self.run_migrations(connection, admit=admit_additive), ("0036_card_ci_review", "0037_stage_budget_candidates", "0038_card_post_merge_ci", "0039_sprint_current_task_set", "0040_sprint_stalled", "0041_issue_github_link"))
+        self.assertEqual(self.run_migrations(connection, admit=admit_additive), ("0036_card_ci_review", "0037_stage_budget_candidates", "0038_card_post_merge_ci", "0039_sprint_current_task_set", "0040_sprint_stalled", "0041_issue_github_link", "0042_po_question_waiting"))
         self.assertEqual(saved(), before)
         for state in ("ci", "review", "validate"):
             connection.exec_driver_sql("UPDATE tasks SET state = %s WHERE task_ref = 'ummanu-1'", (state,))
@@ -400,7 +401,7 @@ class BoardStoreSchemaTests(unittest.TestCase):
         command.downgrade(config, "0035_issue_reopened")
         connection.commit()
         self.assertEqual(connection.exec_driver_sql("SELECT state FROM tasks").scalar(), "validate")
-        self.assertEqual(self.run_migrations(connection), ("0036_card_ci_review", "0037_stage_budget_candidates", "0038_card_post_merge_ci", "0039_sprint_current_task_set", "0040_sprint_stalled", "0041_issue_github_link"))
+        self.assertEqual(self.run_migrations(connection), ("0036_card_ci_review", "0037_stage_budget_candidates", "0038_card_post_merge_ci", "0039_sprint_current_task_set", "0040_sprint_stalled", "0041_issue_github_link", "0042_po_question_waiting"))
 
     def test_post_merge_ci_widening_preserves_existing_rows_rounds_and_audit(self) -> None:
         import sqlalchemy as sa
@@ -448,7 +449,7 @@ class BoardStoreSchemaTests(unittest.TestCase):
         with self.assertRaises(sa.exc.IntegrityError):
             connection.exec_driver_sql("UPDATE tasks SET state = 'post_merge_ci' WHERE task_ref = 'ummanu-1'")
         connection.rollback()
-        self.assertEqual(self.run_migrations(connection, admit=admit_additive), ("0038_card_post_merge_ci", "0039_sprint_current_task_set", "0040_sprint_stalled", "0041_issue_github_link"))
+        self.assertEqual(self.run_migrations(connection, admit=admit_additive), ("0038_card_post_merge_ci", "0039_sprint_current_task_set", "0040_sprint_stalled", "0041_issue_github_link", "0042_po_question_waiting"))
         self.assertEqual(saved(), before)
         connection.exec_driver_sql("UPDATE tasks SET state = 'post_merge_ci' WHERE task_ref = 'ummanu-1'")
         connection.commit()
@@ -476,7 +477,7 @@ class BoardStoreSchemaTests(unittest.TestCase):
         command.downgrade(config, "0037_stage_budget_candidates")
         connection.commit()
         self.assertEqual(connection.exec_driver_sql("SELECT state FROM tasks").scalar(), "done")
-        self.assertEqual(self.run_migrations(connection), ("0038_card_post_merge_ci", "0039_sprint_current_task_set", "0040_sprint_stalled", "0041_issue_github_link"))
+        self.assertEqual(self.run_migrations(connection), ("0038_card_post_merge_ci", "0039_sprint_current_task_set", "0040_sprint_stalled", "0041_issue_github_link", "0042_po_question_waiting"))
 
     def test_the_revisions_reproduce_the_numbers_the_document_records(self) -> None:
         connection = self.owner_connection()
@@ -595,7 +596,7 @@ class BoardStoreSchemaTests(unittest.TestCase):
         self.assertEqual(privileges(), (True, False, False))
         before = grants()
         connection.commit()
-        self.assertEqual(self.run_migrations(connection), ("0034_po_restore_sequence", "0035_issue_reopened", "0036_card_ci_review", "0037_stage_budget_candidates", "0038_card_post_merge_ci", "0039_sprint_current_task_set", "0040_sprint_stalled", "0041_issue_github_link"))
+        self.assertEqual(self.run_migrations(connection), ("0034_po_restore_sequence", "0035_issue_reopened", "0036_card_ci_review", "0037_stage_budget_candidates", "0038_card_post_merge_ci", "0039_sprint_current_task_set", "0040_sprint_stalled", "0041_issue_github_link", "0042_po_question_waiting"))
         self.assertEqual(privileges(), (True, True, True))
         # Relations a later revision creates carry their own grants; every earlier one is unchanged.
         existing = {name for name, _acl in before}
@@ -649,7 +650,7 @@ class BoardStoreSchemaTests(unittest.TestCase):
             "VALUES ('sprint:7',2000000007,7,'old','old','open',now(),now())"
         )
         connection.commit()
-        self.assertEqual(self.run_migrations(connection, admit=admit_before_destructive), ("0026_sprint_local_runs", "0027_sprint_owner_decisions", "0028_owner_turns", "0029_po_channel", "0030_po_input_context", "0031_sprint_dod_items", "0032_accept_decision", "0033_po_session_moved", "0034_po_restore_sequence", "0035_issue_reopened", "0036_card_ci_review", "0037_stage_budget_candidates", "0038_card_post_merge_ci", "0039_sprint_current_task_set", "0040_sprint_stalled", "0041_issue_github_link"))
+        self.assertEqual(self.run_migrations(connection, admit=admit_before_destructive), ("0026_sprint_local_runs", "0027_sprint_owner_decisions", "0028_owner_turns", "0029_po_channel", "0030_po_input_context", "0031_sprint_dod_items", "0032_accept_decision", "0033_po_session_moved", "0034_po_restore_sequence", "0035_issue_reopened", "0036_card_ci_review", "0037_stage_budget_candidates", "0038_card_post_merge_ci", "0039_sprint_current_task_set", "0040_sprint_stalled", "0041_issue_github_link", "0042_po_question_waiting"))
         self.assertEqual(connection.exec_driver_sql("SELECT local_run_exceptions FROM sprints WHERE ref='sprint:7'").scalar(), [])
         entries = [{"project": "ummanu", "argv": ["docker", "run", "two words", ""], "rationale": "owner's exact probe"}]
         connection.exec_driver_sql("UPDATE sprints SET local_run_exceptions=%s::jsonb WHERE ref='sprint:7'", (json.dumps(entries),))
@@ -684,7 +685,7 @@ class BoardStoreSchemaTests(unittest.TestCase):
             "VALUES ('released-session',1,'owner','The dispatcher hands you this historical full input.',now())")
         before = tuple(connection.exec_driver_sql("SELECT * FROM po_feed").one())
         connection.commit()
-        self.assertEqual(self.run_migrations(connection, admit=admit_before_destructive), ("0030_po_input_context", "0031_sprint_dod_items", "0032_accept_decision", "0033_po_session_moved", "0034_po_restore_sequence", "0035_issue_reopened", "0036_card_ci_review", "0037_stage_budget_candidates", "0038_card_post_merge_ci", "0039_sprint_current_task_set", "0040_sprint_stalled", "0041_issue_github_link"))
+        self.assertEqual(self.run_migrations(connection, admit=admit_before_destructive), ("0030_po_input_context", "0031_sprint_dod_items", "0032_accept_decision", "0033_po_session_moved", "0034_po_restore_sequence", "0035_issue_reopened", "0036_card_ci_review", "0037_stage_budget_candidates", "0038_card_post_merge_ci", "0039_sprint_current_task_set", "0040_sprint_stalled", "0041_issue_github_link", "0042_po_question_waiting"))
         after = tuple(connection.exec_driver_sql("SELECT * FROM po_feed").one())
         self.assertEqual(after[:-1], before)
         self.assertIsNone(after[-1])
@@ -732,7 +733,7 @@ class BoardStoreSchemaTests(unittest.TestCase):
             (json.dumps(released_e2e),))
         before = connection.exec_driver_sql("SELECT * FROM sprint_resumes").one()
         connection.commit()
-        self.assertEqual(self.run_migrations(connection, admit=admit_before_destructive), ("0029_po_channel", "0030_po_input_context", "0031_sprint_dod_items", "0032_accept_decision", "0033_po_session_moved", "0034_po_restore_sequence", "0035_issue_reopened", "0036_card_ci_review", "0037_stage_budget_candidates", "0038_card_post_merge_ci", "0039_sprint_current_task_set", "0040_sprint_stalled", "0041_issue_github_link"))
+        self.assertEqual(self.run_migrations(connection, admit=admit_before_destructive), ("0029_po_channel", "0030_po_input_context", "0031_sprint_dod_items", "0032_accept_decision", "0033_po_session_moved", "0034_po_restore_sequence", "0035_issue_reopened", "0036_card_ci_review", "0037_stage_budget_candidates", "0038_card_post_merge_ci", "0039_sprint_current_task_set", "0040_sprint_stalled", "0041_issue_github_link", "0042_po_question_waiting"))
         after = connection.exec_driver_sql("SELECT * FROM sprint_resumes").one()
         self.assertEqual(tuple(after[:-1]), tuple(before))
         self.assertIsNone(after[-1])
@@ -783,7 +784,7 @@ class BoardStoreSchemaTests(unittest.TestCase):
         connection.exec_driver_sql("UPDATE sprints SET current_task_ref='ummanu-1' WHERE ref='sprint:7'")
         connection.commit()
 
-        self.assertEqual(self.run_migrations(connection, admit=admit_additive), ("0039_sprint_current_task_set", "0040_sprint_stalled", "0041_issue_github_link"))
+        self.assertEqual(self.run_migrations(connection, admit=admit_additive), ("0039_sprint_current_task_set", "0040_sprint_stalled", "0041_issue_github_link", "0042_po_question_waiting"))
 
         self.assertEqual(
             connection.exec_driver_sql("SELECT sprint_ref, task_ref FROM sprint_current_tasks").all(),
@@ -818,7 +819,7 @@ class BoardStoreSchemaTests(unittest.TestCase):
         connection.exec_driver_sql("INSERT INTO sprint_e2e_charges (dispatch_id,sprint_ref,task_ref,charged_at) VALUES ('paid','sprint:7','ummanu-1',now())")
         connection.commit()
         before = connection.exec_driver_sql("SELECT dispatch_id,sprint_ref,task_ref,charged_at FROM sprint_e2e_charges").all()
-        self.assertEqual(self.run_migrations(connection, admit=admit_before_destructive), ("0027_sprint_owner_decisions", "0028_owner_turns", "0029_po_channel", "0030_po_input_context", "0031_sprint_dod_items", "0032_accept_decision", "0033_po_session_moved", "0034_po_restore_sequence", "0035_issue_reopened", "0036_card_ci_review", "0037_stage_budget_candidates", "0038_card_post_merge_ci", "0039_sprint_current_task_set", "0040_sprint_stalled", "0041_issue_github_link"))
+        self.assertEqual(self.run_migrations(connection, admit=admit_before_destructive), ("0027_sprint_owner_decisions", "0028_owner_turns", "0029_po_channel", "0030_po_input_context", "0031_sprint_dod_items", "0032_accept_decision", "0033_po_session_moved", "0034_po_restore_sequence", "0035_issue_reopened", "0036_card_ci_review", "0037_stage_budget_candidates", "0038_card_post_merge_ci", "0039_sprint_current_task_set", "0040_sprint_stalled", "0041_issue_github_link", "0042_po_question_waiting"))
         self.assertEqual(connection.exec_driver_sql("SELECT allowed_productions,e2e_budget,e2e_used,owner_decisions FROM sprints WHERE ref='sprint:7'").one(), (["ummanu"], 7, 2, []))
         self.assertEqual(connection.exec_driver_sql("SELECT dispatch_id,sprint_ref,task_ref,charged_at FROM sprint_e2e_charges").all(), before)
         connection.exec_driver_sql("UPDATE sprints SET owner_decisions='[{\"id\":\"quoted\"}]'::jsonb")
@@ -837,7 +838,7 @@ class BoardStoreSchemaTests(unittest.TestCase):
         config = migrate.alembic_config(connection=connection, passwords=self.passwords)
         command.upgrade(config, "0039_sprint_current_task_set")
         connection.commit()
-        self.assertEqual(self.run_migrations(connection), ("0040_sprint_stalled", "0041_issue_github_link"))
+        self.assertEqual(self.run_migrations(connection), ("0040_sprint_stalled", "0041_issue_github_link", "0042_po_question_waiting"))
 
         store = OwnerEventStore(self.credentials("app"))
         self.assertTrue(record("sprint_stalled", "sprint:7", "sprint:7 has not moved", "stall-1", to=store))
@@ -861,6 +862,38 @@ class BoardStoreSchemaTests(unittest.TestCase):
         connection.commit()
         self.assertEqual(migrate.current_revision(connection), "0039_sprint_current_task_set")
 
+    def test_0042_admits_po_question_waiting_as_a_notice_and_downgrades_only_without_one(self) -> None:
+        import sqlalchemy as sa
+        from alembic import command
+
+        from ummanu.board.owner_events import OwnerEventStore, record_checked
+
+        connection = self.owner_connection()
+        config = migrate.alembic_config(connection=connection, passwords=self.passwords)
+        command.upgrade(config, "0041_issue_github_link")
+        connection.commit()
+        self.assertEqual(self.run_migrations(connection), ("0042_po_question_waiting",))
+
+        store = OwnerEventStore(self.credentials("app"))
+        self.assertTrue(record_checked("po_question_waiting", "kit-1", "kit-1 waits", "question-1", to=store))
+        [question] = store.events()
+        self.assertEqual((question.kind, question.event_class, question.subject_ref), ("po_question_waiting", "notice", "kit-1"))
+        with self.assertRaises(sa.exc.IntegrityError):
+            connection.exec_driver_sql(
+                "INSERT INTO owner_events (kind,class,text,created_at,dedup_key) "
+                "VALUES ('po_question_waiting','needs_owner','x',now(),'wrong')"
+            )
+        connection.rollback()
+
+        with self.assertRaisesRegex(RuntimeError, "PO question events exist"):
+            command.downgrade(config, "0041_issue_github_link")
+        connection.rollback()
+        connection.exec_driver_sql("DELETE FROM owner_events WHERE kind='po_question_waiting'")
+        connection.commit()
+        command.downgrade(config, "0041_issue_github_link")
+        connection.commit()
+        self.assertEqual(migrate.current_revision(connection), "0041_issue_github_link")
+
     def test_0028_reclassifies_routine_rows_preserving_ids_quotes_read_history_and_handover(self) -> None:
         from alembic import command
 
@@ -880,7 +913,7 @@ class BoardStoreSchemaTests(unittest.TestCase):
                 (kind, "real prior quotation " + kind, kind == "e2e_after_merge", "prior-" + kind))
         before = connection.exec_driver_sql("SELECT id,kind,subject_ref,text,created_at,read_at,dedup_key FROM owner_events ORDER BY id").all()
         connection.commit()
-        self.assertEqual(self.run_migrations(connection, admit=admit_before_destructive), ("0028_owner_turns", "0029_po_channel", "0030_po_input_context", "0031_sprint_dod_items", "0032_accept_decision", "0033_po_session_moved", "0034_po_restore_sequence", "0035_issue_reopened", "0036_card_ci_review", "0037_stage_budget_candidates", "0038_card_post_merge_ci", "0039_sprint_current_task_set", "0040_sprint_stalled", "0041_issue_github_link"))
+        self.assertEqual(self.run_migrations(connection, admit=admit_before_destructive), ("0028_owner_turns", "0029_po_channel", "0030_po_input_context", "0031_sprint_dod_items", "0032_accept_decision", "0033_po_session_moved", "0034_po_restore_sequence", "0035_issue_reopened", "0036_card_ci_review", "0037_stage_budget_candidates", "0038_card_post_merge_ci", "0039_sprint_current_task_set", "0040_sprint_stalled", "0041_issue_github_link", "0042_po_question_waiting"))
         after = connection.exec_driver_sql("SELECT id,kind,subject_ref,text,created_at,read_at,dedup_key FROM owner_events ORDER BY id").all()
         self.assertEqual(after, before)
         self.assertEqual(dict(connection.exec_driver_sql("SELECT kind,class FROM owner_events").all()), {
@@ -948,7 +981,7 @@ class BoardStoreSchemaTests(unittest.TestCase):
             marker = connection.exec_driver_sql("SELECT marker FROM task_comments").scalar()
             return events, {key: intent.get("data") for key, intent in intents.items()}, intents["legacy-move"], marker
 
-        self.assertEqual(self.run_migrations(connection), ("0032_accept_decision", "0033_po_session_moved", "0034_po_restore_sequence", "0035_issue_reopened", "0036_card_ci_review", "0037_stage_budget_candidates", "0038_card_post_merge_ci", "0039_sprint_current_task_set", "0040_sprint_stalled", "0041_issue_github_link"))
+        self.assertEqual(self.run_migrations(connection), ("0032_accept_decision", "0033_po_session_moved", "0034_po_restore_sequence", "0035_issue_reopened", "0036_card_ci_review", "0037_stage_budget_candidates", "0038_card_post_merge_ci", "0039_sprint_current_task_set", "0040_sprint_stalled", "0041_issue_github_link", "0042_po_question_waiting"))
         accepted = documents("accept")
         self.assertEqual(stored(), (
             accepted, {**accepted, "legacy-move": None},
@@ -1138,6 +1171,7 @@ class BoardStoreSchemaTests(unittest.TestCase):
                 "0039_sprint_current_task_set",
                 "0040_sprint_stalled",
                 "0041_issue_github_link",
+                "0042_po_question_waiting",
             ),
         )
         rows = connection.exec_driver_sql(
@@ -1415,6 +1449,7 @@ class BoardStoreSchemaTests(unittest.TestCase):
                 "0039_sprint_current_task_set",
                 "0040_sprint_stalled",
                 "0041_issue_github_link",
+                "0042_po_question_waiting",
             ),
         )
 
@@ -1839,6 +1874,7 @@ class BoardStoreSchemaTests(unittest.TestCase):
                 "0039_sprint_current_task_set",
                 "0040_sprint_stalled",
                 "0041_issue_github_link",
+                "0042_po_question_waiting",
             ),
         )
         self.assertEqual(migrate.current_revision(connection), "0013_budget_candidates")
@@ -1899,6 +1935,7 @@ class BoardStoreSchemaTests(unittest.TestCase):
                 "0039_sprint_current_task_set",
                 "0040_sprint_stalled",
                 "0041_issue_github_link",
+                "0042_po_question_waiting",
             ),
         )
 
@@ -1999,6 +2036,7 @@ class BoardStoreSchemaTests(unittest.TestCase):
                 "0039_sprint_current_task_set",
                 "0040_sprint_stalled",
                 "0041_issue_github_link",
+                "0042_po_question_waiting",
             ),
         )
 
@@ -2037,6 +2075,7 @@ class BoardStoreSchemaTests(unittest.TestCase):
                 "0039_sprint_current_task_set",
                 "0040_sprint_stalled",
                 "0041_issue_github_link",
+                "0042_po_question_waiting",
             ),
         )
 
@@ -2139,7 +2178,7 @@ class BoardStoreSchemaTests(unittest.TestCase):
 
         self.assertEqual(
             self.run_migrations(connection),
-            ("0017_po_card_kinds", "0018_owner_events", "0019_po_session_title", "0020_wait_card_kind", "0021_delegated_card_settled", "0022_origin_returns", "0023_sprint_e2e_budget", "0024_e2e_after_merge_kind", "0025_card_waits_for_person", "0026_sprint_local_runs", "0027_sprint_owner_decisions", "0028_owner_turns", "0029_po_channel", "0030_po_input_context", "0031_sprint_dod_items", "0032_accept_decision", "0033_po_session_moved", "0034_po_restore_sequence", "0035_issue_reopened", "0036_card_ci_review", "0037_stage_budget_candidates", "0038_card_post_merge_ci", "0039_sprint_current_task_set", "0040_sprint_stalled", "0041_issue_github_link"),
+            ("0017_po_card_kinds", "0018_owner_events", "0019_po_session_title", "0020_wait_card_kind", "0021_delegated_card_settled", "0022_origin_returns", "0023_sprint_e2e_budget", "0024_e2e_after_merge_kind", "0025_card_waits_for_person", "0026_sprint_local_runs", "0027_sprint_owner_decisions", "0028_owner_turns", "0029_po_channel", "0030_po_input_context", "0031_sprint_dod_items", "0032_accept_decision", "0033_po_session_moved", "0034_po_restore_sequence", "0035_issue_reopened", "0036_card_ci_review", "0037_stage_budget_candidates", "0038_card_post_merge_ci", "0039_sprint_current_task_set", "0040_sprint_stalled", "0041_issue_github_link", "0042_po_question_waiting"),
         )
 
         self.assertEqual(
@@ -2193,7 +2232,7 @@ class BoardStoreSchemaTests(unittest.TestCase):
         with self.assertLogs("ummanu.board.owner_events", level="WARNING"):
             self.assertFalse(record("sprint_closed", "sprint:5", "closed", "early", to=store))
 
-        self.assertEqual(self.run_migrations(connection), ("0018_owner_events", "0019_po_session_title", "0020_wait_card_kind", "0021_delegated_card_settled", "0022_origin_returns", "0023_sprint_e2e_budget", "0024_e2e_after_merge_kind", "0025_card_waits_for_person", "0026_sprint_local_runs", "0027_sprint_owner_decisions", "0028_owner_turns", "0029_po_channel", "0030_po_input_context", "0031_sprint_dod_items", "0032_accept_decision", "0033_po_session_moved", "0034_po_restore_sequence", "0035_issue_reopened", "0036_card_ci_review", "0037_stage_budget_candidates", "0038_card_post_merge_ci", "0039_sprint_current_task_set", "0040_sprint_stalled", "0041_issue_github_link"))
+        self.assertEqual(self.run_migrations(connection), ("0018_owner_events", "0019_po_session_title", "0020_wait_card_kind", "0021_delegated_card_settled", "0022_origin_returns", "0023_sprint_e2e_budget", "0024_e2e_after_merge_kind", "0025_card_waits_for_person", "0026_sprint_local_runs", "0027_sprint_owner_decisions", "0028_owner_turns", "0029_po_channel", "0030_po_input_context", "0031_sprint_dod_items", "0032_accept_decision", "0033_po_session_moved", "0034_po_restore_sequence", "0035_issue_reopened", "0036_card_ci_review", "0037_stage_budget_candidates", "0038_card_post_merge_ci", "0039_sprint_current_task_set", "0040_sprint_stalled", "0041_issue_github_link", "0042_po_question_waiting"))
 
         # Every old column loads unchanged; 0023 adds budget (3 and 0), 0026 no exceptions, 0027 no quotes,
         # 0031 no DoD items.
@@ -2283,7 +2322,7 @@ class BoardStoreSchemaTests(unittest.TestCase):
         connection.commit()
         before = connection.exec_driver_sql("SELECT * FROM po_sessions ORDER BY session_id").fetchall()
 
-        self.assertEqual(self.run_migrations(connection), ("0019_po_session_title", "0020_wait_card_kind", "0021_delegated_card_settled", "0022_origin_returns", "0023_sprint_e2e_budget", "0024_e2e_after_merge_kind", "0025_card_waits_for_person", "0026_sprint_local_runs", "0027_sprint_owner_decisions", "0028_owner_turns", "0029_po_channel", "0030_po_input_context", "0031_sprint_dod_items", "0032_accept_decision", "0033_po_session_moved", "0034_po_restore_sequence", "0035_issue_reopened", "0036_card_ci_review", "0037_stage_budget_candidates", "0038_card_post_merge_ci", "0039_sprint_current_task_set", "0040_sprint_stalled", "0041_issue_github_link"))
+        self.assertEqual(self.run_migrations(connection), ("0019_po_session_title", "0020_wait_card_kind", "0021_delegated_card_settled", "0022_origin_returns", "0023_sprint_e2e_budget", "0024_e2e_after_merge_kind", "0025_card_waits_for_person", "0026_sprint_local_runs", "0027_sprint_owner_decisions", "0028_owner_turns", "0029_po_channel", "0030_po_input_context", "0031_sprint_dod_items", "0032_accept_decision", "0033_po_session_moved", "0034_po_restore_sequence", "0035_issue_reopened", "0036_card_ci_review", "0037_stage_budget_candidates", "0038_card_post_merge_ci", "0039_sprint_current_task_set", "0040_sprint_stalled", "0041_issue_github_link", "0042_po_question_waiting"))
 
         rows = connection.exec_driver_sql(
             "SELECT session_id, title FROM po_sessions ORDER BY session_id"
@@ -2315,7 +2354,7 @@ class BoardStoreSchemaTests(unittest.TestCase):
         )
 
         # Up again: the backfill runs on what is there, the null titles.
-        self.assertEqual(self.run_migrations(connection), ("0019_po_session_title", "0020_wait_card_kind", "0021_delegated_card_settled", "0022_origin_returns", "0023_sprint_e2e_budget", "0024_e2e_after_merge_kind", "0025_card_waits_for_person", "0026_sprint_local_runs", "0027_sprint_owner_decisions", "0028_owner_turns", "0029_po_channel", "0030_po_input_context", "0031_sprint_dod_items", "0032_accept_decision", "0033_po_session_moved", "0034_po_restore_sequence", "0035_issue_reopened", "0036_card_ci_review", "0037_stage_budget_candidates", "0038_card_post_merge_ci", "0039_sprint_current_task_set", "0040_sprint_stalled", "0041_issue_github_link"))
+        self.assertEqual(self.run_migrations(connection), ("0019_po_session_title", "0020_wait_card_kind", "0021_delegated_card_settled", "0022_origin_returns", "0023_sprint_e2e_budget", "0024_e2e_after_merge_kind", "0025_card_waits_for_person", "0026_sprint_local_runs", "0027_sprint_owner_decisions", "0028_owner_turns", "0029_po_channel", "0030_po_input_context", "0031_sprint_dod_items", "0032_accept_decision", "0033_po_session_moved", "0034_po_restore_sequence", "0035_issue_reopened", "0036_card_ci_review", "0037_stage_budget_candidates", "0038_card_post_merge_ci", "0039_sprint_current_task_set", "0040_sprint_stalled", "0041_issue_github_link", "0042_po_question_waiting"))
         self.assertEqual(
             connection.exec_driver_sql("SELECT title FROM po_sessions ORDER BY session_id").fetchall(),
             [("sprint:1467",), ("sprint:40",), (None,)],
@@ -2342,7 +2381,7 @@ class BoardStoreSchemaTests(unittest.TestCase):
             self.card(connection, "ummanu-7", task_type="wait")
         connection.rollback()
 
-        self.assertEqual(self.run_migrations(connection), ("0020_wait_card_kind", "0021_delegated_card_settled", "0022_origin_returns", "0023_sprint_e2e_budget", "0024_e2e_after_merge_kind", "0025_card_waits_for_person", "0026_sprint_local_runs", "0027_sprint_owner_decisions", "0028_owner_turns", "0029_po_channel", "0030_po_input_context", "0031_sprint_dod_items", "0032_accept_decision", "0033_po_session_moved", "0034_po_restore_sequence", "0035_issue_reopened", "0036_card_ci_review", "0037_stage_budget_candidates", "0038_card_post_merge_ci", "0039_sprint_current_task_set", "0040_sprint_stalled", "0041_issue_github_link"))
+        self.assertEqual(self.run_migrations(connection), ("0020_wait_card_kind", "0021_delegated_card_settled", "0022_origin_returns", "0023_sprint_e2e_budget", "0024_e2e_after_merge_kind", "0025_card_waits_for_person", "0026_sprint_local_runs", "0027_sprint_owner_decisions", "0028_owner_turns", "0029_po_channel", "0030_po_input_context", "0031_sprint_dod_items", "0032_accept_decision", "0033_po_session_moved", "0034_po_restore_sequence", "0035_issue_reopened", "0036_card_ci_review", "0037_stage_budget_candidates", "0038_card_post_merge_ci", "0039_sprint_current_task_set", "0040_sprint_stalled", "0041_issue_github_link", "0042_po_question_waiting"))
 
         self.assertEqual(connection.exec_driver_sql("SELECT * FROM tasks ORDER BY task_ref").fetchall(), before)
         self.card(connection, "ummanu-7", task_type="wait", extensions='{"extra": {"wait": "{}"}}')
@@ -2393,7 +2432,7 @@ class BoardStoreSchemaTests(unittest.TestCase):
             insert(DELEGATED_CARD_SETTLED, "notice", "k-3")
         connection.rollback()
 
-        self.assertEqual(self.run_migrations(connection), ("0021_delegated_card_settled", "0022_origin_returns", "0023_sprint_e2e_budget", "0024_e2e_after_merge_kind", "0025_card_waits_for_person", "0026_sprint_local_runs", "0027_sprint_owner_decisions", "0028_owner_turns", "0029_po_channel", "0030_po_input_context", "0031_sprint_dod_items", "0032_accept_decision", "0033_po_session_moved", "0034_po_restore_sequence", "0035_issue_reopened", "0036_card_ci_review", "0037_stage_budget_candidates", "0038_card_post_merge_ci", "0039_sprint_current_task_set", "0040_sprint_stalled", "0041_issue_github_link"))
+        self.assertEqual(self.run_migrations(connection), ("0021_delegated_card_settled", "0022_origin_returns", "0023_sprint_e2e_budget", "0024_e2e_after_merge_kind", "0025_card_waits_for_person", "0026_sprint_local_runs", "0027_sprint_owner_decisions", "0028_owner_turns", "0029_po_channel", "0030_po_input_context", "0031_sprint_dod_items", "0032_accept_decision", "0033_po_session_moved", "0034_po_restore_sequence", "0035_issue_reopened", "0036_card_ci_review", "0037_stage_budget_candidates", "0038_card_post_merge_ci", "0039_sprint_current_task_set", "0040_sprint_stalled", "0041_issue_github_link", "0042_po_question_waiting"))
 
         self.assertEqual(connection.exec_driver_sql("SELECT * FROM owner_events ORDER BY id").fetchall(), before)
         store = OwnerEventStore(self.credentials("app"))
@@ -2439,7 +2478,7 @@ class BoardStoreSchemaTests(unittest.TestCase):
         connection.exec_driver_sql("UPDATE sprints SET status = 'closed', closed_at = now() WHERE ref = 'sprint:12'")
         connection.commit()
 
-        self.assertEqual(self.run_migrations(connection), ("0023_sprint_e2e_budget", "0024_e2e_after_merge_kind", "0025_card_waits_for_person", "0026_sprint_local_runs", "0027_sprint_owner_decisions", "0028_owner_turns", "0029_po_channel", "0030_po_input_context", "0031_sprint_dod_items", "0032_accept_decision", "0033_po_session_moved", "0034_po_restore_sequence", "0035_issue_reopened", "0036_card_ci_review", "0037_stage_budget_candidates", "0038_card_post_merge_ci", "0039_sprint_current_task_set", "0040_sprint_stalled", "0041_issue_github_link"))
+        self.assertEqual(self.run_migrations(connection), ("0023_sprint_e2e_budget", "0024_e2e_after_merge_kind", "0025_card_waits_for_person", "0026_sprint_local_runs", "0027_sprint_owner_decisions", "0028_owner_turns", "0029_po_channel", "0030_po_input_context", "0031_sprint_dod_items", "0032_accept_decision", "0033_po_session_moved", "0034_po_restore_sequence", "0035_issue_reopened", "0036_card_ci_review", "0037_stage_budget_candidates", "0038_card_post_merge_ci", "0039_sprint_current_task_set", "0040_sprint_stalled", "0041_issue_github_link", "0042_po_question_waiting"))
 
         self.assertEqual(
             connection.exec_driver_sql("SELECT ref, e2e_budget, e2e_used FROM sprints ORDER BY ref").fetchall(),
@@ -2500,7 +2539,7 @@ class BoardStoreSchemaTests(unittest.TestCase):
         )
         connection.commit()
 
-        self.assertEqual(self.run_migrations(connection), ("0024_e2e_after_merge_kind", "0025_card_waits_for_person", "0026_sprint_local_runs", "0027_sprint_owner_decisions", "0028_owner_turns", "0029_po_channel", "0030_po_input_context", "0031_sprint_dod_items", "0032_accept_decision", "0033_po_session_moved", "0034_po_restore_sequence", "0035_issue_reopened", "0036_card_ci_review", "0037_stage_budget_candidates", "0038_card_post_merge_ci", "0039_sprint_current_task_set", "0040_sprint_stalled", "0041_issue_github_link"))
+        self.assertEqual(self.run_migrations(connection), ("0024_e2e_after_merge_kind", "0025_card_waits_for_person", "0026_sprint_local_runs", "0027_sprint_owner_decisions", "0028_owner_turns", "0029_po_channel", "0030_po_input_context", "0031_sprint_dod_items", "0032_accept_decision", "0033_po_session_moved", "0034_po_restore_sequence", "0035_issue_reopened", "0036_card_ci_review", "0037_stage_budget_candidates", "0038_card_post_merge_ci", "0039_sprint_current_task_set", "0040_sprint_stalled", "0041_issue_github_link", "0042_po_question_waiting"))
 
         self.assertEqual(
             connection.exec_driver_sql("SELECT kind, class FROM owner_events").fetchall(),
@@ -2558,7 +2597,7 @@ class BoardStoreSchemaTests(unittest.TestCase):
         )
         prior = connection.exec_driver_sql("SELECT * FROM owner_events").fetchall()
         connection.commit()
-        self.assertEqual(self.run_migrations(connection), ("0025_card_waits_for_person", "0026_sprint_local_runs", "0027_sprint_owner_decisions", "0028_owner_turns", "0029_po_channel", "0030_po_input_context", "0031_sprint_dod_items", "0032_accept_decision", "0033_po_session_moved", "0034_po_restore_sequence", "0035_issue_reopened", "0036_card_ci_review", "0037_stage_budget_candidates", "0038_card_post_merge_ci", "0039_sprint_current_task_set", "0040_sprint_stalled", "0041_issue_github_link"))
+        self.assertEqual(self.run_migrations(connection), ("0025_card_waits_for_person", "0026_sprint_local_runs", "0027_sprint_owner_decisions", "0028_owner_turns", "0029_po_channel", "0030_po_input_context", "0031_sprint_dod_items", "0032_accept_decision", "0033_po_session_moved", "0034_po_restore_sequence", "0035_issue_reopened", "0036_card_ci_review", "0037_stage_budget_candidates", "0038_card_post_merge_ci", "0039_sprint_current_task_set", "0040_sprint_stalled", "0041_issue_github_link", "0042_po_question_waiting"))
         self.assertEqual(connection.exec_driver_sql("SELECT * FROM owner_events WHERE dedup_key='prior-notice'").fetchall(), prior)
         self.assertEqual(self.run_migrations(connection), ())
         store = OwnerEventStore(self.credentials("app"))

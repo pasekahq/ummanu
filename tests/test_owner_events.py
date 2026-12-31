@@ -94,7 +94,8 @@ class EntityTests(unittest.TestCase):
             {"card_handed_to_owner", "steward_needs_human", "po_card_escalated", "po_session_moved_account"},
         )
         for kind in ("sprint_closed", "sprint_stopped", "budget_signal", "observer_dead", "head_dead",
-                     "po_turn_failed", "provider_red", "delegated_card_settled", "po_session_moved"):
+                     "po_turn_failed", "provider_red", "delegated_card_settled", "po_session_moved",
+                     "po_question_waiting"):
             self.assertEqual(class_of(kind), NOTICE, kind)
         with self.assertRaises(ValueError):
             class_of("card_moved")
@@ -121,20 +122,25 @@ class EntityTests(unittest.TestCase):
         # it and the class rule with `e2e_budget_spent`, a `needs_owner` kind (secretary-1796); 0024 restates
         # both again with `e2e_after_merge`, a `needs_owner` kind (secretary-1807). The class vocabulary is
         # still the one 0018 created.
-        restated = importlib.import_module("ummanu.board.migrations.versions.0040_sprint_stalled")
-        restated_source = Path(restated.__file__).read_text(encoding="utf-8")
-        restated_names = {
-            "owner_event_kind_in_vocabulary", "owner_event_class_follows_kind", "owner_event_class_in_vocabulary"
+        versions = "ummanu.board.migrations.versions."
+        classed = importlib.import_module(versions + "0040_sprint_stalled")
+        restated = importlib.import_module(versions + "0042_po_question_waiting")
+        last_spelled_in = {
+            "owner_event_kind_in_vocabulary": restated,
+            "owner_event_class_follows_kind": classed,
+            "owner_event_class_in_vocabulary": classed,
         }
         for name, text in checks.items():
-            spelled_in = restated_source if name in restated_names else source
+            module = last_spelled_in.get(name)
+            spelled_in = Path(module.__file__).read_text(encoding="utf-8") if module else source
             self.assertIn(
                 text.replace("\n", ""),
                 spelled_in.replace('"\n            "', "").replace('"\n        "', ""),
                 name,
             )
         self.assertEqual(revision.down_revision, "0017_po_card_kinds")
-        self.assertEqual(restated.down_revision, "0039_sprint_current_task_set")
+        self.assertEqual(classed.down_revision, "0039_sprint_current_task_set")
+        self.assertEqual(restated.down_revision, "0041_issue_github_link")
 
     def test_the_fake_store_refuses_what_the_checks_refuse(self) -> None:
         store = FakeOwnerEvents()

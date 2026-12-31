@@ -24,6 +24,7 @@ What each kind means:
 | --- | --- | --- | --- |
 | `card_handed_to_owner` | needs the owner | the PO handed a `decision`/`operation` card to you with a reason | answer on the card page (the comment form posts as the owner) or in the sprint's PO session; it clears when the PO completes the card |
 | `po_card_escalated` | needs the owner | the dispatcher escalated a PO episode on a card that timed out or failed unresolved; the text is the reason | read the card and its PO session; it clears when the episode is replaced or ended |
+| `po_question_waiting` | notice | with `po.executor: external`, a `decision`/`operation` card waits for the client, after its claim or a recorded owner answer; the text gives its kind, title, sprint and production | answer it with `task complete` or `task handover`; it is marked read on the tick after either, or after the card leaves In progress another way |
 | `steward_needs_human` | needs the owner | the steward's report card went Blocked with a "Needs a human" section | read the report card; mark the event read once handled |
 | `sprint_closed` | notice | a sprint was closed | read its closeout on the sprint page |
 | `sprint_stopped` | notice | a sprint's budget reached the hard limit and it was stopped | decide whether to reopen it |
@@ -122,8 +123,8 @@ owner_inbox:
 
 `transport` is the argv the dispatcher runs with one event on stdin; the relay is that key's forced
 command. `kinds` lists the owner event kinds sent and defaults to `sprint_closed`, `sprint_stopped`,
-`sprint_stalled`, `card_handed_to_owner`, `po_card_escalated`, `po_session_moved_account`,
-`steward_needs_human` and `provider_red`. A malformed section fails instance validation.
+`sprint_stalled`, `card_handed_to_owner`, `po_card_escalated`, `po_question_waiting`,
+`po_session_moved_account`, `steward_needs_human` and `provider_red`. A malformed section fails instance validation.
 
 The dispatcher keeps a cursor over `owner_events` in its production state (`owner_inbox`). The first
 configured tick sets it to the newest event and sends no backlog. Each later tick, a frozen one

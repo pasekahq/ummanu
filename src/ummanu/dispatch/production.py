@@ -51,6 +51,7 @@ from ummanu.dispatch.pause_ops import (
 )
 from ummanu.dispatch.po_cards import completion_state
 from ummanu.dispatch.po_executor import wrap_service
+from ummanu.dispatch.po_questions import notice_waiting_questions
 from ummanu.dispatch.post_merge import RESULT_WATCHES_KEY, WATCHES_KEY, reconcile_post_merge_watches
 from ummanu.dispatch.provider_failure import is_provider_unavailable_return
 from ummanu.dispatch.ready_skips import notice_long_ready_skips, skip_until
@@ -638,6 +639,8 @@ def _production_tick_with_snapshot(
     # return of the outbox goes to the PO session that cut its card.
     with _recorded_step(errors):
         outcomes += reconcile_origin_returns(runtime)
+    with _recorded_step(errors):
+        outcomes += notice_waiting_questions(runtime, payload, records, outcomes)
     # After every step that records owner events, so an event this tick wrote leaves this tick.
     outcomes += publish_owner_events(runtime, payload)
 
@@ -716,6 +719,12 @@ def _frozen_tick_body(runtime: Any, payload: dict[str, Any], result: dict[str, A
     if card_stops:
         result["actions"] = [*result.get("actions", []), *card_stops]
         if degraded_actions(card_stops):
+            result["status"] = "degraded"
+    # A client completes cards during a freeze too, and an answered question must not keep the bell lit.
+    settled = notice_waiting_questions(runtime, payload, runtime.production_state.records(payload), [])
+    if settled:
+        result["actions"] = [*result.get("actions", []), *settled]
+        if degraded_actions(settled):
             result["status"] = "degraded"
     # Sending an owner event moves no card, and a freeze may outlast anything the owner should hear of.
     published = publish_owner_events(runtime, payload)

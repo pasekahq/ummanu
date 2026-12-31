@@ -31,6 +31,7 @@ DEFAULT_KINDS = (
     owner_events.SPRINT_STALLED,
     owner_events.CARD_HANDED_TO_OWNER,
     owner_events.PO_CARD_ESCALATED,
+    owner_events.PO_QUESTION_WAITING,
     owner_events.PO_SESSION_MOVED_ACCOUNT,
     owner_events.STEWARD_NEEDS_HUMAN,
     owner_events.PROVIDER_RED,
