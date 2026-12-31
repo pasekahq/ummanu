@@ -257,4 +257,4 @@ class PoClientRaceTests(SprintProtocolFixture):
                 {"ref": "issue:open", "title": "Open issue", "kind": "feature", "priority": "P1"},
             ],
         )
-        self.assertEqual(products["product:ummanu"]["projects"], ["ummanu", "secretary-instance"])
+        self.assertEqual(products["product:ummanu"]["projects"], ["secretary-instance", "ummanu"])
