@@ -90,8 +90,8 @@ for a Blocked card, a return to Ready, which continues the round at the stage it
 - `code`: a change to a repository, delivered as a candidate branch.
 - `research`: an investigation or experiment; hypotheses and budget live in the description.
 - `infra`: work on hosts or services rather than a repository.
-- `decision` and `operation`: a question or a short action the PO answers inside a turn of its
-  sprint's PO session. The PO service executes them, not a head; see
+- `decision` and `operation`: a question or a short action for the PO, executed in a turn of its
+  sprint's PO session or by an external client, not by a head; see
   [Decision and operation cards](#decision-and-operation-cards).
 - `wait`: a wait for one external or board fact, advanced by the dispatcher with no head; see
   [Wait cards](#wait-cards).
@@ -219,8 +219,14 @@ reason `completion evidence missing` naming the absent marker, and its workspace
 ### Decision and operation cards
 
 A `decision` card asks the PO a question; an `operation` card asks it to do something short. Both are
-executed by the PO service in a turn of the sprint's PO session, never by a head, and both are
-no-candidate kinds: no workspace, branch, pull request, CI or reviewer.
+no-candidate kinds, never executed by a head: no workspace, branch, pull request, CI or reviewer.
+`po.executor` in `instance.yaml` says who executes them:
+
+- `builtin`, also when the key or the `po` section is absent: the PO service, in a turn of the sprint's PO
+  session, as described from Submit on;
+- `external`: a client outside the dispatcher, as described in [The external executor](#the-external-executor).
+
+Any other value fails instance validation.
 
 **Create.** The observer or the PO creates one (`task create --type decision|operation`, no other role). The
 exceptions are the dispatcher's own cards: the `decision` for a spent e2e budget ([The e2e run
@@ -351,6 +357,37 @@ service claimed it. The outcomes:
 The PO's Done and the dispatcher's Blocked are card transitions of a card linked to the sprint, so each
 wakes the observer ([Resume and observer wakes](sprints.md#resume-and-observer-wakes)); the claim and the submit
 do not.
+
+#### The external executor
+
+With `po.executor: external` the dispatcher claims a Ready decision or operation card as above (In
+progress, a dispatcher record, no head, no workspace, no claim capacity) and leaves it there. It resolves
+and opens no PO session and submits nothing, for a sprint's card, a card with an origin, a dispatcher e2e
+card with a `po_execution` assignment and a card with none of them alike. Each tick reports
+`po-card-waiting-client` for it.
+
+The client answers with the same commands: `task complete` moves the card to Done and the next tick closes
+the dispatcher record; `task handover` leaves it waiting for the owner ([Handover to the
+owner](#handover-to-the-owner)). A recorded owner answer stays on the card, which then waits for the client
+again. A disposition of an after-merge run is accepted only from a completion that a turn of the operation's
+PO session recorded ([Native after-merge PO dispositions](po.md#native-after-merge-po-dispositions)), so one
+completed outside a PO turn reads neutral.
+
+Nothing completes or answers the card by default. After 30 minutes from the claim, or from the recorded
+owner answer, the episode escalates once (`po_card_escalated`) and the card keeps waiting. A lost dispatcher
+record is rebuilt from the claim.
+
+The dispatcher still reads the PO store and the service's queue, because the setting applies per card:
+
+- a card with an input the PO service took keeps the built-in path to its end, including the delivery of an
+  owner's answer and the successor of a closed session;
+- any other card follows the current setting on the next tick. One that waited for the client is submitted
+  under `builtin`, or its recorded owner answer is; one whose submit the service never took waits for the
+  client under `external`.
+
+Results sent to a PO session (a delegated card's return, a wait card's `po-session:` address) go only to a
+session that is open. For a closed or missing one no successor is opened: the delivery stays postponed with
+that reason (`origin-return-postponed`, `wait-delivery-postponed`) and is repeated each tick.
 
 #### Production rights
 
@@ -610,8 +647,9 @@ the same key, and the receiving side makes the repeat a no-op:
   `wait_state.successors` before the call and the successor's id right after it, and the call's request
   id is `dispatcher-wait-po-successor-<card>-<closed session>-<key>`, so a repeat after a crash takes the
   same route and opens no second successor. A successor that is itself closed before it takes the
-  input gets its own successor the same way. The delivery record names the session that took the
-  result (`session`), and the completion comment says `taken by PO session <id>`;
+  input gets its own successor the same way. With `po.executor: external` no successor is opened and the
+  delivery stays postponed ([The external executor](#the-external-executor)). The delivery record names the
+  session that took the result (`session`), and the completion comment says `taken by PO session <id>`;
 - `dependents`: every card whose `blocked_by` names the wait card gets one dispatcher comment
   `[wait:<outcome>] <wait card>` with the result (request id `dispatcher-wait-dependent-comment-<wait
   card>-<card>-<key>`). On `target_reached` that is all: the card becomes claimable. On any other

@@ -62,6 +62,7 @@ from ummanu.dispatch.pause_ops import (
     resume as _resume_pipeline,
 )
 from ummanu.dispatch.po_cards import ServicePoChannel, advance_po_card as _advance_po_card
+from ummanu.dispatch.po_executor import po_channel
 from ummanu.dispatch.production import (
     ProductionState,
     production_observe as _production_observe,
@@ -190,9 +191,10 @@ class DispatcherRuntime:
             if sprints is not None
             else SprintReader(reader.client, data_dir=self.data_dir, thresholds=limits)
         )
-        # For the decision and operation cards the PO executes.
-        self.po = (
-            po if po is not None else ServicePoChannel(self.data_dir, getattr(catalog, "instance_dir", None))
+        # For the decision and operation cards the PO executes, and results sent to a PO session.
+        self.po = po_channel(
+            instance if isinstance(instance, dict) else None,
+            po if po is not None else ServicePoChannel(self.data_dir, getattr(catalog, "instance_dir", None)),
         )
 
     def head_readiness(self, head: str) -> HeadReadiness:
@@ -380,7 +382,7 @@ class DispatcherRuntime:
                 self, task, record, records, payload, attempt_id
             )
         if is_po_executed(task):
-            # No head, workspace or launch intent to settle: the PO service executes it.
+            # No head, workspace or launch intent to settle: the PO executes it.
             return _advance_po_card(self, task, records, payload, attempt_id)
         if is_wait(task):
             # No head either: the dispatcher observes the target and delivers the outcome itself.

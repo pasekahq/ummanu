@@ -44,6 +44,7 @@ from ummanu.dispatch.origin_returns import (
     return_request_id,
     successor_request_id,
 )
+from ummanu.dispatch.po_executor import po_channel
 from ummanu.dispatch.worker_report import BLOCKED_RELAY
 from ummanu.po.client import ServiceUnavailable
 from ummanu.po.store import RequestConflict, SessionClosed, SessionNotFound
@@ -470,6 +471,29 @@ class DeliveryTests(ReturnCase):
         self.done_code_card()
         [outcome] = self.tick()
         self.assertEqual(outcome["session"], "successor-1")
+
+    def test_under_an_external_executor_a_result_goes_only_to_an_open_session(self) -> None:
+        for gone in ({"closed": (SESSION,)}, {"missing": (SESSION,)}):
+            with self.subTest(gone=gone):
+                service = FakePo(**gone)
+                self.arrange(delegated(), po=po_channel({"po": {"executor": "external"}}, service))
+                event_id = self.done_code_card()
+                for _ in range(2):
+                    [outcome] = self.tick()
+                    self.assertEqual(
+                        (outcome["status"], outcome["action"]), ("degraded", "origin-return-postponed")
+                    )
+                    self.assertIn("po.executor is external, so no successor is opened", outcome["reason"])
+                self.assertEqual((service.creates, service.inputs), ([], {}))
+                self.assertEqual(return_state(self.board.cards[REF]).successors, {})
+
+                service.sessions[SESSION] = "open"
+                [outcome] = self.tick()
+
+                self.assertEqual(
+                    (outcome["action"], outcome["event_id"], outcome["session"]),
+                    ("origin-returned", event_id, SESSION),
+                )
 
     def test_a_service_that_is_down_postpones_the_return_and_the_next_tick_makes_it_once(self) -> None:
         self.arrange(delegated(), po=FakePo(down=1))

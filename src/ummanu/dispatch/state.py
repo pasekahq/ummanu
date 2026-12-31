@@ -576,7 +576,7 @@ class PersistedRoutingHeadSnapshot(_PersistedMapping):
 
 @dataclass
 class PoSubmission:
-    """A `decision`/`operation` card handed to its sprint's PO session; `kind` is empty on any other card.
+    """A `decision`/`operation` card claimed for the PO; `kind` is empty on any other card.
 
     The request ids are derived at claim from the card ref and the claim attempt and never change: an
     unanswered resolve or submit is repeated under its id, because a fresh one can open a second PO
@@ -598,7 +598,7 @@ class PoSubmission:
     # The card facts submitted beside the text and frozen with it: the service binds the submit id to
     # both. Empty on a record written without them.
     card: dict[str, Any] = field(default_factory=dict)
-    # The submit's answer: accepted, and the turn it became once the service has claimed it.
+    # Whether the PO service took an input of this card, and the turn the first one became once claimed.
     submitted: bool = False
     seq: int | None = None
     # Consecutive resolve/submit calls the service did not answer, and what the last one said.
