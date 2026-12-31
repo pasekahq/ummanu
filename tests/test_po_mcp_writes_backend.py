@@ -1,4 +1,4 @@
-"""The reads and writes of external PO clients over PostgreSQL: a handed over card, and the races of two clients."""
+"""The reads and writes of external PO clients over PostgreSQL: a handover, a sprint, an issue, and two clients' races."""
 
 from __future__ import annotations
 
@@ -9,12 +9,14 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 from unittest import mock
 
-from tests.webproto_sprint_fixtures import SprintProtocolFixture
+from tests.webproto_sprint_fixtures import OBSERVER_PROFILE, SprintProtocolFixture
 from ummanu.board.sql_audit import SqlTaskAudit
 from ummanu.board.sql_cards import SqlCardClient
 from ummanu.kernel.errors import TaskError
 from ummanu.po_mcp.clients import PoClientIdentity
 from ummanu.po_mcp.writes import PoWriteLayer
+from ummanu.sprint_observer import head_choice
+from ummanu.sprints import SprintReader, SprintWriter
 from ummanu.tasks import TaskWriter
 
 REF = "ummanu-12"
@@ -64,6 +66,17 @@ class PoClientRaceTests(SprintProtocolFixture):
             quotation=f"Yes, to {client.actor}.",
             message_ref="message 17",
             request_id="relay",
+        )
+
+    def open_sprint(self, client: PoClientIdentity) -> dict[str, str]:
+        return self.layers[client].open_sprint(
+            client,
+            goal=f"{client.actor} ships the relay",
+            definition_of_done=["It runs."],
+            product="product:ummanu",
+            issues=["issue:open"],
+            projects=["ummanu"],
+            request_id="open",
         )
 
     def done_transitions(self) -> list[dict[str, Any]]:
@@ -184,3 +197,64 @@ class PoClientRaceTests(SprintProtocolFixture):
 
         self.assertEqual(refused.exception.code, "conflict")
         self.assertEqual(self.layers[LAPTOP].read_card(REF)["owner_answer"]["relayed_by"], "phone-po")
+
+    def test_an_opened_sprint_holds_its_projects_and_issues_and_allows_no_production(self) -> None:
+        opened = self.open_sprint(LAPTOP)
+
+        sprint = SprintReader(self.board).show(opened["ref"])
+        self.assertEqual(
+            {key: sprint[key] for key in ("status", "product", "issues", "reservations", "observer")},
+            {
+                "status": "open",
+                "product": "ummanu",
+                "issues": ["issue:open"],
+                "reservations": ["ummanu"],
+                "observer": head_choice(OBSERVER_PROFILE),
+            },
+        )
+        self.assertEqual((sprint["allowed_productions"], sprint["owner_decisions"]), ([], []))
+        self.assertEqual(self.open_sprint(LAPTOP), opened)
+
+    def test_two_clients_that_open_a_sprint_on_one_project_at_once_get_one_sprint(self) -> None:
+        ready = threading.Barrier(2, timeout=RACE_SECONDS)
+        create = SprintWriter.create
+
+        def together(*args: Any, **kwargs: Any) -> Any:
+            ready.wait()
+            return create(*args, **kwargs)
+
+        def attempt(client: PoClientIdentity) -> dict[str, str] | TaskError:
+            try:
+                return self.open_sprint(client)
+            except TaskError as exc:
+                return exc
+
+        with mock.patch.object(SprintWriter, "create", together), ThreadPoolExecutor(2) as clients:
+            outcomes = list(clients.map(attempt, (LAPTOP, PHONE)))
+
+        [refusal] = [outcome for outcome in outcomes if isinstance(outcome, TaskError)]
+        [opened] = [outcome for outcome in outcomes if not isinstance(outcome, TaskError)]
+        self.assertEqual(refusal.code, "conflict")
+        self.assertIn(opened["ref"], refusal.message)
+        listed = self.layers[LAPTOP].list_sprints("all", 50)["sprints"]
+        self.assertEqual([sprint["ref"] for sprint in listed], [opened["ref"]])
+
+    def test_a_filed_issue_is_listed_with_the_open_issues_of_its_product(self) -> None:
+        issue = {
+            "kind": "improvement",
+            "priority": "P0",
+            "title": "Add a relay",
+            "description": "It is slow.",
+        }
+
+        filed = self.layers[LAPTOP].file_issue(LAPTOP, product="product:ummanu", request_id="issue", **issue)
+
+        products = {product["ref"]: product for product in self.layers[PHONE].list_products(50)["products"]}
+        self.assertEqual(
+            products["product:ummanu"]["issues"],
+            [
+                {"ref": filed["ref"], "title": "Add a relay", "kind": "improvement", "priority": "P0"},
+                {"ref": "issue:open", "title": "Open issue", "kind": "feature", "priority": "P1"},
+            ],
+        )
+        self.assertEqual(products["product:ummanu"]["projects"], ["ummanu", "secretary-instance"])

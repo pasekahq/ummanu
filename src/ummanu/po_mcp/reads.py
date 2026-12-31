@@ -1,4 +1,4 @@
-"""What an external PO client reads: the open questions, one card, one sprint and the sprint list.
+"""What an external PO client reads: the open questions, a card, the sprints, and the products with their issues.
 
 Every answer comes from the board when it is asked for. A failed read raises `TaskError` or `ReadError`,
 never an empty answer.
@@ -7,9 +7,10 @@ never an empty answer.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 
-from ummanu.board.backend import CARD, SPRINT, board_client
+from ummanu.board.backend import CARD, PRODUCT_ISSUE, SPRINT, board_client
 from ummanu.board.completion_evidence import is_po_executed
 from ummanu.board.models import CardState
 from ummanu.board.owner_handover import (
@@ -24,6 +25,7 @@ from ummanu.board.sprint_read import public_current_tasks, with_live_current_tas
 from ummanu.board.sql_rows import parse_rfc3339, rfc3339
 from ummanu.board.task_protocol.rows import _blocker_refs
 from ummanu.kernel.errors import TaskError
+from ummanu.product_issues import ProductIssueStore
 from ummanu.sprints import SprintReader
 from ummanu.tasks import TaskReader, task_audit_for
 from ummanu.webproto.layer import InstallationLayer
@@ -41,7 +43,7 @@ class PoReadLayer(InstallationLayer):
     def _client(self) -> Any:
         """The board client, kept once built; a failed build is tried again by the next read."""
         if self._board_client is None:
-            self._board_client = board_client(self._instance_dir(), serves=(CARD, SPRINT))
+            self._board_client = board_client(self._instance_dir(), serves=(CARD, PRODUCT_ISSUE, SPRINT))
         return self._board_client
 
     def open_questions(self) -> dict[str, Any]:
@@ -150,6 +152,31 @@ class PoReadLayer(InstallationLayer):
                 for row in rows[:limit]
             ],
             "left_out": max(len(rows) - limit, 0),
+        }
+
+    def _products(self, data_dir: Path) -> ProductIssueStore:
+        return ProductIssueStore(self._client(), data_dir=data_dir, instance=self._instance_dir())
+
+    def list_products(self, limit: int) -> dict[str, Any]:
+        """The active products, each with its first `limit` open issues, the most urgent first."""
+        products, issues = self._products(self.data_dir()).catalogue()
+        by_product: dict[str, list[dict[str, Any]]] = {product["id"]: [] for product in products}
+        for issue in issues:
+            by_product[issue["product"]].append(
+                {key: issue[key] for key in ("ref", "title", "kind", "priority")}
+            )
+        return {
+            "products": [
+                {
+                    "ref": product["ref"],
+                    "title": product["title"],
+                    "projects": product["projects"],
+                    "issues": by_product[product["id"]][:limit],
+                    "issues_left_out": max(len(by_product[product["id"]]) - limit, 0),
+                }
+                for product in products
+                if not product["closed"]
+            ]
         }
 
 

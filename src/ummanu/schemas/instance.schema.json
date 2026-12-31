@@ -121,8 +121,8 @@
         "kinds": {
           "type": "array",
           "uniqueItems": true,
-          "items": {"enum": ["card_handed_to_owner", "po_card_escalated", "po_session_moved_account", "steward_needs_human", "sprint_closed", "sprint_stopped", "provider_red", "po_session_moved", "sprint_stalled"]},
-          "description": "The owner event kinds sent. Absent means sprint_closed, sprint_stopped, sprint_stalled, card_handed_to_owner, po_card_escalated, po_session_moved_account, steward_needs_human and provider_red."
+          "items": {"enum": ["card_handed_to_owner", "po_card_escalated", "po_question_waiting", "po_session_moved_account", "steward_needs_human", "sprint_closed", "sprint_stopped", "provider_red", "po_session_moved", "sprint_stalled"]},
+          "description": "The owner event kinds sent. Absent means sprint_closed, sprint_stopped, sprint_stalled, card_handed_to_owner, po_card_escalated, po_question_waiting, po_session_moved_account, steward_needs_human and provider_red."
         }
       }
     },

@@ -112,6 +112,7 @@ class ConfigTests(unittest.TestCase):
     def test_a_transport_and_optional_kinds_validate(self) -> None:
         self.assertEqual(self.errors({"transport": ["ssh", "dev@inbox.example"]}), [])
         self.assertEqual(self.errors({"transport": ["ssh", "dev@inbox.example"], "kinds": ["sprint_closed"]}), [])
+        self.assertEqual(self.errors({"transport": ["ssh"], "kinds": ["po_question_waiting"]}), [])
 
     def test_a_malformed_section_fails_instance_validation(self) -> None:
         for section in (
