@@ -12,7 +12,14 @@ from typing import Any
 from ummanu.board.backend import CARD, SPRINT, board_client
 from ummanu.board.completion_evidence import is_po_executed
 from ummanu.board.models import CardState
-from ummanu.board.owner_handover import OWNER, OWNER_ANSWER, attention_record, po_episode, waiting_owner
+from ummanu.board.owner_handover import (
+    HANDED_TO_OWNER,
+    OWNER,
+    OWNER_ANSWER,
+    attention_record,
+    po_episode,
+    waiting_owner,
+)
 from ummanu.board.sprint_read import public_current_tasks, with_live_current_tasks
 from ummanu.board.sql_rows import parse_rfc3339, rfc3339
 from ummanu.board.task_protocol.rows import _blocker_refs
@@ -53,11 +60,25 @@ class PoReadLayer(InstallationLayer):
         questions.sort(key=lambda row: (row["waiting_since"] is None, row["waiting_since"] or "", row["ref"]))
         return {"questions": questions}
 
-    def read_card(self, ref: str) -> dict[str, Any]:
+    def _card(self, ref: str) -> dict[str, Any]:
         card = TaskReader(self._client()).show(ref)
         if card["record_type"] in NOT_A_CARD:
             raise TaskError("not_found", "task was not found", 2)
-        handover, answer = _owner_turn(card)
+        return card
+
+    def handover_event(self, card: Mapping[str, Any], mark: Mapping[str, str]) -> str | None:
+        """The event id of the handover that set the card's `mark`, or None when the audit holds none."""
+        answered = attention_record(card, OWNER_ANSWER)
+        if answered is not None:
+            return answered["handover_event"]
+        for event in reversed(task_audit_for(self._client()).events(card["ref"], kind=HANDED_TO_OWNER)):
+            if event["payload"]["waiting_owner"] == mark["since"]:
+                return event["event_id"]
+        return None
+
+    def read_card(self, ref: str) -> dict[str, Any]:
+        card = self._card(ref)
+        mark, answer = _owner_turn(card)
         return {
             "ref": card["ref"],
             "title": card["title"],
@@ -70,7 +91,7 @@ class PoReadLayer(InstallationLayer):
             "touches_production": card.get("touches_production"),
             "blocked_by": _blocker_refs(card),
             "body": card["description"],
-            "handover": handover,
+            "handover": None if mark is None else {**mark, "event_id": self.handover_event(card, mark)},
             "owner_answer": answer,
             "comments": recent_comments(card["comments"]),
         }
@@ -170,12 +191,20 @@ def _question(card: Mapping[str, Any], events: list[dict[str, Any]]) -> dict[str
     }
 
 
-def _owner_turn(card: Mapping[str, Any]) -> tuple[dict[str, str] | None, dict[str, str] | None]:
-    """The card's latest handover and the owner's answer to it. The answer clears the mark and keeps a copy."""
+def _owner_turn(card: Mapping[str, Any]) -> tuple[dict[str, str] | None, dict[str, str | None] | None]:
+    """The card's latest handover and the owner's answer to it. The answer clears the mark and keeps a copy.
+
+    `relayed_by` and `message_ref` are None when the record does not say that the answer was relayed.
+    """
     stored = attention_record(card, OWNER_ANSWER)
     if stored is None:
         return waiting_owner(card), None
-    return stored["mark"], {"text": stored["quotation"], "at": stored["at"]}
+    return stored["mark"], {
+        "text": stored["quotation"],
+        "at": stored["at"],
+        "relayed_by": stored.get("relayed_by"),
+        "message_ref": stored.get("message_ref"),
+    }
 
 
 def _progress(dod: Mapping[str, Any]) -> dict[str, Any] | None:

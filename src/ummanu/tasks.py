@@ -863,7 +863,9 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
         if message_ref is not None:
             payload["message_ref"] = message_ref
 
-        def mutation(task: dict[str, Any]) -> None:
+        def mutation(_task: dict[str, Any]) -> None:
+            # `_task` was read before the request lock: another write may have settled the handover since.
+            task = self.reader.show(reference)
             events = self.audit.events(reference)
             handover = current_handover(events)
             if owner_answer_event_ids(events) and any(
@@ -1225,11 +1227,13 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
         body: str,
         request_id: str | None = None,
         po_session: str = "",
+        admit: Callable[[dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
         """Complete an In progress delegated card: the `[completion:<kind>]` comment and Done commit together.
 
         `po_session` is recorded as evidence, not permission. A repeated request id is idempotent and one
         with another record is refused before writing. The sprint move guard does not apply here.
+        `admit` may refuse the card as the transition's own transaction reads it; a replay skips it.
         """
         role = self._role(role, {Role.PO}, actor=actor)
         if kind not in PO_COMPLETION_MARKERS:
@@ -1294,6 +1298,7 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
             request_id=request_id,
             po_session=po_session.strip(),
             archived_refusal="transition_forbidden",
+            before_effect=admit,
             finish=self._transition_cleanup(
                 task, source=task["state"], target=CardState.DONE, reason=record, role=role
             ),
