@@ -2417,7 +2417,7 @@ class TaskWriterTests(BoardFixture, CardStoreCase):
             self.assertIsNone(self.card_extension(reference, key), key)
 
     def test_the_owner_comments_on_any_card_as_the_owner(self) -> None:
-        self.writer.comment(role="owner", actor="po", reference="ummanu-468", body="Yes.", request_id="owner-468")
+        self.writer.comment(role="owner", actor="owner", reference="ummanu-468", body="Yes.", request_id="owner-468")
 
         self.assertEqual(self.card_comments("ummanu-468")[-1], "[owner]\nYes.")
         self.assertEqual(self.card("ummanu-468")["comments"][-1]["marker"], "owner")

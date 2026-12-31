@@ -744,8 +744,8 @@ def _card_value(card: dict[str, Any] | None) -> dict[str, Any] | None:
     # The production an operation card touches (`none` included), else null.
     value["touches_production"] = touches_production(card)
     # The `task show` blocks: PO delegation origin and returns, wait target/outcome, e2e runs,
-    # PO execution. Null when absent.
-    for block in ("origin", "wait", "e2e", "po_execution"):
+    # PO execution, and who relayed the owner's answer. Null when absent.
+    for block in ("origin", "wait", "e2e", "po_execution", "relayed_owner_answer"):
         value[block] = card.get(block) if isinstance(card.get(block), dict) else None
     return value
 

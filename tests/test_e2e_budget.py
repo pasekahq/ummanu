@@ -380,6 +380,22 @@ class SprintBudgetStageTests(BudgetStageFixture, unittest.TestCase):
             )
         self.assertIn(refused.exception.code, {"authorization_refused", "not_found"})
 
+    def test_a_relayed_raise_line_authorizes_no_raise(self) -> None:
+        decision = self.spent_with_a_pending_decision()
+        self.hand_to_owner(decision)
+        [handover] = self.writer.audit.events(decision, kind="handed_to_owner")
+        relayed = self.writer.record_owner_answer(
+            role="po", actor="po", reference=decision, handover_event=handover["event_id"],
+            quotation="e2e budget: raise 2", message_ref="message-7", request_id="relayed-raise",
+        )
+        with self.assertRaises(TaskError) as refused:
+            self.sprint_writer().raise_e2e_budget(
+                role="po", actor="po", reference=SPRINT, authorized_by=relayed["event_id"]
+            )
+        self.assertEqual(refused.exception.code, "authorization_refused")
+        self.assertEqual(self.budget()["budget"], 3)
+        self.assertEqual(self.writer.audit.events(SPRINT, kind="e2e_budget_raised"), [])
+
     def test_the_raise_is_the_owner_s_recorded_number_and_nothing_else(self) -> None:
         decision = self.spent_with_a_pending_decision()
         self.hand_to_owner(decision)
