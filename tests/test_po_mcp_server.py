@@ -13,6 +13,8 @@ import logging
 import os
 import signal
 import socket
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -22,6 +24,7 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
+import ummanu
 from tests.fakes.tick_board import SPRINT, CountingStore
 from tests.head_registry import write_installed_pair
 from tests.owner_event_fakes import FakeOwnerEvents
@@ -980,15 +983,44 @@ class PoMcpServeCommandTests(unittest.TestCase):
         self.enterContext(mock.patch.object(root_logger, "handlers", []))
         # SIGINT sets this process-wide flag, and every later SSE stream of the process would end at once.
         self.enterContext(mock.patch("sse_starlette.sse.AppStatus.should_exit", False))
+        self.enterContext(mock.patch("sse_starlette.sse.AppStatus.enable_automatic_graceful_drain", True))
         self.addCleanup(root_logger.setLevel, root_logger.level)
         self.addCleanup(logger.setLevel, logger.level)
+
+    def test_a_stop_signal_ends_the_process_while_a_client_holds_a_subscription_stream(self) -> None:
+        instance, data_dir = write_instance(self.root)
+        token = issue_client(data_dir, "laptop-po").token
+        port = free_port()
+        # The shorter limit only keeps the test fast.
+        program = (
+            "import sys; from ummanu.cli import main; from ummanu.po_mcp import server; "
+            "server.STOP_SECONDS = 0.5; sys.exit(main(sys.argv[1:]))"
+        )
+        command = ["po-mcp-serve", "--instance", str(instance), "--port", str(port)]
+        process = subprocess.Popen(
+            [sys.executable, "-P", "-c", program, *command],
+            env={**os.environ, "PYTHONPATH": str(Path(ummanu.__file__).parents[1])},
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+
+        async def stop_while_listening() -> int:
+            async with (
+                Client(f"http://127.0.0.1:{port}/mcp", auth=BearerAuth(token)) as client,
+                client.listen(tools_list_changed=True),
+            ):
+                process.send_signal(signal.SIGTERM)
+                return await asyncio.to_thread(process.wait, 20)
+
+        wait_for(port)
+        self.assertEqual(asyncio.run(stop_while_listening()), -signal.SIGTERM)
 
     def test_the_command_serves_loopback_only_until_stopped_and_logs_no_token(self) -> None:
         instance, data_dir = write_instance(self.root)
         token = issue_client(data_dir, "laptop-po").token
-        with socket.socket() as probe:
-            probe.bind(("127.0.0.1", 0))
-            port = probe.getsockname()[1]
+        port = free_port()
 
         def visit() -> tuple[bool, int, Any]:
             """Whether another loopback address answers, a request with the token in its URL, one call."""
@@ -1029,6 +1061,12 @@ class PoMcpServePortTests(unittest.TestCase):
 
                 self.assertEqual(code, 2)
                 self.assertIn("argument --port", written.getvalue())
+
+
+def free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
 
 
 def listens(host: str, port: int) -> bool:

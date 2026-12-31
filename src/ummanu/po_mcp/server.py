@@ -5,11 +5,14 @@ Importing this module needs the `memory` extra, which installs the MCP SDK.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
+import sys
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
+import anyio
 import uvicorn
 from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.provider import AccessToken
@@ -18,6 +21,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from pydantic import Field, StringConstraints, ValidationError
+from sse_starlette.sse import AppStatus
 from starlette.applications import Starlette
 
 from ummanu.board.backend import BoardIdentityError
@@ -30,6 +34,8 @@ from ummanu.webproto.errors import ReadError
 
 HOST = "127.0.0.1"
 MESSAGE_LIMIT = 300
+#: How long a stop waits for the requests being answered.
+STOP_SECONDS = 5
 
 NOT_FOUND = "not_found"
 BACKEND_UNAVAILABLE = "backend_unavailable"
@@ -463,11 +469,27 @@ def _add_write_tools(server: MCPServer, layer: PoWriteLayer) -> None:
         )
 
 
+class _BoundedStopServer(uvicorn.Server):
+    """Stops within `STOP_SECONDS`, whatever still holds a connection or a tool's thread."""
+
+    async def shutdown(self, sockets: Any = None) -> None:
+        # Not `timeout_graceful_shutdown`: it leaves out the application's own shutdown, which waits for
+        # the thread of a running tool.
+        with anyio.move_on_after(STOP_SECONDS):
+            await super().shutdown(sockets)
+
+
 def serve(instance: Path, data_dir: Path, port: int) -> None:
     """Serve in the foreground until the process is stopped."""
     logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     logger.setLevel(logging.INFO)
     app = http_app(PoWriteLayer(instance, data_dir=data_dir), data_dir, port)
     print(f"ummanu po-mcp-serve: http://{HOST}:{port}/mcp", flush=True)
+    # By default a stop signal cuts every answer that is sent as an event stream.
+    AppStatus.disable_automatic_graceful_drain()
     # No access log: it would write a token that a client put in the URL by mistake.
-    uvicorn.run(app, host=HOST, port=port, log_config=None, access_log=False)
+    server = _BoundedStopServer(uvicorn.Config(app, host=HOST, port=port, log_config=None, access_log=False))
+    with contextlib.suppress(KeyboardInterrupt):
+        server.run()
+    if not server.started:
+        sys.exit("ummanu po-mcp-serve: the server did not start")
