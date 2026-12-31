@@ -144,6 +144,9 @@ _SUITE_PIPELINE_STATE_DIR = Path(tempfile.mkdtemp(prefix="ummanu-tests-pipeline-
 os.environ["UMMANU_PIPELINE_STATE_DIR"] = str(_SUITE_PIPELINE_STATE_DIR)
 atexit.register(shutil.rmtree, _SUITE_PIPELINE_STATE_DIR, ignore_errors=True)
 
+# An inherited runtime env file is the live installation's, and it wins over a fixture instance's own.
+os.environ.pop("UMMANU_RUNTIME_ENV_FILE", None)
+
 # `git fetch` ends with `git maintenance run --auto`, and gc detaches by default,
 # so a repository a test built in a temporary directory can still be written to
 # after the test body returns. The write lands in the middle of
