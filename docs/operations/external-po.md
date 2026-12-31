@@ -17,9 +17,12 @@ opens sprints through the [MCP server](#mcp-server). The human owner stays above
 ## Walk-through for Claude Code
 
 You need a running installation ([Install](../../README.md#install)) with a product and a registered project.
-Run the `ummanu` commands on its host as the installation user. `INSTANCE` is the
-[live root](../OPERATIONS.md#pointing-a-command-at-a-live-root). Run the `claude` commands where the client
-session will run: on the same host or on another machine.
+Run the `claude` commands where the client session will run: on the same host or on another machine.
+
+Run the `ummanu` commands of this page on the installation's host, logged in as the installation user. The
+install puts the command only into the product checkout's `.venv`, so they call it as `~/ummanu/.venv/bin/ummanu`;
+if the checkout is elsewhere, replace `~/ummanu`. `INSTANCE` is the
+[live root](../OPERATIONS.md#pointing-a-command-at-a-live-root), by default `~/ummanu-data/instance`.
 
 ### 1. Switch the executor and upgrade
 
@@ -31,8 +34,17 @@ po:
 ```
 
 ```bash
-ummanu config check --instance INSTANCE
-ummanu upgrade --instance INSTANCE
+~/ummanu/.venv/bin/ummanu config check --instance INSTANCE
+```
+
+With a single model login the check exits `1` and reports that a profile `has no cross-family fallback`, or that a
+PO session `has no model on` the other CLI. Both mean that no second provider can take over when yours is down.
+They do not stop the upgrade, so go on. Fix any other finding first.
+
+The upgrade needs root, and under `sudo` it has to be told where the checkout is:
+
+```bash
+sudo ~/ummanu/.venv/bin/ummanu upgrade --instance INSTANCE --product-root ~/ummanu
 systemctl status ummanu-po-mcp.service
 ```
 
@@ -42,7 +54,7 @@ sprints wait for the client.
 ### 2. Issue a token
 
 ```bash
-ummanu po-client add --instance INSTANCE --actor claude-po
+~/ummanu/.venv/bin/ummanu po-client add --instance INSTANCE --actor claude-po
 ```
 
 Choose the actor yourself: the board records it with every write of this client. The token is on the screen
@@ -97,6 +109,9 @@ cd ~/ummanu-po
 claude --allowedTools "mcp__ummanu__*"
 ```
 
+The first session in a new directory asks whether you trust the folder, and `No, exit` is preselected. Choose
+`Yes, I trust this folder`.
+
 The flag lets the session call every tool of this server without asking you. Without it an unattended session
 stops at the first permission prompt. Ask it:
 
@@ -142,8 +157,8 @@ cd ~/ummanu-po && claude mcp remove ummanu
 ```
 
 ```bash
-ummanu po-client list --instance INSTANCE
-ummanu po-client revoke --instance INSTANCE --client ID
+~/ummanu/.venv/bin/ummanu po-client list --instance INSTANCE
+~/ummanu/.venv/bin/ummanu po-client revoke --instance INSTANCE --client ID
 ```
 
 An open sprint goes on, and its questions wait for another client. To give them to the built-in PO, set
@@ -299,8 +314,8 @@ Where to see it:
   events the role and actor of each comment, handover and recorded answer, without its text, and the Card panel
   the row `owner's answer` for a relayed one, with the actor and the message;
 - on `/history` in the dashboard: role and actor of every write, new sprints and issues included;
-- in `ummanu task show --ref REF --instance INSTANCE` and in `read_card`: the comments with their text and, for a
-  relayed answer, who relayed it and from which message.
+- in `~/ummanu/.venv/bin/ummanu task show --ref REF --instance INSTANCE` and in `read_card`: the comments with
+  their text and, for a relayed answer, who relayed it and from which message.
 
 `record_owner_answer` is the only way a client's call becomes an owner's answer. The server cannot check a
 quotation: it does not see the owner's message. To check one, open the message that `message_ref` names. An
@@ -310,10 +325,12 @@ owner who wants no intermediary answers on the card's page. How an answer is sto
 ## Issue, list and revoke tokens
 
 ```bash
-python3 -P -m ummanu po-client add --instance INSTANCE --actor NAME [--json]
-python3 -P -m ummanu po-client list --instance INSTANCE [--json]
-python3 -P -m ummanu po-client revoke --instance INSTANCE --client ID
+~/ummanu/.venv/bin/ummanu po-client add --instance INSTANCE --actor NAME
+~/ummanu/.venv/bin/ummanu po-client list --instance INSTANCE
+~/ummanu/.venv/bin/ummanu po-client revoke --instance INSTANCE --client ID
 ```
+
+`add` and `list` also take `--json`.
 
 `add` prints the client id, the actor and the token. The token is shown only then: copy it into the
 client at once. If it is lost, revoke the client and add it again. With `--json` the document is
@@ -335,11 +352,16 @@ record, revoke that client by the id in the file name.
 ## MCP server
 
 ```bash
-python3 -P -m ummanu po-mcp-serve [--instance INSTANCE] [--port N]
+~/ummanu/.venv/bin/ummanu po-mcp-serve --instance INSTANCE --port 8079
 ```
 
-The command serves MCP over streamable HTTP at `http://127.0.0.1:8078/mcp` in the foreground until it is
-stopped. `--port` takes 1 to 65535 and changes the port; the address is always `127.0.0.1`.
+The command serves MCP over streamable HTTP at `http://127.0.0.1:8079/mcp` in the foreground until it is
+stopped. `--port` takes 1 to 65535. Without it the port is 8078, which [the service](#the-service) uses. The
+address is always `127.0.0.1`.
+
+A stop ends the server within about 5 seconds, also while clients are connected. A call that is being answered
+has that time to finish; after it the call fails.
+
 It needs the `memory` extra, which installs the MCP SDK.
 
 ### The service
@@ -348,7 +370,9 @@ An installation whose PO is external runs the command as `ummanu-po-mcp.service`
 upgrade switch it on ([step 1](#1-switch-the-executor-and-upgrade)).
 
 The upgrade installs the `memory` extra and the unit, starts it and checks that it refuses a request without
-a token. Every later upgrade restarts it; a call in progress at that moment fails.
+a token. Every later upgrade restarts it. A connected client does not hold the upgrade up: its running call has
+[a few seconds](#mcp-server) to finish, a call during the restart fails, and the next one works with the same
+token.
 
 To switch it off, set `executor: builtin` or remove the key, and upgrade again: the unit is stopped and
 removed. The client tokens stay until they are revoked. To keep the external executor without this service,
@@ -356,7 +380,7 @@ set `host.components.po-mcp.enabled: false`.
 
 ```bash
 systemctl status ummanu-po-mcp.service
-journalctl -u ummanu-po-mcp.service -f
+sudo journalctl -u ummanu-po-mcp.service -f
 ```
 
 ### Authentication

@@ -7,10 +7,15 @@ Part of the operator runbooks: [Operations](../OPERATIONS.md).
 `ummanu upgrade --instance <dir>` pulls a new product version and re-materialises the installation. It is
 idempotent once materialized state, including an active web process receipt, is current.
 
+Run it from the installation user's account through `sudo`, because it uses the Docker socket and writes systemd
+units. `ummanu` is in the checkout's `.venv`, and under `sudo` the default checkout is `/root/ummanu`, so name both:
+
 ```bash
-ummanu upgrade --instance INSTANCE --dry-run   # decide everything, write nothing
-ummanu upgrade --instance INSTANCE
+sudo ~/ummanu/.venv/bin/ummanu upgrade --instance INSTANCE --product-root ~/ummanu --dry-run   # write nothing
+sudo ~/ummanu/.venv/bin/ummanu upgrade --instance INSTANCE --product-root ~/ummanu
 ```
+
+Without `sudo` it works only for a user who can reach the Docker socket and has passwordless `sudo`.
 
 Each step prints `changed`, `unchanged`, `skipped` or `failed`; the first failure stops the run:
 
@@ -41,7 +46,7 @@ Each step prints `changed`, `unchanged`, `skipped` or `failed`; the first failur
 | `memory` | start a stopped memory service; restart an active one whose process receipt is missing, belongs to another process or binds another revision, source, dependency digest, `MEMORY_MODEL`, pack digest or unit file (or whose code, unit or pack this run changed); then a bounded `memory_list` read and a new receipt |
 | `po` | start a stopped `ummanu-po.service`; restart an active one whose process receipt is missing, of another process or bound to another revision, digest or unit file, without killing a running PO turn (idle, it restarts now; busy, the restart is reported deferred); skipped when the component is opted out |
 | `web` | for an active transport, verify its process receipt or restart, probe loopback, write the receipt after 200 |
-| `po-mcp` | restart `ummanu-po-mcp.service`, or start it when it is stopped, on every run; then a loopback request without a token must get `401` within 20 seconds, or the step fails. `skipped` unless `po.executor` is `external` and the unit is neither opted out nor foreign ([External PO clients](external-po.md#the-service)) |
+| `po-mcp` | restart `ummanu-po-mcp.service`, or start it when it is stopped, on every run; a connected client's running call has about 5 seconds to finish; then a loopback request without a token must get `401` within 20 seconds, or the step fails. `skipped` unless `po.executor` is `external` and the unit is neither opted out nor foreign ([External PO clients](external-po.md#the-service)) |
 | `verify` | repeat dry run; the second rollout must be a no-op |
 
 Flags: `--no-pull`, `--base-branch`, `--product-root`, `--runtime-user`, `--json`.
