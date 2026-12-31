@@ -86,7 +86,9 @@ missing origin session never loses the result: the dispatcher opens one successo
 with its CLI, model and effort otherwise (`po.models.successor_choice`), under request id
 `dispatcher-origin-successor-<card>-<closed session>`, recorded in `po_return.successors` (route before
 the call, session after it). The successor is the card's origin line from then on: later results, and
-an out-of-sprint card's execution, go to it, and a successor closed in turn gets its own.
+an out-of-sprint card's execution, go to it, and a successor closed in turn gets its own. With
+`po.executor: external` no successor is opened for a result: the return stays postponed with that reason
+until the session is open ([The external executor](tasks.md#the-external-executor)).
 
 **Exceptions.**
 
@@ -110,7 +112,9 @@ such a card is accepted; the dispatcher claims it and submits it to its origin l
 waiting and settle rules, the handover and the owner's answer, and a turn that settles without
 completing it Blocks it. Production rights have no sprint allowance to read; the PO service's rights
 section says what applies ([Production rights](tasks.md#production-rights)). With no sprint and no origin it is
-refused at create; a legacy one is Blocked at claim.
+refused at create; a legacy one is Blocked at claim. With `po.executor: external` any of these cards waits
+for the client instead, and its origin session gets no input to execute it ([The external
+executor](tasks.md#the-external-executor)).
 
 ## Owner events and the bell
 
@@ -464,12 +468,13 @@ The supported purposes are `e2e_budget` and `e2e_disposition`, admitted only for
 dispatcher create ID and real project code sources. Ordinary out-of-sprint headless admission does
 not change. This assignment is not `po_origin` and creates no origin-return outbox obligation.
 
-The assignment opens a dedicated service session with installed default CLI/model and explicit effort,
-under `<create request>-po-session`. Choice is frozen before the native create; the session is recorded
-before submission. Closed/missing sessions use native successor resolution under
-`<create request>-po-successor-<closed session>`. Monotone card writes preserve committed sessions and
-successors against stale ticks. `/po` lists cards assigned to the executor, and task readback exposes
-the assignment. Claim/submission IDs, restart reconstruction, completed-without-response Blocked,
+With `po.executor: external` the card waits for the client and its assignment opens no session ([The
+external executor](tasks.md#the-external-executor)). Otherwise the assignment opens a dedicated service
+session with installed default CLI/model and explicit effort, under `<create request>-po-session`. Choice
+is frozen before the native create; the session is recorded before submission. Closed/missing sessions use
+native successor resolution under `<create request>-po-successor-<closed session>`. Monotone card writes
+preserve committed sessions and successors against stale ticks. `/po` lists cards assigned to the
+executor, and task readback exposes the assignment. Claim/submission IDs, restart reconstruction, completed-without-response Blocked,
 new handovers, answer delivery, degraded reads and the persisted 30-minute/failed-execution escalation
 all use `dispatch/po_cards.py:_episode_outcome`. No second attention lifecycle is introduced.
 

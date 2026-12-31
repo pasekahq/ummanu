@@ -1,6 +1,7 @@
-"""Decision and operation cards, executed by a PO session instead of a head.
+"""Decision and operation cards, executed by a PO session or an external client instead of a head.
 
-A claim cuts no workspace. It resolves the sprint's PO session, or for a card outside every sprint its
+A claim cuts no workspace. With `po.executor: external` a card the PO service never took then waits for
+the client. Otherwise the claim resolves the sprint's PO session, or for a card outside every sprint its
 origin or assigned session, and submits one input there; the PO completes the card in that turn.
 
 Request ids derive from the card ref and claim attempt and stay on the record (`PoSubmission`), so an
@@ -50,6 +51,7 @@ from ummanu.board.terminal_taxonomy import normalize_terminal_taxonomy
 from ummanu.dispatch.helpers import _worker_id, safe_one_line
 from ummanu.dispatch.origin_returns import record_return_state, succeed_origin
 from ummanu.dispatch.po_delivery import DISPATCHER_SOURCE, SUCCESSORS_PER_TICK, open_successor
+from ummanu.dispatch.po_executor import awaits_client
 from ummanu.dispatch.state import (
     DispatcherRecord,
     PoSubmission,
@@ -91,6 +93,8 @@ PO_HANDOVER_ACTION = "po-handover"
 PO_BLOCKED_ACTION = "po-card-blocked"
 #: The follow-up input carrying the owner's answer: `dispatcher-po-owner-answer-<card>-<event id>`.
 PO_OWNER_ANSWER_ACTION = "po-owner-answer"
+#: The tick outcome of a card left for the external client.
+PO_WAITING_CLIENT = "po-card-waiting-client"
 #: Service refusal codes that say nothing about the request: it is repeated, never failed.
 _UNANSWERED_CODES = frozenset({"unavailable", "outcome_unknown"})
 #: `PoSubmission.session_outcome` of an out-of-sprint card: the session of the PO turn that cut it.
@@ -455,7 +459,7 @@ def claim_po_card(
     payload: dict[str, Any],
     attempt_id: str,
 ) -> dict[str, Any]:
-    """Claim a Ready decision/operation card and submit it; no workspace, no head."""
+    """Claim a Ready decision/operation card and advance it; no workspace, no head."""
     ref = task["ref"]
     claim_id = _attempt_request_id(attempt_id, "claim", ref)
     if records.get(ref) is not None or runtime.audit.committed_event(claim_id) is not None:
@@ -476,21 +480,6 @@ def claim_po_card(
     record = _po_record(claimed, attempt_id)
     records[ref] = record
     runtime.save_records(payload, records)
-    if (
-        not record.po_submission.sprint_ref
-        and origin_field.po_origin(claimed) is None
-        and execution_field.assignment(claimed) is None
-    ):
-        # Without a sprint, only an origin or assigned PO session can execute the card.
-        return _block(
-            runtime,
-            claimed,
-            records,
-            payload,
-            attempt_id,
-            f"a {record.po_submission.kind} card names no sprint and no PO session it came from, so there "
-            "is no PO session to execute it",
-        )
     return advance_po_card(runtime, claimed, records, payload, attempt_id)
 
 
@@ -566,12 +555,10 @@ def advance_po_card(
         runtime.save_records(payload, records)
     if waiting_owner(task) is not None or attention_record(task, OWNER_ANSWER) is not None:
         return _await_owner(runtime, task, record, records, payload)
-    if not record.po_submission.submitted:
-        outcome = _episode_outcome(runtime, task, record, records, payload)
-        if outcome is not None:
-            return outcome
-        return _submit(runtime, task, record, records, payload)
-    return _settle(runtime, task, record, records, payload)
+    outcome = _episode_outcome(runtime, task, record, records, payload)
+    if outcome is not None:
+        return outcome
+    return _submit(runtime, task, record, records, payload)
 
 
 def _submit(
@@ -585,6 +572,18 @@ def _submit(
     submission = record.po_submission
     step = "resolve"
     origin = origin_field.po_origin(task)
+    execution = execution_field.assignment(task) if origin is None else None
+    if not submission.sprint_ref and origin is None and execution is None:
+        # Without a sprint, only an origin or assigned PO session can execute the card.
+        return _block(
+            runtime,
+            task,
+            records,
+            payload,
+            record.attempt_id,
+            f"a {submission.kind} card names no sprint and no PO session it came from, so there "
+            "is no PO session to execute it",
+        )
     try:
         if not submission.session_id:
             if submission.sprint_ref:
@@ -599,10 +598,7 @@ def _submit(
                     origin["session"], origin_field.return_state(task)
                 )
                 submission.session_outcome = ORIGIN_SESSION
-            else:
-                execution = execution_field.assignment(task)
-                if execution is None:
-                    raise PoServiceError("the card has no durable PO execution assignment")
+            elif execution is not None:
                 submission.session_id = _assigned_session(runtime, task, execution)
                 submission.session_outcome = "assigned"
             runtime.save_records(payload, records)
@@ -769,22 +765,6 @@ def _assigned_successor(
     )
 
 
-def _settle(
-    runtime: Any,
-    task: dict[str, Any],
-    record: DispatcherRecord,
-    records: dict[str, DispatcherRecord],
-    payload: dict[str, Any],
-) -> dict[str, Any]:
-    outcome = _episode_outcome(runtime, task, record, records, payload)
-    if outcome is not None:
-        return outcome
-    # The delivery record disappeared. Retry the frozen input under the same episode id, after the
-    # shared rule has applied the persisted deadline and current board precedence.
-    record.po_submission.submitted = False
-    return _submit(runtime, task, record, records, payload)
-
-
 def _episode_outcome(
     runtime: Any,
     task: dict[str, Any],
@@ -794,8 +774,8 @@ def _episode_outcome(
 ) -> dict[str, Any] | None:
     """One outcome rule for the current claim or answer episode and its actual PO request.
 
-    None means no delivery is recorded, so the caller may retry the episode's stable submission id.
-    The board is reread after the PO store, before a turn or clock can have a consequence.
+    None means no delivery is recorded and the card is the PO service's, so the caller may submit under the
+    episode's stable id. The board is reread after the PO store, before a turn or clock can have a consequence.
     """
     ref = task["ref"]
     current = runtime.reader.show(ref)
@@ -834,6 +814,8 @@ def _episode_outcome(
         queued = runtime.po.queued(request_id) if known is None and set_aside is None else None
         if known is not None and known.seq is not None:
             turn = runtime.po.turn(known.session_id, int(known.seq))
+        undelivered = known is None and set_aside is None and queued is None
+        for_client = undelivered and awaits_client(runtime.po, submission)
     except PoStoreError as exc:
         return {
             "status": "degraded",
@@ -849,10 +831,10 @@ def _episode_outcome(
     if known is not None or queued is not None:
         delivery = known if known is not None else queued
         submission.session_id = delivery.session_id
+        submission.submitted = True
         if answer:
             submission.owner_submitted = True
         else:
-            submission.submitted = True
             submission.seq = known.seq if known is not None else None
             record.state = PO_SUBMITTED
         runtime.save_records(payload, records)
@@ -928,6 +910,14 @@ def _episode_outcome(
             ref,
             "po-card-owner-answered" if answer else "po-card-queued",
             "the input waits in the PO queue",
+        )
+    if for_client:
+        subject = "the recorded owner answer" if answer else "the card"
+        return _waiting(
+            record,
+            ref,
+            PO_WAITING_CLIENT,
+            f"{subject} waits for the external client (po.executor: external)",
         )
     return None
 
@@ -1035,6 +1025,7 @@ def _await_owner(
                 initial = runtime.po.request(submission.submit_request_id)
             except PoStoreError as exc:
                 return _unanswered(runtime, task, record, records, payload, "owner answer session", exc)
+            origin = origin_field.po_origin(task)
             if initial is not None:
                 submission.session_id = initial.session_id
             elif submission.sprint_ref:
@@ -1055,6 +1046,10 @@ def _await_owner(
                     return _unanswered(runtime, task, record, records, payload, "owner answer session", exc)
                 except PoServiceError as exc:
                     return _refused(runtime, task, record, records, payload, "owner answer session", exc)
+            elif origin is not None:
+                submission.session_id = origin_field.line_head(
+                    origin["session"], origin_field.return_state(task)
+                )
             else:
                 execution = execution_field.assignment(task)
                 if execution is not None:
@@ -1106,7 +1101,7 @@ def _await_owner(
         return _unanswered(runtime, task, record, records, payload, step, exc)
     except PoServiceError as exc:
         return _refused(runtime, task, record, records, payload, step, exc)
-    submission.owner_submitted = True
+    submission.submitted = submission.owner_submitted = True
     submission.unanswered = 0
     submission.last_error = ""
     runtime.save_records(payload, records)
@@ -1257,6 +1252,7 @@ __all__ = [
     "PO_SUBMITTED",
     "PO_SUBMITTING",
     "PO_SUBMIT_ACTION",
+    "PO_WAITING_CLIENT",
     "PoChannel",
     "ServicePoChannel",
     "advance_po_card",

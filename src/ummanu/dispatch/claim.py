@@ -1054,7 +1054,7 @@ def claim_ready_task(
 ) -> dict[str, Any]:
     """Claim one Ready card and cross the typed handoff into worker bring-up."""
     if is_po_executed(task):
-        # No head, no workspace, no broad-check or Git preflight: the PO service executes it.
+        # No head, no workspace, no broad-check or Git preflight: the PO executes it.
         return claim_po_card(runtime, task, records, payload, attempt_id)
     if is_wait(task):
         # The same for a wait card: the dispatcher itself advances it, once per tick.
