@@ -443,10 +443,11 @@ request row until its turn is claimed; its id is bound by the queue file meanwhi
 strip shows only the number of running PO turns with a link to `/po`; it needs no token, and a PO store that
 does not answer hides the number.
 
-**Models and efforts.** `instance.yaml`:
+**The `po` section.** `instance.yaml`:
 
 ```yaml
 po:
+  executor: builtin
   models:
     claude: [claude-opus-5-6]
     codex: [gpt-6-astra, gpt-6-sol, gpt-5.6-terra]
@@ -455,7 +456,13 @@ po:
     codex: [high, low, medium, xhigh]
 ```
 
-Without `po.models` or `po.efforts` the product default is exactly that list. The first entry per CLI is
+`executor` says who answers the `decision` and `operation` cards: `builtin`, the default, or `external`
+([External PO clients](external-po.md)). Under `external` the PO service and `/po` keep running: the owner talks to
+the PO in its sessions as before, the PO finishes the cards it had already taken, and an open session still
+gets the results addressed to it. Every other card waits for the client ([The external
+executor](../protocols/tasks.md#the-external-executor)).
+
+Without `po.models` or `po.efforts` the product default is exactly the lists above. The first entry per CLI is
 preselected in the new-session form: `claude-opus-5-6` and `high` when Claude is chosen, `gpt-6-astra` and
 `high` when Codex is; a model id is shown as people say it (`claude-opus-5-6` is `Opus 5.6`), the id stays
 the posted value. A CLI left out keeps its default; an empty list offers that CLI nothing. Creating a
