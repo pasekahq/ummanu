@@ -130,6 +130,8 @@ def _add_family(subparsers, family, selected):
         from ummanu.po.service import add_po_serve_subcommands as register
     elif family == "po":
         from ummanu.po.commands import add_po_subcommands as register
+    elif family == "po-client":
+        from ummanu.po_mcp.commands import add_po_client_subcommands as register
     elif family == "owner-events":
         from ummanu.board.owner_event_commands import add_owner_event_subcommands as register
     elif family == "owner-inbox":
@@ -174,6 +176,7 @@ def build_parser(argv: list[str] | None = None) -> argparse.ArgumentParser:
     _add_family(subparsers, "web-front", selected)
     _add_family(subparsers, "po-serve", selected)
     _add_family(subparsers, "po", selected)
+    _add_family(subparsers, "po-client", selected)
     _add_family(subparsers, "owner-events", selected)
     _add_family(subparsers, "owner-inbox", selected)
     automations = subparsers.add_parser(

@@ -16,7 +16,7 @@ an uninstalled checkout by accident. Packaging, scripts, docs, examples and test
 - `src/ummanu` is the product package. Its flat root is closed: `tests/test_architecture.py`
   holds the list of existing flat modules, and a new module must go into a feature package. Current
   packages: `automations`, `board`, `dispatch`, `infra`, `installation`, `kernel`, `memory`, `po`,
-  `projects`, `runtime`, `schemas`, `web`, `webfront`, `webproto`.
+  `po_mcp`, `projects`, `runtime`, `schemas`, `web`, `webfront`, `webproto`.
 - `ummanu.tasks` owns the public `TaskReader` and `TaskWriter`, comments, reports and
   transitions. `board/task_protocol/rows.py` owns shared task rows, event predicates,
   request keys and admission error identities; `creation.py` owns card creation (admission,

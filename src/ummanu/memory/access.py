@@ -7,13 +7,11 @@ scope.
 
 from __future__ import annotations
 
-import hashlib
 import hmac
 import json
 import os
 import re
 import secrets
-import tempfile
 import time
 import uuid
 from collections.abc import Mapping
@@ -21,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from ummanu._fsutil import directory_lock
+from ummanu._fsutil import directory_lock, sha256_text, write_private_json
 from ummanu.kernel.identifiers import is_machine_id
 from ummanu.runtime.head import HeadRun, HeadRunError, TaskRefError
 from ummanu.runtime.head.identity import head_process_status
@@ -192,7 +190,7 @@ def issue_grant(
     payload = {
         "version": GRANT_VERSION,
         "grant_id": grant_id,
-        "token_digest": _digest(token),
+        "token_digest": sha256_text(token),
         "issued_at": issued,
         "expires_at": issued + ttl_seconds,
         "head_run": run.to_json(),
@@ -204,7 +202,7 @@ def issue_grant(
         directory.chmod(0o700)
     except OSError:
         pass
-    _write_json(directory / f"{grant_id}.json", payload)
+    write_private_json(directory / f"{grant_id}.json", payload)
     identity = MemoryReadIdentity(run.role, copied_subject, scopes, grant_id)
     return MemoryAccessGrant(grant_id, token, identity)
 
@@ -240,7 +238,7 @@ def renew_grant(
             if int(payload["expires_at"]) - current > ttl_seconds // 2:
                 return
             payload["expires_at"] = current + ttl_seconds
-            _write_json(path, payload)
+            write_private_json(path, payload)
     except FileNotFoundError:
         raise MemoryAccessError("the memory grant no longer exists") from None
     except OSError as exc:
@@ -328,7 +326,7 @@ def _resolve_payload(
         return MemoryAccessDenial("runtime_identity_malformed")
     if token is not None:
         expected = payload.get("token_digest")
-        if not isinstance(expected, str) or not hmac.compare_digest(expected, _digest(token)):
+        if not isinstance(expected, str) or not hmac.compare_digest(expected, sha256_text(token)):
             return MemoryAccessDenial("runtime_identity_mismatch")
     try:
         expires = int(payload["expires_at"])
@@ -353,31 +351,3 @@ def _resolve_payload(
     if status.get("state") != "live-match":
         return MemoryAccessDenial("runtime_identity_stale")
     return MemoryReadIdentity(run.role, dict(subject), scopes, str(payload["grant_id"]))
-
-
-def _digest(value: str) -> str:
-    return hashlib.sha256(value.encode("utf-8")).hexdigest()
-
-
-def _write_json(path: Path, payload: dict[str, Any]) -> None:
-    fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
-    try:
-        # This frame owns the descriptor until `fdopen` takes it. A second close would hit whatever
-        # file another thread has since opened under that number.
-        try:
-            os.fchmod(fd, 0o600)
-            handle = os.fdopen(fd, "w", encoding="utf-8")
-        except BaseException:
-            os.close(fd)
-            raise
-        with handle:
-            json.dump(payload, handle, sort_keys=True, separators=(",", ":"))
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, path)
-    except Exception:
-        try:
-            Path(temporary).unlink()
-        except OSError:
-            pass
-        raise

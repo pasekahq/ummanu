@@ -17,7 +17,6 @@ from ummanu import _fsutil, checkpoint, state_repo, task_restore
 from ummanu.automations.runtime import dispatch
 from ummanu.dispatch.host import HostError, _body_file_path, _private_body_dir
 from ummanu.infra import snapshot_tree
-from ummanu.memory import access
 from ummanu.runtime.head.local_pty.journal import RUN_STOPPING, TURN_FINISHED
 from ummanu.runtime.head.local_pty.supervisor import TURN_QUIET_SECONDS, Supervisor
 
@@ -170,9 +169,9 @@ class BodyFileDirectoryTests(unittest.TestCase):
             _private_body_dir(self.root / "bodies")
 
 
-class GrantWriteDescriptorTests(unittest.TestCase):
-    """`memory/access._write_json` closed its descriptor twice when a write failed after `fdopen`:
-    once through the handle, then `os.close(fd)` on a number another thread may own by then."""
+class PrivateJsonDescriptorTests(unittest.TestCase):
+    """`_fsutil.write_private_json` closes its descriptor exactly once, also when a write fails after
+    `fdopen`: a second close would hit a number another thread may own by then."""
 
     def setUp(self) -> None:
         directory = tempfile.TemporaryDirectory()
@@ -194,7 +193,7 @@ class GrantWriteDescriptorTests(unittest.TestCase):
             mock.patch("json.dump", side_effect=ValueError("not serialisable")),
             self.assertRaisesRegex(ValueError, "not serialisable"),
         ):
-            access._write_json(self.root / "grant.json", {"grant_id": "g"})
+            _fsutil.write_private_json(self.root / "grant.json", {"grant_id": "g"})
 
         self.assertEqual(self.closed, [])
         self.assertEqual(list(self.root.iterdir()), [])
@@ -204,7 +203,7 @@ class GrantWriteDescriptorTests(unittest.TestCase):
             mock.patch("os.fdopen", side_effect=OSError("no handle")),
             self.assertRaisesRegex(OSError, "no handle"),
         ):
-            access._write_json(self.root / "grant.json", {"grant_id": "g"})
+            _fsutil.write_private_json(self.root / "grant.json", {"grant_id": "g"})
 
         self.assertEqual(len(self.closed), 1)
         self.assertEqual(list(self.root.iterdir()), [])
@@ -212,7 +211,7 @@ class GrantWriteDescriptorTests(unittest.TestCase):
     def test_a_successful_write_is_private_and_complete(self) -> None:
         target = self.root / "grant.json"
 
-        access._write_json(target, {"grant_id": "g"})
+        _fsutil.write_private_json(target, {"grant_id": "g"})
 
         self.assertEqual(target.read_text(encoding="utf-8"), '{"grant_id":"g"}')
         self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)

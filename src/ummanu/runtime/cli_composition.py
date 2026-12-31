@@ -49,6 +49,7 @@ ROOT_COMMANDS = {
         ),
     ),
     "po": (("po", {"help": "act on the PO head's sessions through the PO service"}),),
+    "po-client": (("po-client", {"help": "issue, list and revoke the tokens of external PO clients"}),),
     "owner-events": (("owner-events", {"help": "read the owner events behind the web's bell"}),),
     "owner-inbox": (
         ("owner-inbox", {"help": "check the push of owner events to the secretary's owner inbox"}),

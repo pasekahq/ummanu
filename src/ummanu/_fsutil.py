@@ -161,6 +161,31 @@ def write_bytes_atomic(path: Path, payload: bytes, *, mode: int | None = None) -
                 pass
 
 
+def write_private_json(path: Path, payload: Mapping[str, Any]) -> None:
+    """Replace `path` with `payload` through a synced mode-0600 temporary; its directory must exist."""
+    fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    try:
+        # This frame owns the descriptor until `fdopen` takes it. A second close would hit whatever
+        # file another thread has since opened under that number.
+        try:
+            os.fchmod(fd, 0o600)
+            handle = os.fdopen(fd, "w", encoding="utf-8")
+        except BaseException:
+            os.close(fd)
+            raise
+        with handle:
+            json.dump(payload, handle, sort_keys=True, separators=(",", ":"))
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    except Exception:
+        try:
+            Path(temporary).unlink()
+        except OSError:
+            pass
+        raise
+
+
 def write_private_text_atomic_privileged(
     path: Path,
     payload: str,
@@ -497,6 +522,10 @@ def cleanup_staging_dir(staging_dir: Path | None) -> None:
 def sha256_file(path: Path) -> str:
     with path.open("rb") as source:
         return sha256_stream(source)
+
+
+def sha256_text(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
 def sha256_stream(source: BinaryIO) -> str:

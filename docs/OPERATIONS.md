@@ -16,6 +16,7 @@ comes from `ummanu status` and `ummanu doctor`, not from this file.
 Runbooks in their own files:
 
 - [PO and interactive heads](operations/po-head.md): the PO workspace, sessions and turns, the PO service, `/po`;
+- [external PO clients](operations/external-po.md): issuing, listing and revoking their tokens;
 - [owner events](operations/owner-events.md): the bell and the owner inbox relay;
 - [timing](operations/timing.md): recorded durations and the dashboard measurement;
 - [local web transport](operations/web-transport.md): `web-serve`, the operator's screen, the doctor lamp;
