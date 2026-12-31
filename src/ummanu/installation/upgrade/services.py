@@ -18,6 +18,7 @@ from ummanu.head_registry import (
     installed_heads,
     installed_pair,
 )
+from ummanu.host import wanted_po_mcp_unit
 from ummanu.host_apply import (
     HostCommandError,
     SystemdUnitInstaller,
@@ -40,6 +41,7 @@ from ummanu.installation.upgrade.types import (
     MEMORY_PROCESS_RECEIPT_RELATIVE,
     PACKAGED_UNIT_ROOT,
     PO_COMPONENT,
+    PO_MCP_PROBE_TIMEOUT_SECONDS,
     PO_RESTART_POLL_SECONDS,
     PO_RESTART_WAIT_SECONDS,
     PRODUCT_SOURCE_PATHS,
@@ -66,6 +68,7 @@ from ummanu.installation.upgrade.workspaces import (
 from ummanu.memory import DEFAULT_MODEL as DEFAULT_MEMORY_MODEL
 from ummanu.memory.health import MemoryProbeError, probe_memory
 from ummanu.po import client as po_client
+from ummanu.po_mcp.commands import DEFAULT_PORT as PO_MCP_PORT
 from ummanu.web.health import WebProbeError, probe_web, target_from_unit
 from ummanu.web.server import LoopbackOnly
 from ummanu.webfront.commands import (
@@ -726,6 +729,43 @@ def step_web(context: UpgradeContext) -> StepResult:
         "changed",
         f"restarted {unit} and probed {target.url} -> {status}; wrote web process receipt: {reason}",
     )
+
+
+def step_po_mcp(context: UpgradeContext) -> StepResult:
+    """Restart the external PO's MCP server on this upgrade's code, or start it, and prove it answers.
+
+    The server keeps no session, so every run restarts it and no process receipt decides. The proof is one
+    request without a token to the address the installed unit serves: 401 comes from the server's own
+    authentication.
+    """
+    name = "po-mcp"
+    unit = wanted_po_mcp_unit(context.report.instance)
+    if unit is None:
+        return StepResult(name, "skipped", "this installation wants no PO MCP service")
+    try:
+        active = context.units.is_active(unit)
+        target = target_from_unit(
+            context.units.installed(unit),
+            drop_ins=context.units.drop_ins(unit),
+            path="/mcp",
+            default_port=PO_MCP_PORT,
+        )
+    except LoopbackOnly as refused:
+        return StepResult(name, "failed", f"{unit} does not serve a loopback address: {refused}")
+    except HostCommandError as exc:
+        return StepResult(name, "failed", str(exc))
+    if context.dry_run:
+        verb = "restart" if active else "start"
+        return StepResult(name, "changed", f"would {verb} {unit} and probe {target.url}")
+    done = "restarted" if active else "started"
+    try:
+        context.units.restart(unit)
+        status = probe_web(target, timeout_seconds=PO_MCP_PROBE_TIMEOUT_SECONDS, expected_status=401)
+    except HostCommandError as exc:
+        return StepResult(name, "failed", str(exc))
+    except WebProbeError as exc:
+        return StepResult(name, "failed", f"{unit} was {done} but the loopback probe failed: {exc}")
+    return StepResult(name, "changed", f"{done} {unit} and probed {target.url} without a token -> {status}")
 
 
 def step_verify(context: UpgradeContext) -> StepResult:

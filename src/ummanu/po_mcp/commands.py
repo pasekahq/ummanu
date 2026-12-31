@@ -44,9 +44,23 @@ def add_po_mcp_serve_subcommands(subparsers) -> None:
     command = add_command_parser(subparsers, "po-mcp-serve")
     add_instance_argument(command)
     command.add_argument(
-        "--port", type=int, default=DEFAULT_PORT, help=f"the 127.0.0.1 port to bind (default: {DEFAULT_PORT})"
+        "--port",
+        type=_port,
+        default=DEFAULT_PORT,
+        help=f"the 127.0.0.1 port to bind (default: {DEFAULT_PORT})",
     )
     command.set_defaults(handler=_serve)
+
+
+def _port(text: str) -> int:
+    """An argparse type: a TCP port a client can be given, so not 0."""
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"a port number, not {text!r}") from None
+    if not 1 <= value <= 65535:
+        raise argparse.ArgumentTypeError(f"a port from 1 to 65535, not {value}")
+    return value
 
 
 def _serve(args: argparse.Namespace) -> int:

@@ -41,6 +41,7 @@ Each step prints `changed`, `unchanged`, `skipped` or `failed`; the first failur
 | `memory` | start a stopped memory service; restart an active one whose process receipt is missing, belongs to another process or binds another revision, source, dependency digest, `MEMORY_MODEL`, pack digest or unit file (or whose code, unit or pack this run changed); then a bounded `memory_list` read and a new receipt |
 | `po` | start a stopped `ummanu-po.service`; restart an active one whose process receipt is missing, of another process or bound to another revision, digest or unit file, without killing a running PO turn (idle, it restarts now; busy, the restart is reported deferred); skipped when the component is opted out |
 | `web` | for an active transport, verify its process receipt or restart, probe loopback, write the receipt after 200 |
+| `po-mcp` | restart `ummanu-po-mcp.service`, or start it when it is stopped, on every run; then a loopback request without a token must get `401` within 20 seconds, or the step fails. `skipped` unless `po.executor` is `external` and the unit is neither opted out nor foreign ([External PO clients](external-po.md#the-service)) |
 | `verify` | repeat dry run; the second rollout must be a no-op |
 
 Flags: `--no-pull`, `--base-branch`, `--product-root`, `--runtime-user`, `--json`.
@@ -49,8 +50,8 @@ Flags: `--no-pull`, `--base-branch`, `--product-root`, `--runtime-user`, `--json
 moved outside `upgrade` (a manual reset or pull, `--no-pull`, a recreated checkout) is caught by the next
 run. Each line names what it compared, for example `unchanged dependencies: venv matches checkout (deps
 sha256 1a2b3c4d5e6f, extras dev,memory)` or `changed dependencies: …: deps sha256 1a2b3c4d5e6f ->
-4d5e6f7a8b9c`. The required extras are `dev`, plus `memory` when the memory unit is installed or active,
-plus any declared extra whose distributions the venv already carries. The receipts are
+4d5e6f7a8b9c`. The required extras are `dev`, plus `memory` when the memory unit is
+installed or active or `ummanu-po-mcp.service` is wanted, plus any declared extra whose distributions the venv already carries. The receipts are
 `DATA_DIR/upgrade/dependency-receipt.json` and `DATA_DIR/upgrade/memory-process-receipt.json` (mode 0600,
 excluded from backups). A missing, unreadable or malformed receipt means the work is done, never
 `unchanged`; do not copy or edit them.

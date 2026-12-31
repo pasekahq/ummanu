@@ -461,6 +461,16 @@ class PoMcpServeCommandTests(unittest.TestCase):
         self.assertNotIn(token.split(".")[1], written.getvalue())
 
 
+class PoMcpServePortTests(unittest.TestCase):
+    def test_a_port_no_client_can_be_given_is_a_usage_error(self) -> None:
+        for port in ("0", "-1", "65536", "http"):
+            with self.subTest(port), contextlib.redirect_stderr(io.StringIO()) as written:
+                code = main(["po-mcp-serve", "--instance", "/nowhere", f"--port={port}"])
+
+                self.assertEqual(code, 2)
+                self.assertIn("argument --port", written.getvalue())
+
+
 def listens(host: str, port: int) -> bool:
     try:
         socket.create_connection((host, port), timeout=1).close()

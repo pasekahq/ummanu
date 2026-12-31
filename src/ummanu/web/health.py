@@ -1,4 +1,4 @@
-"""A bounded loopback read probe for the web transport, and the target an installed unit serves.
+"""A bounded loopback read probe for an HTTP service, and the target an installed unit serves.
 
 `step_memory` has `probe_memory`: a restart that is not followed by a read is not evidence that the
 new process came up, only that systemd accepted the command. The web transport needs the same
@@ -36,7 +36,7 @@ _PORT_RE = re.compile(r"--port[=\s]+(\d+)")
 
 
 class WebProbeError(RuntimeError):
-    """The web transport did not answer a bounded loopback read. The message names the target."""
+    """The service did not answer a bounded loopback read. The message names the target."""
 
 
 @dataclass(frozen=True)
@@ -61,8 +61,9 @@ def target_from_unit(
     *,
     drop_ins: Iterable[bytes | str] = (),
     path: str = DEFAULT_PROBE_PATH,
+    default_port: int = DEFAULT_PORT,
 ) -> WebTarget:
-    """The address the installed unit serves, or the shipped default when it names none.
+    """The address the installed unit serves; ``default_port`` is its command's own when it names none.
 
     The address is read from the effective `ExecStart` (see `effective_exec_start`), the one systemd
     runs. A non-loopback address is refused by `check_bind` rather than probed.
@@ -71,7 +72,7 @@ def target_from_unit(
     hosts = _HOST_RE.findall(command)
     ports = _PORT_RE.findall(command)
     host = hosts[-1] if hosts else DEFAULT_HOST
-    port = int(ports[-1]) if ports else DEFAULT_PORT
+    port = int(ports[-1]) if ports else default_port
     return WebTarget(check_bind(host), port, path)
 
 
@@ -133,11 +134,12 @@ def probe_web(
     *,
     timeout_seconds: float = DEFAULT_PROBE_TIMEOUT_SECONDS,
     retry_seconds: float = DEFAULT_PROBE_RETRY_SECONDS,
+    expected_status: int = 200,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
     connect: Callable[..., Any] = _connection,
 ) -> int:
-    """One bounded loopback GET, retried until the deadline. Returns 200 or raises.
+    """One bounded loopback GET, retried until the deadline. Returns ``expected_status`` or raises.
 
     A restarted unit needs a moment to bind, so a refused connection is retried; and a process that
     came up and answers 5xx is retried too, because the two are the same question — is this
@@ -155,12 +157,12 @@ def probe_web(
             # The class, not the message: a socket error's text carries the address it dialled.
             last = type(exc).__name__
         else:
-            if status == 200:
+            if status == expected_status:
                 return status
             last = f"HTTP {status}"
         if clock() >= deadline:
             raise WebProbeError(
-                f"{target.url} did not answer 200 within {timeout_seconds:g}s "
+                f"{target.url} did not answer {expected_status} within {timeout_seconds:g}s "
                 f"({attempts} attempt(s), last: {last})"
             )
         sleep(retry_seconds)

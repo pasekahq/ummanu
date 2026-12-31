@@ -459,6 +459,27 @@ class ApplyHostTests(unittest.TestCase):
         recorded = {r.name for r in strict_manifest(self.manifest)[0]}
         self.assertNotIn("ummanu-example.timer", recorded)
 
+    def test_a_return_to_the_builtin_executor_stops_and_removes_the_po_mcp_unit(self):
+        unit = "ummanu-po-mcp.service"
+        (self.packaging / unit).write_text(
+            "[Service]\nExecStart=/bin/true\n\n[Install]\nWantedBy=multi-user.target\n", encoding="utf-8"
+        )
+        self.packaged = load_packaged_units(self.packaging, UNIT_PREFIX)
+        units = FakeUnitInstaller()
+        external = {**instance_config(self.data), "po": {"executor": "external"}}
+        apply_host(self.inputs(HostInventory(), instance=external), units=units)
+        self.assertIn(unit, units.active)
+        managed, _ = strict_manifest(self.manifest)
+        installed = HostInventory(units=set(units.files), unit_states=units.unit_states())
+        units.calls.clear()
+        builtin = {**instance_config(self.data), "po": {"executor": "builtin"}}
+
+        result = apply_host(self.inputs(installed, managed, instance=builtin), units=units)
+
+        self.assertTrue(result.ok, result.errors)
+        self.assertEqual(units.calls, [("disable", unit), ("remove", unit), ("daemon-reload", "")])
+        self.assertNotIn(unit, {resource.name for resource in strict_manifest(self.manifest)[0]})
+
     def test_a_failed_install_is_never_recorded_as_managed(self):
         units = FakeUnitInstaller()
         units.fail_on = {"ummanu-example.timer"}
