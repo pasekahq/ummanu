@@ -80,8 +80,12 @@
     "po": {
       "type": "object",
       "additionalProperties": false,
-      "description": "The PO head in the dashboard (/po).",
+      "description": "The PO: who executes its cards, and the PO head in the dashboard (/po).",
       "properties": {
+        "executor": {
+          "enum": ["builtin", "external"],
+          "description": "Who executes decision and operation cards. builtin, the default: the dispatcher submits each to a PO session. external: the card waits In progress on the board for a connected client, and the dispatcher starts no PO session for it (docs/protocols/tasks.md, 'The external executor')."
+        },
         "models": {
           "type": "object",
           "additionalProperties": false,

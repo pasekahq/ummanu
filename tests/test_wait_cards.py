@@ -45,6 +45,7 @@ from ummanu.board.wait_card import (
 )
 from ummanu.cli import main
 from ummanu.dispatch.claim import claim_ready_task
+from ummanu.dispatch.po_executor import po_channel
 from ummanu.dispatch.production import (
     ProbeAbort,
     _budget_event_type,
@@ -1486,6 +1487,26 @@ class ClosedSessionTests(DispatcherCase):
         self.assertEqual(self.po.creates, [])
         self.assertEqual(self.board.wait_state().successors[self.ADDRESS]["via"], "sprint_session")
         self.assertTakenOnceBySuccessor()
+
+    def test_under_an_external_executor_the_result_waits_for_the_addressed_session_to_be_open(self) -> None:
+        for gone in ({"closed": (SESSION,)}, {"missing": (SESSION,)}):
+            with self.subTest(gone=gone):
+                self.arrange_closed(**gone)
+                service = self.po
+                self.po = po_channel({"po": {"executor": "external"}}, service)
+                for outcome in (self.claim(), self.tick()):
+                    self.assertEqual(
+                        (outcome["status"], outcome["action"]), ("degraded", "wait-delivery-postponed")
+                    )
+                    self.assertIn("po.executor is external, so no successor is opened", outcome["reason"])
+                self.assertEqual((service.creates, service.resolves, service.inputs), ([], [], {}))
+                self.assertEqual(self.board.wait_state().successors, {})
+                self.assertEqual(self.board.cards[WAIT]["state"], "in_progress")
+
+                service.sessions[SESSION] = "open"
+                self.assertEqual(self.tick()["action"], "wait-target-reached")
+
+                self.assertEqual(self.board.wait_state().deliveries[self.ADDRESS]["session"], SESSION)
 
     def test_a_po_service_that_cannot_open_the_successor_only_postpones(self) -> None:
         self.arrange_closed(closed=(SESSION,))

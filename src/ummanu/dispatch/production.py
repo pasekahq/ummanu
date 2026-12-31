@@ -50,6 +50,7 @@ from ummanu.dispatch.pause_ops import (
     settle_interrupted_freeze,
 )
 from ummanu.dispatch.po_cards import completion_state
+from ummanu.dispatch.po_executor import wrap_service
 from ummanu.dispatch.post_merge import RESULT_WATCHES_KEY, WATCHES_KEY, reconcile_post_merge_watches
 from ummanu.dispatch.provider_failure import is_provider_unavailable_return
 from ummanu.dispatch.ready_skips import notice_long_ready_skips, skip_until
@@ -933,7 +934,7 @@ def _probe_runtime(runtime: Any) -> Any:
     probe.host = _ProbeHost(runtime.host)
     probe.head_health = _ProbeHeadHealth(runtime.head_health)
     probe.production_state = _ProbeState(runtime.production_state)
-    probe.po = _ProbePo(runtime.po)
+    probe.po = wrap_service(runtime.po, _ProbePo)
     if hasattr(runtime, "cleanup"):
         probe.cleanup = _ProbeCleanup(runtime.cleanup)
     return probe

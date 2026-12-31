@@ -143,6 +143,19 @@ class SchemaValidTests(unittest.TestCase):
 
 
 class SchemaInvalidTests(unittest.TestCase):
+    def test_instance_names_one_of_the_two_po_executors_or_none(self):
+        for section, valid in (
+            ({"executor": "builtin"}, True),
+            ({"executor": "external"}, True),
+            ({}, True),
+            ({"executor": "manual"}, False),
+            ({"executor": ""}, False),
+            ({"executor": None}, False),
+        ):
+            with self.subTest(section=section):
+                errors = validate({**VALID_INSTANCE, "po": section}, "instance", "test")
+                self.assertEqual(not errors, valid, errors)
+
     def test_instance_accepts_and_normalizes_relative_data_dir(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             instance = Path(tmpdir) / "instance.yaml"
