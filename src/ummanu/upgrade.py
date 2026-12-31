@@ -45,6 +45,7 @@ from ummanu.installation.upgrade.host import (
 from ummanu.installation.upgrade.services import (
     step_memory,
     step_po,
+    step_po_mcp,
     step_verify,
     step_web,
 )
@@ -100,9 +101,11 @@ STEPS: tuple[Callable[[UpgradeContext], StepResult], ...] = (
     step_memory,
     # Never kills a running PO turn: the service restarts itself once idle.
     step_po,
-    # Last of the materializing steps: the restart makes the new code answer, so it follows the checkout,
+    # After every materializing step: the restart makes the new code answer, so it follows the checkout,
     # the dependencies, the schemas and the unit.
     step_web,
+    # After the services the pipeline and the owner use: its failure must not keep them on old code.
+    step_po_mcp,
     step_verify,
 )
 

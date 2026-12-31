@@ -51,6 +51,9 @@ MEMORY_CODE_PATHS = (*PRODUCT_SOURCE_PATHS, *DEPENDENCY_PATHS)
 # How long a restarted web transport is given to answer one bounded loopback read.
 WEB_PROBE_TIMEOUT_SECONDS = 20.0
 
+# How long the restarted PO MCP server is given to refuse a request that carries no token.
+PO_MCP_PROBE_TIMEOUT_SECONDS = 20.0
+
 
 @dataclass
 class StepResult:

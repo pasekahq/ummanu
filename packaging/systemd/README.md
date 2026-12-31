@@ -1,9 +1,9 @@
 # systemd assets
 
 Templates for the ummanu runtime units: production dispatcher ticks, the memory service, the PO
-service, the web transport and its front, curator, steward (including the deep sweep), retro, the
-periodic `doctor` record, independent checkpoint and daily instance maintenance. There is no scheduled backup unit: the
-git checkpoint is the recovery contract ([Recovery](../../docs/RECOVERY.md)), and `backup create` is
+service, the MCP server of an external PO, the web transport and its front, curator, steward
+(including the deep sweep), retro, the periodic `doctor` record, independent checkpoint and daily
+instance maintenance. There is no scheduled backup unit: the git checkpoint is the recovery contract ([Recovery](../../docs/RECOVERY.md)), and `backup create` is
 a manual, optional cold archive.
 
 These files are templates, not host-ready files or a starting point to copy by hand. `ummanu
@@ -66,8 +66,13 @@ listens on the Unix socket `<data-dir>/po-service/po.sock` (mode 0600) for the w
 dispatcher. It has no `PartOf=`/`BindsTo=` coupling to the web, so a web restart touches no turn.
 `ummanu upgrade` never restarts it while a turn runs: it asks, and the service exits by itself
 (`Restart=always` brings it back on the new code) once no turn runs; see
-[Operations](../../docs/operations/po-head.md#the-po-service). Scheduler-backed roles must have exactly one
-owner: the systemd timer here.
+[Operations](../../docs/operations/po-head.md#the-po-service).
+`ummanu-po-mcp.service` runs `ummanu po-mcp-serve` on `127.0.0.1:8078` for external PO clients. It is
+installed only when the instance sets `po.executor: external`, and `host.components.po-mcp` can still opt
+it out. It does not load `runtime.env`: the board credentials come from the instance's `board-store.env`.
+`ummanu upgrade` restarts it on every run; see
+[External PO clients](../../docs/operations/external-po.md#the-service).
+Scheduler-backed roles must have exactly one owner: the systemd timer here.
 
 `ummanu-checkpoint.timer` starts `ummanu checkpoint-run` 30 seconds after boot and every minute
 from the previous activation, including during freeze and drain. The coordinator retains its

@@ -12,6 +12,7 @@ from typing import Any
 from ummanu import _proc
 from ummanu._fsutil import fsync_directory
 from ummanu.board.store import store_path
+from ummanu.host import wanted_po_mcp_unit
 from ummanu.infra import process_receipts
 from ummanu.infra.process_receipts import ReceiptError
 from ummanu.installation.upgrade.checkout import (
@@ -131,15 +132,17 @@ def _venv_distributions(venv: Path) -> frozenset[str]:
 def required_extras(context: UpgradeContext, venv: Path) -> tuple[str, ...]:
     """The extras `dependencies` installs: ``dev`` plus every declared extra this installation uses.
 
-    ``memory`` is used when the memory unit is installed or active, because `ummanu-memory-mcp` runs from
-    this venv. Any extra whose distributions the venv already carries is used too, so a reinstall never
-    drops what an operator added.
+    ``memory`` is used when the memory unit is installed or active, or when the PO MCP unit is wanted: both
+    servers run from this venv and need the MCP SDK. Any extra whose distributions the venv already
+    carries is used too, so a reinstall never drops what an operator added.
     """
     declared = _declared_extras(context.product_root)
     extras = {"dev"}
     unit = f"{_memory_unit_prefix(context.report)}service"
     if MEMORY_COMPONENT in declared and (
-        context.units.installed(unit) is not None or context.units.is_active(unit)
+        wanted_po_mcp_unit(context.report.instance) is not None
+        or context.units.installed(unit) is not None
+        or context.units.is_active(unit)
     ):
         extras.add(MEMORY_COMPONENT)
     carried = _venv_distributions(venv)

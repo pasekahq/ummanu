@@ -217,6 +217,31 @@ class ExpectationTests(unittest.TestCase):
         self.assertEqual(diff["units"].unmanaged_on_host, [])
         self.assertNotIn("ummanu-memory.service", {change.name for change in changes})
 
+    def test_the_po_mcp_unit_is_planned_and_expected_only_for_an_external_executor(self):
+        unit = "ummanu-po-mcp.service"
+        opted_out = {"components": {"po-mcp": {"enabled": False}}}
+        cases = {
+            "absent": ({}, {}, False),
+            "builtin": ({"executor": "builtin"}, {}, False),
+            "external": ({"executor": "external"}, {}, True),
+            "external, opted out": ({"executor": "external"}, opted_out, False),
+            "external, foreign": ({"executor": "external"}, {"foreign_units": [unit]}, False),
+        }
+        default = {
+            resource.name
+            for resource in build_plan({"host": {"unit_prefix": "ummanu-"}}, [], packaged=SHIPPED_UNITS)
+        }
+        for name, (po, host_section, wanted) in cases.items():
+            with self.subTest(name):
+                instance = {"po": po, "host": {"unit_prefix": "ummanu-", **host_section}}
+                planned = {resource.name for resource in build_plan(instance, [], packaged=SHIPPED_UNITS)}
+                expected = build_doctor_expectations(instance, [], packaged=SHIPPED_UNITS)
+
+                self.assertEqual(planned - default, {unit} if wanted else set())
+                self.assertEqual(default - planned, set())
+                self.assertEqual(expected.units, planned)
+                self.assertEqual(expected.unit_runtime.get(unit), (True, True) if wanted else None)
+
 
 class FixtureSourceTests(unittest.TestCase):
     def test_collect_reads_project_paths(self):

@@ -501,7 +501,9 @@ class PackagedRuntimeParityTests(PortableFixture):
             data_dir=self.data,
             runtime_user="operator",
         )
-        self.assertEqual(len(packaged), 20)
+        self.assertEqual(len(packaged), 21)
+        # The fixture's PO executor is the built-in one, so the external PO's server is not installed.
+        packaged = [unit for unit in packaged if unit.name != "ummanu-po-mcp.service"]
         from ummanu.infra.doctor_record import TIMEOUT_SECONDS
 
         service = self.units.files["ummanu-doctor.service"].decode()

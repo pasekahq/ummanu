@@ -6,10 +6,15 @@ import contextlib
 import io
 import json
 import os
+import shlex
+import socket
 import subprocess
 import tempfile
+import threading
 import unittest
+from collections.abc import Iterator
 from dataclasses import replace
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -17,6 +22,8 @@ from unittest import mock
 from tests.fakes.upgrade import FakeUnitInstaller
 from ummanu import upgrade
 from ummanu.backup_policy import FULL_POLICY, should_skip_data_entry
+from ummanu.cli import build_parser
+from ummanu.host import SHIPPED_PACKAGING_ROOT, SystemdLayout, load_packaged_units
 from ummanu.installation.upgrade import (
     checkout as upgrade_checkout,
     dependencies as upgrade_dependencies,
@@ -24,8 +31,10 @@ from ummanu.installation.upgrade import (
     types as upgrade_types,
 )
 from ummanu.memory import DEFAULT_MODEL
+from ummanu.web.health import effective_exec_start
 
 MEMORY_UNIT = "ummanu-memory.service"
+PO_MCP_UNIT = "ummanu-po-mcp.service"
 PYPROJECT = """[project]
 name = "ummanu"
 
@@ -341,6 +350,23 @@ class DependencyReceiptTests(StateReceiptFixture):
 
                 self.assertEqual(upgrade_dependencies.required_extras(self.context(units=units), venv), expected)
 
+    def test_the_po_mcp_service_requires_the_memory_extra_without_the_memory_unit(self) -> None:
+        unwanted = {"components": {"po-mcp": {"enabled": False}}}
+        cases = {
+            "external": ({"executor": "external"}, {}, ("dev", "memory")),
+            "external, opted out": ({"executor": "external"}, unwanted, ("dev",)),
+            "external, foreign": ({"executor": "external"}, {"foreign_units": [PO_MCP_UNIT]}, ("dev",)),
+            "builtin": ({"executor": "builtin"}, {}, ("dev",)),
+        }
+        context = self.context(units=FakeUnitInstaller())
+        for name, (po, host, expected) in cases.items():
+            with self.subTest(name):
+                self.report.instance = {"po": po, "host": {"unit_prefix": "ummanu-", **host}}
+
+                extras = upgrade_dependencies.required_extras(context, self.product / ".venv")
+
+                self.assertEqual(extras, expected)
+
     def test_an_extra_the_installation_started_using_reinstalls(self) -> None:
         self.units = FakeUnitInstaller()
         first = upgrade_dependencies.step_dependencies(self.context())
@@ -591,6 +617,132 @@ class MemoryReceiptTests(StateReceiptFixture):
 
     def _plant(self, text: str | None) -> None:
         _plant(self.memory_receipt(), text)
+
+
+def po_mcp_unit(port: int) -> bytes:
+    return f"[Service]\nExecStart=/x/ummanu po-mcp-serve --instance /i --port {port}\n".encode()
+
+
+@contextlib.contextmanager
+def answering(status: int) -> Iterator[tuple[int, list[tuple[str, str | None]]]]:
+    """A loopback server that answers `status`: its port and the path and authorization of each request."""
+    requests: list[tuple[str, str | None]] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            requests.append((self.path, self.headers.get("Authorization")))
+            self.send_response(status)
+            self.end_headers()
+
+        def log_message(self, *_args: object) -> None:
+            pass
+
+    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+        thread.start()
+        try:
+            yield server.server_port, requests
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+class PoMcpStepTests(StateReceiptFixture):
+    """`step_po_mcp` against a real loopback listener and a fake systemd."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.report.instance = {"po": {"executor": "external"}, "host": {"unit_prefix": "ummanu-"}}
+
+    def serve_from(self, port: int, *, active: bool = True) -> None:
+        self.units = FakeUnitInstaller(
+            present={PO_MCP_UNIT: po_mcp_unit(port)}, active={PO_MCP_UNIT} if active else set()
+        )
+
+    def test_an_installation_that_wants_no_service_is_skipped_untouched(self) -> None:
+        external = {"executor": "external"}
+        cases = {
+            "absent": ({}, {}),
+            "builtin": ({"executor": "builtin"}, {}),
+            "opted out": (external, {"components": {"po-mcp": {"enabled": False}}}),
+            "foreign": (external, {"foreign_units": [PO_MCP_UNIT]}),
+        }
+        with answering(401) as (port, requests):
+            self.serve_from(port)
+            for name, (po, host) in cases.items():
+                with self.subTest(name):
+                    self.report.instance = {"po": po, "host": {"unit_prefix": "ummanu-", **host}}
+
+                    result = upgrade_services.step_po_mcp(self.context())
+
+                    self.assertEqual((result.name, result.status), ("po-mcp", "skipped"))
+        self.assertEqual((self.units.calls, requests), ([], []))
+
+    def test_an_active_service_is_restarted_on_every_run_and_probed_without_a_token(self) -> None:
+        with answering(401) as (port, requests):
+            self.serve_from(port)
+            results = [upgrade_services.step_po_mcp(self.context()) for _ in range(2)]
+
+        for result in results:
+            self.assertEqual(result.status, "changed", result.detail)
+            self.assertIn(f"restarted {PO_MCP_UNIT}", result.detail)
+        self.assertEqual(self.units.calls, [("restart", PO_MCP_UNIT)] * 2)
+        self.assertEqual(requests, [("/mcp", None)] * 2)
+
+    def test_a_stopped_service_is_started(self) -> None:
+        with answering(401) as (port, _requests):
+            self.serve_from(port, active=False)
+            result = upgrade_services.step_po_mcp(self.context())
+
+        self.assertEqual(result.status, "changed", result.detail)
+        self.assertTrue(result.detail.startswith(f"started {PO_MCP_UNIT}"), result.detail)
+        self.assertTrue(self.units.is_active(PO_MCP_UNIT))
+
+    def test_no_refusal_within_the_bound_fails_the_step_and_names_the_unit(self) -> None:
+        self.enterContext(mock.patch.object(upgrade_services, "PO_MCP_PROBE_TIMEOUT_SECONDS", 0.0))
+        with socket.socket() as reserved:
+            # Bound and not listening: a connection is refused, and no other process can take the port.
+            reserved.bind(("127.0.0.1", 0))
+            self.serve_from(reserved.getsockname()[1])
+            silent = upgrade_services.step_po_mcp(self.context())
+        with answering(200) as (port, _requests):
+            self.serve_from(port)
+            unguarded = upgrade_services.step_po_mcp(self.context())
+
+        for result, last in ((silent, "ConnectionRefusedError"), (unguarded, "HTTP 200")):
+            with self.subTest(last):
+                self.assertEqual(result.status, "failed", result.detail)
+                self.assertIn(PO_MCP_UNIT, result.detail)
+                self.assertIn(last, result.detail)
+
+    def test_dry_run_says_what_it_would_do_and_does_nothing(self) -> None:
+        with answering(401) as (port, requests):
+            for active, verb in ((True, "restart"), (False, "start")):
+                with self.subTest(verb):
+                    self.serve_from(port, active=active)
+                    result = upgrade_services.step_po_mcp(self.context(dry_run=True))
+
+                    self.assertEqual(result.status, "changed", result.detail)
+                    self.assertIn(f"would {verb} {PO_MCP_UNIT}", result.detail)
+                    self.assertEqual(self.units.calls, [])
+        self.assertEqual(requests, [])
+
+    def test_the_shipped_unit_serves_the_instance_where_the_step_probes(self) -> None:
+        layout = SystemdLayout(self.product, self.root / "instance", self.data, "operator", self.root)
+        [unit] = [
+            unit
+            for unit in load_packaged_units(SHIPPED_PACKAGING_ROOT, "ummanu-", layout)
+            if unit.name == PO_MCP_UNIT
+        ]
+        program, *argv = shlex.split(effective_exec_start(unit.content) or "")
+        served = build_parser(argv).parse_args(argv)
+        self.units = FakeUnitInstaller(present={PO_MCP_UNIT: unit.content})
+
+        result = upgrade_services.step_po_mcp(self.context(dry_run=True))
+
+        self.assertEqual(program, str(self.product / ".venv" / "bin" / "ummanu"))
+        self.assertEqual((served.command, served.instance), ("po-mcp-serve", str(self.root / "instance")))
+        self.assertIn(f"http://127.0.0.1:{served.port}/mcp", result.detail)
 
 
 class ReceiptBackupTests(unittest.TestCase):
