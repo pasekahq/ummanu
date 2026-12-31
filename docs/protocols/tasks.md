@@ -364,7 +364,9 @@ With `po.executor: external` the dispatcher claims a Ready decision or operation
 progress, a dispatcher record, no head, no workspace, no claim capacity) and leaves it there. It resolves
 and opens no PO session and submits nothing, for a sprint's card, a card with an origin, a dispatcher e2e
 card with a `po_execution` assignment and a card with none of them alike. Each tick reports
-`po-card-waiting-client` for it.
+`po-card-waiting-client` for it. The start of each wait, at the claim or a recorded owner answer, raises
+one `po_question_waiting` notice, which the owner inbox pushes ([Owner events and the
+bell](po.md#owner-events-and-the-bell)).
 
 The client answers with the same commands: `task complete` moves the card to Done and the next tick closes
 the dispatcher record; `task handover` leaves it waiting for the owner ([Handover to the

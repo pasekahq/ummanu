@@ -12,14 +12,17 @@ from types import SimpleNamespace
 from typing import Any
 from unittest import mock
 
+from tests.owner_event_fakes import FakeOwnerEvents
 from tests.po_card_fakes import DECISION_BODY, OPERATION_BODY, REF, Forbidden, OneCardBoard, SprintView, card
 from tests.po_handover_fakes import REASON, SINCE, MemoryAudit, OneCardClient, decision_card
+from ummanu.board.owner_events import OwnerEvent, OwnerEventsUnavailable
 from ummanu.board.owner_handover import OWNER_ANSWER, attention_record
 from ummanu.board.po_execution import create_assignment
 from ummanu.board.po_origin import PO_ORIGIN, origin_text
 from ummanu.dispatch.claim import claim_ready_task
 from ummanu.dispatch.po_cards import advance_po_card, owner_answer_request_id
 from ummanu.dispatch.po_executor import po_channel
+from ummanu.dispatch.po_questions import notice_waiting_questions
 from ummanu.dispatch.production import _probe_runtime
 from ummanu.dispatch.runtime import DispatcherRuntime
 from ummanu.dispatch.state import DispatcherRecord, attempt_request_id
@@ -115,6 +118,8 @@ def assigned() -> dict[str, Any]:
 class ExternalCase(unittest.TestCase):
     def arrange(self, task: dict[str, Any], po: Any, instance: dict[str, Any] = EXTERNAL) -> None:
         self.board = OneCardBoard(task)
+        self.board.client = self.bell = FakeOwnerEvents()
+        self.payload: dict[str, Any] = {}
         self.service = po
         self.records: dict[str, DispatcherRecord] = {}
         self.configure(instance)
@@ -140,6 +145,13 @@ class ExternalCase(unittest.TestCase):
 
     def tick(self) -> dict[str, Any]:
         return advance_po_card(self.runtime, self.board.show(REF), self.records, {}, "later-tick")
+
+    def notice(self, *outcomes: dict[str, Any]) -> list[dict[str, Any]]:
+        """The tick's question step over the card outcomes of that tick."""
+        return notice_waiting_questions(self.runtime, self.payload, self.records, list(outcomes))
+
+    def questions(self) -> list[OwnerEvent]:
+        return self.bell.of_kind("po_question_waiting")
 
     def answer(self, event_id: str = "answer-1") -> dict[str, Any]:
         """A recorded owner answer, as the writer leaves it on the card."""
@@ -239,6 +251,108 @@ class LifecycleTests(ExternalCase):
         self.assertEqual(self.records[REF].po_submission, before)
 
 
+class QuestionNoticeTests(ExternalCase):
+    def test_a_claim_records_one_notice_with_the_cards_facts_and_not_its_body(self):
+        cards = (
+            (card(), ("decision card", "The decision to take", "Sprint: sprint:1", "Touches production: none")),
+            (card("operation", production="relay"), ("operation card", "Touches production: relay")),
+            (out_of_sprint(), ("decision card", "Touches production: none")),
+        )
+        for task, facts in cards:
+            with self.subTest(facts=facts):
+                self.arrange(task, StoreOnlyPo())
+                self.notice(self.claim())
+                for _ in range(2):
+                    self.assertEqual(self.notice(self.tick()), [])
+
+                [event] = self.questions()
+                claim = self.board.log[0]["event_id"]
+                self.assertEqual((event.subject_ref, event.dedup_key), (REF, f"po_question_waiting:{REF}:{claim}"))
+                self.assertTrue(event.unread)
+                for fact in (*facts, "Follows a recorded owner answer: no"):
+                    self.assertIn(fact, event.text)
+                self.assertEqual("Sprint:" in event.text, bool(task["sprint"]))
+                self.assertNotIn(task["description"], event.text)
+
+    def test_a_recorded_owner_answer_is_a_new_notice_and_ends_the_claims(self):
+        self.arrange(card(), StoreOnlyPo())
+        self.notice(self.claim())
+        self.answer()
+
+        for _ in range(2):
+            self.notice(self.tick())
+
+        claimed, answered = self.questions()
+        self.assertEqual(answered.dedup_key, f"po_question_waiting:{REF}:answer-1")
+        self.assertIn("Follows a recorded owner answer: yes", answered.text)
+        self.assertEqual((claimed.unread, answered.unread), (False, True))
+
+    def test_a_failed_write_leaves_the_card_waiting_and_the_next_tick_writes_the_notice(self):
+        self.arrange(card(), StoreOnlyPo())
+        self.bell.failing = OwnerEventsUnavailable("the board store did not answer")
+
+        outcome = self.claim()
+        [failed] = self.notice(outcome)
+
+        self.assert_waits(outcome)
+        self.assertEqual((failed["status"], failed["ref"]), ("degraded", REF))
+        self.assertEqual(self.questions(), [])
+        self.bell.failing = None
+        self.notice(self.tick())
+        self.assertEqual(len(self.questions()), 1)
+
+    def test_a_card_completed_or_moved_by_anyone_has_its_notice_read_even_when_the_first_try_fails(self):
+        def complete() -> None:
+            self.board.complete_as_po("decision", DECISION_BODY)
+
+        def block() -> None:
+            self.board.card["state"] = "blocked"
+
+        for leave in (complete, block):
+            with self.subTest(leave=leave.__name__):
+                self.arrange(card(), StoreOnlyPo())
+                self.notice(self.claim())
+                leave()
+                # A card outside the active cycle has no outcome of its own in the tick.
+                self.bell.failing = OwnerEventsUnavailable("the board store did not answer")
+                self.assertEqual([outcome["status"] for outcome in self.notice()], ["degraded"])
+                self.bell.failing = None
+
+                self.notice()
+
+                [event] = self.questions()
+                self.assertFalse(event.unread)
+
+    def test_a_waiting_card_the_tick_did_not_advance_keeps_its_notice_unread(self):
+        self.arrange(card(), StoreOnlyPo())
+        self.notice(self.claim())
+
+        self.notice()
+
+        [event] = self.questions()
+        self.assertTrue(event.unread)
+
+    def test_builtin_execution_and_a_card_the_service_took_record_no_notice(self):
+        self.arrange(card(), TakingPo(), BUILTIN)
+        self.notice(self.claim())
+        self.notice(self.tick())
+        self.configure(EXTERNAL)
+
+        self.notice(self.tick())
+
+        self.assertEqual(self.questions(), [])
+
+    def test_a_waiting_card_the_service_takes_after_the_setting_changed_has_its_notice_read(self):
+        self.arrange(card(), TakingPo())
+        self.notice(self.claim())
+        self.configure(BUILTIN)
+
+        self.notice(self.tick())
+
+        [event] = self.questions()
+        self.assertFalse(event.unread)
+
+
 class OwnerEpisodeTests(unittest.TestCase):
     """The handover, the owner's answer and the silence rule through the real `TaskWriter`."""
 
@@ -260,7 +374,9 @@ class OwnerEpisodeTests(unittest.TestCase):
             "occurred_at": SINCE,
             "actor": {"role": "dispatcher", "id": "dispatcher"},
         }
+        self.writer.reader.client = self.client
         self.records: dict[str, DispatcherRecord] = {}
+        self.payload: dict[str, Any] = {}
 
     def tick(self, now: float) -> dict[str, Any]:
         runtime = SimpleNamespace(
@@ -272,7 +388,9 @@ class OwnerEpisodeTests(unittest.TestCase):
             save_records=lambda *_: None,
         )
         with mock.patch("ummanu.dispatch.po_cards.time.time", return_value=now):
-            return advance_po_card(runtime, self.writer.reader.show(REF), self.records, {}, ATTEMPT)
+            outcome = advance_po_card(runtime, self.writer.reader.show(REF), self.records, {}, ATTEMPT)
+            notice_waiting_questions(runtime, self.payload, self.records, [outcome])
+            return outcome
 
     def escalations(self) -> list[Any]:
         return self.client.owner_events.of_kind("po_card_escalated")
@@ -303,6 +421,20 @@ class OwnerEpisodeTests(unittest.TestCase):
         self.assertIn("owner answer", outcome["reason"])
         self.assertEqual(self.card["state"], "in_progress")
         self.assertEqual(attention_record(self.card, OWNER_ANSWER), answer)
+
+    def test_a_handover_has_the_question_read_and_the_recorded_answer_asks_the_client_again(self):
+        self.tick(datetime.fromisoformat(SINCE).timestamp())
+        [claimed] = self.client.owner_events.of_kind("po_question_waiting")
+        self.assertTrue(claimed.unread)
+
+        answer = self.hand_over_and_answer()
+
+        [claimed] = self.client.owner_events.of_kind("po_question_waiting")
+        self.assertFalse(claimed.unread)
+        self.tick(datetime.fromisoformat(answer["at"]).timestamp())
+        [_, answered] = self.client.owner_events.of_kind("po_question_waiting")
+        self.assertEqual(answered.dedup_key, f"po_question_waiting:{REF}:{answer['event_id']}")
+        self.assertTrue(answered.unread)
 
     def test_silence_escalates_once_30_minutes_after_the_claim_and_leaves_the_card_waiting(self):
         claimed = datetime.fromisoformat(SINCE).timestamp()

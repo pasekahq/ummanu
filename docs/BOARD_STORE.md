@@ -30,7 +30,7 @@ outside it (§3.11).
 | Module | Role |
 |---|---|
 | `board/schema.py` | SQLAlchemy models; the source of truth for §3 |
-| `board/migrations/` | Alembic environment and revisions `0001`–`0041` (§7.4) |
+| `board/migrations/` | Alembic environment and revisions `0001`–`0042` (§7.4) |
 | `board/migrate.py` | migration runner: advisory lock, owner connection, role passwords (§7.4) |
 | `board/release_migrations.py` | the release's target bundle, its eligibility and bounded apply (§7.4) |
 | `board/schema_gate.py` | the schema gate every operational connection and doctor read (§7.4) |
@@ -715,8 +715,9 @@ include later revisions. Current types, nullability, keys and constraints are in
   [`0018`](../src/ummanu/board/migrations/versions/0018_owner_events.py) creates it;
   revisions `0021`, `0023`, `0024`, `0025`,
   [`0028`](../src/ummanu/board/migrations/versions/0028_owner_turns.py),
-  [`0033`](../src/ummanu/board/migrations/versions/0033_po_session_moved.py) and
-  [`0040`](../src/ummanu/board/migrations/versions/0040_sprint_stalled.py) extend or reclassify kinds
+  [`0033`](../src/ummanu/board/migrations/versions/0033_po_session_moved.py),
+  [`0040`](../src/ummanu/board/migrations/versions/0040_sprint_stalled.py) and
+  [`0042`](../src/ummanu/board/migrations/versions/0042_po_question_waiting.py) extend or reclassify kinds
   (§3.12, §3.13). `owner_events_by_subject` indexes `subject_ref`. Only
   `card_handed_to_owner`, `steward_needs_human`, `po_card_escalated` and `po_session_moved_account`
   have class `needs_owner`, and only `sprint_stalled` has class `stall`; all other kinds are `notice`.
@@ -852,6 +853,7 @@ Revisions (`src/ummanu/board/migrations/versions/`):
 | `0039_sprint_current_task_set` | additive: table `sprint_current_tasks`, one row per current card scoped by `sprint_current_task_set_is_in_this_sprint`; every stored `current_task_ref` becomes its sprint's one row and the column stays; downgrade refuses while a sprint holds more than one |
 | `0040_sprint_stalled` | additive: `sprint_stalled` (class `stall`) in `owner_event_kind_in_vocabulary`, `stall` in `owner_event_class_in_vocabulary`, and `owner_event_class_follows_kind` binding the two; all three restated; no column; the downgrade restores `0033`'s constraints and fails while a `sprint_stalled` row exists |
 | `0041_issue_github_link` | additive: nullable `issues.github_repository` and `issues.github_number` with `issue_github_link_is_whole` (both set or both null); every existing Issue loads with no link; the downgrade fails while an Issue carries one |
+| `0042_po_question_waiting` | additive: `po_question_waiting` (class `notice`) in `owner_event_kind_in_vocabulary`, restated; no column; the downgrade restores `0040`'s constraint and fails while a `po_question_waiting` row exists |
 
 `0007` upgrades an occupied `0006` store in place: it assigns keys in stable reference order,
 advances the sequence past the backfill, runs `SET CONSTRAINTS ALL IMMEDIATE`, then makes the column
@@ -1259,7 +1261,7 @@ and restore reads stay outside latency-sensitive paths.
   runs in its own transaction (`transaction_per_migration`); `0001` has no downgrade.
 - **Version table:** Alembic's `alembic_version`; no other bookkeeping.
   `migrate.EXPECTED_SCHEMA_REVISION` and `migrate.head_revision()` name the head
-  (`0041_issue_github_link`); a test holds them equal. PostgreSQL restore compares against `head_revision()`.
+  (`0042_po_question_waiting`); a test holds them equal. PostgreSQL restore compares against `head_revision()`.
 - **Connection:** no `alembic.ini`. `ummanu.board.migrate` builds the Alembic `Config` in code
   and passes `env.py` an owner connection from `board-store.env`; `env.py` refuses to open its own.
 - **Role passwords:** read from `board-store.env`, passed in `config.attributes`, never stored in a

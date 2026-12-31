@@ -24,6 +24,7 @@ handover and becomes one follow-up to the same session under an id derived from 
 from __future__ import annotations
 
 import time
+from collections.abc import Mapping
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -769,6 +770,24 @@ def _assigned_successor(
     )
 
 
+def po_card_ended(runtime: Any, task: dict[str, Any]) -> bool:
+    """Whether the card is closed, superseded or out of In progress, so nobody owes it an answer."""
+    superseded = getattr(runtime.writer, "_card_superseded", None)
+    return bool(
+        task.get("closed")
+        or task.get("state") != CardState.IN_PROGRESS
+        or (superseded is not None and superseded(task["ref"]))
+    )
+
+
+def current_episode(runtime: Any, task: dict[str, Any]) -> Mapping[str, Any] | None:
+    """The event that started the card's current wait: its recorded owner answer, else its latest claim."""
+    answer = attention_record(task, OWNER_ANSWER)
+    if answer:
+        return {"event_id": answer["event_id"], "occurred_at": answer["at"]}
+    return po_episode(runtime.audit.events(task["ref"]))
+
+
 def _episode_outcome(
     runtime: Any,
     task: dict[str, Any],
@@ -783,12 +802,7 @@ def _episode_outcome(
     """
     ref = task["ref"]
     current = runtime.reader.show(ref)
-    superseded = getattr(runtime.writer, "_card_superseded", None)
-    if (
-        current.get("closed")
-        or current.get("state") != CardState.IN_PROGRESS
-        or (superseded is not None and superseded(ref))
-    ):
+    if po_card_ended(runtime, current):
         records.pop(ref, None)
         runtime.save_records(payload, records)
         return _closed(current, record.attempt_id, record)
@@ -805,11 +819,7 @@ def _episode_outcome(
             else _episode_outcome(runtime, current, record, records, payload)
         )
     submission = record.po_submission
-    episode = (
-        {"event_id": answer["event_id"], "occurred_at": answer["at"]}
-        if answer
-        else po_episode(runtime.audit.events(ref))
-    )
+    episode = current_episode(runtime, current)
     request_id = owner_answer_request_id(ref, answer["event_id"]) if answer else submission.submit_request_id
     turn = None
     try:
@@ -830,7 +840,7 @@ def _episode_outcome(
             "reason": f"the PO store did not answer for the card's turn: {exc}",
         }
     latest = runtime.reader.show(ref)
-    if latest != current or (superseded is not None and superseded(ref)):
+    if latest != current or po_card_ended(runtime, latest):
         return _episode_outcome(runtime, current, record, records, payload)
     if known is not None or queued is not None:
         delivery = known if known is not None else queued
@@ -1263,8 +1273,10 @@ __all__ = [
     "claim_po_card",
     "complete_command",
     "completion_state",
+    "current_episode",
     "handover_command",
     "owner_answer_request_id",
+    "po_card_ended",
     "po_card_facts",
     "render_owner_answer_input",
     "render_po_card_input",

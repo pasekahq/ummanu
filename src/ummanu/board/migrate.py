@@ -23,7 +23,7 @@ from ummanu.board.store import BoardStoreError
 SCRIPT_LOCATION = Path(__file__).resolve().parent / "migrations"
 
 #: Schema gates compare the packaged head without importing Alembic.
-EXPECTED_SCHEMA_REVISION = "0041_issue_github_link"
+EXPECTED_SCHEMA_REVISION = "0042_po_question_waiting"
 
 #: An arbitrary key that must never change: every runner of every checkout contends on this lock.
 ADVISORY_LOCK_KEY = 0x2C5B1F4A6E9D0713

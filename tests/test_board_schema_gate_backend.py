@@ -60,6 +60,7 @@ OWED = (
     "0039_sprint_current_task_set",
     "0040_sprint_stalled",
     "0041_issue_github_link",
+    "0042_po_question_waiting",
 )
 
 

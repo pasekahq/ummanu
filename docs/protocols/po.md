@@ -124,8 +124,9 @@ through `ummanu.board.owner_events`. A row is
 `id`, `kind`, `class`, `subject_ref` (a card, sprint or issue ref, `po-session:<id>`, or null), `text`,
 `created_at`, `read_at` (null while unread) and `dedup_key` (unique).
 
-**Kinds and classes.** The bell carries four things only: the end of a sprint, an open sprint that
-stalled, a PO session that fell over to the other CLI family, and a fact only the owner can move on.
+**Kinds and classes.** The bell carries five things only: the end of a sprint, an open sprint that
+stalled, a PO session that fell over to the other CLI family, a card that waits for the external
+client, and a fact only the owner can move on.
 The class is derived from the
 kind (`owner_events.KIND_CLASS`); the database holds the kind vocabulary, the class vocabulary and that
 rule as CHECKs.
@@ -134,6 +135,7 @@ rule as CHECKs.
 | --- | --- | --- | --- | --- |
 | `card_handed_to_owner` | `needs_owner` | `TaskWriter.handover` (`task handover`, inside a PO turn), in the handover transaction | the card | `card_handed_to_owner:<card>:<handover event id>` |
 | `po_card_escalated` | `needs_owner` | `TaskWriter.escalate_po_card` (the dispatcher), in the escalation transaction, for an unresolved timed or failed PO episode (below) | the card | `po_card_escalated:<card>:<claim or answer event id>` |
+| `po_question_waiting` | `notice` | the dispatcher tick's question step (`dispatch/po_questions.py`), below | the card | `po_question_waiting:<card>:<claim or answer event id>` |
 | `steward_needs_human` | `needs_owner` | `TaskWriter.move` of a steward report card to Blocked by role `steward` whose reason carries a non-empty "Needs a human" section | the report card | `steward_needs_human:<card>:<move event id>` |
 | `po_session_moved_account` | `needs_owner` | the PO service, when its runner moved a turn to the other CLI family after an auth, plan or quota refusal (`PoRunner._fall_over`) | `po-session:<id>` | `po_session_moved_account:<session>:<seq>` |
 | `po_session_moved_account` | `needs_owner` | the same, when a turn ran on another account of its CLI because its own was refused or held red | `po-session:<id>` | `po_session_moved_account:<session>:<left resource>:<joined resource>:<left until>` |
@@ -155,8 +157,8 @@ for those facts (`owner_events.READ_ONLY_KINDS`: `card_waits_for_person`, `e2e_b
 **The writer never fails its caller.** Every advisory producer calls `owner_events.record(kind,
 subject_ref, text, dedup_key, to=...)` once, at the place its fact is decided; the handover and the
 escalation write through `record_required_wait` inside their card transaction instead, and its failure
-rolls that transaction back. The stall step writes through `record_checked`, which raises where
-`record` swallows, so its failure is a degraded tick outcome (below). `record` is idempotent on the dedup key (`ON
+rolls that transaction back. The stall and question steps write through `record_checked`, which raises
+where `record` swallows, so their failure is a degraded tick outcome (below). `record` is idempotent on the dedup key (`ON
 CONFLICT DO NOTHING`) and swallows and logs every failure: a store that does not answer, a board that
 owes migrations (merged code runs before the upgrade applies them; refused as `schema_owed`, see
 [Board schema gate](installation.md#board-schema-gate)), no board store at all. A producer's
@@ -186,6 +188,17 @@ before the key is dropped. The step writes through
 `record_checked`, which raises where `record` would swallow: a sprint that cannot be read or an
 owner-event store that does not answer becomes a `degraded` tick outcome with step `sprint-stall`
 and the sprint ref, and the tick and the other sprints go on.
+
+**Waiting questions.** With `po.executor: external`, each tick records `po_question_waiting` for every
+card it reports as `po-card-waiting-client` ([The external executor](tasks.md#the-external-executor)).
+The key names the event that started the wait, the claim or the recorded owner answer, so one wait is
+one event. The text gives the card's kind, title, sprint when it has one, the production it touches and
+whether the wait follows a recorded owner answer, never the card's body. The production state keeps each
+card's open question key (`po_questions`). Every tick, a frozen one included, rereads those cards and marks
+the notice read (`settle_kind`) once the card is handed to the owner, closed, superseded or out of In
+progress, waits in a later episode, or has an input the PO service took. A card that cannot be read or a
+store that does not answer is a `degraded` tick outcome with step `po-question` and the card ref; the
+card is processed as usual and the next tick repeats the write. Nothing records the kind under `builtin`.
 
 **Owner-turn precedence.** A current unanswered explicit handover comes first; otherwise an
 unresolved timed/failed PO episode; otherwise a routine notice or no live wait. `po_card_escalated`
