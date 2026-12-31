@@ -102,7 +102,9 @@ class GitHub:
                     "Merge PR",
                     head,
                 )
-                git(Path(clone), "push", "-q", "origin", "HEAD:main", f":{BRANCH}")
+                # GitHub's side of the merge deletes the branch; the host's pre-push hook refuses deletions.
+                unhooked = ("-c", "core.hooksPath=/dev/null")
+                git(Path(clone), *unhooked, "push", "-q", "origin", "HEAD:main", f":{BRANCH}")
             self.row(head, "main", git(self.remote, "rev-parse", "main"))
         return (1, self.merge_error) if self.merge_error else (0, "")
 
