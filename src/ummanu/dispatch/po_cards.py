@@ -24,7 +24,6 @@ handover and becomes one follow-up to the same session under an id derived from 
 from __future__ import annotations
 
 import time
-from collections.abc import Mapping
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -37,7 +36,6 @@ from ummanu.board.owner_handover import (
     OWNER_ANSWER,
     attention_record,
     owner_answer_event_ids,
-    po_episode,
     relay_line,
     relayed_owner_answer,
     waiting_owner,
@@ -51,10 +49,11 @@ from ummanu.board.production_rights import (
     touches_production,
 )
 from ummanu.board.terminal_taxonomy import normalize_terminal_taxonomy
+from ummanu.dispatch.card_episode import current_episode, po_card_ended
 from ummanu.dispatch.helpers import _worker_id, safe_one_line
 from ummanu.dispatch.origin_returns import record_return_state, succeed_origin
 from ummanu.dispatch.po_delivery import DISPATCHER_SOURCE, SUCCESSORS_PER_TICK, open_successor
-from ummanu.dispatch.po_executor import awaits_client
+from ummanu.dispatch.po_executor import PO_WAITING_CLIENT, awaits_client
 from ummanu.dispatch.state import (
     DispatcherRecord,
     PoSubmission,
@@ -96,8 +95,6 @@ PO_HANDOVER_ACTION = "po-handover"
 PO_BLOCKED_ACTION = "po-card-blocked"
 #: The follow-up input carrying the owner's answer: `dispatcher-po-owner-answer-<card>-<event id>`.
 PO_OWNER_ANSWER_ACTION = "po-owner-answer"
-#: The tick outcome of a card left for the external client.
-PO_WAITING_CLIENT = "po-card-waiting-client"
 #: Service refusal codes that say nothing about the request: it is repeated, never failed.
 _UNANSWERED_CODES = frozenset({"unavailable", "outcome_unknown"})
 #: `PoSubmission.session_outcome` of an out-of-sprint card: the session of the PO turn that cut it.
@@ -770,24 +767,6 @@ def _assigned_successor(
     )
 
 
-def po_card_ended(runtime: Any, task: dict[str, Any]) -> bool:
-    """Whether the card is closed, superseded or out of In progress, so nobody owes it an answer."""
-    superseded = getattr(runtime.writer, "_card_superseded", None)
-    return bool(
-        task.get("closed")
-        or task.get("state") != CardState.IN_PROGRESS
-        or (superseded is not None and superseded(task["ref"]))
-    )
-
-
-def current_episode(runtime: Any, task: dict[str, Any]) -> Mapping[str, Any] | None:
-    """The event that started the card's current wait: its recorded owner answer, else its latest claim."""
-    answer = attention_record(task, OWNER_ANSWER)
-    if answer:
-        return {"event_id": answer["event_id"], "occurred_at": answer["at"]}
-    return po_episode(runtime.audit.events(task["ref"]))
-
-
 def _episode_outcome(
     runtime: Any,
     task: dict[str, Any],
@@ -1266,17 +1245,14 @@ __all__ = [
     "PO_SUBMITTED",
     "PO_SUBMITTING",
     "PO_SUBMIT_ACTION",
-    "PO_WAITING_CLIENT",
     "PoChannel",
     "ServicePoChannel",
     "advance_po_card",
     "claim_po_card",
     "complete_command",
     "completion_state",
-    "current_episode",
     "handover_command",
     "owner_answer_request_id",
-    "po_card_ended",
     "po_card_facts",
     "render_owner_answer_input",
     "render_po_card_input",

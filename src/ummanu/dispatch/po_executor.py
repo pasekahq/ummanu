@@ -11,6 +11,8 @@ from ummanu.po.client import PoServiceError
 from ummanu.po.store import SessionClosed, SessionNotFound
 
 EXTERNAL = "external"
+#: The tick outcome of a card left for the external client.
+PO_WAITING_CLIENT = "po-card-waiting-client"
 
 
 class SuccessorWithheld(PoServiceError):
@@ -64,6 +66,7 @@ def wrap_service(channel: Any, wrap: Callable[[Any], Any]) -> Any:
 
 __all__ = [
     "EXTERNAL",
+    "PO_WAITING_CLIENT",
     "ExternalPoChannel",
     "SuccessorWithheld",
     "awaits_client",

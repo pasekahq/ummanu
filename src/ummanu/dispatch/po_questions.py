@@ -11,8 +11,9 @@ from typing import Any
 from ummanu.board import owner_events
 from ummanu.board.owner_handover import OWNER_ANSWER, attention_record, waiting_owner
 from ummanu.board.production_rights import NO_PRODUCTION, OPERATION_KIND, touches_production
+from ummanu.dispatch.card_episode import current_episode, po_card_ended
 from ummanu.dispatch.helpers import safe_one_line
-from ummanu.dispatch.po_cards import PO_WAITING_CLIENT, current_episode, po_card_ended
+from ummanu.dispatch.po_executor import PO_WAITING_CLIENT
 from ummanu.dispatch.state import DispatcherRecord
 from ummanu.kernel.errors import TaskError
 
