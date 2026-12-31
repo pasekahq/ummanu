@@ -197,8 +197,10 @@ work does not become a routine timeout. Restart and retry cannot reset that cloc
 episode settles its escalation in the card transaction.
 
 **Stay-unread.** A current unanswered handover or unresolved PO escalation holds its matching event.
-The refusal names the unanswered handover or the escalation reason. A recorded answer ends the
-handover before card completion. Per-event read is allowed for notices, stalls and unheld events; bulk
+The refusal names the unanswered handover or the escalation reason. A recorded answer, the owner's own
+comment or one the PO relayed ([Handover to the owner](tasks.md#handover-to-the-owner)), ends the
+handover before card completion; a refused comment under role `owner` leaves the event unread.
+Per-event read is allowed for notices, stalls and unheld events; bulk
 read marks notices and stalls (every class but `needs_owner`) and reports the count. A zero-notice bulk button is disabled with its reason.
 Historical routine events are reclassified without changing IDs, quotations or read history.
 

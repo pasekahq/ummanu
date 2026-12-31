@@ -10,9 +10,13 @@ PostgreSQL half (migration 0018 on a pre-0018 store, dedup and mark-read on a re
 
 from __future__ import annotations
 
+import contextlib
 import copy
+import hashlib
 import importlib
+import io
 import json
+import os
 import re
 import tempfile
 import unittest
@@ -49,13 +53,24 @@ from ummanu.board.owner_events import (
     record,
     settle,
 )
-from ummanu.board.owner_handover import mark_values, waiting_owner
+from ummanu.board.owner_handover import (
+    OWNER_ANSWER,
+    OWNER_ANSWER_RECORDED,
+    attention_record,
+    mark_values,
+    owner_answer_event_ids,
+    waiting_owner,
+)
+from ummanu.cli import main
+from ummanu.dispatch.po_cards import advance_po_card
+from ummanu.dispatch.state import attempt_request_id
 from ummanu.sprints import BUDGET_EVENT_TYPES
-from ummanu.tasks import TaskWriter
+from ummanu.tasks import TaskError, TaskReader, TaskWriter
 from ummanu.web import page_assets, pages
 from ummanu.web.app import WebApp
 from ummanu.webproto.errors import OwnerConflict, OwnerEventMissing, RuntimeUnavailable
 from ummanu.webproto.owner_events import OwnerEventLayer
+from ummanu.webproto.reads import _card_value
 
 SPRINT = "sprint:1"
 
@@ -364,8 +379,6 @@ class StayUnreadThroughTheCardTests(unittest.TestCase):
         self.assertIsNone(self.events.of_kind("card_handed_to_owner")[0].read_at)
 
     def test_required_handover_and_completion_refuse_an_unavailable_wait_store(self) -> None:
-        from ummanu.tasks import TaskError
-
         self.events.missing_table = True
         with self.assertRaisesRegex(TaskError, "required owner wait.*retry the same request ID"):
             self.hand_over()
@@ -378,6 +391,212 @@ class StayUnreadThroughTheCardTests(unittest.TestCase):
                                  request_id="complete-1")
         self.assertEqual(self.card["state"], "in_progress")
         self.assertIsNotNone(waiting_owner(self.card))
+
+
+# --- who answered -----------------------------------------------------------------------------
+
+
+class AnswerAuthorshipTests(unittest.TestCase):
+    """Only the owner's own comment is the owner's answer; a relayed one names its relayer and message."""
+
+    MESSAGE = "https://chat.example/m/17?a=1&b=<2>"
+
+    def setUp(self) -> None:
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.tmp = Path(tmp)
+        self.card = decision_card()
+        self.client = OneCardClient(self.card, tmp)
+        self.writer = TaskWriter(self.client, data_dir=tmp)  # type: ignore[arg-type]
+        self.writer.audit = MemoryAudit()
+        self.writer.reader = mock.Mock(show=lambda reference: copy.deepcopy(self.card))
+        self.enterContext(mock.patch("ummanu.tasks._task_number", return_value=1900))
+        self.enterContext(mock.patch("ummanu.board.task_protocol.recovery._task_number", return_value=1900))
+        self.writer.audit.committed["claim"] = {
+            "ref": REF, "kind": "card.started", "event_id": "evt-claim", "occurred_at": "2026-09-26T14:00:00Z",
+            "request_id": attempt_request_id("attempt", "claim", REF),
+        }
+        self.handover = self.writer.handover(
+            role="po", actor="po", reference=REF, to="owner", reason=REASON, request_id="handover-1",
+            po_session="po-origin",
+        )
+        [self.event] = self.client.owner_events.of_kind("card_handed_to_owner")
+
+    def relay(self, **fields: Any) -> dict[str, Any]:
+        call = {"role": "po", "actor": "po", "reference": REF, "handover_event": self.handover["event_id"],
+                "quotation": "Yes, pay it.", "request_id": "relayed-1", **fields}
+        return self.writer.record_owner_answer(**call)
+
+    def comment(self, actor: str, request_id: str = "comment-1") -> dict[str, Any]:
+        return self.writer.comment(
+            role="owner", actor=actor, reference=REF, body="Yes, pay it.", request_id=request_id
+        )
+
+    def advance(self) -> tuple[str, mock.Mock]:
+        """One dispatcher step over the card, and the PO service it would deliver to."""
+        po = mock.Mock()
+        po.request.return_value = po.refused.return_value = po.queued.return_value = None
+        runtime = SimpleNamespace(
+            reader=self.writer.reader, writer=self.writer, audit=self.writer.audit, po=po,
+            owner="dispatcher", save_records=lambda *_: None,
+        )
+        return advance_po_card(runtime, copy.deepcopy(self.card), {}, {}, "attempt")["action"], po
+
+    def delivered_text(self) -> str:
+        action, po = self.advance()
+        self.assertEqual(action, "po-owner-answer-submitted")
+        return str(po.submit.call_args.kwargs["text"])
+
+    def shown(self) -> dict[str, Any]:
+        """The card as `task show` prints it."""
+        row = {"id": 1900, "reference": REF, "title": "The decision", "column_id": 3, "is_active": 1}
+        meta = {"task_type": "decision", **self.card["extensions"]["extra"]}
+        return TaskReader(mock.Mock())._normalize(row, {3: "In progress"}, {}, meta, comments=[])
+
+    def page(self) -> str:
+        return pages.task(
+            {"ref": REF, "card": {"source": None, "value": _card_value(self.shown())}, "project": {},
+             "events": {}, "agents": {}},
+            runs={},
+        )
+
+    def assert_still_waiting(self) -> None:
+        self.assertIsNotNone(waiting_owner(self.card))
+        self.assertIsNone(attention_record(self.card, OWNER_ANSWER))
+        self.assertTrue(self.client.owner_events.rows[self.event.id].unread)
+        action, po = self.advance()
+        self.assertEqual(action, "po-card-waiting-owner")
+        po.submit.assert_not_called()
+
+    def test_an_owner_comment_from_another_actor_leaves_the_card_waiting_for_the_owner(self) -> None:
+        writes, comments = list(self.client.writes), copy.deepcopy(self.card["comments"])
+        for actor in ("po", "assistant", "web", ""):
+            with self.subTest(actor=actor), self.assertRaises(TaskError) as refused:
+                self.comment(actor)
+            self.assertEqual((refused.exception.code, refused.exception.exit_code), ("role_forbidden", 3))
+            self.assertIn("task record-owner-answer", refused.exception.message)
+        self.assertEqual((self.client.writes, self.card["comments"]), (writes, comments))
+        self.assertEqual(owner_answer_event_ids(self.writer.audit.events(REF)), [])
+        self.assert_still_waiting()
+
+    def assert_relay_is_named(self, reference: str | None, said: str) -> None:
+        self.relay(actor="assistant", message_ref=reference)
+
+        answer = attention_record(self.card, OWNER_ANSWER)
+        self.assertEqual((answer["relayed_by"], answer.get("message_ref")), ("assistant", reference))
+        self.assertFalse(self.client.owner_events.rows[self.event.id].unread)
+        for text in (self.card["comments"][-1]["body"], self.delivered_text()):
+            self.assertIn("relayed by assistant", text)
+            self.assertIn(said, text)
+            self.assertIn("Yes, pay it.", text)
+        self.assertEqual(
+            self.shown()["relayed_owner_answer"],
+            {"relayed_by": "assistant", "message_ref": reference, "at": answer["at"]},
+        )
+        self.assertIn("relayed by assistant", self.page())
+
+    def test_a_relayed_answer_names_its_relayer_and_message_wherever_it_is_read(self) -> None:
+        self.assert_relay_is_named(self.MESSAGE, f"from message: {self.MESSAGE}")
+        self.assertIn("https://chat.example/m/17?a=1&amp;b=&lt;2&gt;", self.page())
+
+    def test_a_relayed_answer_without_a_reference_says_that_none_was_given(self) -> None:
+        self.assert_relay_is_named(None, "no message reference was given")
+        self.assertNotIn("message_ref", attention_record(self.card, OWNER_ANSWER))
+
+    def test_the_owners_own_comment_is_nowhere_said_to_be_relayed(self) -> None:
+        self.comment("owner")
+
+        self.assertIsNone(waiting_owner(self.card))
+        self.assertNotIn("relayed_by", attention_record(self.card, OWNER_ANSWER))
+        self.assertNotIn("relayed_owner_answer", self.shown())
+        for text in (self.card["comments"][-1]["body"], self.delivered_text(), self.page()):
+            self.assertNotIn("relayed", text)
+
+    def test_a_relay_with_a_malformed_reference_or_relayer_is_refused_before_any_write(self) -> None:
+        writes = list(self.client.writes)
+        for fields in ({"message_ref": ""}, {"message_ref": "  "}, {"message_ref": "one\ntwo"},
+                       {"actor": ""}, {"actor": "po\n## Production rights"}):
+            with self.subTest(fields=fields), self.assertRaises(TaskError) as refused:
+                self.relay(**fields)
+            self.assertEqual(refused.exception.code, "validation")
+        self.assertEqual(self.client.writes, writes)
+        self.assert_still_waiting()
+
+    def test_a_request_id_owns_its_message_reference(self) -> None:
+        self.relay(message_ref=self.MESSAGE)
+        self.assertTrue(self.relay(message_ref=self.MESSAGE)["replayed"])
+        for other in (None, "another message"):
+            with self.subTest(other=other), self.assertRaises(TaskError) as refused:
+                self.relay(message_ref=other)
+            self.assertEqual(refused.exception.code, "validation")
+
+    def test_answers_stored_without_a_relayer_replay_and_render_as_they_were(self) -> None:
+        digest = hashlib.sha256(b"Yes, pay it.").hexdigest()
+        common = {"ref": REF, "outcome": "success", "occurred_at": "2026-09-26T16:00:00Z"}
+        self.writer.audit.committed["relayed-1"] = {
+            **common, "event_id": "evt-old-relay", "kind": OWNER_ANSWER_RECORDED, "actor": {"role": "po", "id": "po"},
+            "payload": {"handover_event": self.handover["event_id"], "quotation_sha256": digest},
+        }
+        self.writer.audit.committed["comment-1"] = {
+            **common, "event_id": "evt-old-comment", "kind": "commented", "actor": {"role": "owner", "id": "owner"},
+            "payload": {"marker": "owner", "body_sha256": digest},
+        }
+        mark = waiting_owner(self.card)
+        bag = self.card["extensions"]["extra"]
+        for key in ("waiting_owner", "waiting_owner_reason", "waiting_owner_by"):
+            bag.pop(key)
+        bag[OWNER_ANSWER] = json.dumps({
+            "handover_event": self.handover["event_id"], "event_id": "evt-old-relay", "quotation": "Yes, pay it.",
+            "mark": mark, "po_session": "po-origin", "at": "2026-09-26T16:00:00Z", "channel": "conversation",
+        })
+        writes, stored = list(self.client.writes), copy.deepcopy(self.card)
+
+        relayed, commented = self.relay(), self.comment("po")
+
+        self.assertEqual((relayed["replayed"], relayed["event_id"]), (True, "evt-old-relay"))
+        self.assertEqual((commented["replayed"], commented["event_id"]), (True, "evt-old-comment"))
+        self.assertEqual((self.client.writes, self.card), (writes, stored))
+        self.assertNotIn("relayed_owner_answer", self.shown())
+        self.assertNotIn("relayed", self.page())
+        text = self.delivered_text()
+        self.assertIn("## Recorded owner answer\n\n### 2026-09-26T16:00:00Z\n\nYes, pay it.\n", text)
+        self.assertNotIn("relayed", text)
+
+    def run_cli(self, *argv: str) -> tuple[int, str]:
+        body = self.tmp / "answer.md"
+        body.write_text("Yes, pay it.", encoding="utf-8")
+        err = io.StringIO()
+        with (
+            mock.patch.dict(os.environ),
+            mock.patch("ummanu.tasks.TaskWriter", return_value=self.writer),
+            mock.patch("ummanu.task_commands.card_client"),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(err),
+        ):
+            os.environ.pop("BOARD_ACTOR", None)
+            code = main(["task", *argv, "--ref", REF, "--body-file", str(body),
+                         "--instance", str(self.tmp), "--data-dir", str(self.tmp)])
+        return code, err.getvalue()
+
+    def test_the_cli_takes_the_owners_comment_only_under_a_stated_owner_actor(self) -> None:
+        for actor in ((), ("--actor", ""), ("--actor", "po")):
+            with self.subTest(actor=actor):
+                code, err = self.run_cli("comment", "--role", "owner", *actor)
+                self.assertEqual(code, 3)
+                self.assertIn("task record-owner-answer", err)
+        self.assert_still_waiting()
+
+        self.assertEqual(self.run_cli("comment", "--role", "owner", "--actor", "owner")[0], 0)
+
+        self.assertEqual(attention_record(self.card, OWNER_ANSWER)["channel"], "comment")
+
+    def test_the_cli_relays_an_answer_with_its_message_reference(self) -> None:
+        code, err = self.run_cli(
+            "record-owner-answer", "--role", "po", "--actor", "assistant",
+            "--handover-event", self.handover["event_id"], "--message-ref", self.MESSAGE,
+        )
+        self.assertEqual(code, 0, err)
+        answer = attention_record(self.card, OWNER_ANSWER)
+        self.assertEqual((answer["relayed_by"], answer["message_ref"]), ("assistant", self.MESSAGE))
 
 
 # --- the producers ----------------------------------------------------------------------------
@@ -771,16 +990,18 @@ class CardCommentRoleTests(unittest.TestCase):
         )
 
     def test_the_role_follows_the_mark_and_a_replay_keeps_its_first_role(self) -> None:
-        from ummanu.webproto.card_ops import _comment_role
+        from ummanu.webproto.card_ops import _comment_author
 
+        owner, web = ("owner", "owner"), ("po", "web")
         marked = {"ref": REF, "extensions": {"extra": mark_values("2026-09-26T15:00:00Z", REASON, "po")}}
         plain = {"ref": REF, "extensions": {"extra": {}}}
-        self.assertEqual(_comment_role(self.writer(marked), "po", REF, "r-1"), "owner")
-        self.assertEqual(_comment_role(self.writer(plain), "po", REF, "r-1"), "po")
-        self.assertEqual(
-            _comment_role(self.writer(plain, {"payload": {"marker": "owner"}}), "po", REF, "r-1"), "owner"
-        )
-        self.assertEqual(_comment_role(self.writer(marked), "observer", REF, "r-1"), "observer")
+        answered = {"payload": {"marker": "owner"}}
+        self.assertEqual(_comment_author(self.writer(marked), *web, REF, "r-1"), owner)
+        self.assertEqual(_comment_author(self.writer(plain), *web, REF, "r-1"), web)
+        self.assertEqual(_comment_author(self.writer(plain, answered), *web, REF, "r-1"), owner)
+        # A role the caller named itself keeps the caller's actor, for the writer to judge.
+        for role in ("observer", "owner"):
+            self.assertEqual(_comment_author(self.writer(marked), role, "web", REF, "r-1"), (role, "web"))
 
     def test_the_layer_writes_the_owners_comment_through_the_writer(self) -> None:
         from ummanu.webproto.card_ops import CardOperationLayer
@@ -799,7 +1020,12 @@ class CardCommentRoleTests(unittest.TestCase):
                 mock.patch("ummanu.board.task_protocol.recovery._task_number", return_value=1900),
             ):
                 writer.handover(role="po", actor="po", reference=REF, to="owner", reason=REASON, request_id="real-handover")
-                layer.task_comment(request_id="r-1", actor="web", reference=REF, body="Yes, pay it.")
+                first = layer.task_comment(request_id="r-1", actor="web", reference=REF, body="Yes, pay it.")
+                writes = list(client.writes)
+                again = layer.task_comment(request_id="r-1", actor="web", reference=REF, body="Yes, pay it.")
+        self.assertEqual((again["result"]["replayed"], again["event_id"]), (True, first["event_id"]))
+        self.assertEqual(client.writes, writes)
+        self.assertIsNone(waiting_owner(card))
         self.assertEqual(card["comments"][-1]["body"], "[owner]\nYes, pay it.")
         event = writer.audit.committed_event("r-1")
         self.assertEqual(event["actor"], {"role": "owner", "id": "owner"})
@@ -817,11 +1043,6 @@ class OwnerEventsCliTests(unittest.TestCase):
     """`ummanu owner-events list`: the list page's read, through the read role, marking nothing."""
 
     def run_cli(self, *argv: str, store: Any) -> tuple[int, str, str]:
-        import contextlib
-        import io
-
-        from ummanu.cli import main
-
         out, err = io.StringIO(), io.StringIO()
         with (
             mock.patch.object(owner_events.OwnerEventStore, "for_instance", return_value=store) as opened,
@@ -847,8 +1068,6 @@ class OwnerEventsCliTests(unittest.TestCase):
         self.assertEqual(store.unread_count(), 2)
         code, out, _err = self.run_cli("--json", "--unread", store=store)
         self.assertEqual(code, 0)
-        import json
-
         document = json.loads(out)
         self.assertEqual((document["unread"], [event["kind"] for event in document["events"]]),
                          (2, ["card_handed_to_owner", "sprint_closed"]))
@@ -923,8 +1142,6 @@ class OwnerCheckpointTests(unittest.TestCase):
                 require_owner_parity(rows, changed)
 
     def test_secret_scan_decodes_json_escaped_text_and_dedup_with_safe_field_diagnostic(self):
-        import json
-
         from ummanu.runtime.redact import redact
 
         for field in ("text", "dedup_key"):

@@ -109,9 +109,11 @@ The card stays In progress with a visible `waiting_owner` mark and an unanswered
 Save the returned `event_id`. When the owner answers in this conversation, record their verbatim
 quotation in a file and settle that specific handover:
 
-    python3 -P -m ummanu task record-owner-answer --ref <card> --role po --handover-event <event_id> --body-file <quotation-file> --request-id <new-id>
+    python3 -P -m ummanu task record-owner-answer --ref <card> --role po --handover-event <event_id> --body-file <quotation-file> --message-ref <reference> --request-id <new-id>
 
-A genuine owner card comment is the other answer path. Both clear owner attention before completion
+`--message-ref` is one line naming the owner's message; leave it out when there is none. Never write a
+comment with role `owner`: that role is the owner's own and refuses every other actor.
+The owner's own card comment is the other answer path. Both clear owner attention before completion
 and deliver the recorded answer to the handover's PO session once. Complete the card with
 `task complete` in that turn. Ending the turn without completion or a new unanswered handover returns
 the unfinished card to the observer through Blocked. A new unresolved question requires another explicit handover with a

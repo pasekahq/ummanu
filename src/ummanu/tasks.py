@@ -90,6 +90,8 @@ from ummanu.board.owner_handover import (
     owner_answer_event_ids,
     owner_comments_since_handover,
     po_episode,
+    relay_line,
+    relayed_owner_answer,
     render_handover_comment,
     waiting_owner,
 )
@@ -611,6 +613,8 @@ class TaskReader:
             # The owner's turn is shown where a reader looks first, not only in the bag.
             if (mark := waiting_owner(result)) is not None:
                 result["waiting_owner"] = mark
+            if (relayed := relayed_owner_answer(result)) is not None:
+                result["relayed_owner_answer"] = relayed
             if (production := card_production(result)) is not None:
                 result["touches_production"] = production
         if (estimate := estimate_view(result)) is not None:
@@ -720,13 +724,21 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
     ) -> dict[str, Any]:
         """One role comment on a card.
 
-        The owner is not a board role: it comments on any card, always as actor `owner`, and a comment on
-        a card waiting for the owner is stored as the answer to its handover. On a sprint-reserved
-        project, roles other than po, observer, dispatcher and owner comment only on their own card: an
-        executor on a card of the holding sprint, the steward on its report.
+        The owner is not a board role: it comments on any card, only as actor `owner`, and a comment on a
+        card waiting for the owner is stored as the answer to its handover. Another actor under role `owner`
+        gets only the replay of an already committed request. On a sprint-reserved project, roles other
+        than po, observer, dispatcher and owner comment only on their own card: an executor on a card of
+        the holding sprint, the steward on its report.
         """
         if str(role) == OWNER_ROLE:
-            role, actor = OWNER_ROLE, OWNER_ROLE
+            role = OWNER_ROLE
+            if actor != OWNER_ROLE and (not request_id or self.audit.committed_event(request_id) is None):
+                raise TaskError(
+                    "role_forbidden",
+                    "a comment with role owner is the owner's own and needs --actor owner; pass on the owner's "
+                    "words with `task record-owner-answer`",
+                    3,
+                )
         else:
             role = self._role(role, COMMENT_ROLES, actor=actor)
         # Fixed before staging so the answer can name its own audit event.
@@ -775,8 +787,16 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
         )
 
     def _store_owner_answer(
-        self, task: dict[str, Any], handover: Any, quotation: str, occurrence: Any, *, comments: Any = None
+        self,
+        task: dict[str, Any],
+        handover: Any,
+        quotation: str,
+        occurrence: Any,
+        *,
+        comments: Any = None,
+        relay: dict[str, str] | None = None,
     ) -> None:
+        """Store the answer and settle its handover; `relay` holds the fields only a relayed answer has."""
         mark = waiting_owner(task)
         if not quotation.strip():
             raise TaskError("empty_owner_answer", "empty owner comment is not an answer", 2)
@@ -798,6 +818,7 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
             "po_session": (handover.get("payload") or {}).get(PO_SESSION_KEY, ""),
             "at": occurrence["occurred_at"],
             "channel": "comment" if occurrence["kind"] == "commented" else "conversation",
+            **(relay or {}),
         }
         if comments is not None:
             answer["comments"] = comments
@@ -816,15 +837,31 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
         reference: str,
         handover_event: str,
         quotation: str,
+        message_ref: str | None = None,
         request_id: str | None = None,
     ) -> dict[str, Any]:
-        """PO records a verbatim conversation answer to one handover; it grants nothing itself."""
+        """PO relays the owner's verbatim answer to one handover; it grants nothing itself.
+
+        The answer names `actor` as its relayer and `message_ref`, when given, as the owner's message.
+        """
         role = self._role(role, {Role.PO}, actor=actor)
+        if len(actor.strip().splitlines()) != 1:
+            raise TaskError("validation", "a relayed answer needs its recording actor on one line", 2)
+        relay = {"relayed_by": actor.strip()}
+        if message_ref is not None:
+            message_ref = self._redact_for_board(message_ref).strip()
+            if len(message_ref.splitlines()) != 1:
+                raise TaskError("validation", "a message reference is one non-empty line", 2)
+            relay["message_ref"] = message_ref
         quotation = self._redact_for_board(quotation)
         if not quotation.strip() or not handover_event.strip():
             raise TaskError("validation", "answer needs a non-empty owner quotation and handover event ID", 2)
         request_id = request_id or str(uuid.uuid4())
-        identity = {"handover_event": handover_event, "quotation_sha256": _digest(quotation)}
+        payload = {"handover_event": handover_event, "quotation_sha256": _digest(quotation)}
+        # None matches a record without a reference, so adding or dropping one is another payload.
+        identity = {**payload, "message_ref": message_ref}
+        if message_ref is not None:
+            payload["message_ref"] = message_ref
 
         def mutation(task: dict[str, Any]) -> None:
             events = self.audit.events(reference)
@@ -845,16 +882,19 @@ class TaskWriter(TaskCreationMixin, DispatcherTaskWrites, SprintGuardMixin, Reco
                 or handover["event_id"] != handover_event
             ):
                 raise TaskError("validation", "answer must name this card's current handover", 2)
-            self._store_owner_answer(task, handover, quotation, self.audit.pending_event(request_id))
+            self._store_owner_answer(
+                task, handover, quotation, self.audit.pending_event(request_id), relay=relay
+            )
             self.client.call(
                 "createComment",
                 task_id=_task_number(task),
                 user_id=0,
-                content=f"[po]\n[owner-answer:{handover_event}]\n\n{quotation}",
+                content=f"[po]\n[owner-answer:{handover_event}]\n"
+                f"{relay_line(relay['relayed_by'], message_ref)}\n\n{quotation}",
             )
 
         return self._write(
-            OWNER_ANSWER_RECORDED, role, actor, reference, request_id, identity, mutation, identity=identity
+            OWNER_ANSWER_RECORDED, role, actor, reference, request_id, payload, mutation, identity=identity
         )
 
     def accept_owner_comment(self, *, actor: str, reference: str, event_id: str) -> dict[str, Any]:

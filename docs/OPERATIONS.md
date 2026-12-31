@@ -974,8 +974,8 @@ decision card is cut. Otherwise the card is not Blocked. What you see:
 
 What you do with a card handed to you: tell the PO in its session (it records your words with `ummanu sprint
 record-owner-decisions`), or answer on the decision card as the owner (the card page's comment form, or
-`ummanu task comment --ref <decision card> --role owner --body-file ANSWER.md`) holding exactly one of these
-two lines, in any case, with anything else you want to say around it:
+`ummanu task comment --ref <decision card> --role owner --actor owner --body-file ANSWER.md`) holding exactly
+one of these two lines, in any case, with anything else you want to say around it:
 
 ```text
 e2e budget: raise <N>

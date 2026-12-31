@@ -326,7 +326,7 @@ class OwnerCommentTests(WriterFixture):
             self.card.update(document)
             with self.subTest(kind=document["type"]):
                 answer = self.writer.comment(
-                    role="owner", actor="somebody", reference=REF, body="Yes, use the company card.",
+                    role="owner", actor="owner", reference=REF, body="Yes, use the company card.",
                     request_id=f"owner-{document['type']}",
                 )
                 self.assertEqual(answer["action"], "commented")
@@ -381,7 +381,7 @@ class OwnerCommentTests(WriterFixture):
                 handle.write(REASON)
             base = ["--instance", tmp, "--data-dir", tmp]
             codes = [
-                main(["task", "comment", "--ref", REF, "--role", "owner", "--body-file", body, *base]),
+                main(["task", "comment", "--ref", REF, "--role", "owner", "--actor", "owner", "--body-file", body, *base]),
                 main(["task", "report", "--ref", REF, "--role", "owner", "--kind", "done", "--body-file", body, *base]),
                 main(["task", "handover", "--ref", REF, "--role", "po", "--to", "owner", "--reason", REASON,
                       "--request-id", "h-1", *base]),
@@ -390,7 +390,8 @@ class OwnerCommentTests(WriterFixture):
                 main(["task", "handover", "--ref", REF, "--role", "po", "--to", "owner", *base]),
             ]
         self.assertEqual(codes, [0, 2, 0, 0, 2, 2])
-        self.assertEqual(writer.return_value.comment.call_args.kwargs["role"], "owner")
+        comment = writer.return_value.comment.call_args.kwargs
+        self.assertEqual((comment["role"], comment["actor"]), ("owner", "owner"))
         first, second = (call.kwargs for call in writer.return_value.handover.call_args_list)
         self.assertEqual(
             (first["reference"], first["to"], first["reason"], first["request_id"], first["role"]),
@@ -408,12 +409,12 @@ class OwnerCommentTests(WriterFixture):
             body = Path(tmp) / "answer.md"
             body.write_text("Use standing decision refusal-1.\n", encoding="utf-8")
             code = main(["task", "record-owner-answer", "--ref", REF, "--role", "po",
-                         "--handover-event", "epoch-1", "--body-file", str(body),
+                         "--handover-event", "epoch-1", "--body-file", str(body), "--message-ref", "message-7",
                          "--request-id", "answer-1", "--instance", tmp, "--data-dir", tmp])
         self.assertEqual(code, 0)
         call = writer.return_value.record_owner_answer.call_args.kwargs
-        self.assertEqual((call["role"], call["reference"], call["handover_event"], call["quotation"], call["request_id"]),
-                         ("po", REF, "epoch-1", "Use standing decision refusal-1.\n", "answer-1"))
+        self.assertEqual((call["role"], call["reference"], call["handover_event"], call["quotation"], call["message_ref"], call["request_id"]),
+                         ("po", REF, "epoch-1", "Use standing decision refusal-1.\n", "message-7", "answer-1"))
 
 
 class EscalationTests(WriterFixture):

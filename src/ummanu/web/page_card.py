@@ -113,7 +113,7 @@ def task(snapshot: dict[str, Any], *, runs: dict[str, Any], sessions: dict[str, 
             *_card_blocks(value, sessions),
             _panel(
                 # A handed card's comment is written as the owner's and reaches the PO
-                # (`card_ops._comment_role`).
+                # (`card_ops._comment_author`).
                 "Answer the PO as the owner" if handed else "Tell the head working this card",
                 _comment_form(
                     f"/api/tasks/{quote(ref)}/comment",
@@ -374,6 +374,13 @@ def _card(card: dict[str, Any] | None, project: dict[str, Any]) -> str:
             f"at {_or_dash(handed.get('since'))})</span>"
         )
         rows.append(["handed to the owner", said])
+    relayed = card.get("relayed_owner_answer")
+    if isinstance(relayed, dict):
+        said = (
+            f"relayed by {_or_dash(relayed['relayed_by'])} from message {_or_dash(relayed['message_ref'])} "
+            f'<span class="age">(at {_or_dash(relayed["at"])})</span>'
+        )
+        rows.append(["owner's answer", said])
     return _props(rows)
 
 

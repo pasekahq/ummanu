@@ -35,6 +35,24 @@ def attention_record(task: Mapping[str, Any], key: str) -> dict[str, Any] | None
     return value if isinstance(value, dict) else None
 
 
+def relayed_owner_answer(task: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Who relayed the card's recorded answer and from which message, or None when nothing says it was."""
+    answer = attention_record(task, OWNER_ANSWER)
+    if answer is None or "relayed_by" not in answer:
+        return None
+    return {
+        "relayed_by": answer["relayed_by"],
+        "message_ref": answer.get("message_ref"),
+        "at": answer["at"],
+    }
+
+
+def relay_line(relayed_by: str, message_ref: str | None) -> str:
+    """The one line that marks a quoted owner answer as relayed."""
+    source = f" from message: {message_ref}" if message_ref else "; no message reference was given"
+    return f"The owner's answer, relayed by {relayed_by}{source}"
+
+
 def current_handover(events: Iterable[Mapping[str, Any]]) -> Mapping[str, Any] | None:
     found = None
     for event in events:
@@ -54,7 +72,7 @@ def po_episode(events: Iterable[Mapping[str, Any]]) -> Mapping[str, Any] | None:
 
 #: The one recipient a card is handed to.
 OWNER = "owner"
-#: The comment role, and actor, of the owner's answer on a card (`task comment --role owner`).
+#: The comment role, and the only actor it admits, of the owner's own answer on a card.
 OWNER_ROLE = "owner"
 #: The first content line of the PO comment `task handover` writes.
 HANDOVER_MARKER = "handover:owner"
@@ -157,6 +175,8 @@ __all__ = [
     "owner_answer_event_ids",
     "owner_comments_since_handover",
     "po_episode",
+    "relay_line",
+    "relayed_owner_answer",
     "render_handover_comment",
     "waiting_owner",
 ]

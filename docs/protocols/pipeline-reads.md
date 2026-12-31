@@ -30,7 +30,8 @@ cursor, and its result: the worker's
 `report:done` / `report:blocked` (with classification), the reviewer's `review:green` / `review:red`, the
 observer's `decision:*`, and the latest of them, marked `terminal` when the card is Done. `card.value`
 also carries the card's `origin` ([PO delegation](po.md#po-delegation), with its `returns`), `wait`
-([Wait cards](tasks.md#wait-cards)) and `e2e` ([The e2e stage](e2e.md#the-e2e-stage)) blocks as `task show` gives them,
+([Wait cards](tasks.md#wait-cards)), `e2e` ([The e2e stage](e2e.md#the-e2e-stage)) and `relayed_owner_answer`
+([Handover to the owner](tasks.md#handover-to-the-owner)) blocks as `task show` gives them,
 each null for a card without one, and `review_required`, the card's stored review choice; the card
 page shows a `no review` chip when it is `false`.
 
