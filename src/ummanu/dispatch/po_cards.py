@@ -36,7 +36,6 @@ from ummanu.board.owner_handover import (
     OWNER_ANSWER,
     attention_record,
     owner_answer_event_ids,
-    po_episode,
     relay_line,
     relayed_owner_answer,
     waiting_owner,
@@ -50,10 +49,11 @@ from ummanu.board.production_rights import (
     touches_production,
 )
 from ummanu.board.terminal_taxonomy import normalize_terminal_taxonomy
+from ummanu.dispatch.card_episode import current_episode, po_card_ended
 from ummanu.dispatch.helpers import _worker_id, safe_one_line
 from ummanu.dispatch.origin_returns import record_return_state, succeed_origin
 from ummanu.dispatch.po_delivery import DISPATCHER_SOURCE, SUCCESSORS_PER_TICK, open_successor
-from ummanu.dispatch.po_executor import awaits_client
+from ummanu.dispatch.po_executor import PO_WAITING_CLIENT, awaits_client
 from ummanu.dispatch.state import (
     DispatcherRecord,
     PoSubmission,
@@ -95,8 +95,6 @@ PO_HANDOVER_ACTION = "po-handover"
 PO_BLOCKED_ACTION = "po-card-blocked"
 #: The follow-up input carrying the owner's answer: `dispatcher-po-owner-answer-<card>-<event id>`.
 PO_OWNER_ANSWER_ACTION = "po-owner-answer"
-#: The tick outcome of a card left for the external client.
-PO_WAITING_CLIENT = "po-card-waiting-client"
 #: Service refusal codes that say nothing about the request: it is repeated, never failed.
 _UNANSWERED_CODES = frozenset({"unavailable", "outcome_unknown"})
 #: `PoSubmission.session_outcome` of an out-of-sprint card: the session of the PO turn that cut it.
@@ -783,12 +781,7 @@ def _episode_outcome(
     """
     ref = task["ref"]
     current = runtime.reader.show(ref)
-    superseded = getattr(runtime.writer, "_card_superseded", None)
-    if (
-        current.get("closed")
-        or current.get("state") != CardState.IN_PROGRESS
-        or (superseded is not None and superseded(ref))
-    ):
+    if po_card_ended(runtime, current):
         records.pop(ref, None)
         runtime.save_records(payload, records)
         return _closed(current, record.attempt_id, record)
@@ -805,11 +798,7 @@ def _episode_outcome(
             else _episode_outcome(runtime, current, record, records, payload)
         )
     submission = record.po_submission
-    episode = (
-        {"event_id": answer["event_id"], "occurred_at": answer["at"]}
-        if answer
-        else po_episode(runtime.audit.events(ref))
-    )
+    episode = current_episode(runtime, current)
     request_id = owner_answer_request_id(ref, answer["event_id"]) if answer else submission.submit_request_id
     turn = None
     try:
@@ -830,7 +819,7 @@ def _episode_outcome(
             "reason": f"the PO store did not answer for the card's turn: {exc}",
         }
     latest = runtime.reader.show(ref)
-    if latest != current or (superseded is not None and superseded(ref)):
+    if latest != current or po_card_ended(runtime, latest):
         return _episode_outcome(runtime, current, record, records, payload)
     if known is not None or queued is not None:
         delivery = known if known is not None else queued
@@ -1256,7 +1245,6 @@ __all__ = [
     "PO_SUBMITTED",
     "PO_SUBMITTING",
     "PO_SUBMIT_ACTION",
-    "PO_WAITING_CLIENT",
     "PoChannel",
     "ServicePoChannel",
     "advance_po_card",

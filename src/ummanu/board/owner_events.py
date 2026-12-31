@@ -46,6 +46,7 @@ PO_CARD_ESCALATED = "po_card_escalated"
 PO_SESSION_MOVED = "po_session_moved"
 PO_SESSION_MOVED_ACCOUNT = "po_session_moved_account"
 SPRINT_STALLED = "sprint_stalled"
+PO_QUESTION_WAITING = "po_question_waiting"
 
 #: Every kind and its class, as the CHECKs `owner_event_kind_in_vocabulary` and
 #: `owner_event_class_follows_kind` (board/schema.py). A new kind joins here and in a migration together.
@@ -62,6 +63,7 @@ KIND_CLASS: dict[str, str] = {
     PROVIDER_RED: NOTICE,
     PO_SESSION_MOVED: NOTICE,
     SPRINT_STALLED: STALL,
+    PO_QUESTION_WAITING: NOTICE,
     "card_waits_for_person": NOTICE,
     "e2e_budget_spent": NOTICE,
     "e2e_after_merge": NOTICE,
@@ -636,6 +638,7 @@ __all__ = [
     "NEEDS_OWNER_KINDS",
     "NOTICE",
     "PO_CARD_ESCALATED",
+    "PO_QUESTION_WAITING",
     "PO_SESSION_MOVED",
     "PO_SESSION_MOVED_ACCOUNT",
     "PROVIDER_RED",

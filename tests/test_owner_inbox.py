@@ -19,10 +19,12 @@ from unittest import mock
 
 from tests.owner_event_fakes import FakeOwnerEvents
 from tests.owner_inbox_fakes import RELAY, FakeInbox, StoreAnswer
+from tests.po_card_fakes import DECISION_BODY, REF, OneCardBoard, SprintView, card
 from ummanu.board.owner_events import PO_SESSION_MOVED_ACCOUNT, OwnerEvent, OwnerEventsUnavailable
 from ummanu.cli import main as cli_main
 from ummanu.config import validate
 from ummanu.dispatch import owner_inbox, production
+from ummanu.dispatch.claim import claim_ready_task
 from ummanu.dispatch.host import CommandHostRuntime
 from ummanu.dispatch.owner_inbox import (
     OwnerInboxConfig,
@@ -32,6 +34,7 @@ from ummanu.dispatch.owner_inbox import (
     owner_inbox_config,
     publish_owner_events,
 )
+from ummanu.dispatch.po_executor import po_channel
 
 INSTANCE = {
     "version": 1,
@@ -395,20 +398,8 @@ class VisibilityTests(PublisherCase):
 
 
 class TickTests(PublisherCase):
-    def test_a_failed_step_degrades_the_production_tick_and_its_state_is_saved(self) -> None:
-        (self.dir / "dispatcher").mkdir()
-        host = mock.Mock(spec=CommandHostRuntime)
-        host.mode = "real"
-        host.committing.side_effect = lambda flush: contextlib.nullcontext()
-        state = production.ProductionState(self.dir)
-        state.save({"version": 1, owner_inbox.STATE_KEY: {"cursor": 3, "pending": 0}})
-        self.store.failing = OwnerEventsUnavailable("the board store did not answer")
-        runtime = SimpleNamespace(
-            data_dir=self.dir, owner="unit-test", production_state=state, host=host,
-            reader=mock.Mock(**{"list.return_value": []}, client=self.store),
-            cleanup=mock.Mock(**{"replay.return_value": []}),
-            pause=mock.Mock(**{"summary.return_value": {"paused": False, "mode": ""}}), owner_inbox=self.config,
-        )
+    def stub_steps(self, **results: Any) -> None:
+        """Every tick step before the owner event steps answers nothing, or its value in `results`."""
         seams = {
             "attempt_accounting.publish_pending_attempt_usage": [],
             "attempt_accounting.publish_pending_attempt_outcomes": [],
@@ -425,8 +416,24 @@ class TickTests(PublisherCase):
             "reconcile_github_issue_claims": [],
             "reconcile_origin_returns": [],
         }
-        for name, value in seams.items():
+        for name, value in {**seams, **results}.items():
             self.enterContext(mock.patch("ummanu.dispatch.production." + name, return_value=value))
+
+    def test_a_failed_step_degrades_the_production_tick_and_its_state_is_saved(self) -> None:
+        (self.dir / "dispatcher").mkdir()
+        host = mock.Mock(spec=CommandHostRuntime)
+        host.mode = "real"
+        host.committing.side_effect = lambda flush: contextlib.nullcontext()
+        state = production.ProductionState(self.dir)
+        state.save({"version": 1, owner_inbox.STATE_KEY: {"cursor": 3, "pending": 0}})
+        self.store.failing = OwnerEventsUnavailable("the board store did not answer")
+        runtime = SimpleNamespace(
+            data_dir=self.dir, owner="unit-test", production_state=state, host=host,
+            reader=mock.Mock(**{"list.return_value": []}, client=self.store),
+            cleanup=mock.Mock(**{"replay.return_value": []}),
+            pause=mock.Mock(**{"summary.return_value": {"paused": False, "mode": ""}}), owner_inbox=self.config,
+        )
+        self.stub_steps()
 
         result = production.production_tick(runtime)
 
@@ -434,6 +441,43 @@ class TickTests(PublisherCase):
         self.assertEqual([(action["step"], action["status"]) for action in result["actions"]],
                          [("owner-inbox", "degraded")])
         self.assertEqual(state.load()[owner_inbox.STATE_KEY]["cursor"], 3)
+
+    def test_a_new_question_is_sent_in_the_tick_that_claims_its_card_and_read_after_its_completion_in_a_freeze(self) -> None:
+        (self.dir / "dispatcher").mkdir()
+        host = mock.Mock(spec=CommandHostRuntime)
+        host.mode = "real"
+        host.committing.side_effect = lambda flush: contextlib.nullcontext()
+        state = production.ProductionState(self.dir)
+        state.save({"version": 1, owner_inbox.STATE_KEY: {"cursor": 0, "pending": 0}})
+        board = OneCardBoard(card())
+        board.client = self.store
+        pause = {"paused": False, "mode": ""}
+        runtime = SimpleNamespace(
+            data_dir=self.dir, owner="unit-test", production_state=state, host=host,
+            reader=board, writer=board, audit=board, sprints=SprintView([]),
+            po=po_channel(
+                {"po": {"executor": "external"}},
+                mock.Mock(**{"request.return_value": None, "queued.return_value": None, "refused.return_value": None}),
+            ),
+            save_records=lambda payload, records: None,
+            cleanup=mock.Mock(**{"replay.return_value": []}),
+            pause=mock.Mock(**{"summary.return_value": pause, "load.return_value": {}}), owner_inbox=self.config,
+        )
+        self.stub_steps(_production_claim_ready=claim_ready_task(runtime, board.show(REF), {}, {}, "attempt-1"))
+
+        production.production_tick(runtime)
+
+        [message] = [json.loads(line) for line in self.received()]
+        self.assertTrue(message["payload"].startswith(f"ummanu po_question_waiting {REF}\n"))
+        self.assertIn("The decision to take", message["payload"])
+        self.assertEqual(message["kind"], "task_blocked")
+
+        board.complete_as_po("decision", DECISION_BODY)
+        pause.update(paused=True, mode="freeze")
+        with mock.patch.object(production, "retry_pending_observer_stops", return_value=[]):
+            production.production_tick(runtime)
+
+        self.assertEqual(self.store.unread_count(), 0)
 
     def test_a_frozen_tick_sends_new_events_and_its_state_keeps_the_cursor(self) -> None:
         (self.dir / "dispatcher").mkdir()

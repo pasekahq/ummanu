@@ -948,7 +948,7 @@ class OwnerEvent(Base):
             "kind IN ('card_handed_to_owner','steward_needs_human','sprint_closed','sprint_stopped',"
             "'budget_signal','observer_dead','head_dead','po_turn_failed','provider_red',"
             "'delegated_card_settled','e2e_budget_spent','e2e_after_merge','card_waits_for_person','po_card_escalated',"
-            "'po_session_moved','po_session_moved_account','sprint_stalled')",
+            "'po_session_moved','po_session_moved_account','sprint_stalled','po_question_waiting')",
             name="owner_event_kind_in_vocabulary",
         ),
         sa.CheckConstraint(
