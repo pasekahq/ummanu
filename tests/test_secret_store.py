@@ -1,3 +1,4 @@
+import argparse
 import base64
 import contextlib
 import copy
@@ -47,6 +48,8 @@ from ummanu.secret_store import (
     store_revision,
 )
 from ummanu.secret_words import RECOVERY_WORDS
+from ummanu.webfront import commands as webfront_commands
+from ummanu.webfront.caddyfile import HASH_SECRET_ID, PASSWORD_SECRET_ID, SESSION_SECRET_ID
 
 # Scrypt at the production work factor costs about a tenth of a second per call;
 # a test that initializes a store in every setUp would spend most of its time
@@ -154,9 +157,15 @@ class InitCase(SecretStoreCase):
 
     def test_init_refuses_when_any_part_of_a_store_remains(self) -> None:
         self.initialize()
-        set_secret(self.instance_dir, secret_id="a.token", value=b"v", scope="installation", purpose="p", actor="t")
+        set_secret(
+            self.instance_dir, secret_id="a.token", value=b"v", scope="installation", purpose="p", actor="t"
+        )
         secrets = self.instance_dir / "secrets"
-        for lost in ((CATALOG_NAME, KEY_PARAMS_NAME), (KEY_PARAMS_NAME,), (CATALOG_NAME, KEY_PARAMS_NAME, KEY_NAME)):
+        for lost in (
+            (CATALOG_NAME, KEY_PARAMS_NAME),
+            (KEY_PARAMS_NAME,),
+            (CATALOG_NAME, KEY_PARAMS_NAME, KEY_NAME),
+        ):
             with self.subTest(lost=lost):
                 kept = {name: (secrets / name).read_bytes() for name in lost}
                 for name in lost:
@@ -164,7 +173,10 @@ class InitCase(SecretStoreCase):
                 before = self.store_state()
                 with self.assertRaises(SecretStoreStateError) as caught:
                     initialize_store(self.instance_dir, phrase=self.phrase, actor="tester")
-                self.assertIn(f"incomplete: {', '.join(f'secrets/{n}' for n in lost if n != KEY_NAME)}", str(caught.exception))
+                self.assertIn(
+                    f"incomplete: {', '.join(f'secrets/{n}' for n in lost if n != KEY_NAME)}",
+                    str(caught.exception),
+                )
                 self.assertEqual(self.store_state(), before)
                 finding = " ".join(secret_store.store_findings(self.instance_dir))
                 self.assertNotIn("secret init", finding)
@@ -375,6 +387,43 @@ class RoundTripCase(SecretStoreCase):
             ],
         )
         self.assertEqual(read_secret(self.instance_dir, "openrouter.api-token"), b"sk-live-value")
+
+    def test_setting_an_env_bound_secret_refuses_a_value_with_a_newline(self) -> None:
+        before = self.store_state()
+        for materialize in ({"target": "runtime-env"}, {"target": "file", "path": "services.env"}):
+            with self.subTest(materialize=materialize):
+                with self.assertRaises(SecretStoreValidationError) as caught:
+                    set_secret(
+                        self.instance_dir,
+                        secret_id="service.token",
+                        value=b"token-value\n",
+                        scope="installation",
+                        purpose="service credential",
+                        actor="tester",
+                        environment="SERVICE_TOKEN",
+                        materialize=materialize,
+                    )
+                # The refusal names the likely cause and the way to write the value without it.
+                self.assertIn("contains a newline", str(caught.exception))
+                self.assertIn("printf '%s'", str(caught.exception))
+        # Nothing was stored by either refused request.
+        self.assertEqual(self.changed_since(before), [])
+        self.assertEqual(list_secrets(self.instance_dir), ())
+
+    def test_an_env_bound_secret_keeps_refusing_the_newline_across_value_kinds(self) -> None:
+        for value in (b"value\n", b"line-one\nline-two", b"carriage\r-return", b"nul\x00byte"):
+            with self.subTest(value=value), self.assertRaises(SecretStoreValidationError):
+                set_secret(
+                    self.instance_dir,
+                    secret_id="service.token",
+                    value=value,
+                    scope="installation",
+                    purpose="service credential",
+                    actor="tester",
+                    environment="SERVICE_TOKEN",
+                    materialize={"target": "runtime-env"},
+                )
+        self.assertEqual(list_secrets(self.instance_dir), ())
 
     def test_rotating_a_value_without_flags_keeps_the_stored_binding(self) -> None:
         set_secret(
@@ -944,15 +993,11 @@ class RuntimeEnvRoundTripTests(EnvStoreCase):
         self.do_import()
         secret_store.materialize_secrets(self.instance_dir)
         before = self.target.read_bytes()
-        secret_store.set_secret(
-            self.instance_dir,
-            secret_id="example_url",
-            value=b'"unclosed-sentinel',
-            scope="installation",
-            purpose="synthetic configuration",
-            environment="EXAMPLE_URL",
-            materialize={"target": "runtime-env", "order": 0},
-            actor="tester",
+        # A value `set` would refuse today, sealed into a store from before that check.
+        key = load_installation_key(self.instance_dir)
+        envelope = secret_store.seal_value(key, "example_url", b'"unclosed-sentinel')
+        secret_store.value_path(self.instance_dir, "example_url").write_text(
+            json.dumps(envelope, indent=2, sort_keys=True) + "\n", encoding="utf-8"
         )
         with self.assertRaises(secret_store.SecretStoreValidationError) as caught:
             secret_store.materialize_secrets(self.instance_dir)
@@ -1213,8 +1258,14 @@ class RemoveCase(EnvStoreCase):
     def test_a_path_or_override_that_cannot_be_used_hides_no_leftover_and_blocks_no_removal(self) -> None:
         def store(secret_id: str, path: str) -> None:
             set_secret(
-                self.instance_dir, secret_id=secret_id, value=b"v", scope="installation", purpose="p", actor="t",
-                environment=secret_id.upper(), materialize={"target": "file", "path": path},
+                self.instance_dir,
+                secret_id=secret_id,
+                value=b"v",
+                scope="installation",
+                purpose="p",
+                actor="t",
+                environment=secret_id.upper(),
+                materialize={"target": "file", "path": path},
             )
 
         store("only", "only.env")
@@ -1236,8 +1287,14 @@ class RemoveCase(EnvStoreCase):
     def test_a_file_that_cannot_be_inspected_is_named_and_removal_goes_on(self) -> None:
         for secret_id, path in (("far", "/far/x.env"), ("near", "near.env")):
             set_secret(
-                self.instance_dir, secret_id=secret_id, value=b"v", scope="installation", purpose="p", actor="t",
-                environment=secret_id.upper(), materialize={"target": "file", "path": path},
+                self.instance_dir,
+                secret_id=secret_id,
+                value=b"v",
+                scope="installation",
+                purpose="p",
+                actor="t",
+                environment=secret_id.upper(),
+                materialize={"target": "file", "path": path},
             )
         (self.instance_dir / "near.env").write_text("NEAR=v\n", encoding="utf-8")
         with mock.patch.dict(os.environ, {"UMMANU_RUNTIME_ENV_FILE": "~no-such-user-here/r.env"}):
@@ -1258,8 +1315,14 @@ class RemoveCase(EnvStoreCase):
         own = self.instance_dir / "runtime.env"
         own.write_text(LIVE_RUNTIME_ENV, encoding="utf-8")
         set_secret(
-            self.instance_dir, secret_id="a", value=b"v", scope="installation", purpose="p", actor="t",
-            environment="A", materialize={"target": "file", "path": "runtime.env"},
+            self.instance_dir,
+            secret_id="a",
+            value=b"v",
+            scope="installation",
+            purpose="p",
+            actor="t",
+            environment="A",
+            materialize={"target": "file", "path": "runtime.env"},
         )
         with self.assertRaisesRegex(SecretStoreStateError, "still holds other secrets"):
             remove_secret(self.instance_dir, secret_id="a", actor="t", delete_file=True)
@@ -1267,8 +1330,14 @@ class RemoveCase(EnvStoreCase):
 
     def test_no_file_of_the_store_is_written_named_or_deleted_as_a_target(self) -> None:
         set_secret(
-            self.instance_dir, secret_id="bad", value=b"v", scope="installation", purpose="p", actor="t",
-            environment="BAD", materialize={"target": "file", "path": f"secrets/{KEY_NAME}"},
+            self.instance_dir,
+            secret_id="bad",
+            value=b"v",
+            scope="installation",
+            purpose="p",
+            actor="t",
+            environment="BAD",
+            materialize={"target": "file", "path": f"secrets/{KEY_NAME}"},
         )
         before = self.store_state()
         with self.assertRaisesRegex(SecretStoreStateError, "file of the secret store"):
@@ -1282,8 +1351,14 @@ class RemoveCase(EnvStoreCase):
     def test_two_spellings_of_one_file_count_as_one_target(self) -> None:
         for secret_id, path in (("one", "out/x.env"), ("two", "out/../out/x.env")):
             set_secret(
-                self.instance_dir, secret_id=secret_id, value=b"v", scope="installation", purpose="p", actor="t",
-                environment=secret_id.upper(), materialize={"target": "file", "path": path},
+                self.instance_dir,
+                secret_id=secret_id,
+                value=b"v",
+                scope="installation",
+                purpose="p",
+                actor="t",
+                environment=secret_id.upper(),
+                materialize={"target": "file", "path": path},
             )
         secret_store.materialize_secrets(self.instance_dir, target="file")
         with self.assertRaisesRegex(SecretStoreStateError, "still holds other secrets"):
@@ -1490,6 +1565,23 @@ class MaterializeCase(EnvStoreCase):
         )
 
     def test_a_value_with_a_newline_never_becomes_an_env_line(self) -> None:
+        # `set` refuses the combination up front, naming the likely cause.
+        with self.assertRaises(SecretStoreValidationError) as refused:
+            set_secret(
+                self.instance_dir,
+                secret_id="app.key",
+                value=b"-----BEGIN KEY-----\nbody\n",
+                scope="installation",
+                purpose="pem body",
+                environment="APP_KEY",
+                materialize={"target": "runtime-env"},
+                actor="tester",
+            )
+        self.assertIn("newline", str(refused.exception))
+        self.assertFalse(self.target.exists())
+
+        # A value that was stored without a binding and bound afterwards is still refused at
+        # materialization time, and the file is never written.
         set_secret(
             self.instance_dir,
             secret_id="app.key",
@@ -1497,8 +1589,18 @@ class MaterializeCase(EnvStoreCase):
             scope="installation",
             purpose="pem body",
             environment="APP_KEY",
-            materialize={"target": "runtime-env"},
             actor="tester",
+        )
+        catalog = self.catalog()
+        used_orders = [
+            entry["materialize"]["order"] for entry in catalog["secrets"] if entry.get("materialize")
+        ]
+        for entry in catalog["secrets"]:
+            if entry["id"] == "app.key":
+                entry["materialize"] = {"target": "runtime-env", "order": max(used_orders, default=-1) + 1}
+        (self.instance_dir / "secrets" / CATALOG_NAME).write_text(
+            yaml.safe_dump(catalog, sort_keys=True, allow_unicode=True, default_flow_style=False),
+            encoding="utf-8",
         )
         with self.assertRaises(SecretStoreValidationError) as caught:
             materialize_secrets(self.instance_dir)
@@ -1678,7 +1780,9 @@ class ObservabilityCase(SecretStoreCase):
             )
         self.damage("service.api-token")
         secret_store.value_path(self.instance_dir, "service.other").write_text("{", encoding="utf-8")
-        secret_store.value_path(self.instance_dir, "service.nested").write_text("[" * 200_000, encoding="utf-8")
+        secret_store.value_path(self.instance_dir, "service.nested").write_text(
+            "[" * 200_000, encoding="utf-8"
+        )
 
         findings = secret_store.store_findings(self.instance_dir)
 
@@ -1895,6 +1999,53 @@ class SecretCliCase(SecretStoreCase):
                 self.assertEqual(target.read_bytes(), b"UNCHANGED=value\n")
                 path.write_bytes(original)
 
+    def test_set_refuses_a_piped_newline_value_for_an_env_bound_secret_before_storing_it(self) -> None:
+        self.initialize()
+        # `echo "$TOKEN" | ...` delivers the newline that echo appends.
+        value = b"piped-by-echo\n"
+        set_command = [
+            "secret",
+            "set",
+            "--instance",
+            str(self.instance_dir),
+            "--id",
+            "service.token",
+            "--scope",
+            "installation",
+            "--purpose",
+            "service credential",
+        ]
+        # The binding travels with the command, as in #1103.
+        code, output, errors = self.run_cli(
+            [*set_command, "--environment", "SERVICE_TOKEN", "--materialize", "runtime-env", "--stdin"],
+            value,
+        )
+        self.assertEqual(code, 2)
+        self.assertEqual(json.loads(output)["error"], "validation")
+        self.assertIn("contains a newline", output)
+        self.assertNotIn("piped-by-echo", output + errors)
+        self.assertEqual(list_secrets(self.instance_dir), ())
+
+        # A bound secret set again with neither flag: the stored binding is what refuses the value.
+        set_secret(
+            self.instance_dir,
+            secret_id="service.token",
+            value=b"first-value",
+            scope="installation",
+            purpose="service credential",
+            actor="tester",
+            environment="SERVICE_TOKEN",
+            materialize={"target": "runtime-env"},
+        )
+        before = self.store_state()
+        code, output, errors = self.run_cli([*set_command, "--stdin"], value)
+        self.assertEqual(code, 2)
+        self.assertEqual(json.loads(output)["error"], "validation")
+        self.assertIn("contains a newline", output)
+        self.assertNotIn("piped-by-echo", output + errors)
+        self.assertEqual(self.changed_since(before), [])
+        self.assertEqual(read_secret(self.instance_dir, "service.token"), b"first-value")
+
     def test_init_shows_the_phrase_once_and_needs_it_confirmed(self) -> None:
         answers: list[str] = []
         phrase = " ".join(RECOVERY_WORDS[64:80])
@@ -2016,8 +2167,14 @@ class SecretCliCase(SecretStoreCase):
         target = self.instance_dir / "only.env"
         for flags, field, there in ([], "leftover_file", True), (["--delete-file"], "deleted_file", False):
             set_secret(
-                self.instance_dir, secret_id="only", value=b"v", scope="installation", purpose="p", actor="t",
-                environment="ONLY", materialize={"target": "file", "path": "only.env"},
+                self.instance_dir,
+                secret_id="only",
+                value=b"v",
+                scope="installation",
+                purpose="p",
+                actor="t",
+                environment="ONLY",
+                materialize={"target": "file", "path": "only.env"},
             )
             secret_store.materialize_secrets(self.instance_dir)
             code, out, _ = self.run_cli(
@@ -2345,6 +2502,43 @@ class SecretCliCase(SecretStoreCase):
         code, out, _ = self.run_cli(["secret", "list", "--instance", str(self.instance_dir)])
         self.assertEqual(code, 3)
         self.assertIn("not initialized", json.loads(out)["message"])
+
+
+class WebFrontPasswordCase(SecretStoreCase):
+    """`web-front set-password` against a live store, with the hashing step stubbed."""
+
+    def test_a_password_the_env_file_cannot_hold_changes_nothing_in_the_store(self) -> None:
+        self.initialize()
+        stored = (
+            (SESSION_SECRET_ID, b"old-session-secret"),
+            (PASSWORD_SECRET_ID, b"old-password"),
+            (HASH_SECRET_ID, b"old-hash"),
+        )
+        for secret_id, value in stored:
+            set_secret(
+                self.instance_dir,
+                secret_id=secret_id,
+                value=value,
+                scope="installation",
+                purpose="web front",
+                actor="tester",
+            )
+        before = self.store_state()
+        args = argparse.Namespace(
+            instance=str(self.instance_dir), generate=False, caddy="caddy", actor="operator"
+        )
+        # An unclosed quote or a trailing backslash has no env-file serialization.
+        for password in ('"abc', "abc\\"):
+            with (
+                self.subTest(password=password),
+                mock.patch("sys.stdin", io.StringIO(password + "\n")),
+                mock.patch.object(webfront_commands, "hash_password", return_value="new-hash"),
+            ):
+                self.assertEqual(webfront_commands.run_set_password(args), 2)
+        # The session secret is rotated first on success; here no write happened at all.
+        self.assertEqual(self.changed_since(before), [])
+        for secret_id, value in stored:
+            self.assertEqual(read_secret(self.instance_dir, secret_id), value)
 
 
 if __name__ == "__main__":

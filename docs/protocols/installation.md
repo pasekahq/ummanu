@@ -153,7 +153,11 @@ The secret store keeps the **serialized right-hand side**, including its quotes 
 so import followed by materialize still reproduces the source bytes and line order. The stricter
 import rules above preserve that guarantee: comments, blank lines, CRLF, duplicate variables and
 padding are refused. A stored value targeting an env file must use the supported serialization;
-an unsupported value is refused before replacing that file. Redaction matches both the stored
+an unsupported value is refused before replacing that file. `secret set` refuses it earlier, before
+anything is stored, whenever the secret is bound to an env file: by `--materialize` in the same
+command, or by the binding an existing secret already has. A value that ends in a newline is the
+common case, because `echo "$VALUE"` appends one; write
+`printf '%s' "$VALUE" | ummanu secret set ... --stdin` instead. Redaction matches both the stored
 serialization and the decoded runtime credential. Materialized files remain private (0600) and
 outside the snapshot export allowlist.
 

@@ -31,6 +31,7 @@ from ummanu.secret_store import (
     list_secrets,
     read_secret,
     set_secret,
+    validate_env_text,
 )
 from ummanu.state_repo import StateRepoError
 from ummanu.web.routes import ROUTES
@@ -129,6 +130,13 @@ def run_set_password(args: argparse.Namespace) -> int:
         password = sys.stdin.read().strip("\r\n")
     if not password:
         return _fail("set-password", "validation", "the password is empty")
+    try:
+        # Refused before the first write: the session secret is rotated first, so a password the
+        # owner's env file cannot hold would otherwise end every browser session and keep the old
+        # password.
+        validate_env_text(password.encode("utf-8"), PASSWORD_SECRET_ID)
+    except SecretStoreValidationError as exc:
+        return _fail("set-password", "validation", str(exc))
     try:
         digest = hash_password(password, executable=args.caddy)
     except FrontConfigError as exc:
